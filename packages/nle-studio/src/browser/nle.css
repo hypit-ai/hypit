@@ -222,17 +222,20 @@
   }
 }
 .library-editor :is(.library-card, .library-folder).selected .library-thumbnail { outline: 2px solid var(--pink); }
-.library-editor :is(.library-duration, .library-added) { position: absolute; top: 6px; line-height: 14px; pointer-events: none; }
-.library-editor .library-duration {
-  right: 6px;
-  color: #f7f7f7;
-  font-size: 11px;
+.library-editor :is(.library-duration, .library-added) {
+  position: absolute;
+  top: 6px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--media-overlay-background);
+  color: #fff;
+  font-size: 10px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  -webkit-text-stroke: 1.5px rgb(0 0 0 / 82%);
-  paint-order: stroke fill;
+  line-height: 14px;
+  pointer-events: none;
 }
-.library-editor .library-added { left: 6px; padding: 0 4px; border-radius: 2px; background: var(--media-overlay-background); color: #fff; font-size: 10px; font-weight: 500; }
+.library-editor .library-duration { right: 6px; font-variant-numeric: tabular-nums; }
+.library-editor .library-added { left: 6px; }
 .library-editor .library-card-name { margin-top: 6px; color: var(--muted); font-size: var(--font-size-caption); line-height: 16px; }
 .library-editor .library-folder-name { display: block; max-width: 100%; text-overflow: ellipsis; }
 .library-editor .library-card-actions { top: auto; bottom: 28px; right: 6px; border: 0; background: rgba(0,0,0,.6); box-shadow: none; }
