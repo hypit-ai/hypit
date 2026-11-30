@@ -1,13 +1,14 @@
 # `@hypit/noiz-audio`
 
 Exact model contracts and SVML Surfaces for [Noiz](https://developers.noiz.ai/api-docs) speech, voice
-cloning, sound effect and music generation.
+design, voice cloning, sound effect and music generation.
 
-The package owns five exact audio generation capabilities:
+The package owns six exact audio generation capabilities:
 
 - `noiz-text-to-sound` generates a sound effect from a text prompt (`POST /v1/text-to-sound`);
 - `noiz-tts` synthesizes speech from text with a Noiz `voice_id` (`POST /v1/text-to-speech`);
 - `noiz-voice-clone` clones a voice from a reference audio sample and synthesizes speech (`POST /v1/voices` + `POST /v1/text-to-speech`);
+- `noiz-voice-design` generates voice previews from a description or picture (`POST /v1/voice-design`),
 - `noiz-yue2-music` generates a vocal song with YuE2 from a style prompt and lyrics (`POST /v1/text-to-music`);
 - `noiz-yue2-cover` generates a YuE2 cover of a source audio track with new lyrics and style (`POST /v1/text-to-music/cover`).
 
@@ -56,6 +57,18 @@ author Surface publishes its primary audio Artifact as `<id>.audio`.
 - `voice-reference`: required audio Resource (`wav`, `mp3`, or `m4a`, at most 25 MB).
 - `denoise`: optional `true` or `false`.
 - `model-id`, `output-format`, `speed`, `duration`, `target-lang`, `quality-preset`, `similarity-enh`, `emo`, `trim-silence`: optional synthesis controls matching `Tts`.
+
+## VoiceDesign (`noiz-voice-design`)
+
+```xml
+<noiz:VoiceDesign id="narrator" description={voiceBrief}/>
+<noiz:VoiceClone id="line" text={lineText} voice-reference={narrator.audio}/>
+```
+
+Supply `description` (a Text reference with 20 to 1,000 characters), `picture` (an image Resource), or both.
+Optional `guidance-scale` accepts 0 to 100 and defaults to 5. Optional `loudness` accepts -1 to 1
+and defaults to 0.5. Noiz chooses the preview text and the Surface exposes the primary preview
+as `<id>.audio`.
 
 ## Music (`noiz-yue2-music`)
 

@@ -17,7 +17,7 @@ import type {
 import { textTypes, verifyText } from "@hypit/hypit/text";
 import type { Text } from "@hypit/hypit/text";
 import { noizAudioEndpoints } from "./index.js";
-import { validateNoizCoverSourceAudio, validateNoizVoiceCloneAudio } from "./validation.js";
+import { validateNoizCoverSourceAudio, validateNoizVoiceCloneAudio, validateNoizVoiceDesignPicture } from "./validation.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -117,7 +117,7 @@ function output(
   endpoint: ExactModelEndpoint,
   ports: Readonly<Record<string, readonly GenerationPortValue[]>>,
   textInputs: readonly { readonly input: ExactModelTextInput; readonly source: SurfaceResolvedReference }[],
-  mediaInputs: readonly { readonly input: ExactModelMediaInput; readonly source: SurfaceResolvedReference }[] = [],
+  mediaInputs: readonly { readonly input: ExactModelMediaInput; readonly source: SurfaceResolvedReference; readonly role?: "image" }[] = [],
 ) {
   const id = textAttr(element, "id");
   const draft = sealGenerationRequestDraft(endpoint.ports, ports);
@@ -151,7 +151,7 @@ function output(
       type: binding.type,
       value: {
         kind: "inline",
-        value: sealGenerationMediaBinding(port as GenerationMediaPort, { role: "audio" }) as unknown as CanonicalValue,
+        value: sealGenerationMediaBinding(port as GenerationMediaPort, { role: item.role ?? "audio" }) as unknown as CanonicalValue,
       },
       range: element.range,
     });
@@ -245,6 +245,34 @@ export const decodeNoizVoiceCloneSurface: StructuredSurfaceHandler = ({ element,
     ports,
     [{ input: { name: "text", port: "text" }, source: text }],
     [{ input: { name: "voiceReference", port: "voiceReference" }, source: voiceReference }],
+  );
+};
+
+export const decodeNoizVoiceDesignSurface: StructuredSurfaceHandler = ({ element, resolveReference }) => {
+  exact(element, ["id", "description", "picture", "guidance-scale", "loudness"], ["id"]);
+  empty(element);
+  const hasDescription = element.attributes.description !== undefined;
+  const hasPicture = element.attributes.picture !== undefined;
+  assert(hasDescription || hasPicture, `${element.name} requires a description or picture`);
+
+  const description = hasDescription ? textRefAttr(element, "description", resolveReference) : undefined;
+  const picture = hasPicture ? refAttr(element, "picture", blobTypes.blob, resolveReference) : undefined;
+  if (picture?.record !== undefined) {
+    assert(picture.record.value.kind === "blob", `${element.name}.picture must reference an image`);
+    validateNoizVoiceDesignPicture(picture.record.value);
+  }
+  const ports: Record<string, readonly GenerationPortValue[]> = {};
+  if (element.attributes["guidance-scale"] !== undefined) {
+    ports.guidanceScale = [numberAttr(element, "guidance-scale")];
+  }
+  if (element.attributes.loudness !== undefined) ports.loudness = [numberAttr(element, "loudness")];
+
+  return output(
+    element,
+    noizAudioEndpoints.voiceDesign,
+    ports,
+    description === undefined ? [] : [{ input: { name: "voiceDescription", port: "voiceDescription" }, source: description }],
+    picture === undefined ? [] : [{ input: { name: "picture", port: "picture" }, source: picture, role: "image" }],
   );
 };
 

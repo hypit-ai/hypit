@@ -7,6 +7,7 @@ import {
   decodeNoizSoundEffectSurface,
   decodeNoizTtsSurface,
   decodeNoizVoiceCloneSurface,
+  decodeNoizVoiceDesignSurface,
   noizAudioComponent,
   noizAudioDefinition,
   noizAudioManifest,
@@ -35,6 +36,11 @@ export const hypitPackage = {
       module: noizAudioModuleRef,
       declaration: noizAudioMarkupSurfaces.find((item) => item.name === "voice-clone")!,
       handler: decodeNoizVoiceCloneSurface,
+    }),
+    createMarkupSurfaceFacet({
+      module: noizAudioModuleRef,
+      declaration: noizAudioMarkupSurfaces.find((item) => item.name === "voice-design")!,
+      handler: decodeNoizVoiceDesignSurface,
     }),
     createMarkupSurfaceFacet({
       module: noizAudioModuleRef,
