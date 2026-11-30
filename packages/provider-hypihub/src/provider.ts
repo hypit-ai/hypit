@@ -444,6 +444,17 @@ async function complete(client: HypiHubClient, auth: HypiHubAuth, route: (typeof
   return { status: "completed", result: { value: route.packageResult(blobs) } };
 }
 
+async function inlineVoiceDesignPicture(artifact: BlobRef, resources: ResourceStore): Promise<string> {
+  const mediaType = artifact.mediaType.toLowerCase();
+  assert(["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mediaType),
+    "HypiHub Noiz Voice Design picture must be PNG, JPEG, WebP or GIF");
+  assert(artifact.size <= 8 * 1024 * 1024, "HypiHub Noiz Voice Design picture must be at most 8 MiB");
+  const bytes = await resources.get(artifact.resource);
+  assert(bytes !== undefined, `HypiHub reference artifact ${artifact.resource} is unavailable`);
+  assert(bytes.byteLength === artifact.size, `HypiHub reference artifact ${artifact.resource} size differs`);
+  return `data:${mediaType};base64,${Buffer.from(bytes).toString("base64")}`;
+}
+
 async function prepareGeneration(client: HypiHubClient, context: EndpointInvocationContext, publicAssetUrl: CreateHypiHubProviderOptions["publicAssetUrl"]) {
   const route = hypiHubRouteForCapability(context.need.capability);
   assert(route !== undefined, "HypiHub does not implement this exact capability");
@@ -466,7 +477,11 @@ async function prepareGeneration(client: HypiHubClient, context: EndpointInvocat
     uploaded.set(key, promise);
     return promise;
   };
-  const compiled = await request.compile(resolve);
+  const inlinePicture = route.capability.module.name === "@hypit/noiz-audio"
+    && route.capability.name === "noiz-voice-design";
+  const compiled = await request.compile(inlinePicture
+    ? (artifact) => inlineVoiceDesignPicture(artifact, context.resources)
+    : resolve);
   return { route, auth, compiled, operation: request.operation };
 }
 
