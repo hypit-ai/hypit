@@ -70,11 +70,12 @@ const sampleAudioBlob: BlobRef = {
   mediaType: "audio/wav",
 };
 
-test("Noiz Audio declares the five exact audio capabilities and package activation", () => {
+test("Noiz Audio declares the exact audio capabilities and package activation", () => {
   assert.deepEqual(noizAudioModels, [
     "noiz-text-to-sound",
     "noiz-tts",
     "noiz-voice-clone",
+    "noiz-voice-design",
     "noiz-yue2-music",
     "noiz-yue2-cover",
   ]);
@@ -86,7 +87,7 @@ test("Noiz Audio declares the five exact audio capabilities and package activati
   assert.equal(noizAudioPackage.modules[0]?.manifest.version, "1");
   assert.deepEqual(
     noizAudioMarkupSurfaces.map((surface) => surface.name),
-    ["sound-effect", "tts", "voice-clone", "music", "music-cover"],
+    ["sound-effect", "tts", "voice-clone", "voice-design", "music", "music-cover"],
   );
 });
 

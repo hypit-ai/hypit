@@ -8,6 +8,8 @@ import {
   validateNoizTextToSoundInputs,
   validateNoizTtsInputs,
   validateNoizVoiceCloneInputs,
+  validateNoizVoiceDesignInputs,
+  validateNoizVoiceDesignRequest,
   validateNoizYue2CoverInputs,
   validateNoizYue2CoverRequest,
   validateNoizYue2MusicInputs,
@@ -20,6 +22,7 @@ export const noizAudioModels = [
   "noiz-text-to-sound",
   "noiz-tts",
   "noiz-voice-clone",
+  "noiz-voice-design",
   "noiz-yue2-music",
   "noiz-yue2-cover",
 ] as const;
@@ -87,6 +90,18 @@ export const noizVoiceClonePorts: GenerationPortTable = sealGenerationPortTable(
   requires: [],
 });
 
+export const noizVoiceDesignPorts: GenerationPortTable = sealGenerationPortTable({
+  model: "noiz-voice-design",
+  result: "audio",
+  ports: [
+    { name: "voiceDescription", value: { kind: "text" }, minItems: 0, maxItems: 1 },
+    { name: "picture", value: { kind: "media", accepts: ["image"] }, minItems: 0, maxItems: 1 },
+    { name: "guidanceScale", value: { kind: "number", minimum: 0, maximum: 100 }, minItems: 0, maxItems: 1 },
+    { name: "loudness", value: { kind: "number", minimum: -1, maximum: 1 }, minItems: 0, maxItems: 1 },
+  ],
+  requires: [],
+});
+
 /**
  * Exact model inputs for Noiz YuE2 Text to Music (`POST /v1/text-to-music`).
  * Legacy fields ignored or rejected by YuE2 (`instrumental`, `mv`, `auto_lyrics`,
@@ -135,6 +150,7 @@ export const noizAudioPorts: Readonly<Record<NoizAudioModel, GenerationPortTable
   "noiz-text-to-sound": noizTextToSoundPorts,
   "noiz-tts": noizTtsPorts,
   "noiz-voice-clone": noizVoiceClonePorts,
+  "noiz-voice-design": noizVoiceDesignPorts,
   "noiz-yue2-music": noizYue2MusicPorts,
   "noiz-yue2-cover": noizYue2CoverPorts,
 };
@@ -164,6 +180,14 @@ export const noizAudioDefinition = defineExactModelModule({
       validateInputs: validateNoizVoiceCloneInputs,
     },
     {
+      key: "voiceDesign",
+      requestTypeName: "NoizVoiceDesignRequest",
+      producerName: "request-noiz-voice-design",
+      ports: noizVoiceDesignPorts,
+      validateInputs: validateNoizVoiceDesignInputs,
+      validateRequest: validateNoizVoiceDesignRequest,
+    },
+    {
       key: "music",
       requestTypeName: "NoizYue2MusicRequest",
       producerName: "request-noiz-yue2-music",
@@ -190,6 +214,7 @@ const modelEndpointMap = {
   "noiz-text-to-sound": noizAudioEndpoints.soundEffect,
   "noiz-tts": noizAudioEndpoints.tts,
   "noiz-voice-clone": noizAudioEndpoints.voiceClone,
+  "noiz-voice-design": noizAudioEndpoints.voiceDesign,
   "noiz-yue2-music": noizAudioEndpoints.music,
   "noiz-yue2-cover": noizAudioEndpoints.musicCover,
 } as const;
@@ -306,6 +331,22 @@ export const noizAudioMarkupSurfaces = [
       "The element is empty.",
     ],
   }),
+  declaration("voice-design", "VoiceDesign", noizAudioEndpoints.voiceDesign, ["picture"], {
+    summary: "Designs a reusable voice preview from a description, a picture, or both.",
+    attributes: [
+      { name: "id", kind: "identifier", required: true, summary: "Names the generated voice preview Artifact." },
+      { name: "description", kind: "reference", required: false, accepts: [textTypes.text], summary: "Selects a Text describing the desired voice in 20 to 1,000 characters." },
+      { name: "picture", kind: "reference", required: false, accepts: [blobTypes.blob], summary: "Selects a picture that guides voice design." },
+      { name: "guidance-scale", kind: "literal", required: false, summary: "Sets the guidance scale from 0 to 100. Noiz defaults to 5." },
+      { name: "loudness", kind: "literal", required: false, summary: "Sets loudness from -1 to 1. Noiz defaults to 0.5." },
+    ],
+    ports: audioPort,
+    example: '<noiz:VoiceDesign id="narrator" description={voiceBrief}/>',
+    notes: [
+      "Supply a description, a picture, or both.",
+      "Noiz chooses the preview text. The primary audio preview can serve as a Voice Clone reference.",
+    ],
+  }),
   declaration("music", "Music", noizAudioEndpoints.music, [], {
     summary: "Generates a vocal song from a style prompt and lyrics with Noiz YuE2.",
     attributes: [
@@ -354,6 +395,7 @@ export {
   decodeNoizSoundEffectSurface,
   decodeNoizTtsSurface,
   decodeNoizVoiceCloneSurface,
+  decodeNoizVoiceDesignSurface,
 } from "./surface.js";
 export {
   NOIZ_COVER_SOURCE_AUDIO_MAX_BYTES,
