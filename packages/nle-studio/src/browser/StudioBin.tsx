@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import { mediaFileLabel } from "../media-label.js";
 import { catalogSubcategories } from "../catalog-categories.js";
 import { ContextMenu } from "@base-ui/react/context-menu";
@@ -26,8 +27,6 @@ import { studioIcons } from "./studio-icons.js";
 type ProcessSignals = Readonly<Record<"picture" | "audio", boolean>>;
 
 const fileNameSegments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const mediaSearchPlaceholder = "搜索文件名";
-
 function mediaDuration(duration: ExactTemporalValue): string {
   const { numerator, denominator } = exactTemporalRational(duration);
   const seconds = (numerator + denominator / 2n) / denominator;
@@ -257,7 +256,9 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
     const nav = breadcrumbs.current;
     if (nav) nav.scrollLeft = nav.scrollWidth;
   }, [activeFolder]);
-  const emptyMessage = search || filter !== "all" ? "没有匹配的素材" : activeFolder === null ? "暂无素材" : "文件夹为空";
+  const mediaSearchPlaceholder = localize("搜索文件名", "Search filename");
+  const emptyMessage = search || filter !== "all" ? localize("没有匹配的素材", "No matching media")
+    : activeFolder === null ? localize("暂无素材", "No media yet") : localize("文件夹为空", "This folder is empty");
   const accept = (files: FileList | null) => {
     const selected = files === null ? [] : Array.from(files);
     if (selected.length > 0) onImport(selected, activeFolder);
@@ -299,7 +300,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
       <label className="library-search">
         <Search size={14} aria-hidden="true"/>
         <span className="library-search-field">
-          <input value={query} aria-label="搜索素材" placeholder={mediaSearchPlaceholder} onChange={event => setQuery(event.target.value)}/>
+          <input value={query} aria-label={localize("搜索素材", "Search media")} placeholder={mediaSearchPlaceholder} onChange={event => setQuery(event.target.value)}/>
           <span className="library-search-placeholder" aria-hidden="true">{mediaSearchPlaceholder}</span>
         </span>
       </label>
@@ -307,9 +308,9 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
         sort={sort} onSort={setSort} filter={filter} onFilter={setFilter}/>
     </div>
     <div className="library-heading">
-      <nav className="library-breadcrumb" aria-label="素材文件夹" ref={breadcrumbs}>
+      <nav className="library-breadcrumb" aria-label={localize("素材文件夹", "Media folders")} ref={breadcrumbs}>
         <button type="button" onClick={() => openFolder(null)} data-media-folder-drop={canEdit ? "" : undefined}
-          data-drop-active={folderDrop === null}>全部</button>
+          data-drop-active={folderDrop === null}>{localize("全部", "All")}</button>
         {current?.trail.map(part => <span key={part.id}><ChevronRight size={12} aria-hidden="true"/>
           <button type="button" onClick={() => openFolder(part.id)} title={part.name}
             data-media-folder-drop={canEdit ? part.id : undefined} data-drop-active={folderDrop === part.id}>{part.name}</button>
@@ -322,7 +323,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
       if (startMarquee(event)) event.currentTarget.focus({ preventScroll: true });
     }}/>}>
       {items.length === 0 && <div className="library-empty nle-empty">
-        <studioIcons.assets size={26}/><span>{dragging ? "释放以导入素材" : emptyMessage}</span>
+        <studioIcons.assets size={26}/><span>{dragging ? localize("释放以导入素材", "Drop to import media") : emptyMessage}</span>
       </div>}
       {items.map(item => {
         if (item.kind === "folder") {
@@ -349,7 +350,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
         <ContextMenu.Trigger render={<article className={`library-card${selected.has(entry.id) ? " selected" : ""}`}
           data-library-entry={entry.id} title={entry.diagnostic}/>}>
           <button type="button" className="library-card-main" disabled={disabled || entry.state !== "available"}
-            aria-label={[label, duration, used ? "已添加" : undefined].filter(Boolean).join("，")}
+            aria-label={[label, duration, used ? localize("已添加", "Added") : undefined].filter(Boolean).join("，")}
             aria-pressed={selected.has(entry.id)}
             onPointerDown={event => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey) return;
@@ -365,13 +366,13 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
             }}
             onDoubleClick={event => { if (!event.metaKey && !event.ctrlKey) onPlace(entry); }}>
             <MediaThumbnail entry={entry} strip={listView} mediaGeneration={media.derivedViews ? media.generation : undefined}>
-              {used && <span className="library-added">已添加</span>}
+              {used && <span className="library-added">{localize("已添加", "Added")}</span>}
               {duration !== undefined && <span className="library-duration">{duration}</span>}
             </MediaThumbnail>
             <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
           </button>
           {entry.state === "available" && <span className="library-card-actions">
-            <IconButton label="添加到播放头" disabled={disabled} onClick={() => onPlace(entry)}><Plus size={14}/></IconButton>
+            <IconButton label={localize("添加到播放头", "Add at playhead")} disabled={disabled} onClick={() => onPlace(entry)}><Plus size={14}/></IconButton>
           </span>}
         </ContextMenu.Trigger>
         <LibraryItemMenu target={{ kind: "asset", value: entry }} canRename={entry.adoptedAt !== undefined}

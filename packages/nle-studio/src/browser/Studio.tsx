@@ -5,7 +5,7 @@ import { transformNlePictureFrame, type NleCommand } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
@@ -69,7 +69,9 @@ import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacement
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { HypitBrand } from "./HypitBrand.js";
+import { StudioPreferences } from "./StudioPreferences.js";
 import { studioIcons } from "./studio-icons.js";
+import { getStudioLocale, studioText as localize, subscribeStudioLocale } from "./studio-locale.js";
 
 function readPanelWidths(): typeof defaultPanelWidths {
   try {
@@ -92,12 +94,12 @@ function readTimelineShare(): number {
   return .44;
 }
 
-const saveTime = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
-const saveDateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", hourCycle: "h23" });
 const inspectorRoleLabels = {
-  picture: "画面", audio: "音频", text: "文本", subtitle: "字幕", sticker: "贴纸",
-  shape: "形状", filter: "滤镜", adjustment: "调节", effect: "特效", layout: "布局轨迹",
-} satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], string>;
+  picture: ["画面", "Picture"], audio: ["音频", "Audio"], text: ["文本", "Text"],
+  subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
+  filter: ["滤镜", "Filter"], adjustment: ["调节", "Adjustment"], effect: ["特效", "Effect"],
+  layout: ["布局轨迹", "Layout path"],
+} as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], readonly [string, string]>;
 type EditPosition = { readonly frame: number; readonly selection: readonly string[]; readonly transition: string | undefined };
 type EditHistoryEntry = {
   readonly steps: number;
@@ -130,6 +132,8 @@ function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasD
 }
 
 export function Studio() {
+  const locale = useSyncExternalStore(subscribeStudioLocale, getStudioLocale);
+  const observedLocale = useRef(locale);
   const reduced = useReducedMotion();
   const history = useRef<{ undo: EditHistoryEntry[]; redo: EditHistoryEntry[] }>({ undo: [], redo: [] });
   const editSteps = useRef(0);
@@ -358,6 +362,7 @@ export function Studio() {
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {
     const read = ++inspectorRead.current;
+    const requestLocale = getStudioLocale();
     const selected = selectionRef.current;
     const item = selected.length === 1 ? selected[0] : undefined;
     const transition = transitionRef.current;
@@ -372,7 +377,7 @@ export function Studio() {
       return;
     }
     const revision = current.status.projectRevision;
-    const isCurrent = () => inspectorRead.current === read
+    const isCurrent = () => inspectorRead.current === read && getStudioLocale() === requestLocale
       && selectionRef.current === selected && transitionRef.current === transition
       && sessionRef.current?.status.projectRevision === revision
       && sessionRef.current.timeline.scene.composition === scene.composition;
@@ -482,6 +487,19 @@ export function Studio() {
     });
     return () => { active = false; disconnect(); };
   }, [enqueue, refreshInspector, storeSession]);
+
+  useEffect(() => {
+    if (observedLocale.current === locale) return;
+    observedLocale.current = locale;
+    void enqueue(async () => {
+      const session = sessionRef.current;
+      if (session === undefined || locale !== getStudioLocale()) return;
+      const projection = await refreshOpen(session, { status: session.status, invalidated: ["timeline", "canvas", "catalog"] });
+      if (locale !== getStudioLocale()) return;
+      storeSession(projection);
+      void refreshInspector(projection);
+    });
+  }, [enqueue, locale, refreshInspector, storeSession]);
 
   const select = useCallback((ids: readonly string[]) => {
     const previous = selectionRef.current;
@@ -891,7 +909,6 @@ export function Studio() {
     }, { gesture: "canvas" });
   };
   const dirty = session.status.projectDirty;
-  const savedAt = new Date(session.status.savedAt);
   const showSaveConflict = saveConflict && !conflictOpen;
   const useFileVersion = () => void perform(async () => {
     const receipt = await reloadSession();
@@ -1010,14 +1027,16 @@ export function Studio() {
     && target.closest(".nle-timeline-scroll") !== null;
 
   const currentComposition = session.timeline.compositions.find(entry => entry.id === scene.composition)!;
+  const editModeLabel = localize("工作台", "Edit");
+  const reviewModeLabel = localize("评论", "Review");
   let inspectorTarget = scene.composition;
   let inspectorPages: [InspectorPage, ...InspectorPage[]];
   if (selectedTransition !== undefined) {
     const { id } = selectedTransition;
     const attributes = transitionInspector?.scene.id === id ? transitionInspector : undefined;
     inspectorTarget = id;
-    inspectorPages = [{ id: "transition", label: "转场", content:
-      attributes === undefined ? <p className="nle-empty" role="status">正在读取转场属性</p>
+    inspectorPages = [{ id: "transition", label: localize("转场", "Transition"), content:
+      attributes === undefined ? <p className="nle-empty" role="status">{localize("正在读取转场属性", "Loading transition properties")}</p>
         : <InspectorParameterSection title={attributes.scene.title} item={id} sections={attributes.scene.sections}
           disabled={editingDisabled || timelineBlocked || !attributes.scene.editable || attributes.revision !== session.status.projectRevision}
           onEdit={(section, field, value) => {
@@ -1026,9 +1045,10 @@ export function Studio() {
               expectedProjectRevision: attributes.revision, section, field, value });
           }}/> }];
   } else if (selection.length > 1) {
-    inspectorPages = [{ id: "selection", label: "选区", content: <p className="nle-empty">已选 {selection.length} 项</p> }];
+    inspectorPages = [{ id: "selection", label: localize("选区", "Selection"), content:
+      <p className="nle-empty">{localize(`已选 ${selection.length} 项`, `${selection.length} selected`)}</p> }];
   } else if (selectedProjectItem === undefined || selectedTrack === undefined) {
-    inspectorPages = [{ id: "timeline", label: "时间线", content:
+    inspectorPages = [{ id: "timeline", label: localize("时间线", "Timeline"), content:
       <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
         endFrame={playbackEnd}
         editRate={scene.editRate} disabled={editingDisabled}
@@ -1083,11 +1103,12 @@ export function Studio() {
           ? { ...operationContext, kind: "component-media.unbind", item, slot }
           : { ...operationContext, kind: "component-media.bind", item, slot, media }));
       }) };
-    const timelineCaptions: InspectorPage | undefined = selectedTrack.role === "subtitle" ? { id: "timeline-captions", label: "列表", content:
+    const timelineCaptions: InspectorPage | undefined = selectedTrack.role === "subtitle" ? { id: "timeline-captions", label: localize("列表", "List"), content:
       <TimelineCaptionList scene={scene} selection={selection}
         onSelect={item => { seekProgramme(Math.round(item.startFrame)); select([item.id]); }}/> } : undefined;
-    inspectorPages = [{ id: selectedTrack.role, label: inspectorRoleLabels[selectedTrack.role], content:
-      itemInspector === undefined ? <p className="nle-empty" role="status">正在读取片段属性</p>
+    const [roleChinese, roleEnglish] = inspectorRoleLabels[selectedTrack.role];
+    inspectorPages = [{ id: selectedTrack.role, label: localize(roleChinese, roleEnglish), content:
+      itemInspector === undefined ? <p className="nle-empty" role="status">{localize("正在读取片段属性", "Loading clip properties")}</p>
         : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section => !isPictureInspectorSection(section))}
             parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia} timelineCaptions={timelineCaptions}
             details={<><PictureInspector key={inspectorTarget} item={inspectorTarget}
@@ -1095,7 +1116,7 @@ export function Studio() {
               linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.ownLayoutCount : undefined}
               {...writes}/>{speed}</>} {...writes}/> }];
     if (itemInspector !== undefined && itemInspector.scene.processes.length > 0) {
-      inspectorPages.push({ id: "process", label: "处理", content:
+      inspectorPages.push({ id: "process", label: localize("处理", "Processing"), content:
         <ProcessInspector scene={itemInspector.scene} onProcessEdit={editProcess} {...writes}/> });
     }
   }
@@ -1127,20 +1148,18 @@ export function Studio() {
       <div className="nle-titlebar">
         <div className="nle-titlebar-side nle-titlebar-start">
           <HypitBrand/>
-          <small className="nle-save-status" role="status" title={saveDateTime.format(savedAt)}>
-            <time dateTime={session.status.savedAt}>{saveTime.format(savedAt)}</time>{" 已自动保存"}
-          </small>
+          <StudioPreferences locale={locale}/>
         </div>
-        <button type="button" className="nle-titlebar-name" disabled={editingDisabled} onClick={() => setRenameProject(true)} title="重命名项目">{projectName}</button>
+        <button type="button" className="nle-titlebar-name" disabled={editingDisabled} onClick={() => setRenameProject(true)} title={localize("重命名项目", "Rename project")}>{projectName}</button>
         <div className="nle-titlebar-side end">
-          <div className="nle-mode-switch" role="group" aria-label="工作模式">
-            <button type="button" className="nle-mode-option" aria-label="工作台" title="工作台"
+          <div className="nle-mode-switch" role="group" aria-label={localize("工作模式", "Workspace mode")}>
+            <button type="button" className="nle-mode-option" aria-label={editModeLabel} title={editModeLabel}
               aria-pressed={!reviewing} onClick={() => changeReviewMode(false)}>
-              <LayoutPanelLeft size={14} strokeWidth={1.7} aria-hidden="true"/><span>工作台</span>
+              <LayoutPanelLeft size={14} strokeWidth={1.7} aria-hidden="true"/><span>{editModeLabel}</span>
             </button>
-            <button type="button" className="nle-mode-option" aria-label="评论" title="评论"
+            <button type="button" className="nle-mode-option" aria-label={reviewModeLabel} title={reviewModeLabel}
               aria-pressed={reviewing} onClick={() => changeReviewMode(true)}>
-              <MessageSquareText size={14} strokeWidth={1.7} aria-hidden="true"/><span>评论</span>
+              <MessageSquareText size={14} strokeWidth={1.7} aria-hidden="true"/><span>{reviewModeLabel}</span>
             </button>
           </div>
           <ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>
@@ -1148,17 +1167,17 @@ export function Studio() {
       </div>
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
         <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal">
-          <Dialog.Title>文件已被其他程序修改</Dialog.Title>
-          <Dialog.Description>当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。</Dialog.Description>
-          <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>暂不处理</button>
-            <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>使用文件中的版本</button></footer>
+          <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
+          <Dialog.Description>{localize("当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。", "Your changes are unsaved. Using the file version discards those changes and clears undo history.")}</Dialog.Description>
+          <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{localize("暂不处理", "Later")}</button>
+            <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{localize("使用文件中的版本", "Use file version")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
-      {renameProject && <EditorDialog title="重命名项目" initialName={projectName} onClose={() => setRenameProject(false)}
+      {renameProject && <EditorDialog title={localize("重命名项目", "Rename project")} initialName={projectName} onClose={() => setRenameProject(false)}
         onSubmit={name => { if (name !== projectName) transact([{ kind: "project.update", name }]); }}/>}
-      <ErrorNotice message={showSaveConflict ? "自动保存失败，文件已被其他程序修改。" : failure ?? previewDiagnostic}
+      <ErrorNotice message={showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
-        {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>处理冲突</button>}
+        {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{localize("处理冲突", "Resolve conflict")}</button>}
       </ErrorNotice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
@@ -1172,7 +1191,7 @@ export function Studio() {
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
           onBeginMediaDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "media", entry }, onClick)}
           onBeginPresetDrag={(event, entry) => assetDrag.start(event, { kind: "catalog", entry }, () => activateCatalogEntry(entry))}/></motion.div></AnimatePresence></aside>
-        <PanelResizeHandle side="bin" label="调整素材面板宽度" width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
+        <PanelResizeHandle side="bin" label={localize("调整素材面板宽度", "Resize media panel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           {...(reviewing ? { review: {
@@ -1183,7 +1202,7 @@ export function Studio() {
             toggle: togglePlayback, seek: seekProgramme,
             step: delta => seekProgramme(frameRef.current + delta) }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
-            {programme.documents.map(entry => <iframe key={entry.generation} title="节目预览" sandbox="allow-scripts" tabIndex={-1}
+            {programme.documents.map(entry => <iframe key={entry.generation} title={localize("节目预览", "Programme preview")} sandbox="allow-scripts" tabIndex={-1}
               className="studio-programme-preview" src={entry.document}
               data-active={entry.generation === visibleGeneration}
               onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
@@ -1204,15 +1223,15 @@ export function Studio() {
                 })}
           </div>
             {reviewing && <button type="button" className="nle-review-picture-toggle" disabled={!canPlayProgramme && !playing}
-              aria-label={playing ? "点击画面暂停" : "点击画面播放"} onClick={togglePlayback}/>}
+              aria-label={playing ? localize("点击画面暂停", "Pause preview") : localize("点击画面播放", "Play preview")} onClick={togglePlayback}/>}
             {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
               disabled={editingDisabled || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
               scope={`${scene.composition}:${editVersion}:${previewFrame}`} sourceExtent={programme.sourceExtent}
               onGesture={setCanvasDragging} onDraft={drawCanvasDraft} onCommit={commitCanvasDraft}/>}
           </div>
         </PreviewMonitor>
-        <PanelResizeHandle side="properties" label={reviewing ? "调整评论面板宽度" : "调整属性面板宽度"} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
-        <aside className="nle-properties" aria-label={reviewing ? "评论面板" : "属性面板"}>
+        <PanelResizeHandle side="properties" label={reviewing ? localize("调整评论面板宽度", "Resize comments panel") : localize("调整属性面板宽度", "Resize properties panel")} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
+        <aside className="nle-properties" aria-label={reviewing ? localize("评论面板", "Comments panel") : localize("属性面板", "Properties panel")}>
           {reviewing ? <ReviewPanel key={scene.composition} review={review} at={commentAnchor(frame)}
             capture={() => { setPlaying(false); return commentAnchor(frameRef.current); }}
             jump={at => seekProgramme(reviewFrame(at))} hasProgramme={playbackEnd > 0}/>
