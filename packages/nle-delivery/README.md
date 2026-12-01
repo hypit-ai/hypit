@@ -33,7 +33,7 @@ Components, closed parameters and resolved Media inputs.
   of render order. `sample.space.frame` gives the resolved Layout width and height in logical Composition pixels,
   including Layout Item samples at that time. The returned Source Picture has its own region. Delivery still
   applies Source crop, fit, Item Processes and placement in that order.
-  The [example Flag](../../examples/nle-studio/packages/studio-components/flag.js) uses all three observations
+  The [example Flag](../../examples/ranking-jensen/packages/studio-components/flag.js) uses all three observations
   to render its wave, entry and exit, and portrait layout.
 - A Picture Process or Adjust can return an `HtmlVisual` using `{{input:signal}}` and declare the local control
   names it reads. It can also return `{ rgbTransfer: { linear, correction, lut, detail } }` for a drawable colour pass.

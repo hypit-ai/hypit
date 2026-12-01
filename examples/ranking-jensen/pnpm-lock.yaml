@@ -48,8 +48,8 @@ importers:
         specifier: link:../../packages/script
         version: link:../../packages/script
       '@hypit/studio-components':
-        specifier: link:../nle-studio/packages/studio-components
-        version: link:../nle-studio/packages/studio-components
+        specifier: workspace:*
+        version: link:packages/studio-components
       '@hypit/temporal':
         specifier: link:../../packages/temporal
         version: link:../../packages/temporal
@@ -91,6 +91,8 @@ importers:
       '@hypit/temporal':
         specifier: link:../../../../packages/temporal
         version: link:../../../../packages/temporal
+
+  packages/studio-components: {}
 
 packages:
 

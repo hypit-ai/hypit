@@ -20,7 +20,7 @@
     "@hypit/media": "link:../../packages/media",
     "@hypit/project": "link:../../packages/project",
     "@hypit/script": "link:../../packages/script",
-    "@hypit/studio-components": "link:../nle-studio/packages/studio-components",
+    "@hypit/studio-components": "workspace:*",
     "@hypit/temporal": "link:../../packages/temporal",
     "@hypit/text-fine": "link:../../packages/text-fine",
     "@hypit/timed-transcript": "link:../../packages/timed-transcript",
