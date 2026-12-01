@@ -108,8 +108,7 @@ async function load({ key, media, generation, target, version, selection }: Requ
   }
   const action = await runAction(request);
   if (action.state === "failed") throw new Error(action.diagnostic);
-  if (action.kind !== "audio.source-preview" || action.state !== "complete"
-    || action.result.blocks === undefined || action.result.blocks.length === 0) return;
+  if (action.state !== "complete" || !("blocks" in action.result) || !action.result.blocks?.length) return;
   const waveform = needed.preset === "waveform";
   const decoded: SourcePreviewBlock[] = [];
   const publish = () => publishPreviewBlocks(key, decoded.splice(0));
