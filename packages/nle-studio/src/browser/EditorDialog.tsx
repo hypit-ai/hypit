@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
 
@@ -21,8 +22,8 @@ export function EditorDialog(props: EditorDialogProps) {
     props.onSubmit(name.trim(), canvas ? { width, height } : undefined);
     setOpen(false);
   }}>
-    <label>名称<input autoFocus required value={name} onChange={event => setName(event.target.value)} onFocus={event => event.target.select()}/></label>
+    <label>{localize("名称", "Name")}<input autoFocus required value={name} onChange={event => setName(event.target.value)} onFocus={event => event.target.select()}/></label>
     {canvas && <div className="studio-dialog-size"><label>画布宽度<input type="number" min={1} required value={width} onChange={event => setWidth(Number(event.target.value))}/></label><label>画布高度<input type="number" min={1} required value={height} onChange={event => setHeight(Number(event.target.value))}/></label></div>}
-    <footer><button type="button" className="button" onClick={() => setOpen(false)}>取消</button><button type="submit" className="button primary">确定</button></footer>
+    <footer><button type="button" className="button" onClick={() => setOpen(false)}>{localize("取消", "Cancel")}</button><button type="submit" className="button primary">{localize("确定", "Confirm")}</button></footer>
   </form></Dialog.Popup></Dialog.Portal></Dialog.Root>;
 }

@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import { Dialog } from "@base-ui/react/dialog";
 import type { HtmlVideoDeliveryProfile, HtmlVideoRenderer } from "@hypit/html-video";
 import { assertProjectRelativePath } from "@hypit/project";
@@ -9,23 +10,23 @@ import { cancelAction, readAction, startAction } from "./api.js";
 import { NumberField, Row, SelectField } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
 
-const qualityOptions = [
-  { value: "draft", label: "草稿" },
-  { value: "standard", label: "标准" },
-  { value: "high", label: "高" },
+const qualities = [
+  { value: "draft", zh: "草稿", en: "Draft" },
+  { value: "standard", zh: "标准", en: "Standard" },
+  { value: "high", zh: "高", en: "High" },
 ] as const;
 const rendererLabels = { chromium: "Chromium", electron: "Electron" } as const;
 
 function deliveryAction(action: NleStudioActionObservation): NleStudioDeliveryActionObservation {
-  if (action.kind !== "delivery") throw new Error("Studio 返回了意外的操作类型。");
+  if (action.kind !== "delivery") throw new Error(localize("Studio 返回了意外的操作类型。", "Studio returned an unexpected action type."));
   return action;
 }
 
 function destinationError(path: string): string | undefined {
   try { assertProjectRelativePath(path); }
-  catch { return "请输入项目内的相对路径。"; }
-  if (/[<>:"|?*\u0000-\u001f]/u.test(path)) return "输出路径含有无效字符。";
-  if (!/\.mp4$/iu.test(path)) return "输出文件名须以 .mp4 结尾。";
+  catch { return localize("请输入项目内的相对路径。", "Enter a path relative to the project."); }
+  if (/[<>:"|?*\u0000-\u001f]/u.test(path)) return localize("输出路径含有无效字符。", "The output path contains invalid characters.");
+  if (!/\.mp4$/iu.test(path)) return localize("输出文件名须以 .mp4 结尾。", "The output filename must end in .mp4.");
 }
 
 export function ExportVideo({ session, disabled }: { session: NleStudioOpenProjection; disabled: boolean }) {
@@ -66,14 +67,16 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
 
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
+  const qualityOptions = qualities.map(({ value, zh, en }) => ({ value, label: localize(zh, en) }));
   const renderer = requestedRenderer ?? delivery.defaultRenderer;
   const rendererOptions = delivery.renderers.map(option => ({
     value: option.renderer,
-    label: option.state === "available" ? rendererLabels[option.renderer] : `${rendererLabels[option.renderer]}（不可用）`,
+    label: option.state === "available" ? rendererLabels[option.renderer]
+      : `${rendererLabels[option.renderer]}${localize("（不可用）", " (unavailable)")}`,
     ...(option.state === "available" ? {} : { disabled: true, title: option.diagnostic }),
   }));
   const rendererError = renderer === undefined
-    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" · ") || "本机没有可用的导出方式。"
+    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" · ") || localize("本机没有可用的导出方式。", "No export renderer is available.")
     : undefined;
   const filename = (session.project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "Hypit") + ".mp4";
   const destination = (path ?? `exports/${filename}`).trim();
@@ -83,7 +86,7 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
   const busy = starting || pending || cancelling;
   const pathError = destinationError(destination);
   const validation = rendererError ?? pathError
-    ?? (width % 2 !== 0 || height % 2 !== 0 ? "MP4 的宽度和高度须为偶数。" : undefined);
+    ?? (width % 2 !== 0 || height % 2 !== 0 ? localize("MP4 的宽度和高度须为偶数。", "MP4 requires even width and height.") : undefined);
   const begin = async () => {
     if (busy || disabled || !delivery.hasProgramme || validation !== undefined || renderer === undefined) return;
     setStarting(true);
@@ -114,38 +117,40 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
   const progress = action?.state === "running" ? action.progress : undefined;
   const visual = progress?.phase === "visual" ? progress : undefined;
   const stageLabel = visual !== undefined
-    ? visual.attempt === "retry" ? "正在用 Electron 截图重试" : "正在渲染画面"
-    : progress?.phase === "audio" ? "正在处理音频"
-    : progress?.phase === "mux" ? "正在封装 MP4" : "正在准备导出";
+    ? visual.attempt === "retry" ? localize("正在用 Electron 截图重试", "Retrying with Electron frame capture") : localize("正在渲染画面", "Rendering picture")
+    : progress?.phase === "audio" ? localize("正在处理音频", "Processing audio")
+    : progress?.phase === "mux" ? localize("正在封装 MP4", "Muxing MP4") : localize("正在准备导出", "Preparing export");
   const error = failure || (action?.state === "failed" && action.diagnostic);
   const execution = action?.state === "complete" ? action.result.execution : undefined;
   const executionLabel = execution === undefined ? undefined
-    : `${execution.renderer === "chromium" ? "Chromium" : "Electron"} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} 编码`;
+    : `${rendererLabels[execution.renderer]} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
+  const progressLabel = visual === undefined ? undefined
+    : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
   return <Dialog.Root>
     <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
-      <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>导出
+      <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>{localize("导出", "Export")}
     </Dialog.Trigger>
     <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal nle-export-dialog">
-      <Dialog.Title>导出 MP4</Dialog.Title>
+      <Dialog.Title>{localize("导出 MP4", "Export MP4")}</Dialog.Title>
       <form onSubmit={event => { event.preventDefault(); void begin(); }}>
-        <Row label="项目内路径">
-          <input className="nle-text-field" data-field-size="long" aria-label="项目内输出路径" aria-invalid={pathError !== undefined}
+        <Row label={localize("项目内路径", "Project path")}>
+          <input className="nle-text-field" data-field-size="long" aria-label={localize("项目内输出路径", "Project output path")} aria-invalid={pathError !== undefined}
             spellCheck={false} value={path ?? destination} disabled={busy} onChange={event => setPath(event.target.value)}/>
         </Row>
-        <Row label="输出尺寸">
-          <div className="nle-field-pair" role="group" aria-label="输出尺寸">
-            <NumberField label="输出宽度" prefix="W" min={2} whole value={width} disabled={busy} onCommit={setWidth}/>
-            <NumberField label="输出高度" prefix="H" min={2} whole value={height} disabled={busy} onCommit={setHeight}/>
+        <Row label={localize("输出尺寸", "Output size")}>
+          <div className="nle-field-pair" role="group" aria-label={localize("输出尺寸", "Output size")}>
+            <NumberField label={localize("输出宽度", "Output width")} prefix="W" min={2} whole value={width} disabled={busy} onCommit={setWidth}/>
+            <NumberField label={localize("输出高度", "Output height")} prefix="H" min={2} whole value={height} disabled={busy} onCommit={setHeight}/>
           </div>
         </Row>
-        <Row label="帧率"><FrameRateField label="导出帧率" value={frameRate} disabled={busy}
+        <Row label={localize("帧率", "Frame rate")}><FrameRateField label={localize("导出帧率", "Export frame rate")} value={frameRate} disabled={busy}
           onChange={setOutputRate} menuClassName="nle-export-menu"/></Row>
-        <Row label="质量"><SelectField label="画面质量" value={quality} options={qualityOptions} disabled={busy}
+        <Row label={localize("质量", "Quality")}><SelectField label={localize("画面质量", "Picture quality")} value={quality} options={qualityOptions} disabled={busy}
           menuClassName="nle-export-menu" onChange={value => {
             const selected = qualityOptions.find(option => option.value === value);
             if (selected !== undefined) setQuality(selected.value);
           }}/></Row>
-        <Row label="导出方式"><SelectField label="导出方式" value={renderer ?? ""} options={rendererOptions}
+        <Row label={localize("导出方式", "Renderer")}><SelectField label={localize("导出方式", "Renderer")} value={renderer ?? ""} options={rendererOptions}
           size="long" disabled={busy || renderer === undefined} menuClassName="nle-export-menu" onChange={value => {
             const selected = delivery.renderers.find(option => option.renderer === value && option.state === "available");
             if (selected !== undefined) setRenderer(selected.renderer);
@@ -154,23 +159,23 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
         {(starting || pending) && <div className="nle-export-progress">
           <div className="nle-export-progress-label">
             <p role="status">{stageLabel}</p>
-            {visual && <span aria-hidden="true">{visual.completedFrames} / {visual.totalFrames} 帧</span>}
+            {visual && <span aria-hidden="true">{progressLabel}</span>}
           </div>
-          {visual && <progress aria-label="画面渲染进度"
-            aria-valuetext={`${visual.completedFrames} / ${visual.totalFrames} 帧`}
+          {visual && <progress aria-label={localize("画面渲染进度", "Picture rendering progress")}
+            aria-valuetext={progressLabel}
             value={visual.completedFrames} max={visual.totalFrames}/>}
         </div>}
-        {action?.state === "cancelled" && <p role="status">已取消导出</p>}
-        {action?.state === "complete" && <p role="status">导出完成，已保存到 <code>{submittedPath}</code></p>}
+        {action?.state === "cancelled" && <p role="status">{localize("已取消导出", "Export cancelled")}</p>}
+        {action?.state === "complete" && <p role="status">{localize("导出完成，已保存到 ", "Export saved to ")}<code>{submittedPath}</code></p>}
         {executionLabel && <p title={execution !== undefined && "fallbackReason" in execution ? execution.fallbackReason : undefined}>{executionLabel}</p>}
         <footer>
-          <Dialog.Close className="button">关闭</Dialog.Close>
-          {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>取消导出</button>
+          <Dialog.Close className="button">{localize("关闭", "Close")}</Dialog.Close>
+          {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{localize("取消导出", "Cancel export")}</button>
             : <>
               {action?.state === "complete" && <a className="button" href={action.result.resource}
-                download={submittedPath?.split("/").at(-1)}>下载 MP4</a>}
+                download={submittedPath?.split("/").at(-1)}>{localize("下载 MP4", "Download MP4")}</a>}
               <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
-                {action?.state === "complete" ? "再次导出" : "开始导出"}
+                {action?.state === "complete" ? localize("再次导出", "Export again") : localize("开始导出", "Start export")}
               </button>
             </>}
         </footer>

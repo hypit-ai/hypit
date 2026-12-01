@@ -67,7 +67,8 @@ Project Media 采用成功会主动刷新 Catalog。直接改 `media/` 时需要
 `component.materialize`、`adjust.materialize`、`process.materialize` 或 `transition.materialize`。
 投影只在条目的小类 ID 属于当前页签时返回 `subcategory`。未识别的小类保留在「全部」，
 并在 `catalog.diagnostics` 中以 `kind: "subcategory"` 返回原始 ID、页签、包与 offering。
-Studio 可用页面查询参数 `?lang=en-GB` 设置展示语言，并通过 `POST api/observe?locale=en-GB` 读取包文案。
+Studio 顶栏可选择简体中文或 English。调用方也可用页面查询参数 `?lang=en-GB` 指定打开时的语言。
+切换语言时，Studio 通过 `POST api/observe?locale=en-GB` 重新读取相关包文案。
 条目可声明包内相对路径 `preview.poster` 和可选的 `preview.motion`。封面支持 WebP、PNG 和 JPEG，
 动效支持 WebM 和 MP4。投影把可用资源转成 Session 的 `api/resources/` 地址。资源缺失或格式不支持时，
 `catalog.diagnostics` 以 `kind: "preview"` 返回包、条目、资源类型与具体原因。放置仍使用条目原有配方。

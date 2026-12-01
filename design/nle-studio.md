@@ -37,6 +37,13 @@ caller releases its Product Session lease without defining the ApplicationHost o
 
 The presenting caller mounts NLE Studio as one Product Surface. A product selector may choose among several installed
 products, and the selected editor receives the viewport assigned to that Product Session.
+The title bar has two preference controls beside the Hypit mark. The sun or moon directly switches light and dark.
+During that switch, one shared palette progress drives the browser interface. Foregrounds reverse polarity near
+the middle of the surface fade. Reduced motion applies the selected palette immediately. Regular control
+transitions resume when the palette settles.
+The language menu selects Simplified Chinese or English and rereads localized package presentation within the same
+session. The browser stores both choices locally, with light and Simplified Chinese as defaults.
+Studio saves committed document edits automatically and reports save failures in the workspace.
 
 ## Lifetimes
 

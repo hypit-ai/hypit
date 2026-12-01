@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleComposition } from "@hypit/nle";
 import { House } from "lucide-react";
@@ -132,7 +133,7 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
   };
 
   return <div className="nle-timeline-tabbar">
-    <div className="nle-timeline-tabs" ref={list} role="tablist" aria-label="项目时间线" data-reorderable={!busy && ordered.length > 1}>
+    <div className="nle-timeline-tabs" ref={list} role="tablist" aria-label={localize("项目时间线", "Project timelines")} data-reorderable={!busy && ordered.length > 1}>
       <AnimatePresence initial={false}>{ordered.map(composition => {
         const current = composition.id === active;
         const isRoot = composition.id === root;

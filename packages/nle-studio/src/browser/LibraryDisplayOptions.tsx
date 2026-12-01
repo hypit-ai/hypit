@@ -1,25 +1,27 @@
+import { studioText as localize } from "./studio-locale.js";
 import { Menu } from "@base-ui/react/menu";
 import { ArrowDownWideNarrow, Check, ChevronDown, LayoutGrid, List, ListFilter } from "lucide-react";
 import type { ReactNode } from "react";
 import { IconButton } from "./common.js";
 import { libraryTypeLabels, type LibraryFilter, type LibrarySort } from "./library-media.js";
 
-type Choice<T extends string> = { readonly value: T; readonly label: string };
+type Choice<T extends string> = { readonly value: T; readonly label: string; readonly english: string };
 
 const sortFields: readonly Choice<LibrarySort["field"]>[] = [
-  { value: "adoptedAt", label: "导入时间" }, { value: "name", label: "名称" },
-  { value: "duration", label: "时长" },
+  { value: "adoptedAt", label: "导入时间", english: "Import time" },
+  { value: "name", label: "名称", english: "Name" },
+  { value: "duration", label: "时长", english: "Duration" },
 ];
 const sortDirections = {
-  adoptedAt: [{ value: "ascending", label: "远-近" }, { value: "descending", label: "近-远" }],
-  name: [{ value: "ascending", label: "A-Z" }, { value: "descending", label: "Z-A" }],
-  duration: [{ value: "ascending", label: "短-长" }, { value: "descending", label: "长-短" }],
+  adoptedAt: [{ value: "ascending", label: "远-近", english: "Oldest-newest" }, { value: "descending", label: "近-远", english: "Newest-oldest" }],
+  name: [{ value: "ascending", label: "A-Z", english: "A-Z" }, { value: "descending", label: "Z-A", english: "Z-A" }],
+  duration: [{ value: "ascending", label: "短-长", english: "Shortest-longest" }, { value: "descending", label: "长-短", english: "Longest-shortest" }],
 } satisfies Record<LibrarySort["field"], readonly Choice<LibrarySort["direction"]>[]>;
 const filters: readonly Choice<LibraryFilter>[] = [
-  { value: "all", label: "全部" },
-  { value: "image", label: libraryTypeLabels.image },
-  { value: "video", label: libraryTypeLabels.video },
-  { value: "audio", label: libraryTypeLabels.audio },
+  { value: "all", label: "全部", english: "All" },
+  { value: "image", label: libraryTypeLabels.image, english: "Images" },
+  { value: "video", label: libraryTypeLabels.video, english: "Videos" },
+  { value: "audio", label: libraryTypeLabels.audio, english: "Audio" },
 ];
 
 function Choices<T extends string>({ label, value, options, onChange, closeOnClick = true }: {
@@ -31,7 +33,7 @@ function Choices<T extends string>({ label, value, options, onChange, closeOnCli
 }) {
   return <Menu.RadioGroup aria-label={label} className="library-menu-choices" value={value} onValueChange={onChange}>
     {options.map(option => <Menu.RadioItem className="dropdown-item" key={option.value} value={option.value} closeOnClick={closeOnClick}>
-      {option.label}
+      {localize(option.label, option.english)}
       <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
     </Menu.RadioItem>)}
   </Menu.RadioGroup>;
@@ -58,7 +60,7 @@ export function LibraryDisplayOptions({ listView, onToggleView, sort, onSort, fi
   readonly filter: LibraryFilter;
   readonly onFilter: (filter: LibraryFilter) => void;
 }) {
-  const viewLabel = listView ? "切换为网格视图" : "切换为列表视图";
+  const viewLabel = listView ? localize("切换为网格视图", "Switch to grid view") : localize("切换为列表视图", "Switch to list view");
   const ViewIcon = listView ? LayoutGrid : List;
   const filtered = filter !== "all";
   return <div className="library-display-options">
@@ -66,23 +68,23 @@ export function LibraryDisplayOptions({ listView, onToggleView, sort, onSort, fi
       <ViewIcon size={17} strokeWidth={1.7}/>
     </IconButton>
     <Menu.Root modal={false}>
-      <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown" aria-label="排序" title="排序">
+      <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown" aria-label={localize("排序", "Sort")} title={localize("排序", "Sort")}>
         <ArrowDownWideNarrow size={16}/><ChevronDown size={10}/>
       </Menu.Trigger>
-      <Popup label="排序">
-        <Choices label="排序字段" value={sort.field} options={sortFields} closeOnClick={false}
+      <Popup label={localize("排序", "Sort")}>
+        <Choices label={localize("排序字段", "Sort by")} value={sort.field} options={sortFields} closeOnClick={false}
           onChange={field => onSort({ ...sort, field })}/>
         <Menu.Separator className="library-menu-separator"/>
-        <Choices label="排序方向" value={sort.direction} options={sortDirections[sort.field]} closeOnClick={false}
+        <Choices label={localize("排序方向", "Sort direction")} value={sort.direction} options={sortDirections[sort.field]} closeOnClick={false}
           onChange={direction => onSort({ ...sort, direction })}/>
       </Popup>
     </Menu.Root>
     <Menu.Root modal={false}>
-      <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown" aria-label="筛选" title="筛选"
+      <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown" aria-label={localize("筛选", "Filter")} title={localize("筛选", "Filter")}
         data-filtered={filtered}>
         <ListFilter size={16}/><ChevronDown size={10}/>
       </Menu.Trigger>
-      <Popup label="筛选"><Choices label="素材类型" value={filter} options={filters} onChange={onFilter}/></Popup>
+      <Popup label={localize("筛选", "Filter")}><Choices label={localize("素材类型", "Media type")} value={filter} options={filters} onChange={onFilter}/></Popup>
     </Menu.Root>
   </div>;
 }

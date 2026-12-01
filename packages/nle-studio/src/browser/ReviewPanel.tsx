@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import type { FeedbackComment, FeedbackEdit } from "@hypit/feedback";
 import { compareExactTemporalValues, exactTemporalRational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { ArrowUp, CircleCheck, Clock3, MessageSquareText, Pencil, RefreshCw, Trash2 } from "lucide-react";
@@ -5,7 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "./api.js";
 import { IconButton } from "./common.js";
 
-const filters = [{ id: "all", label: "全部" }, { id: "open", label: "待处理" }, { id: "done", label: "已完成" }] as const;
+const filters = [
+  { id: "all", zh: "全部", en: "All" },
+  { id: "open", zh: "待处理", en: "Open" },
+  { id: "done", zh: "已完成", en: "Resolved" },
+] as const;
 const empty: readonly FeedbackComment[] = [];
 
 export function useReviewComments(composition: string | undefined) {
@@ -89,18 +94,18 @@ export function ReviewPanel({ review, at, capture, jump, hasProgramme }: {
       setAnchor(undefined);
     }
   };
-  return <section className="nle-review" aria-label="评论">
+  return <section className="nle-review" aria-label={localize("评论", "Comments")}>
     <header className="nle-panel-header nle-review-header">
-      <MessageSquareText size={16}/><span>评论</span><small>{comments.length}</small>
-      <IconButton label="刷新评论" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14}/></IconButton>
+      <MessageSquareText size={16}/><span>{localize("评论", "Comments")}</span><small>{comments.length}</small>
+      <IconButton label={localize("刷新评论", "Refresh comments")} disabled={busy} onClick={() => void refresh()}><RefreshCw size={14}/></IconButton>
     </header>
-    <div className="nle-review-filters" role="group" aria-label="筛选评论">
+    <div className="nle-review-filters" role="group" aria-label={localize("筛选评论", "Filter comments")}>
       {filters.map(value => <button type="button" key={value.id} className="button" aria-pressed={value.id === filter}
-        onClick={() => setFilter(value.id)}>{value.label}</button>)}
+        onClick={() => setFilter(value.id)}>{localize(value.zh, value.en)}</button>)}
     </div>
     {failure && <p className="nle-review-error" role="alert">{failure}</p>}
-    {shown.length === 0 ? <p className="nle-review-empty">{!loaded ? (failure ? "无法读取评论" : "正在读取评论…")
-      : filter === "open" ? "没有待处理的评论" : filter === "done" ? "没有已完成的评论" : "还没有评论"}</p>
+    {shown.length === 0 ? <p className="nle-review-empty">{!loaded ? (failure ? localize("无法读取评论", "Unable to load comments") : localize("正在读取评论…", "Loading comments…"))
+      : filter === "open" ? localize("没有待处理的评论", "No open comments") : filter === "done" ? localize("没有已完成的评论", "No resolved comments") : localize("还没有评论", "No comments yet")}</p>
       : <ol className="nle-review-list">{shown.map(({ comment, number }) => <li key={comment.id} data-resolved={comment.resolved || undefined}
         onClick={event => {
           const target = event.target;
@@ -110,27 +115,27 @@ export function ReviewPanel({ review, at, capture, jump, hasProgramme }: {
         <div className="nle-review-card-head">
           <button className="nle-review-time" type="button" onClick={() => jump(comment.at)}>{commentTime(comment.at)}</button>
           <small>#{number}</small>
-          <IconButton label={comment.resolved ? "标记为待处理" : "标记为已完成"} aria-pressed={comment.resolved}
+          <IconButton label={comment.resolved ? localize("标记为待处理", "Mark open") : localize("标记为已完成", "Mark resolved")} aria-pressed={comment.resolved}
             disabled={busy} onClick={() => void edit({ kind: "update", before: comment, text: comment.text, resolved: !comment.resolved })}>
             <CircleCheck size={16}/>
           </IconButton>
-          <IconButton label="编辑评论" disabled={busy} onClick={() => setEditing({ before: comment, text: comment.text })}><Pencil size={14}/></IconButton>
-          <IconButton label="删除评论" disabled={busy} onClick={() => void edit({ kind: "remove", before: comment })}><Trash2 size={14}/></IconButton>
+          <IconButton label={localize("编辑评论", "Edit comment")} disabled={busy} onClick={() => setEditing({ before: comment, text: comment.text })}><Pencil size={14}/></IconButton>
+          <IconButton label={localize("删除评论", "Delete comment")} disabled={busy} onClick={() => void edit({ kind: "remove", before: comment })}><Trash2 size={14}/></IconButton>
         </div>
         {editing?.before.id === comment.id ? <form className="nle-review-edit" onSubmit={async event => {
           event.preventDefault();
           if (await edit({ kind: "update", before: editing.before, text: editing.text, resolved: editing.before.resolved })) setEditing(undefined);
         }}>
-          <textarea className="nle-multiline-input" aria-label="修改评论" rows={3} value={editing.text} onChange={event => setEditing({ ...editing, text: event.target.value })}/>
-          <div><button className="button" type="button" onClick={() => setEditing(undefined)}>取消</button>
-            <button className="button primary" type="submit" disabled={busy || !editing.text.trim()}>保存</button></div>
+          <textarea className="nle-multiline-input" aria-label={localize("修改评论", "Edit comment")} rows={3} value={editing.text} onChange={event => setEditing({ ...editing, text: event.target.value })}/>
+          <div><button className="button" type="button" onClick={() => setEditing(undefined)}>{localize("取消", "Cancel")}</button>
+            <button className="button primary" type="submit" disabled={busy || !editing.text.trim()}>{localize("保存", "Save")}</button></div>
         </form> : <p className="nle-review-text">{comment.text}</p>}
       </li>)}</ol>}
     <form className="nle-review-compose" onSubmit={event => { event.preventDefault(); void submit(); }}>
-      <button className="nle-review-time" type="button" aria-label="把评论锚定到当前画面" disabled={!hasProgramme || busy}
+      <button className="nle-review-time" type="button" aria-label={localize("把评论锚定到当前画面", "Anchor comment to the current frame")} disabled={!hasProgramme || busy}
         onClick={() => setAnchor(capture())}><Clock3 size={13}/>{commentTime(anchor ?? at)}</button>
       <div className="nle-review-input">
-        <textarea className="nle-multiline-input" rows={3} aria-label="评论正文" placeholder="想调整哪里？" value={draft} disabled={!hasProgramme || busy}
+        <textarea className="nle-multiline-input" rows={3} aria-label={localize("评论正文", "Comment text")} placeholder={localize("想调整哪里？", "What should change?")} value={draft} disabled={!hasProgramme || busy}
           onFocus={() => { if (anchor === undefined) setAnchor(capture()); }}
           onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
@@ -138,7 +143,7 @@ export function ReviewPanel({ review, at, capture, jump, hasProgramme }: {
             event.preventDefault();
             void submit();
           }}/>
-        <IconButton label="发送评论" disabled={busy || !loaded || !hasProgramme || !draft.trim()}
+        <IconButton label={localize("发送评论", "Send comment")} disabled={busy || !loaded || !hasProgramme || !draft.trim()}
           onClick={() => void submit()}><ArrowUp size={14}/></IconButton>
       </div>
     </form>

@@ -1,3 +1,4 @@
+import { studioText as localize } from "./studio-locale.js";
 import { mediaFileLabel } from "../media-label.js";
 import { AudioLines, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -151,20 +152,20 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
     type="range" min={0} max={seekEnd || 1} step={source === undefined ? 1 : "any"} value={seekPosition} disabled={!canSeek}
     style={{ "--monitor-progress": `${fraction * 100}%` } as CSSProperties}
     tabIndex={waveformSeek ? -1 : undefined}
-    aria-label={waveformSeek ? "波形播放位置" : source === undefined ? "时间线播放位置" : "素材播放位置"}
+    aria-label={waveformSeek ? localize("波形播放位置", "Waveform position") : source === undefined ? localize("时间线播放位置", "Timeline playhead") : localize("素材播放位置", "Source playhead")}
     aria-valuetext={staticSource ? undefined : currentLabel}
     onChange={event => seek(event.currentTarget.valueAsNumber)}/>;
 
   return <section className="nle-monitor">
     <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
-      {review === undefined && <IconButton label={expanded ? "恢复预览" : "放大预览"} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
+      {review === undefined && <IconButton label={expanded ? localize("恢复预览", "Restore preview") : localize("放大预览", "Expand preview")} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
     </div>
     <div className="nle-stage">
       <div className="nle-programme-stage" data-visible={source === undefined}>{children}</div>
       {source !== undefined && <div className="nle-source-stage">
         {playback.failed || source.resource === undefined || sourceType === undefined
           ? <div className="nle-source-error" role="alert"><p>{source.diagnostic ?? `无法预览素材：${title}`}</p>
-            {playback.failed && <button type="button" className="button" onClick={playback.retry}>重试</button>}</div>
+            {playback.failed && <button type="button" className="button" onClick={playback.retry}>{localize("重试", "Retry")}</button>}</div>
           : sourceType === "image" ? <img src={source.resource} alt={title} key={elementKey} onError={playback.fail}/>
           : sourceType === "video" ? <video key={elementKey} src={source.resource} ref={playback.attach} muted={muted} preload="auto" playsInline
             onClick={playback.toggle} {...playback.events}/>
@@ -182,16 +183,16 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
       <span className="nle-transport-time">
         <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
         <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span>
-      <button type="button" className="nle-play" aria-label={playing ? "暂停" : "播放"} disabled={!canPlay && !playing}
+      <button type="button" className="nle-play" aria-label={playing ? localize("暂停", "Pause") : localize("播放", "Play")} disabled={!canPlay && !playing}
         onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
       <span className="nle-transport-actions">
-        <IconButton label={review !== undefined ? "上一条评论" : source === undefined ? "上一帧" : "后退五秒"}
+        <IconButton label={review !== undefined ? localize("上一条评论", "Previous comment") : source === undefined ? localize("上一帧", "Previous frame") : localize("后退五秒", "Back five seconds")}
           disabled={review !== undefined ? review.previous === undefined : source !== undefined && !canSeek}
           onClick={() => review !== undefined ? review.previous?.() : source === undefined ? programme.step(-1) : playback.step(-5)}><StepBack size={15}/></IconButton>
-        <IconButton label={review !== undefined ? "下一条评论" : source === undefined ? "下一帧" : "前进五秒"}
+        <IconButton label={review !== undefined ? localize("下一条评论", "Next comment") : source === undefined ? localize("下一帧", "Next frame") : localize("前进五秒", "Forward five seconds")}
           disabled={review !== undefined ? review.next === undefined : source !== undefined && !canSeek}
           onClick={() => review !== undefined ? review.next?.() : source === undefined ? programme.step(1) : playback.step(5)}><StepForward size={15}/></IconButton>
-        <IconButton label={muted ? "取消静音" : "静音"} disabled={staticSource} onClick={onMute}>{muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}</IconButton>
+        <IconButton label={muted ? localize("取消静音", "Unmute") : localize("静音", "Mute")} disabled={staticSource} onClick={onMute}>{muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}</IconButton>
       </span>
     </div>
   </section>;
