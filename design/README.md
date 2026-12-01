@@ -57,6 +57,8 @@ Read the current system from authority toward implementation.
 ### 5. Distribution and implementation growth
 
 - [Package architecture](package-architecture.md) — release boundaries for authoring, NLE compilation and Executors.
+- [Distribution](distribution.md) — how component packages, project templates and published media reach a Project:
+  the Distribution Index, on-demand installation, template creation and repository layout.
 
 ## NLE design map
 
@@ -64,7 +66,7 @@ Read the current system from authority toward implementation.
 | --- | --- |
 | What survives reopening? | [NLE Project](nle.md#project-session-and-projections) and the [SVML schema](../packages/nle/SVML.md) define the document. |
 | How do timeline and canvas edits commit? | [Editing Surface](nle-surface.md#commands-and-observations) defines the revisioned boundary. [Studio](nle-studio.md#pointer-gestures) defines the gestures and their session state. |
-| How does a package reach the editor? | [Project package environment](project-host.md#package-environment) defines activation and offering selection. [Studio catalog](nle-studio.md#catalog-and-property-panel) defines cards and their placement. |
+| How does a package reach the editor? | [Project package environment](project-host.md#package-environment) defines activation and offering selection. [Studio catalog](nle-studio.md#catalog-and-property-panel) defines cards and their placement. [Distribution](distribution.md#acquiring-an-offering) defines how an offering outside the Project is browsed and installed. |
 | What can the right panel edit? | [Inspector design](nle-studio-inspector.md) maps selected objects to fields. [Editing Surface](nle-surface.md#presentation-and-authoring-facets) defines the package contract and writeback. |
 | How do preview and export evaluate the edit? | [NLE compilation](nle.md#delivery-compilation) and [HTML delivery](html-video-delivery.md) define the evaluation and execution boundaries. |
 | What works today and what still needs a decision? | [Studio API](nle-studio-api.md) and the [capability audit](nle-backend-capability-audit.md) record current entry points and gaps. [Jensen](../examples/ranking-jensen/README.md#studio-observation-project) supplies an integrated walkthrough. |

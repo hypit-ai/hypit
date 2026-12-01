@@ -189,6 +189,11 @@ installs missing packages. A missing activation reports the exact package and re
 workflow first completes the package-manager operation and validates the Hypit module, then atomically records the
 manifest activation. Catalog edits are direct Project manifest commands and do not rewrite owner documents.
 
+[Distribution](distribution.md#acquiring-an-offering) defines the installation Action, the Package Environment
+generation it publishes and the index through which offerings outside the Project are browsed.
+[Project templates](distribution.md#project-templates) defines the published form of a template and Project
+creation.
+
 ## Project fonts
 
 The Node Project font catalog lists font files under `fonts/` and declared Fontsource dependencies that resolve in

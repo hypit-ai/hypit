@@ -360,6 +360,13 @@ playing, and stops on pointer exit or drag start. Reduced-motion preferences kee
 Unavailable preview files produce catalog diagnostics. An unavailable poster uses the category icon, while an
 unavailable motion preview keeps the poster. Catalog resources use the Session's resource route and are released
 when the Session closes.
+
+A library tab also lists available offerings from the [Distribution Index](distribution.md#distribution-index).
+These are index entries in that tab's category that the Project manifest has not selected. An available card shows
+the indexed title and poster with an acquire control. [Acquiring](distribution.md#acquiring-an-offering) it adds
+the offering to the Project, and the card becomes an ordinary offering card with the normal add and drag
+operations.
+
 Sticker and shape Items use the standard label layout. A shape used as a Matte source retains its Track role and gains the
 usual Matte badge. Each Component definition assigns its symbol one Track role, states its readable
 source time, and supplies a `readText` function for text and subtitle. Offerings for the same symbol share that role.

@@ -258,7 +258,8 @@ map, placement and Media bindings. The compiler gives the visual read-only Sourc
 and resolved layout frame dimensions. A visual produces the same result at a given sample regardless of sampling
 order. The [Editing Surface](nle-surface.md#presentation-and-authoring-facets) and
 [render contribution contract](../packages/nle-delivery/README.md#project-package-render-contributions) specify the
-interfaces in detail.
+interfaces in detail. [Distribution](distribution.md#component-package-releases) defines how a released component
+package is divided, previewed, listed and installed.
 
 ## Dependency and ownership rules
 

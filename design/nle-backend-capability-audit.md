@@ -87,6 +87,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | 素材与 Item 缩略图 | Media / Studio source-preview Action | 素材与媒体 Item 共用源采样，Item 通过 source-time 定位每格画面。子时间线与组件使用编译采样，缓存可复用并按需细化 | **已具备** |
 | 波形 | Media / Studio source-preview Action | Studio 以数值峰值块绘制素材与 Item 波形。子时间线使用自己的混音峰值，节目波形读取当前 Composition 的混音图 | **已具备**，包络的映射限制见下文 |
 | 包卡片预览 | Project Resource Gateway + Studio Catalog | 选中的包条目可发布静态和悬停预览，使用会话资源 URL。Jensen 的「淡入」「淡出」各有封面和动效 | **已具备** |
+| 项目外卡片的浏览与获取 | Application 索引 Observation；Project 包安装 Action；清单 Command | [分发设计](distribution.md#acquiring-an-offering)定义了索引、安装步骤和 Package Environment 换代。当前 Package Environment 在打开项目时载入一次，Studio 只投影清单选中的卡片 | **执行缺口**。缺索引读取、包管理器执行端口、清单命令和安装后的目录失效 |
 | 音频试听 | Media/NLE playback Action | 素材可输出指定 Media 区间的 WAV；NLE 播放区间可包含混合音频 | **已具备**素材与节目试听；独立 occurrence 试听范围待定 |
 
 ## 2. 轨道和拖放

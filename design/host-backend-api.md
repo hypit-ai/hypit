@@ -189,7 +189,8 @@ that runtime. A Product Session retains the runtime independently, so releasing 
 close a still-open product.
 
 Creating a Project Boundary is an explicit ApplicationHost Action that writes a selected project template and package
-environment before opening it. Selecting a directory, choosing import files, revealing a result or choosing a delivery
+environment before opening it. [Distribution](distribution.md#creating-a-project-from-a-template) defines its steps
+and the published form of a template. Selecting a directory, choosing import files, revealing a result or choosing a delivery
 destination is an Interaction implemented by the connected caller adapter, not a durable Project fact.
 
 An Agent or CLI caller may open a Project lease and call ProjectHost, owner and Execution operations directly. A
