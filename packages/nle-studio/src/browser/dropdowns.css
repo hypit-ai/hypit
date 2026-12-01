@@ -24,9 +24,8 @@
 }
 .select-trigger[data-popup-open],
 .select-trigger:focus-visible {
-  border-color: var(--pink);
-  outline: 2px solid var(--pink-soft);
-  outline-offset: 1px;
+  border-color: var(--control-focus);
+  outline: none;
 }
 .select-trigger[data-placeholder] {
   color: var(--muted);

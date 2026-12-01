@@ -32,6 +32,7 @@
   --dialog-inset: 20px;
   --dialog-gap: var(--space-item);
   color-scheme: light;
+  --control-focus: #686868;
   --pink: #de3b67;
   --pink-hover: #c42b55;
   --pink-soft: #fcecf1;
@@ -67,6 +68,7 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --control-focus: #adadad;
   --pink: #de3c66;
   --pink-hover: #eb527a;
   --pink-soft: #35222b;

@@ -7,26 +7,13 @@ but the Project document is the authority for subsequent edits. Its current SVML
 package; it is not a separate authoring or renderer IR. NLE edits reopen and lower the saved Project
 without re-running the TSX program.
 
-The NLE Project owns a Root plus reusable named Composition definitions, tracks, Present Items, source time and picture
-placement. It does not own editor selection, playhead, zoom, thumbnails, renderer processes or delivery policy. Media
-and component implementations are
-resolved explicitly by the lowering Host and are never serialized into the Project.
+The NLE Project owns an ordered set of reusable Composition definitions, one root Composition ID, ordered Tracks,
+Items and their exact time, spatial placement and relationships. Selection, playhead, zoom, previews and delivery
+policy live in the host and product layers. The document stores portable Media references and package symbols.
 
-The Project also owns one registry of named typed Shared Values. A declaration identifies an exact package Component
-slot, one exact package Operator's parameters or an NLE semantic slot such as `picture.layout`. One generic command family, reverse-user index,
-deletion rule and Inspector owner serve the registry while each declaration retains its own validation, authoring and
-lowering meaning.
-
-Component Items store package slots through the common inline/shared value binding. Occurrence-local `parameters`
-remain separate, and lowering passes resolved values as a slot map without exposing their ownership. Component-value,
-Process-parameter and Picture-layout planners support explicit share, link and unlink; unlink copies the resolved
-value back inline. Editing inline ownership changes one occurrence, while editing shared ownership guards every linked
-user's Track and changes the one Project value. Shared Values cannot form chains, contain expressions or target
-arbitrary document paths.
-
-Processes use the same rule for package Operator parameters. A Process stores either one inline closed value or one
-reference to a Shared Value declared for its exact Operator symbol. The process-authoring planner performs explicit
-share, link and unlink operations, and Inspector editing of a shared value guards every current user's Track.
+Components, Processes, Adjusts and Transitions use closed parameters. Component Items can store a declared parameter
+group inline or reference a named Project record. The Editing Surface resolves the group and plans an edit to its authored source.
+Picture layout is a local frame or a reference to a Layout Item in the same Composition.
 
 Component Items may bind package-defined input names to portable Media Asset references. The Host resolves those
 references before rendering the Component Picture. A timed Media Picture can select a package sampling
@@ -45,21 +32,23 @@ Pure materialization, spatial-authoring and Process-parameter planners produce t
 disposable Composition index derives reverse lookups without adding persistent facts.
 
 A Composition Present references another definition in the same Project. References are reusable and acyclic; all
-definitions share one Project Service and save lifetime. Lowering namespaces and expands nested occurrences into the
-same compiled programme. Its exact temporal preimage
-pulls child regions and Control mappings through piecewise affine rate, reverse, hold, wrap and ordinary edit
-relations. A finite multi-preimage becomes multiple flat occurrences; non-constant cubic roots reject explicitly
-rather than being sampled or approximated.
+definitions share one Project Service and save lifetime. Compilation evaluates each child in its own canvas and clock,
+through the Item's source-time map. This supports nested affine and curved Picture reads. Split and trim within the
+authored clock select a new reading window on the same map.
 
 Present appearances may own ordered occurrence-local Picture and Audio Processes. Independently timed Adjust Items
 process the signal accumulated below their Track position. Both retain exact Control time, explicit enablement and
-inline or shared parameters, and compile to their selected effect implementations; package UI metadata and executor plans
+closed parameters, and compile to their selected effect implementations; package UI metadata and executor plans
 are not persisted.
 
-Picture Items may overlap directly and paint in their persistent Track order. Picture Transitions and Mattes are
-explicit multi-Item Project relations. Transitions evaluate canonical overlap
-chains; Mattes form acyclic dependencies whose source Items are sampled but not independently painted. Both lower to
-effects with named Picture inputs.
+A Layout Item places samples from a project-relative `.layout.json` file on Composition time. Picture Items can
+share it through `picture.layout.item`. Each sample supplies one complete Picture layout, including fit and focal
+alignment. Stopping follow materializes the sampled layout at a specified Composition time,
+clamped to the follower's boundary when necessary. Layout Items do not contribute to Picture, Audio or delivery duration.
+
+Items have disjoint temporal windows within each Track. Picture Transitions and Mattes are explicit multi-Item
+Project relations. Transitions own a duration centered on an adjacent cut. Matte sources supply alpha to their
+content through acyclic dependencies. Both lower to effects with named Picture inputs.
 
 The persistent root is `<svml>`. npm and the project lockfile select package implementation versions.
 The complete current element, attribute, closed-JSON and validation contract is documented in [SVML](SVML.md).
@@ -79,18 +68,12 @@ observations. Each Track exposes its required SVML role. Component definitions d
 source time per symbol. Text and subtitle definitions read plain text from the authored Item parameters.
 
 The Surface exposes trim and split for Present sources with the applicable Track locks and relation constraints.
-Package Operator authoring contributions declare whether ordinary time-window edits preserve their meaning.
+NLE defines time-window edits for source maps and Process Control time. Packages own their internal parameter values.
 Inspector contributions provide finite fields whose process-local operation projectors are stripped from the Scene.
 Only a separately installed authoring contribution can turn such an operation into an ordinary Project transaction.
-Component packages may independently contribute authoring and Inspector presentation for an exact value slot. The
-same contribution edits occurrence-inline and Project-shared ownership. The Inspector reports a shared resource and
-all current users only for shared ownership; an edit through one session requires every affected Track to be
-writable and replaces the one Project value. `planNleComponentValueEdit` performs symmetric share, link and unlink;
-unlink copies the resolved value inline so output does not change.
-
 This is bounded decentralized editability rather than package-owned UI. The Project's `(package, symbol)` resolves
 facets only from explicitly selected installed packages. Component definitions provide placement, readable source time
-and plain text. Authoring declares Operator time-window capabilities, and Inspector fields expose controls whose functions stay behind
+and plain text. Authoring declares parameter operations, and Inspector fields expose controls whose functions stay behind
 the transport boundary. An authoring reducer replaces only its owned closed value, after which the Host submits an
 ordinary guarded Project transaction. Packages cannot inject markup, invent Track commands or persist session
 state.
@@ -105,8 +88,9 @@ rebuildable projections and carry neither persistent format markers nor Service 
 
 ## Editing Surface subpath
 
-`@hypit/nle/surface` composes one open `NleProjectService`, one open `NleViewService`, explicitly selected package
-contributions and the finite Timeline, Canvas and Inspector projections. Its typed `observe` and `command` ports are
+`@hypit/nle/surface` composes one open `NleProjectService`, caller-supplied editing context and explicitly
+selected package contributions. The context carries the active Composition, Track locks and Track layout linking.
+The Surface builds finite Timeline, Canvas and Inspector projections. Its typed `observe` and `command` ports are
 the shared application boundary for a frontend, local product adapter or Agent tool.
 
 The Surface checks the Project revision and current session locks before mutation and returns transient projection-invalidation receipts. File persistence,

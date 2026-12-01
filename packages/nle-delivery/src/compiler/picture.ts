@@ -30,10 +30,11 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
 
 export function pictureInputs(node: PictureNode): readonly string[] {
   switch (node.kind) {
-    case "transparent": case "use": return [];
-    case "restrict": case "crop": case "remap": return [node.input];
+    case "transparent": case "use": case "composition": return [];
+    case "restrict": case "crop": case "remap": case "layout-fit": case "layout-place": case "rgb-transfer": return [node.input];
     case "over": return node.inputs;
     case "alpha-mask": return [node.content, node.matte];
+    case "alpha-mix": return [node.input, node.effect, node.matte];
     case "apply": return Object.values(node.inputs);
   }
 }
@@ -42,17 +43,20 @@ function assertNode(id: string, node: PictureNode, program: CompilationGraph): v
   assertIdentity(id, "Picture node id");
   switch (node.kind) {
     case "transparent": assertSpatialRegion(node.spatialDomain.region, `Picture ${id} domain`); return;
+    case "composition": assert(node.child.picture !== undefined, `Picture ${id} requires a Composition Picture root.`); return;
     case "use": {
       const occurrence = program.occurrences[node.occurrence];
       assert(occurrence?.picture !== undefined, `Picture use ${id} requires a Picture read on ${node.occurrence}.`);
       return;
     }
     case "restrict": assertRange(node.range, program.domain, `Picture restrict ${id}`); return;
+    case "alpha-mix": node.ranges.forEach(range => assertRange(range, program.domain, `Picture alpha mix ${id}`)); return;
     case "crop": assertSpatialRegion(node.region, `Picture crop ${id}`); return;
     case "remap": assertSpatialMap(node.mapping); return;
+    case "layout-fit": case "layout-place": assertSpatialRegion(node.target.region, `Picture ${id} domain`); return;
 
     case "over": assert(node.inputs.length > 0, `Picture over ${id} has no inputs.`); return;
-    case "alpha-mask": return;
+    case "alpha-mask": case "rgb-transfer": return;
     case "apply": assert(Object.keys(node.inputs).length > 0, `Picture apply ${id} has no inputs.`); return;
   }
 }
@@ -85,18 +89,21 @@ export function pictureNodeSpatialDomains(
     let domain: LocalSpatialDomain;
     switch (node.kind) {
       case "transparent": domain = node.spatialDomain; break;
+      case "composition": domain = node.child.pictureDomain!; break;
       case "use": domain = program.occurrences[node.occurrence]!.picture!.spatialDomain; break;
-      case "restrict": domain = domainOf(node.input); break;
+      case "restrict": case "rgb-transfer": domain = domainOf(node.input); break;
       case "crop":
         domain = domainOf(node.input);
         assert(regionInside(node.region, domain), `Picture crop ${id} lies outside spatial domain ${domain.id}.`);
         break;
+      case "layout-fit": case "layout-place": domainOf(node.input); domain = node.target; break;
       case "remap":
         assert(sameSpatialDomain(domainOf(node.input), node.mapping.source), `Picture remap ${id} reads the wrong source domain.`);
         domain = node.mapping.target;
         break;
       case "over": domain = commonDomain(node.inputs.map(domainOf), `Picture over ${id}`); break;
       case "alpha-mask": domain = commonDomain([domainOf(node.content), domainOf(node.matte)], `Picture alpha mask ${id}`); break;
+      case "alpha-mix": domain = commonDomain(pictureInputs(node).map(domainOf), `Picture alpha mix ${id}`); break;
       case "apply": domain = commonDomain(Object.values(node.inputs).map(domainOf), `Picture apply ${id}`); break;
     }
     domains.set(id, domain);

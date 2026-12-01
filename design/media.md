@@ -56,6 +56,17 @@ The interpretation operation closes the observation and selection into durable f
 incomplete source reports the missing fact; the operation does not invent an estimated duration, silently
 select another stream or fall back to a more expensive inspection mode.
 
+### Local Picture adoption
+
+The inspector records known stream color tags, sample depth and alpha. Default adoption applies the supported SDR
+defaults to unspecified fields and retains known evidence from the selected stream. The local path supports 8-bit
+RGB/sRGB and SDR with BT.709 or BT.601 matrix coefficients. A known unsupported interpretation reports the selected
+stream and the need for conversion to supported 8-bit SDR. Selection and explicit interpretation remain authored
+Media decisions.
+
+Media thumbnails, storyboards and exact programme frames prepare RGB or RGBA with the accepted matrix and range.
+Straight alpha survives preparation and compositing, including separately encoded alpha in VP8/VP9 Video.
+
 ### Interpretation is the durable narrow waist
 
 `MediaInterpretation` contains no file path or execution resource handle. It may contain:
@@ -96,9 +107,9 @@ Project Boundary + project-relative manifest path + Media Asset owner
 The manifest path is the object identity. The document has no second top-level asset id. Owner-local ids name
 subjects inside it, such as a Representation.
 
-Project Media operations and Canvas use the project-relative manifest identity. SVML stores a pointer relative
-to the SVML file and resolves it to that Project Media identity. Files declared inside a Media Asset use portable
-paths relative to the manifest directory and resolve below it.
+Project Media, Canvas and SVML use the project-relative manifest identity. Files declared inside a Media Asset
+use portable paths relative to the manifest directory. The Media reader resolves both the manifest and its primary
+file through the Project Host file interface.
 
 An illustrative document shape is:
 
@@ -122,7 +133,8 @@ The Media Asset Reader defines the current owner shape.
 The required `media.adoptedAt` field records the Asset's acceptance into the project as a UTC timestamp
 with millisecond precision.
 An optional `media.displayName` provides the authored name of the Asset. A rename updates this field in place.
-The manifest path continues to address the same Asset.
+The manifest path continues to address the same Asset. The Media Catalog projects the authored display name or the
+primary file's basename. Readers of the catalog can use this display name for an occurrence that references the Asset.
 
 The document does not contain absolute paths, runtime resource handles, content hashes, Provider facts,
 Invocation state, NLE occurrences or derived catalog data.

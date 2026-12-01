@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaResource } from "@hypit/media";
-import { ProjectMediaAssetRevisionConflict, type ProjectMediaResourceResolver, type ProjectMediaService } from "../index.js";
+import { ProjectMediaAssetRevisionConflict, type ProjectMediaService } from "../index.js";
 import type { ProjectMediaPreviewResource, ProjectMediaViewExecutor, ProjectMediaViewLease, ProjectMediaViewObservation,
   ProjectMediaViewRequest, ProjectMediaViews } from "../views.js";
 
@@ -28,7 +28,6 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
 
   constructor(
     private readonly media: ProjectMediaService,
-    private readonly resolver: ProjectMediaResourceResolver,
     private readonly executor: ProjectMediaViewExecutor,
   ) {}
 
@@ -125,7 +124,7 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
       return token;
     };
     try {
-      const resolved = await this.media.resolveMedia({ path: request.media }, this.resolver);
+      const resolved = await this.media.resolveMedia({ path: request.media });
       signal.throwIfAborted();
       if (request.kind === "media.source-preview") {
         const source = await this.executor.sourcePreview(resolved, request, signal);

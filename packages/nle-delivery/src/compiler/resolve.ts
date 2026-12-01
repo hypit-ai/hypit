@@ -1,14 +1,15 @@
-import { assertHtmlPictureReconstruction, assertHtmlVisual } from "@hypit/html-program";
+import { assertHtmlPictureReconstruction, assertHtmlRgbTransfer, assertHtmlVisual, type HtmlLut3d } from "@hypit/html-program";
 import {
   assertPackageSymbol,
-  type NleComponentItem, type NleProcess, type NlePictureReconstruction,
+  type NleLayoutSource, type NleComponentItem, type NleProcess, type NlePictureReconstruction,
   type NleTransition, type PackageSymbol,
 } from "@hypit/nle";
 import type {
-  NleComponentRenderContext, NlePictureReconstructionContext, NleProcessRenderContext,
+  NleComponentPicture, NleComponentRenderContext, NlePictureReconstructionContext, NleProcessRenderContext,
   NleRenderContribution, NleTransitionRenderContext, ResolveNleMedia, SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
+import type { NleComponentDefinitions } from "@hypit/nle/surface";
 function select<T extends { readonly symbol: string; readonly render: unknown }>(
   contributions: readonly SelectedNleRenderContribution[],
   implementations: (value: NleRenderContribution) => readonly T[] | undefined,
@@ -46,18 +47,26 @@ function select<T extends { readonly symbol: string; readonly render: unknown }>
 
 export function createNleRenderResolver(
   contributions: readonly SelectedNleRenderContribution[],
+  componentDefinitions: NleComponentDefinitions,
   resolveMedia: ResolveNleMedia,
   resolveTextFont: ResolveNleTextFont,
+  resolveLut: (path: string) => HtmlLut3d,
+  resolveLayout: (path: string) => NleLayoutSource,
 ) {
   const component = select(contributions, value => value.components, "Component");
   const pictureProcess = select(contributions, value => value.pictureProcesses, "Picture Process");
   const audioProcess = select(contributions, value => value.audioProcesses, "Audio Process");
   const transition = select(contributions, value => value.transitions, "Transition");
   const pictureReconstruction = select(contributions, value => value.pictureReconstructions, "Picture Reconstruction");
+  const rendered = new Map<string, NleComponentPicture>();
 
   return {
+    componentDefinitions,
     resolveMedia,
+    resolveLayout,
     resolveComponent(item: NleComponentItem, context: Omit<NleComponentRenderContext, "resolveTextFont">) {
+      const cached = rendered.get(item.id);
+      if (cached !== undefined) return cached;
       const picture = component(item.component, `Item ${item.id}`).render(item, {
         ...context,
         resolveTextFont(source, weight, style) {
@@ -67,11 +76,35 @@ export function createNleRenderResolver(
           }
         },
       });
+      if (Object.keys(picture).some(key => key !== "region" && key !== "visual")) {
+        throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
+      }
       assertHtmlVisual(picture.visual);
+      rendered.set(item.id, picture);
       return picture;
     },
+    closeComponentRegion(item: string, extent: { readonly width: number; readonly height: number }) {
+      const picture = rendered.get(item);
+      if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
+      rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
+    },
     resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext) {
-      return pictureProcess(process.operator, `Process ${process.id}`).render(process, context);
+      const implementation = pictureProcess(process.operator, `Process ${process.id}`);
+      try {
+        const effect = implementation.render(process, context);
+        if (!("rgbTransfer" in effect)) return effect;
+        const { lut, ...stages } = effect.rgbTransfer;
+        const rgbTransfer = {
+          ...stages,
+          ...(lut === undefined ? {} : { lut: { table: resolveLut(lut.path), amount: lut.amount } }),
+        };
+        assertHtmlRgbTransfer(rgbTransfer);
+        return { rgbTransfer };
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        const subject = `${context.scope.kind === "adjust" ? "Adjust" : "Item"} ${context.scope.item.id}`;
+        throw new Error(`NLE ${subject} (${process.operator.package}#${process.operator.symbol}): ${message}`, { cause });
+      }
     },
     resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext) {
       const effect = audioProcess(process.operator, `Process ${process.id}`).render(process, context);

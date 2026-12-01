@@ -10,6 +10,27 @@ export type NlePictureRect = NlePictureExtent & {
   readonly y: number;
 };
 
+export function normalizeNleRotation(degrees: number): number {
+  const angle = degrees % 360;
+  return angle === 0 ? 0 : angle < 0 ? (angle + 360) % 360 : angle;
+}
+
+export function normalizeNlePictureLayout({ rotationDegrees, mirrored, ...layout }: NlePictureLayout): NlePictureLayout {
+  const angle = normalizeNleRotation(rotationDegrees ?? 0);
+  return { ...layout, ...(angle === 0 ? {} : { rotationDegrees: angle }), ...(mirrored === true ? { mirrored } : {}) };
+}
+
+/** Item-local to parent Composition coordinates, in CSS and SVG matrix order. */
+export function nlePicturePlacement({ x, y, width, height, rotationDegrees = 0, mirrored = false }:
+  NlePictureRect & Pick<NlePictureLayout, "rotationDegrees" | "mirrored">): readonly [number, number, number, number, number, number] {
+  const angle = normalizeNleRotation(rotationDegrees) * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const a = mirrored ? -cos : cos, b = mirrored ? -sin : sin;
+  const halfWidth = width / 2, halfHeight = height / 2;
+  return [a, b, -sin, cos, x + halfWidth * (1 - a) + halfHeight * sin,
+    y + halfHeight * (1 - cos) - halfWidth * b];
+}
+
 function assertExtent(value: NlePictureExtent, label: string): void {
   if (!Number.isFinite(value.width) || value.width <= 0
     || !Number.isFinite(value.height) || value.height <= 0) {

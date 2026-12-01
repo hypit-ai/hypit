@@ -1,12 +1,11 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { MediaResource, ResolvedMedia } from "@hypit/media";
-import type { MediaAssetDocument, MediaAssetFileResolution, MediaAssetReference } from "../index.js";
+import type { ResolvedMedia } from "@hypit/media";
+import type { MediaAssetDocument, MediaAssetReference } from "../index.js";
 
-export type ProjectMediaResourceResolver = (
-  path: string,
-  mediaType: string,
-  resolution: MediaAssetFileResolution,
-) => MediaResource | Promise<MediaResource>;
+export interface ProjectMediaFiles {
+  resolve(path: string): { readonly path: string; readonly address: string; readonly size: number; readonly version: string };
+  read(path: string): { readonly path: string; readonly bytes: Uint8Array };
+}
 
 export type ProjectMediaCatalogPicture = {
   readonly kind: "constant" | "signal";
@@ -23,7 +22,7 @@ export type ProjectMediaCatalogEntry =
       readonly reference: MediaAssetReference;
       readonly mediaType: string;
       readonly adoptedAt: string;
-      readonly displayName?: string;
+      readonly displayName: string;
       readonly fileExtension?: string;
       readonly duration?: ExactTemporalValue;
       readonly picture?: ProjectMediaCatalogPicture;
@@ -53,7 +52,7 @@ export type ProjectMediaCollectionAdapter = {
     restore(): Promise<void>;
     discard(): Promise<void>;
   } | undefined>;
-  resolveMedia(reference: MediaAssetReference, resolver: ProjectMediaResourceResolver): Promise<ResolvedMedia>;
+  resolveMedia(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<ResolvedMedia>;
 };
 
 export type ProjectMediaServiceListener = (catalog: ProjectMediaCatalog) => void;

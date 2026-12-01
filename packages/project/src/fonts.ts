@@ -1,0 +1,33 @@
+export type ProjectFontSource =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "fontsource"; readonly package: string }
+  | { readonly kind: "family"; readonly name: string };
+
+export function readProjectFontSource(value: unknown): ProjectFontSource {
+  if (typeof value !== "string" || value.length === 0 || value !== value.trim()
+    || /[;<>:"'{}\\\u0000-\u001f\u007f]/u.test(value)) {
+    throw new Error("Font source requires a family name, project-relative font file or Fontsource package.");
+  }
+  if (/^@fontsource(?:-variable)?\/[a-z0-9][a-z0-9-]*$/u.test(value)) return { kind: "fontsource", package: value };
+  if (/^\.\/(?:[^/]+\/)*[^/]+\.(?:woff2?|otf|ttf)$/iu.test(value)
+    && value.slice(2).split("/").every(part => part !== "." && part !== "..")) {
+    return { kind: "file", path: value.slice(2) };
+  }
+  if (/[\/@,]/u.test(value)) throw new Error(`Invalid font source ${value}.`);
+  return { kind: "family", name: value };
+}
+
+export type ProjectFontEntry = {
+  readonly source: string;
+  readonly label: string;
+  readonly kind: "file" | "fontsource" | "family";
+  /** An authored source can remain in a stack after its file or package becomes unavailable. */
+  readonly availability: "available" | "missing" | "unverified";
+};
+
+export const projectFontExtensions = [".woff2", ".woff", ".ttf", ".otf"] as const;
+
+export const genericFontFamilies = [
+  "system-ui", "sans-serif", "serif", "monospace", "cursive", "fantasy", "ui-serif", "ui-sans-serif",
+  "ui-monospace", "ui-rounded", "math", "emoji", "fangsong",
+] as const;

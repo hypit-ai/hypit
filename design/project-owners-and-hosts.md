@@ -29,6 +29,7 @@ these locations are:
 - `media/` contains media accepted into the project;
 - `packages/` contains project-owned components and extensions;
 - `scripts/` contains explicit project automation and materialization programs;
+- `feedback/` contains project-owned review notes and their references to reviewed documents;
 - owner documents may appear any number of times in work-specific directories;
 - `exports/` contains deliveries;
 - `.hypit/` contains rebuildable caches and explicitly selected owner-private recovery data.

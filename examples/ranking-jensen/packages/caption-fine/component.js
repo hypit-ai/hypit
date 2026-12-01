@@ -1,17 +1,14 @@
-import { htmlLineUnionRuntime } from "@hypit/html-program";
+import { htmlLineUnionRuntime, htmlTextBackdropCss } from "@hypit/html-program";
 import { assertNleTextTypography, nleTextFragment } from "@hypit/nle-delivery";
 import { captionFineHtmlRuntime } from "./runtime.js";
-import { captionUnitsInPlaybackOrder } from "./timing.js";
+import { readCaptionContent } from "./content.js";
+import { captionSegmentsInPlaybackOrder } from "./timing.js";
 
-const oneShotMotions = [
+export const oneShotMotions = [
     "none", "fade", "pop", "scale", "spring", "bounce", "elastic", "stamp", "tilt", "zoom-blur",
     "flip-x", "flip-y", "spin", "squash", "stretch", "slide-left", "slide-right", "slide-up",
     "slide-down", "blur-in", "wipe-left", "wipe-right", "wipe-up", "wipe-down",
 ];
-const captionFineNleComponentSymbol = {
-    package: "@hypit/caption-fine",
-    name: "fine",
-};
 function assert(condition, message) {
     if (!condition)
         throw new Error(message);
@@ -47,11 +44,6 @@ function alphaHex(value, opacity) {
     const alpha = Math.round(Math.max(0, Math.min(1, authored * opacity)) * 255)
         .toString(16).padStart(2, "0");
     return `${value.slice(0, 7)}${alpha}`;
-}
-function boxShadowCss(value) {
-    if (value.shadow.opacity <= 0)
-        return "none";
-    return `${value.shadow.offsetX}px ${value.shadow.offsetY}px ${value.shadow.blur}px ${value.shadow.spread}px ${alphaHex(value.shadow.color, value.shadow.opacity)}`;
 }
 function optionalChoice(value, fallback, choices, label) {
     if (value === undefined)
@@ -119,149 +111,102 @@ function attributes(value) {
 function wordTypography(word, faces) {
     let typography = {};
     for (const face of faces) {
-        if (!word.attributes.some((attribute) => attribute.name === face.attribute && attribute.value === face.value))
+        if (!(word.attributes ?? []).some((attribute) => attribute.name === face.attribute && attribute.value === face.value))
             continue;
         typography = { ...typography, ...face.typography };
     }
     return Object.keys(typography).length === 0 ? undefined : typography;
 }
-function captionTextNodes(payload, faces, maxWordsPerLine, wordGap) {
-    const words = new Map(payload.words.map((word) => [word.id, word]));
+function captionTextNodes(parts, faces, maxWordsPerLine) {
     const nodes = [];
-    const gap = (id) => ({
-        kind: "text",
-        id,
-        text: " ",
-        style: {
-            inlineAdvancePx: wordGap,
-            paints: [],
-        },
-    });
-    let wordsOnLine = 0;
-    for (const [unitIndex, unit] of payload.units.entries()) {
-        const startsLine = maxWordsPerLine !== undefined && wordsOnLine > 0
-            && wordsOnLine + unit.wordIds.length > maxWordsPerLine;
-        if (startsLine) {
-            nodes.push({ kind: "break", id: `caption-row-${unitIndex}` });
-            wordsOnLine = 0;
+    const paintRuns = new Map();
+    let wordsOnLine = 0, inWord = false, lineCount = 1;
+    const breakLine = () => {
+        nodes.push({ kind: "break", id: `caption-newline-${nodes.length}` });
+        wordsOnLine = 0;
+        inWord = false;
+        lineCount++;
+    };
+    const lineBreak = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/u;
+    for (const part of parts) {
+        const { segment, text } = part;
+        const typography = wordTypography(part, faces);
+        if (segment === undefined) {
+            for (const space of text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u).filter(Boolean)) {
+                if (lineBreak.test(space)) breakLine();
+                else {
+                    if (/[^\u00a0\u2007\u202f\ufeff]/u.test(space)) inWord = false;
+                    nodes.push({ kind: "text", id: `caption-space-${nodes.length}`, text: space,
+                        style: { paints: [], ...(typography === undefined ? {} : { typography }) } });
+                }
+            }
+            continue;
         }
-        const firstWord = words.get(unit.wordIds[0]);
-        if (!startsLine && unitIndex > 0 && firstWord.separatorBefore === " ") {
-            // A Cue boundary owns its spacing. Keep it outside the Unit so an
-            // isolated active box encloses glyphs rather than the preceding gap.
-            nodes.push(gap(`caption-gap-${unitIndex}`));
+        // A word starts after a breakable separator, even when one timed segment spans several words.
+        if (!inWord) {
+            if (wordsOnLine === maxWordsPerLine) breakLine();
+            wordsOnLine++;
         }
-        nodes.push({
-            kind: "group",
-            id: unit.id,
-            children: unit.wordIds.flatMap((wordId, wordIndex) => {
-                const word = words.get(wordId);
-                const typography = wordTypography(word, faces);
-                return [
-                    ...(wordIndex > 0 && word.separatorBefore === " "
-                        ? [gap(`caption-gap-${unitIndex}-${wordIndex}`)] : []),
-                    {
-                        kind: "text",
-                        id: word.id,
-                        text: word.text,
-                        ...(typography === undefined ? {} : { style: { typography } }),
-                    },
-                ];
-            }),
-        });
-        wordsOnLine += unit.wordIds.length;
+        inWord = true;
+        const id = `caption-run-${nodes.length}`;
+        nodes.push({ kind: "text", id, text, ...(typography === undefined ? {} : { style: { typography } }) });
+        let runs = paintRuns.get(segment);
+        if (runs === undefined) {
+            runs = [];
+            paintRuns.set(segment, runs);
+        }
+        runs.push({ id, text });
     }
-    return nodes;
+    return { nodes, paintRuns, lineCount };
 }
-function structuralLineCount(payload, maxWordsPerLine) {
-    if (payload.units.length === 0)
-        return 0;
-    if (maxWordsPerLine === undefined)
-        return 1;
-    let lines = 1;
-    let wordsOnLine = 0;
-    for (const unit of payload.units) {
-        if (wordsOnLine > 0 && wordsOnLine + unit.wordIds.length > maxWordsPerLine) {
-            lines += 1;
-            wordsOnLine = 0;
-        }
-        wordsOnLine += unit.wordIds.length;
+
+function assertCaptionLineCount(lineCount, maxLines) {
+    assert(maxLines === undefined || lineCount <= maxLines,
+        `Fine Caption constructs ${lineCount} structural lines but maxLines is ${maxLines}.`);
+}
+
+export function validateCaptionLineLimit(parts, style) {
+    if (style.maxLines !== undefined) {
+        assertCaptionLineCount(captionTextNodes(parts, [], style.maxWordsPerLine).lineCount, style.maxLines);
     }
-    return lines;
 }
+
+export const captionTypographyDefaults = {
+    fonts: ["system-ui", "sans-serif"],
+    fontSizePx: 58, fontWeight: 800, fontStyle: "normal", lineHeight: 1.05,
+    letterSpacingPx: 0, wordSpacingPx: 0, direction: "ltr", writingMode: "horizontal-tb", textTransform: "none",
+    variantCaps: "normal", kerning: "auto",
+};
+
 export function compileCaptionFine(source, resolveTextFont) {
     const parameters = record(source.parameters, `Fine Caption ${source.id} parameters`);
-    exactKeys(parameters, ["caption", "style", "duration", "layout"], `Fine Caption ${source.id} parameters`);
-    const caption = record(parameters.caption, `Fine Caption ${source.id} caption`);
-    exactKeys(caption, ["cueId", "documentId", "role", "units", "words"], `Fine Caption ${source.id} caption`);
-    assert(typeof caption.cueId === "string" && typeof caption.documentId === "string"
-        && typeof caption.role === "string" && Array.isArray(caption.units) && caption.units.length > 0
-        && Array.isArray(caption.words) && caption.words.length > 0,
-      `Fine Caption ${source.id} caption is invalid.`);
-    const wordIds = new Set();
-    for (const [index, word] of caption.words.entries()) {
-      const value = record(word, `Fine Caption ${source.id} word ${index}`);
-      exactKeys(value, ["attributes", "id", "separatorBefore", "text", "unitId"],
-        `Fine Caption ${source.id} word ${index}`);
-      assert(typeof value.id === "string" && value.id.length > 0 && !wordIds.has(value.id)
-          && typeof value.text === "string" && value.text.length > 0
-          && typeof value.separatorBefore === "string" && typeof value.unitId === "string"
-          && Array.isArray(value.attributes),
-        `Fine Caption ${source.id} word ${index} is invalid.`);
-      wordIds.add(value.id);
-    }
-    for (const [index, unit] of caption.units.entries()) {
-      const value = record(unit, `Fine Caption ${source.id} unit ${index}`);
-      exactKeys(value, ["end", "id", "start", "wordIds"], `Fine Caption ${source.id} unit ${index}`);
-      assert(typeof value.id === "string" && value.id.length > 0 && Array.isArray(value.wordIds)
-          && value.wordIds.length > 0 && value.wordIds.every(id => typeof id === "string" && wordIds.has(id)),
-        `Fine Caption ${source.id} unit ${index} is invalid.`);
-    }
-    const unitsInPlaybackOrder = captionUnitsInPlaybackOrder(caption.units);
+    exactKeys(parameters, ["caption", "style"], `Fine Caption ${source.id} parameters`);
+    const { parts, segments } = readCaptionContent(parameters.caption, `Fine Caption ${source.id}`);
+    const timed = captionSegmentsInPlaybackOrder(segments);
     const style = record(parameters.style, `Fine Caption ${source.id} style`);
-    const pictureLayout = record(parameters.layout, `Fine Caption ${source.id} layout`);
-    assert(typeof pictureLayout.width === "number" && pictureLayout.width > 0
-        && typeof pictureLayout.height === "number" && pictureLayout.height > 0,
-      `Fine Caption ${source.id} layout is invalid.`);
     const item = { id: source.id };
     exactKeys(style, [
-        "color", "typography", "wordGap",
-        "textAlign", "blockAlign", "inlineSize", "wrap", "maxWordsPerLine", "maxLines", "overflow",
-        "minimumScale", "outlineColor", "outlineWidth", "shadowColor", "shadowBlur", "shadowOffsetX",
+        "color", "typography",
+        "textAlign", "maxWordsPerLine", "maxLines", "outlineColor", "outlineWidth",
+        "shadowColor", "shadowBlur", "shadowOffsetX",
         "shadowOffsetY", "shadowSpread", "glow", "longShadow", "gradient", "opacity",
         "cueBox", "activeBox", "karaoke", "activePaint", "entry", "exit", "atom", "activeResponse", "loop",
         "slideDistance", "attributeFaces",
-        "underline", "activeUnderline",
+        "underline", "activeUnderline", "strikethrough",
     ], `NLE Fine Caption ${item.id} style`);
+    assert(style.strikethrough === undefined || typeof style.strikethrough === "boolean",
+      `Fine Caption ${item.id} strikethrough is invalid.`);
     const color = optionalColor(style.color, "#ffffff", "Fine Caption color");
     const opacity = optionalNumber(style.opacity, 1, "Fine Caption opacity", 0, 1);
     const authoredTypography = style.typography ?? {};
     assertNleTextTypography(authoredTypography);
-    const typography = {
-        fonts: ["system-ui", "sans-serif"],
-        fontSizePx: 58, fontWeight: 800, fontStyle: "normal", lineHeight: 1.05,
-        letterSpacingPx: 0, direction: "ltr", writingMode: "horizontal-tb", textTransform: "none",
-        variantCaps: "normal", kerning: "auto", ...authoredTypography,
-    };
-    // Each authored word gap replaces the space glyph with a fixed advance.
-    const wordGap = optionalNumber(style.wordGap, typography.fontSizePx * 0.25, "Fine Caption wordGap", 0, 100);
+    const typography = { ...captionTypographyDefaults, ...authoredTypography };
     const { direction } = typography;
     const textAlign = optionalChoice(style.textAlign, "center", ["left", "center", "right"], "Fine Caption textAlign");
-    const blockAlign = optionalChoice(style.blockAlign, "center", ["start", "center", "end"], "Fine Caption blockAlign");
-    const inlineSize = optionalChoice(style.inlineSize, "hug", ["hug", "fixed"], "Fine Caption inlineSize");
-    const wrap = optionalChoice(style.wrap, "word", ["none", "word", "grapheme"], "Fine Caption wrap");
     const maxWordsPerLine = style.maxWordsPerLine === undefined ? undefined
         : optionalInteger(style.maxWordsPerLine, 1, "Fine Caption maxWordsPerLine", 1, 10_000);
     const maxLines = style.maxLines === undefined ? undefined
         : optionalInteger(style.maxLines, 1, "Fine Caption maxLines", 1, 1_000);
-    const overflow = optionalChoice(style.overflow, "visible", ["visible", "clip", "ellipsis", "shrink"], "Fine Caption overflow");
-    const minimumScale = style.minimumScale === undefined ? undefined
-        : optionalNumber(style.minimumScale, 0.5, "Fine Caption minimumScale", 0.01, 1);
-    assert(overflow === "shrink" || minimumScale === undefined, "Fine Caption minimumScale belongs only to shrink overflow.");
-    assert(overflow !== "shrink" || minimumScale !== undefined, "Fine Caption shrink overflow requires minimumScale.");
-    assert(overflow !== "ellipsis" || maxLines !== undefined, "Fine Caption ellipsis overflow requires maxLines.");
-    const structuralLines = structuralLineCount(caption, maxWordsPerLine);
-    assert(maxLines === undefined || structuralLines <= maxLines, `Fine Caption constructs ${structuralLines} structural lines but maxLines is ${maxLines}.`);
     const outlineColor = optionalColor(style.outlineColor, "#000000", "Fine Caption outlineColor");
     const outlineWidth = optionalNumber(style.outlineWidth, 0, "Fine Caption outlineWidth", 0, 40);
     const shadowColor = optionalColor(style.shadowColor, "#00000000", "Fine Caption shadowColor");
@@ -447,11 +392,15 @@ export function compileCaptionFine(source, resolveTextFont) {
             offsetY: activeShadowOffsetY, spread: activeShadowSpread },
         glow: activeGlow, longShadow: activeLongShadow,
     });
-    const textNodes = captionTextNodes(caption, attributeFaces, maxWordsPerLine, wordGap);
+    const { nodes: textNodes, paintRuns, lineCount } = captionTextNodes(parts, attributeFaces, maxWordsPerLine);
+    assertCaptionLineCount(lineCount, maxLines);
     const decoration = (value) => value.mode === "off"
         ? undefined : { line: "underline", color: value.color, thicknessPx: value.thickness,
         offsetPx: value.offset, style: value.style };
-    const baseDecoration = decoration(baseUnderline);
+    const underlineDecoration = decoration(baseUnderline);
+    const baseDecoration = style.strikethrough !== true ? underlineDecoration
+        : underlineDecoration === undefined ? { line: "line-through", color, thicknessPx: 2 }
+        : { ...underlineDecoration, line: "underline line-through" };
     const text = nleTextFragment({
         id: `${item.id}-text-base`, typography, paints: basePaints,
         ...(baseDecoration === undefined ? {} : { decoration: baseDecoration }),
@@ -466,9 +415,25 @@ export function compileCaptionFine(source, resolveTextFont) {
         decoration: decoration(activeUnderline),
         children: textNodes,
     }, resolveTextFont);
+    const layer = (name, fragment, layerOpacity = 1) => fragment === undefined ? ""
+        : `<div data-caption-text-layer="${name}" style="opacity:${layerOpacity}">${fragment.html}</div>`;
+    const { paddingX, paddingY, borderWidth, borderColor, borderRadius, background, shadow: cueShadow } = cueBox;
+    const cueBackdrop = cueBox.continuity === "isolated" ? `
+:scope>[data-caption-cue]::before{content:"";z-index:0;${htmlTextBackdropCss({
+        fill: { kind: "solid", color: background },
+        paddingPx: { top: paddingY, right: paddingX, bottom: paddingY, left: paddingX },
+        border: { widthPx: borderWidth, color: borderColor },
+        radiusPx: borderRadius,
+        shadows: cueShadow.opacity <= 0 ? [] : [{
+            color: alphaHex(cueShadow.color, cueShadow.opacity), offsetX: cueShadow.offsetX, offsetY: cueShadow.offsetY,
+            blurPx: cueShadow.blur, spreadPx: cueShadow.spread,
+        }],
+    })}}` : "";
+    const trailingLine = textNodes.at(-1)?.kind === "break"
+        ? ':scope [data-hypit-text-fragment]::after{content:"\\200b"}' : "";
     return {
             dependencies: text.dependencies,
-            data: { words: caption.words, unitsInPlaybackOrder, duration: structuredClone(parameters.duration),
+            data: { timed: timed.map(({ id, timing }) => ({ timing, runs: paintRuns.get(id) })),
                 karaoke, cueBox, activeBox, entry, exit, atom,
                 activeResponse, loop, slideDistance, direction,
                 loopPaint: {
@@ -477,10 +442,24 @@ export function compileCaptionFine(source, resolveTextFont) {
                             color: activeGlow.color, opacity: activeGlow.opacity, blur: activeGlow.blur,
                         } },
                 },
-                layout: { overflow, minimumScale: minimumScale ?? 1 },
                 underline: baseUnderline, activeUnderline },
-            html: `<div data-hypit-caption-fine><span data-caption-layout><span data-caption-cue><svg data-caption-cue-union aria-hidden="true"><path></path></svg><svg data-caption-active-union aria-hidden="true"><path></path></svg><span data-caption-text-stack><span data-caption-text-layer="base" style="opacity:${opacity}">${text.html}</span>${activeText === undefined ? "" : `<span data-caption-text-layer="active" style="opacity:${activeOpacity}">${activeText.html}</span>`}${activeUnderlineText === undefined ? "" : `<span data-caption-text-layer="active-underline">${activeUnderlineText.html}</span>`}</span></span></span></div>`,
-            css: `:scope>[data-hypit-caption-fine]{position:absolute;inset:0;display:flex;align-items:${blockAlign === "start" ? "flex-start" : blockAlign === "center" ? "center" : "flex-end"};justify-content:${textAlign === "left" ? "flex-start" : textAlign === "center" ? "center" : "flex-end"};text-align:${textAlign};${overflow === "visible" ? "" : "overflow:hidden;"}}:scope [data-caption-layout]{display:inline-block;${inlineSize === "fixed" ? "width:100%;" : "width:max-content;max-width:100%;"}}:scope [data-caption-cue]{position:relative;display:inline-block;${inlineSize === "fixed" ? "width:100%;" : "max-width:100%;"}box-sizing:border-box;${cueBox.continuity === "isolated" ? `padding:${cueBox.paddingY}px ${cueBox.paddingX}px;background:${cueBox.background};border:${cueBox.borderWidth}px solid ${cueBox.borderColor};border-radius:${cueBox.borderRadius}px;box-shadow:${boxShadowCss(cueBox)};` : ""}white-space:${wrap === "none" ? "nowrap" : "pre-wrap"};overflow-wrap:${wrap === "word" ? "anywhere" : "normal"};word-break:${wrap === "grapheme" ? "break-all" : "normal"};${overflow === "visible" ? "" : "overflow:hidden;"}}:scope [data-caption-cue-union],:scope [data-caption-active-union]{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}:scope [data-caption-cue-union]{z-index:0}:scope [data-caption-active-union]{z-index:1}:scope [data-caption-text-stack]{position:relative;z-index:2;display:inline-block;${overflow === "ellipsis" ? `display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${maxLines};overflow:hidden;` : ""}}:scope [data-caption-text-layer="base"]{position:relative;z-index:2}:scope [data-caption-text-layer="active"],:scope [data-caption-text-layer="active-underline"]{position:absolute;inset:0;z-index:3;pointer-events:none}:scope [data-caption-text-layer="active-underline"]{z-index:4}:scope [data-hypit-text-kind="group"]{display:inline-flex;min-width:0;position:relative}:scope [data-caption-text-layer="active"] [data-hypit-text-kind="group"],:scope [data-caption-text-layer="active-underline"] [data-hypit-text-kind="group"]{opacity:0}`,
+            html: `<div data-hypit-caption-fine data-caption-cue><svg data-caption-cue-union aria-hidden="true"><path></path></svg><svg data-caption-active-union aria-hidden="true"><path></path></svg><svg data-caption-isolated-boxes aria-hidden="true"></svg><div data-caption-text-stack>${layer("base", text, opacity)}${layer("active", activeText, activeOpacity)}${layer("active-underline", activeUnderlineText)}</div></div>`,
+            css: `
+:scope>[data-caption-cue]{position:relative;width:max-content;white-space:pre-wrap;text-align:${textAlign}}
+${cueBackdrop}
+:scope [data-hypit-text-fragment]{display:block}
+${trailingLine}
+:scope [data-caption-cue-union],:scope [data-caption-active-union],:scope [data-caption-isolated-boxes]{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+:scope [data-caption-cue-union]{z-index:0}
+:scope [data-caption-active-union],:scope [data-caption-isolated-boxes]{z-index:1}
+:scope [data-caption-isolated-boxes] path{transform-box:fill-box}
+:scope [data-caption-text-stack]{position:relative;z-index:2}
+:scope [data-caption-text-layer="base"]{position:relative;z-index:2}
+:scope [data-caption-text-layer="active"],:scope [data-caption-text-layer="active-underline"]{position:absolute;inset:0;z-index:3;pointer-events:none}
+:scope [data-caption-text-layer="active-underline"]{z-index:4}
+:scope [data-hypit-text-node^="caption-space-"]{display:inline!important}
+:scope [data-caption-text-layer="active"] [data-hypit-text-kind="text"],:scope [data-caption-text-layer="active-underline"] [data-hypit-text-kind="text"]{opacity:0}
+`,
             setup: `${htmlLineUnionRuntime}\n${captionFineHtmlRuntime}`,
     };
 }

@@ -12,17 +12,35 @@ import type {
   NleStudioOperationReceipt,
 } from "../protocol.js";
 
+const recentActionCompletions = new Set<string>();
+const actionWaiters = new Map<string, () => void>();
+let actionEventConnection = 0;
+
 export function connectStudioEvents(input: {
   readonly ready: () => void;
   readonly change: (event: NleStudioEvent) => void;
   readonly invalid: (error: Error) => void;
 }): () => void {
   const source = new EventSource("api/events");
-  source.addEventListener("ready", input.ready);
-  source.addEventListener("error", () => input.invalid(new Error("Studio 事件连接暂时中断，正在重连。")));
+  source.addEventListener("ready", () => {
+    actionEventConnection += 1;
+    for (const check of actionWaiters.values()) check();
+    input.ready();
+  });
+  source.addEventListener("error", () => {
+    actionEventConnection += 1;
+    input.invalid(new Error("Studio 事件连接暂时中断，正在重连。"));
+  });
   source.addEventListener("change", (message) => {
     try {
-      input.change(JSON.parse(message.data) as NleStudioEvent);
+      const event = JSON.parse(message.data) as NleStudioEvent;
+      if (event.scope === "action" && event.action.state !== "queued" && event.action.state !== "running") {
+        const { handle } = event.action;
+        recentActionCompletions.add(handle);
+        if (recentActionCompletions.size > 64) recentActionCompletions.delete(recentActionCompletions.values().next().value!);
+        actionWaiters.get(handle)?.();
+      }
+      input.change(event);
     } catch (error) {
       input.invalid(error instanceof Error ? error : new Error(String(error)));
     }
@@ -65,6 +83,12 @@ export async function readTimelineCuts(cut: import("../protocol.js").NleStudioTi
   return result.value;
 }
 
+export async function readTimelineSpeed(edit: import("../protocol.js").NleStudioSpeedEdit) {
+  const result = await observe({ kind: "timeline-speed", edit });
+  if (result.kind !== "timeline-speed") throw new Error("NLE Studio returned an invalid speed observation.");
+  return result.value;
+}
+
 export async function readCompositionActions(selection: import("../protocol.js").NleStudioCompositionSelection) {
   const result = await observe({ kind: "composition-actions", selection });
   if (result.kind !== "composition-actions") throw new Error("NLE Studio returned an invalid Composition actions observation.");
@@ -72,7 +96,7 @@ export async function readCompositionActions(selection: import("../protocol.js")
 }
 
 async function observe(value: NleStudioObservationRequest): Promise<NleStudioObservation> {
-  return await request("api/observe", value);
+  return await request(`api/observe?locale=${encodeURIComponent(document.documentElement.lang)}`, value);
 }
 
 export async function readOpen(): Promise<NleStudioOpenProjection> {
@@ -98,13 +122,13 @@ export async function readInspector(item: string) {
 
 export async function readTransitionInspector(transition: string) {
   const result = await observe({ kind: "transition-inspector", transition });
-  if (result.kind !== "transition-inspector") throw new Error("NLE Studio returned another observation kind for Transition Inspector.");
+  if (result.kind !== "transition-inspector") throw new Error("NLE Studio returned an unexpected Transition Inspector observation.");
   return result.value;
 }
 
-export async function readMatteSources(item: string) {
-  const result = await observe({ kind: "matte-sources", item });
-  if (result.kind !== "matte-sources") throw new Error("NLE Studio returned another observation kind for Matte sources.");
+export async function readRelationSources(selection: import("../protocol.js").NleStudioRelationSourceSelection) {
+  const result = await observe({ kind: "relation-sources", ...selection });
+  if (result.kind !== "relation-sources") throw new Error("NLE Studio returned an invalid source selection observation.");
   return result.value;
 }
 
@@ -195,6 +219,42 @@ export async function readAction(handle: string): Promise<NleStudioActionObserva
   return request(`api/actions/${encodeURIComponent(handle)}`);
 }
 
+export async function runAction(request: NleStudioActionRequest): Promise<NleStudioActionObservation> {
+  const connection = actionEventConnection;
+  const initial = await startAction(request);
+  if (initial.state !== "queued" && initial.state !== "running") return initial;
+  const { handle } = initial;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const clean = () => {
+      settled = true;
+      clearTimeout(deadline);
+      actionWaiters.delete(handle);
+    };
+    const check = (expired = false) => {
+      void readAction(handle).then(action => {
+        if (settled) return;
+        if (action.state !== "queued" && action.state !== "running") {
+          clean();
+          resolve(action);
+        } else if (expired) {
+          clean();
+          void cancelAction(handle).catch(() => undefined);
+          reject(new Error("Studio Action did not complete in time."));
+        }
+      }, error => {
+        if (settled || (!expired && error instanceof TypeError)) return;
+        clean();
+        reject(error);
+      });
+    };
+    const deadline = setTimeout(() => check(true), 75_000);
+    actionWaiters.set(handle, check);
+    // A warm Action can finish before its POST response reaches the browser.
+    if (recentActionCompletions.has(handle) || connection !== actionEventConnection) check();
+  });
+}
+
 export async function cancelAction(handle: string): Promise<NleStudioActionObservation> {
   const response = await fetch(`api/actions/${encodeURIComponent(handle)}`, { method: "DELETE" });
   const value = await response.json() as NleStudioActionObservation & { error?: string };
@@ -208,4 +268,17 @@ export function saveSession(): Promise<NleStudioOperationReceipt> {
 
 export function reloadSession(): Promise<NleStudioOperationReceipt> {
   return request("api/reload", {});
+}
+
+export function observeFonts(sources: readonly string[]) {
+  return request<readonly import("@hypit/project").ProjectFontEntry[]>("api/fonts/catalog", { sources });
+}
+
+export async function importFont(file: File): Promise<import("@hypit/project").ProjectFontEntry> {
+  const response = await fetch(`api/fonts/import?${new URLSearchParams({ name: file.name })}`, {
+    method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
+  });
+  const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
+  if (!response.ok) throw new Error(value.error ?? `字体导入失败（${response.status}）。`);
+  return value;
 }

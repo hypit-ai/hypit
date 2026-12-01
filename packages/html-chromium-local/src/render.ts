@@ -1,7 +1,14 @@
-import type { HtmlCaptureBackend } from "@hypit/html-render-local";
+import { constants } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { htmlPictureMeasurementScript, type HtmlCaptureBackend } from "@hypit/html-render-local";
 import { ChromiumHtmlPage } from "./page.js";
 
 const defaultChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+
+export async function inspectChromiumExecutable(chromePath = defaultChrome): Promise<void> {
+  if (!(await stat(chromePath)).isFile()) throw new Error(`Chromium executable is not a file: ${chromePath}.`);
+  await access(chromePath, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+}
 
 /** Chromium contributes only a frame-capture worker; shared execution owns staging, ordering and encoding. */
 export function chromiumHtmlBackend(chromePath = defaultChrome): HtmlCaptureBackend {
@@ -31,6 +38,7 @@ export function chromiumHtmlBackend(chromePath = defaultChrome): HtmlCaptureBack
       }
       return {
         capture: (frame, transparent) => page.capture(frame, transparent),
+        measure: elements => page.measure(htmlPictureMeasurementScript(elements)),
         close: () => {
           options.signal?.removeEventListener("abort", abort);
           return close();

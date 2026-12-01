@@ -1,33 +1,39 @@
 export type * from "./types.js";
+export { resolveNleComponentItem } from "./managed-parameters.js";
 export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
 export { defaultNleEditRate, nleProjectFormat } from "./types.js";
 export {
+  acceptsNleAdjustTrackRole,
   assertNleProject,
   assertNlePictureCrop,
+  assertNlePictureLayout,
   createNleProject,
-  findNleComponentSharedValue,
   findNleComposition,
-  findNleOperatorSharedValue,
-  findNlePictureLayoutSharedValue,
-  findNleSharedValue,
   isNlePicturePresent,
+  isNleMatteTarget,
   nleCompositionDuration,
-  nleGroupMoveItems,
+  nleLinkedItems,
   nleItemEnd,
   nleItemCovers,
   nleProjectDuration,
   readNleProject,
   rootNleComposition,
   resolveNlePictureLayout,
-  resolveNleComponentValue,
-  resolveNleOperatorParameters,
   sealNleProject,
   serializeNleProject,
 } from "./project.js";
+export { resolveNleCompositionSignals, selectNleCompositionOutputs, type NleCompositionOutputs } from "./composition-signals.js";
 export {
   assertNleTimeMapping,
   nleLinearTimeMapping,
+  nleCompositionTimeWindow,
+  nleCompositionSourceMap,
+  nleVisibleCompositionTime,
+  sliceNleCompositionTime,
   nleTimeMappingRequiredDuration,
+  nleTimeProjectionDenominator,
+  projectNleRate,
+  projectNleTime,
   shiftNleTimeMapping,
   sliceNleTimeMapping,
   type NleSourceTimeBounds,
@@ -37,6 +43,8 @@ export {
   centeredNlePictureLayout,
   cropNlePictureSource,
   fitNlePictureContent,
+  nlePicturePlacement,
+  normalizeNleRotation,
   type NlePictureExtent,
   type NlePictureRect,
 } from "./picture.js";
@@ -68,18 +76,14 @@ export {
   createMediaAssetMaterialization,
   createTransitionMaterialization,
 } from "./materialize.js";
-export { nleDirectTransitionCuts } from "./transition-cut.js";
-export {
-  planNleComponentValueEdit,
-  type NleComponentValueEdit,
-} from "./component-value-authoring.js";
+export { nleDirectTransitionCuts, nleSplitTransitionBlocker, nleTransitionMaximumDuration, nleTransitionWindow } from "./transition-cut.js";
 export {
   planNleSpatialEdit,
+  hasOwnNlePictureLayout,
+  transformNlePictureFrame,
   type NlePictureFrame,
+  type NlePictureFrameGesture,
   type NleSpatialEdit,
 } from "./spatial-authoring.js";
-export {
-  planNleProcessParameterEdit,
-  type NleProcessParameterEdit,
-  type NleProcessTarget,
-} from "./process-authoring.js";
+
+export * from "./layout-source.js";

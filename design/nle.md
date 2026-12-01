@@ -5,7 +5,7 @@
 ## Purpose
 
 An NLE Project is the durable author document that says what one edit is now. It owns named Composition definitions,
-one Root Composition entry, direct Programme time, Picture and Audio Track order, Present occurrences, Media,
+one Root Composition entry, direct Programme time, Track order, Present occurrences, timed Layout Items, Media,
 component and local Composition references, source-time relations and NLE-owned spatial placement. It does not
 persist renderer programmes, editor UI state or execution plans.
 
@@ -21,39 +21,69 @@ The authoring boundary is described in [Component authoring](authoring.md). It d
 semantic evidence, Scene state and renderer execution outside this document. Their selected results enter NLE through
 ordinary References, Publications, Media adoption or explicit materialization.
 
-## SVML document and initial NLE surface
+## SVML document and NLE surface
 
 The durable NLE Project is serialized as **SVML**, an XML-like markup representation owned by NLE. The NLE Reader and
 serializer enforce the current Project schema, and delivery compilation consumes the resulting NLE Project snapshot.
 The complete current element, attribute and closed-value contract lives beside the owner implementation in
 [`packages/nle/SVML.md`](../packages/nle/SVML.md).
 
-The initial SVML surface is deliberately small:
+The SVML surface covers these author facts.
 
 - `Composition` is a reusable local time and Picture-canvas definition;
-- a `Present` is a temporal Item for a Media, Component or another Composition;
-- a Composition Present is the parent timeline's one Item for the nested Composition;
-- a `Track` is an ordered Picture or Audio editing row with a required role;
+- a `Present` is a temporal Item with a Media, Media Frame, Component or Composition source;
+- a Composition Present is the parent timeline's Picture Item for the nested Composition, with Picture and Audio appearances;
+- a `Track` is an ordered Picture, Audio or Layout editing row with a required role;
 - text and subtitle Tracks contain Component Presents and display their authored text;
+- sticker and shape Tracks contain Picture Presents for graphical overlays. A shape is a Component Present and can
+  supply a Matte through its Picture alpha;
 - a Picture Track with the filter role contains timed Adjust Items for named Picture looks;
+- a Picture Track with the adjustment role contains timed Adjust Items for picture controls, including LUT grading;
 - Item-local source-time mappings and Processes are stored on the Present;
 - an `Adjust` is a timed Process over the signal accumulated below its Track position;
-- a Transition is an explicit relation around an adjacent Picture cut.
+- a Transition is an explicit relation around an adjacent Picture cut;
+- a Layout Item maps an interval of Composition time to complete Picture layouts in a project file.
 
-Composition extent is zero or the latest Item end across its Tracks. An Item switch controls its participation.
-The Track Picture and Audio switches gate their respective contributions and preserve the Composition extent. A timed black picture at the tail is an ordinary Item and contributes its end to the extent.
-A positive extent with no active Picture produces the requested output background at delivery. A nested Composition
-with an empty Picture canvas can be placed on a Picture Track and contributes transparency to its parent. A nested
-Composition with no active Audio supplies silence to an occurrence that requests Audio.
+NLE derives two time boundaries. The edit range reaches the last authored Item. The programme reaches the last
+Present that directly places Picture into composition or Audio into the mix. Each signal's authored destination
+determines the programme boundary. A Picture reserved as a Matte input supplies alpha to its consumer. Audio on
+that same Present can still place sound in the mix. A nested Composition's authored Audio routes or its occurrence
+Audio Processes supply that occurrence's Audio placement. Adjust and Layout Items supply processing and input windows.
+Their authored ranges remain editable. An Adjust is evaluated over the intersection of its own range and the programme.
+The Track signal and Item switches gate evaluation and preserve the programme boundary.
+A timed black Picture Present at the tail places the desired black interval. A positive programme with no active
+Picture produces the requested background at delivery. A nested Composition with an empty Picture canvas
+contributes transparency to its parent. A nested Composition with no active Audio supplies silence.
+
+### Timed Picture layout
+
+NLE owns the binding and its interval. A project program writes a Layout Source file, adds a Layout Item with a
+project-relative path and source-time map, and binds one or more Picture appearances in the same Composition to that
+Item. The Layout track places control data on the Composition clock and contributes to its edit range.
+
+An enabled Layout Item covers the entire placement of each bound Picture Item. Picture and Layout source time
+are evaluated independently at the same Composition position. A Transition reading beyond a Picture Item's edge uses
+that Item's boundary layout. Each sample supplies the complete frame, fit, focus, rotation and handedness.
+The Picture appearance still owns source crop and Processes. The renderer applies crop, fits to the sampled frame, applies the
+Picture Processes in that frame, and places the result. A Component supplies its own source viewport. The same
+source viewport is evaluated with either a static frame or a time-varying layout. Source crop remains independently editable.
+
+Generic timeline commands edit these Items and the binding obeys coverage after each transaction. Splitting a
+Layout Item moves consumers wholly on the right to the new ID. A transaction splitting through a consumer must also
+split that consumer and assign each resulting piece a Layout Item that covers it. A binding alone does not join
+Items for moves. The Layout Source is project data and keeps its own path and samples throughout these edits.
+Studio prepares a new Programme when a consumed Layout Source changes. Layout queries for an accepted Programme
+read the same closed samples as its rendered picture. Both select the sample directly from exact rational Source time.
+
+Following and stopping follow are occurrence-local spatial commands. Following requires an enabled Layout Item in
+the same Composition that covers the Picture Item. Stopping resolves the effective layout at the requested Composition
+time and writes it inline. A time before the Item resolves at its start. A time at or beyond its end resolves the
+end from the left. These commands use the Project revision and the consumer's track lock.
 
 The current SVML shape includes:
 
 ```xml
 <svml id="edit" name="Edit" root="root">
-  <shared-value id="look" name="Main look" owner="operator">
-    <operator package="@hypit/picture-filter" symbol="filter" />
-    <value>{"contrast":1.1}</value>
-  </shared-value>
   <composition id="root" name="Main" width="1920" height="1080">
     <track id="picture" name="Picture" kind="picture" role="picture" picture-enabled="true" audio-enabled="true">
       <present id="take" source="media" start="0/1" duration="10/1" enabled="true">
@@ -64,7 +94,8 @@ The current SVML shape includes:
         <picture>
           <layout x="0" y="0" width="1920" height="1080" fit="cover" />
           <process id="grade" package="@hypit/picture-filter" symbol="filter"
-                   enabled="true" parameters-ref="look">
+                   enabled="true">
+            <parameters>{"contrast":1.1}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="10/1" source-start="0/1" rate="1/1" />
             </control-time>
@@ -90,7 +121,7 @@ sharing of that value.
 The Reader owns the exact complete schema. A Component Present references an installed package symbol. A Composition
 Present references a local Composition definition whose child Items can be edited on their own timeline.
 
-A Component occurrence maps package-declared Media slot identities to document-relative Media references. Its
+A Component occurrence maps package-declared Media slot identities to project-relative Media references. Its
 installed authoring contribution can describe the current slots from the occurrence's closed parameters. Each slot
 declares the required Picture or Audio members, including the distinction between constant and sampled Picture.
 Editing a binding changes one occurrence. An unbound required slot is an editable draft and the Component
@@ -103,21 +134,38 @@ there is no global `z` field. A nested Composition starts a new local ordering a
 Present. The minimal syntax therefore does not need a generic stack or scope language. Lowering may build private
 evaluation structures, but those are not NLE author facts.
 
-Picture Present intervals may overlap on one Track. Track Item order is their direct back-to-front paint order, so a
-group of independently timed pictures can remain one editable layer without manufacturing a Track per picture. A
-Transition gives one overlap an additional two-input audiovisual meaning; it is not permission for the overlap to
-exist. Editing surfaces may still plan another Track when that better represents the author's layer intent. Audio
-Track intervals may overlap and mix.
+Items on one Track occupy disjoint half-open time windows. This applies to every role and to disabled Items.
+Picture layers use Track order. Audio contributions on independent Tracks mix on the Composition clock.
 
 A Present-local Process uses exact Item-local Control time. A Process can align its Control interval to one edge of
 its Present. Processing that covers several Presents uses a timed Adjust Item on a real Track; wrapping
 the Presents in a nested Composition and applying an outer Process remains another explicit authoring choice.
 
+### Filters, adjustments and effects
+
+| Picture Track role | What the author selects | Timeline form and parameter owner |
+| --- | --- | --- |
+| `filter` | A named Picture look | An Adjust. The look's Operator defines which controls it exposes and how they produce the look. |
+| `adjustment` | A set of standard Picture controls | An Adjust. The [standard adjustment Operator](nle-picture-adjustment.md) owns its parameter space for colour, tone and detail. |
+| `effect` | A visual behaviour on an existing signal or a new contribution | An Adjust with an Operator, or a Present with a Component. Its exact symbol owns the behaviour and editable controls. |
+
+Adjustment preserves the input Picture's geometry and alpha coverage. It may use position or neighbouring pixels for
+controls such as vignette and sharpening. A ripple remaps Picture coordinates and belongs to effects even when held
+at one instant. A named look and an adjustment preset may yield the same pixels. Each offering resolves through its
+own exact package symbol and parameter contract. They can share ordinary rendering functions. The Track role
+governs placement and product presentation. The symbol governs validation, rendering and editable fields. A
+Present-local Process stays on its signal's processing chain and uses its own symbol there.
+
 NLE owns the Picture's source crop and layout. A crop selects a rectangle in the Source's display coordinates.
 The layout fits that rectangle into an Item frame with focal alignment and places the frame in the parent
-Composition. Source selection and placement are independent. Picture Processes receive the fitted result in
-Item coordinates before it is placed in the parent Composition. Post-layout translation, scale, rotation, opacity, colour treatment,
-frame decoration and animated variants are package Operators. Audio gain, fades, envelopes and similar treatments are
+Composition. A layout's `mirrored` bit reverses its local X axis and its clockwise rotation then turns
+the frame about its centre. The angle is normalized to one turn. The stored position and positive dimensions
+describe the unrotated frame. Source selection and placement are independent. Default Media and Composition placement creates
+a centred source-proportional frame with `fill`. `contain` shows the entire selected source while preserving its
+aspect ratio. `cover` preserves aspect ratio and clips the excess at the frame boundary. `fill` scales the two axes
+independently. Picture Processes receive the fitted result in Item coordinates. The parent placement reflects
+and rotates the processed Picture together with its frame. Item-local content transforms, opacity, colour treatment, frame
+decoration and animated variants are package Operators. Audio gain, fades, envelopes and similar treatments are
 Audio Operators. A product may install standard packages and present their fields as ordinary editing controls without
 giving those fields central SVML meaning.
 
@@ -126,7 +174,7 @@ giving those fields central SVML meaning.
 | Layer | Responsibility | Lifetime |
 | --- | --- | --- |
 | NLE Project | Composition, tracks, Items, relations and the edit frame grid | SVML document |
-| Product Session | Active Composition, navigation and track locks | Open editing session |
+| Product Session | Active Composition, navigation, Track locks and Track layout linking | Open editing session |
 | Browser | Selection, playhead, zoom, scroll, tools and pointer gestures | Editor interaction |
 | Projection | Timeline, Canvas and Inspector scenes | Rebuilt from current inputs |
 
@@ -148,11 +196,11 @@ syntax.
 
 The NLE Reader uses the document's discriminants, including `kind`, `source` and `role`, to identify the applicable
 fields and their meaning. A `Present` reads the reference and source time for its declared source. An `Adjust`
-reads its Operator, parameters and control time. A Track's signal and role determine the editing lane and its
+reads its Operator, parameters and control time. A Layout Item reads a Layout Source path and a source-time map. A Track's signal and role determine the editing lane and its
 presentation. The exact Component or Operator symbol selects the implementation for the package-owned values.
 
 Every authored value displayed or edited in an NLE panel comes from an explicit SVML field or a referenced
-SVML declaration. This includes occurrence names, text content, parameters and inline or shared values. A finite
+SVML declaration. This includes occurrence names, text content, parameters and layout. A finite
 editor projection can format those values, and it can follow explicit references for read-only observations such
 as a Media Asset's dimensions. The referenced owner's facts, the form's control definitions and computed display
 summaries retain their respective owners. The [NLE Editing Surface](nle-surface.md#field-display-and-writeback)
@@ -165,7 +213,7 @@ may contribute independently:
 
 - lowering and terminal behavior for the real audiovisual result;
 - a fixed Track role and readable source time for each Component symbol, plus a reader for authored text on text and subtitle Tracks;
-- finite Inspector sections for Component parameters, exact inline/shared Component value slots and Operator parameters;
+- finite Inspector sections for Component and Operator parameters;
 - pure authoring reducers that turn semantic operations into replacement closed values.
 
 These facets never grant Project authority. They cannot inject product markup, create Tracks, persist session
@@ -178,13 +226,14 @@ The three product surfaces retain different authority:
 | Surface | NLE-owned edit | Package-owned contribution | Never an SVML fact |
 | --- | --- | --- | --- |
 | Canvas | Picture frame, fit, focus and occurrence selection | actual rendered pixels; a future proven need may add bounded semantic handles | selection outlines, guides and preview resource addresses |
-| Inspector | occurrence, layout, source, Process timing and relationship structure | Component, Shared Value, Process and Reconstruction fields plus semantic reducers | control chrome and open/closed panel state |
-| Timeline | placement, Track structure, Item names, move/trim/split and duration handles for edge-aligned Processes | Component Track role, readable source time and factual text | color, row height, thumbnails, waveform, playhead and pointer drafts |
+| Inspector | occurrence, layout, source, Process timing and relationship structure | Component, Process and Reconstruction fields plus semantic reducers | control chrome and open/closed panel state |
+| Timeline | placement, Track structure, Item names and move/trim/split | Component Track role, readable source time and factual text | color, row height, thumbnails, waveform, playhead and pointer drafts |
 
 Moving an unlocked Item is NLE placement. Media, Components, local Compositions and Adjusts share the same trim
 and split operations. NLE slices each Source or Control relation and the occurrence's attached Processes.
-Splitting also requires the Item to be free of Transition and Matte endpoint relationships. An edge-aligned
-Process follows the NLE rules below. The package owns the values sampled in its Control domain.
+Studio allows splitting writable Items outside their Transition windows. A Matte content split keeps the original
+relation on the left and gives the right fragment its own relation to the same source. Matte sources stay intact.
+An edge-aligned Process follows the NLE rules below. The package owns the values sampled in its Control domain.
 
 ## First Project document
 
@@ -207,15 +256,18 @@ order by moving a definition before another definition or to the end. A Composit
 - one NLE-owned Picture frame, fit mode and focal alignment;
 - ordered occurrence-local Picture and Audio Processes;
 - exact Item-local Control time for Processes and Adjusts;
-- explicit Picture Transition and Matte relations between Present Items;
+- explicit Picture Transitions between Presents and Mattes targeting Picture Presents or Adjusts;
 - portable Media Asset document references;
-- installed component package symbols, occurrence-local closed parameters, inline/shared Component value bindings and
+- installed component package symbols, closed local parameters and optional Project parameter record references, and
   package-defined Media input references;
 - optional package-owned reconstruction for an exact mapped Media Picture read.
 
 Picture Tracks are ordered back-to-front. Their Item order is the direct paint order within a Track. Audio
-contributions mix additively. Media and Composition Presents can contribute coordinated Audio on Picture Tracks, or
-Audio alone on Audio Tracks. A Component Present supplies a Picture.
+contributions mix additively from both Track kinds. A Media Present uses Picture, Audio or both. Media placement
+uses all accepted signals. Audio detachment repartitions an audiovisual Media Present into Picture and Audio
+Presents of the same source, with independent edits thereafter. A Media Frame Present reads a fixed video sample
+on a `picture` role Track and contributes Picture only. A Component Present supplies a Picture. A Composition
+Present uses Picture and Audio together on a `picture` role Track.
 
 The canvas is a unit-neutral logical Picture domain. It does not choose output pixels, frame rate or a background
 colour. A visible background is an explicit Picture contribution; delivery policy may separately composite
@@ -223,22 +275,34 @@ transparency.
 
 ## Present and source time
 
-A Present owns one Media, Component or local Composition occurrence. Its placement selects the span in the current
+A Present owns one Media, Media Frame, Component or local Composition occurrence. Its placement selects the span in the current
 Composition and its source-time map selects the positions to read.
 
-`sourceTime.pieces` are stored in the Item-local target domain `[0, duration]`. The Project can validate that
+`sourceTime.pieces` are stored in the Item-local target domain `[0, duration]`, or in the retained authored clock
+of a Composition Present with a [reading window](#nested-composition). The Project can validate that
 target relation while the Source is offline. Lowering attaches the resolved finite Source domain and rejects a
 relation that reads outside it. Move changes Programme placement; trim slices and rebases source time; slip shifts
-source coordinates; retime replaces the explicit relation.
+source coordinates. Retime replaces the explicit relation and can update the visible duration in the same command.
+The visible duration limits evaluation of that occurrence's authored Process timing.
 
 A Source supplies readable time independently of the Present's placement. Timed Media and Compositions supply a
 finite duration. Each Component definition declares readable source time as constant, timed with a finite duration,
 or timed from zero onward. Trim preserves the source position of the retained time
 and can expose more source where the boundary mapping has a valid extension. Constant sources continue to supply
 the same picture while a window extends. A split creates two windows into the same authored source. Internal words,
-animation events and other parameter values keep their original source coordinates. A Component can independently use
-the Item's visible edges for occurrence-local animation. A timed Component that can evaluate beyond its last authored
+animation events and other parameter values keep their original source coordinates. Delivery supplies each Component's
+render callback with its Source time, Item-local time and full visible Item duration. The Component chooses which
+clock drives each behavior. A timed Component that can evaluate beyond its last authored
 event receives the finite span required by each compiled occurrence.
+
+Slicing retains authored mapping boundaries inside the selected range. Extending an edge continues its
+boundary piece over the enlarged range. An edit computes cubic subdivisions in
+exact rational arithmetic. A derived coordinate outside the exact wire range is stored at the nearest picosecond.
+Both fragments of a split use the same projection of their shared source boundary.
+
+An audiovisual Media Present uses the same Source mapping for both signals. Audio execution follows forward
+curves by preserving local pitch on the output PCM grid. Picture execution selects samples from the mapped
+Picture clock.
 
 Media Present Items reference portable Media Asset documents. Opening and saving the Project performs no Media
 inspection. The Host resolves a used reference only while lowering and supplies invocation-local `ResolvedMedia`.
@@ -251,57 +315,38 @@ Missing packages, Media inputs and outputs fail with the exact Item and requeste
 Package authoring may derive a finite, potentially dynamic list of Media input roles from one Component occurrence's
 closed parameters. The Project still stores a flat explicit name-to-Media-reference map. The package validates how
 those names correspond to its internal rows or roles; NLE validates identity and portability without learning the
-package's parameter structure.
+package's parameter structure. When a parameter edit removes a declared input, NLE removes the occurrence's binding
+in the same transaction. An optional input can remain unbound during authoring, with the resulting picture defined by the Component.
 
-## Shared Values
+## Item parameters and layout
 
-A Project owns one top-level registry of typed reusable Shared Values. Each value has one local id, author-facing
-name, declaration and closed value. A declaration is an exact package Component slot, one exact package Operator's
-parameter value, or an NLE-owned semantic slot such as `picture.layout`. The registry supplies common identity, add/replace/remove,
-reverse-user indexing, deletion protection, Inspector ownership and session lock checks without erasing the declaration
-owner's meaning.
+Component Presents, Processes, Adjusts and Transitions store closed parameters. Package authoring and delivery select
+their behavior by the exact package symbol. Presets supply initial parameters at placement. A Component definition may
+declare disjoint groups of top-level parameters. A Component Present supplies each group inline or references one named
+SVML Project record for its component symbol and group. NLE resolves one owner for each parameter key and routes edits there.
+Creating a record copies the current effective group and binds its occurrence in one transaction. Returning to local
+values copies the selected group inline. The resulting combined parameters drive text, timing, authoring and delivery.
+A Picture stores its frame directly or names a Layout Item for time-varying placement. Source crop stays on
+the occurrence in either case.
 
-The registry is scoped to the NLE Project. Items in any Composition may share one value,
-all bindings participate in the same Project revision and save lifetime, and current reverse users are derived by one
-disposable Project index. Shared Values do not reference other Shared Values, contain expressions or identify arbitrary
-document paths. Only an explicit owner-defined parameter position may reference one, and its declaration must match
-that position. A referenced value can be removed only after its users are explicitly rebound, unbound or removed,
-including atomically in the same Project transaction.
-
-For a Component declaration, a Component Present stores each exact package slot as either an inline closed value or a
-reference to one compatible Project Shared Value. Occurrence-local `parameters` and value slots remain separate facts;
-NLE never merges their JSON objects or interprets package fields. Duplicate slots, missing references, non-Component
-values and cross-Component bindings are invalid. Inline and shared ownership use the same package projector, reducer
-and lowering meaning selected by the exact `(Component, slot)` pair.
-
-Sharing an inline Component value creates one declared Project value and replaces that occurrence's binding with a
-reference. Linking selects another compatible value. Unlinking copies the currently resolved value back inline, so
-the audiovisual result does not change merely because sharing ended. Removing a slot is a lower-level structural
-command, not the generic unlink operation; a package-specific materializer or operation must first establish that an
-absent slot is meaningful. Editing inline ownership changes one Item; editing shared ownership changes the Project
-value and guards every current user's Track.
-
-`picture.layout` is the first NLE declaration because frame, fit and focal alignment are NLE meanings. A Picture
-appearance stores either one inline layout or one reference to a compatible Shared Value. The crop belongs to
-the occurrence. Spatial authoring can
-promote an inline layout, link another Picture Item, edit the shared owner, or unlink an Item by copying the resolved
-layout back inline. Canvas, Inspector and delivery compilation resolve the reference before using its geometry.
-
-An Inspector identifies one Shared Value owner, its declaration and all current users. Editing the owner through a session requires every user's Track to be writable. Link and unlink remain occurrence-local edits. A package preset or copied value is materialization and creates no reference;
-it is deliberately distinct from persistent sharing.
-
-For an Operator declaration, any Present-local Process or Adjust using that exact package symbol may bind its whole
-closed parameter value by id. Inline and shared parameters use the same package authoring contribution. Editing a
-shared Process parameter replaces the one Project value and guards every current user's Track. This covers future
-package Operators without adding NLE-specific parameter classes.
+Selection belongs to the NLE Product Session. A batch edit can target explicit occurrences and update their
+own fields through one Project transaction. The resulting document records the edited values on each occurrence.
+Track layout linking applies the current spatial edit to the Track's Items with their own Picture layouts.
+The gesture carries relative movement, size and orientation. Inspector fields assign only the addressed values.
+Crop, Layout Item binding and source timing belong to each occurrence and have separate edits.
 
 A timed Media Picture can select package-owned reconstruction for its exact source read after source-time mapping.
+
+A Media Frame references an accepted video and holds a single exact point in its Media clock. Its source-time
+mapping is one unwrapped zero-rate segment covering the occurrence. The occurrence carries Picture layout,
+optional crop and Picture processes. Move, trim and split use the ordinary Present operations. Trim and split
+change the held interval and preserve the sample coordinate.
 
 ## Nested Composition
 
 A Composition Present references another Project-owned Composition by local id; it never embeds another Project or a
 recursive JSON subtree. The referenced Composition retains its own local Timeline and Picture canvas. The occurrence
-owns parent placement, Picture layout, optional Audio participation and occurrence-local Processes. One definition may
+owns parent placement, Picture layout and separate occurrence-local Picture and Audio Processes. One definition may
 be used repeatedly by any number of Compositions. Unreferenced definitions remain valid author material, while direct
 or indirect reference cycles are rejected with their path.
 
@@ -309,15 +354,19 @@ Composition definitions do not accept package parameters or Media inputs. Reusab
 Components; nested Composition is direct NLE author structure. All definitions remain inside one NLE Project Service,
 revision, undo history and savepoint.
 
-Compilation recursively expands each referenced definition, namespaces its content by occurrence path, pulls its exact
-temporal regions back into parent time and applies the outer Item layout and Processes.
+Compilation keeps each referenced Composition in its own clock and canvas. Each parent Picture sample evaluates the
+Composition Item's source-time relation, then samples the child at the resulting rational local position and boundary
+side. Child cuts, control clocks and nested references resolve there. The Item applies its own layout and Processes
+in the parent. This supports successive curved mappings without solving for child events in parent time.
 
-The Composition Item's `sourceTime` is the exact relation from Item-local time to referenced-Composition time.
-Lowering uses the shared temporal preimage algebra to pull back child Occurrences, restrictions and Control mappings.
-Piecewise affine rate, reverse, hold and wrap therefore remain exact, including the relations produced by trim, slip,
-split, roll and ripple edits when the resulting Project is valid. One child region may have multiple parent preimages;
-lowering emits their finite union rather than selecting one or sampling. Non-constant cubic preimage remains an
-explicit refusal because its roots cannot in general be represented by the rational temporal value model.
+A Composition Item may store an explicit reading window on its authored source-time clock. Its start is the offset
+of the visible read and its duration is the full authored clock extent. Split, inward trim and roll within that clock
+move the window edges while keeping the same mapping. Outward trim reveals retained time first, then adds a separate
+continuation of the edge piece where the child supplies a valid range. The mapping retains the original coefficients
+and records the boundary of the continuation so the original read keeps its audio processing phase. An explicit
+speed edit authors a new source-time clock.
+Audio evaluates each child mix in the child's clock and retimes it at the parent read, preserving the original
+reader phase across a split or inward trim at the same Programme placement.
 
 ## Process and Adjust
 
@@ -326,42 +375,63 @@ Neither is reconstructed from a hidden Display tree.
 
 A Process is an authored use of one installed package Operator. A Present appearance owns an ordered list of
 Processes, evaluated inner-to-outer after Source fitting for Picture or after Source use for Audio. Each Process stores
-its stable package symbol, enablement, an inline or shared closed parameter value and exact Item-local Control time.
+its stable package symbol, enablement, a closed parameter value and exact Item-local Control time.
 Package display metadata and Inspector implementations are not Project facts.
 
 An Adjust is an independently timed Timeline Item applying one Operator to the Picture or Audio accumulated below
 its ordered Track position. The Track kind selects its medium. Outside the Adjust range, the accumulated signal
-passes through unchanged. Compilation limits the Adjust to its authored range.
+passes through unchanged. Compilation limits the Adjust to its authored range. A Track's role classifies the
+Item for editing. The Operator and its parameters specify the processing.
 
 A programme look is a Picture Adjust spanning the desired section. Its position in the Track order selects the
 Picture it grades. Tracks above it compose onto the graded Picture. A look scoped to one Present instead uses a
 Process with the same Operator and parameters in that Present's Picture appearance.
+An Operator can grade its input with a 3D lookup table selected by its parameters. The Adjust owns the range and
+stack position through the same fields as any other Picture Adjust.
 
 The selected package Process or Adjust uses the `signal` input. The compiler maps Item-local Control time into
 programme time. A Process can store explicit map pieces or align a fixed-duration interval to the Present's start
 or end. Alignment maps that interval linearly to the stable Control domain and holds its boundary values outside
 the interval. A shorter Present shows the portion next to the aligned edge at the same rate.
 
+An explicit Process map has its own authored extent. It can extend beyond the current Item duration.
+Playback intersects the map with the visible occurrence and preserves the full Operator Control domain. Retime
+preserves the authored map, and restoring the Item duration makes previously hidden portions visible again.
 Trim and roll slice explicit maps and resolve aligned intervals against the edited edges. Split preserves the
 sampled curve on both fragments. The fragment with the original aligned edge retains the alignment, and the other
 fragment keeps an explicit slice of the original map with the same Control duration.
 
 ## Transitions and Mattes
 
-Transition and Matte are explicit relationships between enabled Presents with Picture output in one Composition.
-A Picture Transition places its two endpoints on one Track. The
-outgoing Item begins first, the incoming Item begins before the outgoing Item ends, and the incoming Item ends after
-the outgoing Item. Their overlap is evaluated by one package Operator with exact `outgoing` and `incoming` inputs;
-outside that overlap, each Item remains directly visible. Transition chains forbid ambiguous incoming/outgoing
-branches and overlapping transition ranges.
+Transition and Matte are explicit relationships in one Composition.
+A Picture Transition joins two adjacent Items on one Picture Track. Their common edge sets its cut. The Transition
+owns a positive exact duration, centered on that cut. Both halves fit within their respective Items. Windows of
+consecutive Transitions may touch. During the window, a package Operator receives both Picture inputs and
+Control time over the authored duration. Each Item contributes its normal Picture elsewhere.
 
-A Matte uses the alpha of the source Picture to multiply the content Picture's alpha at the same Composition time
-and coordinates. The source must cover the complete content range. Its Picture is drawn only as an input to the
-relationship. One content has at most one direct Matte, dependencies must be acyclic, and a Transition cannot
+Roll moves the common edge by trimming both Items in one transaction. The two outer edges and the Transition
+duration stay fixed. A split outside a Transition's half-window, including its outer boundary, preserves the
+relationship on the fragment that retains the common edge. Both fragments keep their original Group membership.
+
+The compiler extends the Picture read of each endpoint into the opposite half of the window. It follows the
+terminal source mapping inside the readable Source and holds the exact readable edge when it reaches a source
+boundary. A curved edge extends along its terminal tangent, with the same precision policy for derived
+coordinates. Item-local Picture controls hold at the authored Item boundaries. Audio follows the authored Item
+windows.
+
+A Matte uses an enabled Picture Present as its source. Its alpha is sampled at the target's Composition
+time and coordinates. For a Picture Present target, alpha weights that Item's Picture contribution.
+For a Picture Adjust target, the Operator processes its complete accumulated input and the result is mixed with
+that input per pixel. Alpha zero retains the input, alpha one selects the processed Picture, and intermediate
+alpha interpolates the premultiplied Pictures. The Adjust's time window and Track position select when and
+what it processes. Both targets must be enabled. The source must cover the complete target range, and its Picture
+is drawn only as an input to the relationship. One target has at most one direct Matte, dependencies must be acyclic, and a Transition cannot
 consume an Item reserved as a matte source. Audio evaluation follows each Item's Audio settings.
+When splitting Matte content, the Item split command supplies `rightMatteId` for the new relation to the original
+source. Both fragments must remain covered.
 
-Transition Controls receive implicit linear mappings over the overlap. Compilation resolves Matte dependencies
-before Transition chains.
+Transition Controls receive implicit linear mappings over the centered window. Compilation resolves Present Mattes
+before Transition chains and applies Adjust Mattes at their Track position.
 
 ## Transactions and open lifetime
 
@@ -374,9 +444,8 @@ One user or Agent gesture submits one revisioned Service transaction. Its comman
 clone, the complete result is validated once, and either the Service publishes one new snapshot and revision or its
 state remains untouched. A stale expected revision is rejected before mutation. The first command vocabulary covers
 Project metadata, Composition add/update/remove, Track add/move/update/remove and Item
-add/update/move/reorder/trim/slip/retime/split/roll/ripple-trim/
-detach-audio/replace/remove. Item reorder inserts one Item before another on its Track, or at the end, and changes
-only the Track's Item order. The transaction removes Tracks that had Items before the edit and are empty after all
+add/update/move/trim/slip/retime/split/roll/ripple-trim/detach-audio/replace/remove.
+The transaction removes Tracks that had Items before the edit and are empty after all
 commands run. Empty Tracks authored explicitly are valid, and a Track refilled within the same edit keeps its identity.
 Undo restores the original Track together with its Items. Ripple scope is always an explicit Item set supplied by
 the caller; Project editing does not infer a hidden selection, Track suffix or magnetic Timeline policy. Processes have direct ordered
@@ -390,9 +459,6 @@ and Item deletion retain the Group ID while at least two members remain and remo
 Add, replace and remove commands address complete Group records. A move or ripple displacement supplies the
 entire Group with one delta. Trimming and other Item-local edits address their chosen Item. Splitting adds the
 new piece to the same Group.
-Shared Values have one direct add/replace/remove command family. Component Items retain explicit value-binding
-set/remove commands, while pure Component-value, Process-parameter and Picture-layout planners own share, link and
-unlink. Complete-result validation permits one atomic rebind-and-remove gesture without exposing an invalid state.
 
 The same package exposes the pure Project transaction underneath the Service so explicit programs can
 transform a value without inventing an open lifetime. That pure function has no revision: concurrency is meaningful
@@ -405,14 +471,10 @@ background hash comparison. File watching and platform file I/O remain Host or a
 ## Authoring planners and disposable indexes
 
 Pure materialization planners translate explicit caller choices into ordinary Project transactions for Media Asset,
-component and local Composition Presents, Adjust Items and Transitions. At a direct Picture cut, exactly one Item
-ends, exactly one Item begins, and no other Item spans that boundary. Transition materialization takes an explicit
-set of Items to displace, including the incoming Item, and atomically creates the endpoint overlap and its relation.
-The outgoing Item anchors the cut. The planners perform no file access, package evaluation or Service mutation. A direct spatial
-planner similarly translates source crop, frame, fit and focal-alignment plus explicit
-share/link/unlink intentions into Item or Shared Value transactions; editor pointer drafts and snapping remain Product Session interaction. Component-value and Process-parameter planners likewise translate explicit share, link and
-unlink intentions into ordinary binding, Item and Shared Value commands. All three unlink operations preserve the
-resolved value by copying it inline.
+component and local Composition Presents, Adjust Items and Transitions. At a direct Picture cut, the outgoing Item ends where the incoming Item begins. Transition materialization stores the
+pair, duration and selected Operator as one relation. The planners perform no file access, package evaluation or
+Service mutation. A direct spatial planner translates crop, frame, fit, focal alignment and Layout Item
+follow or unfollow into Item transactions. Pointer drafts and snapping remain Product Session interaction.
 
 An author-program materializer is another explicit caller of these planners. It evaluates a finite TSX author program
 at author time, assigns stable ids and emits ordinary Project transactions. It may leave a Component Present opaque or
@@ -420,22 +482,26 @@ materialize an editable local Composition when the component publishes that boun
 arbitrary expressions or an AIGC graph in the Project.
 
 A disposable Composition or Project index accelerates lookup of Items, Media Asset users, component users,
-Shared Value users, Composition users and relation participants. It is rebuilt from one exact snapshot and is
+Composition users and relation participants. It is rebuilt from one exact snapshot and is
 never serialized or treated as another authority.
 
 ## Delivery compilation
 
-The delivery compiler reads one accepted NLE snapshot, its resolved Media and selected npm render contributions.
-The Root programme ends at the latest Item edge. Each Track's Picture switch gates its Presents, Picture Adjusts
-and Matte source contributions. A disabled Matte source bypasses its alpha mask while retaining the relation.
+The delivery compiler reads one accepted NLE snapshot, its resolved Media and Layout Sources, and selected npm render contributions.
+The compiler consumes NLE's authored signal destinations and programme boundary for the selected Composition.
+Each Track's Picture switch gates its Presents, Picture Adjusts and Matte source contributions. With the source
+Track's Picture switched off, the target evaluates in full and the Matte relation is retained.
 The Audio switch gates the Track's Audio Presents and Adjusts, including Audio carried by Picture Presents.
 Picture fitting places source content in the Item's local
 frame, then places that frame on the Composition canvas. Picture and Audio of one Media Present share exact placement
 and source-time mapping. The compilation request selects how the resulting programme is sampled.
 
-The Component receives occurrence-local parameters on the Item and a separate map of resolved slot values. Inline
-and shared bindings resolve to the same package-owned value. The compiler produces a frame-addressed `HtmlProgram`
-and a continuous `AudioProgram` as requested. See [delivery compilation](html-video-delivery.md).
+The Component receives its effective parameters and resolved Media inputs. Component delivery either supplies the bounds of its
+Picture directly or measures the intrinsic extent of its in-flow HTML with resolved resources before spatial compilation.
+The Component also receives the current Item frame dimensions, resolved from the authored Layout or its Layout Item.
+Frame size is determined before the Source is rendered. Source measurement determines the input region for crop and fit.
+The compiler produces a frame-addressed `HtmlProgram` and a continuous `AudioProgram` as requested.
+See [delivery compilation](html-video-delivery.md).
 
 ## Current implementation boundary
 
@@ -464,15 +530,12 @@ The implementation preserves these invariants:
   Matte sources independently;
 - Media and component Presents compile headlessly into Picture or Audio programs for the requested output;
 - component Media inputs resolve at the Host seam and reconstruction remains attached to the selected mapped read;
-- Project Shared Values use one typed registry and lifecycle while exact Component, Operator and NLE declarations validate every
-  binding, derive cross-Composition users and retain their own lowering meaning;
-- package Component values lower separately from local parameters, with symmetric inline/shared ownership, explicit
-  linking, session locks and one Inspector/lowering meaning; `picture.layout` preserves the same ownership behavior for
-  NLE-owned geometry;
+- Operator parameters and static Picture layouts belong to each occurrence. Components can also reference named Project
+  parameter records. Layout Item references resolve the authored time-varying placement;
 - materialization and direct spatial planners produce ordinary atomic Project transactions;
 - disposable indexes derive reverse references from canonical Project facts;
-- one Project owns a Root plus reusable acyclic Composition definitions, whose occurrences expand using exact rate, reverse, hold,
-  wrap and edit pullback;
+- one Project owns a Root plus reusable acyclic Composition definitions, whose Picture reads evaluate exact rate, reverse,
+  hold, wrap and curves in each child's local clock;
 - Picture contain, cover, fill and focal placement lower to the expected spatial maps;
 - disabled Tracks, Items and Processes and missing materials produce precise observable behavior;
 - lowering consumes SVML facts and selected implementations.

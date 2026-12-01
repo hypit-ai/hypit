@@ -23,7 +23,7 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
 
 export function audioInputs(node: AudioNode): readonly string[] {
   switch (node.kind) {
-    case "silence": case "use": return [];
+    case "silence": case "use": case "composition": return [];
     case "restrict": return [node.input];
     case "mix": return node.inputs;
     case "apply": return [node.input];
@@ -34,6 +34,7 @@ function assertNode(id: string, node: AudioNode, program: CompilationGraph): voi
   assertIdentity(id, "Audio node id");
   switch (node.kind) {
     case "silence": return;
+    case "composition": assert(node.child.audio !== undefined, `Audio ${id} requires a Composition Audio root.`); return;
     case "use": {
       const occurrence = program.occurrences[node.occurrence];
       assert(occurrence?.audio !== undefined, `Audio use ${id} requires a Audio read on ${node.occurrence}.`);

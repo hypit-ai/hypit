@@ -36,6 +36,8 @@ Read the current system from authority toward implementation.
   Delivery Action 与 npm 执行边界。
 - [NLE](nle.md) — direct audiovisual composition, the SVML Project document, per-document Service transactions and
   exact composition semantics.
+- [NLE 画面调节](nle-picture-adjustment.md) — 标准调节参数、颜色运算顺序、LUT 资源和预设的归属。
+- [Feedback](feedback.md) — project-owned review notes, exact time anchors and the Studio interaction.
 
 ### 4. Product and Surface designs
 
@@ -44,6 +46,7 @@ Read the current system from authority toward implementation.
 - [NLE Editing Surface](nle-surface.md) — guarded Project edits and caller-supplied editing context,
   finite observations and projection invalidation.
 - [NLE Studio](nle-studio.md) — NLE Product Provider, browser-session boundary, persistence and Media/preview ports.
+- [NLE Studio 属性面板设计](nle-studio-inspector.md) — 选中对象清单、SVML 键值树、时间线详情和面板验收。
 - [NLE Studio 后端 API](nle-studio-api.md) — 现有接口总览，从左上角素材区开始逐项联调。
 - [NLE 后端能力审计](nle-backend-capability-audit.md) — 把产品验收能力映射到当前 Owner 事实、Product Operation、
   Executor Action 与实现缺口。
@@ -51,6 +54,17 @@ Read the current system from authority toward implementation.
 ### 5. Distribution and implementation growth
 
 - [Package architecture](package-architecture.md) — release boundaries for authoring, NLE compilation and Executors.
+
+## NLE design map
+
+| Question | Authority |
+| --- | --- |
+| What survives reopening? | [NLE Project](nle.md#project-session-and-projections) and the [SVML schema](../packages/nle/SVML.md) define the document. |
+| How do timeline and canvas edits commit? | [Editing Surface](nle-surface.md#commands-and-observations) defines the revisioned boundary. [Studio](nle-studio.md#pointer-gestures) defines the gestures and their session state. |
+| How does a package reach the editor? | [Project package environment](project-host.md#package-environment) defines activation and offering selection. [Studio catalog](nle-studio.md#catalog-and-property-panel) defines cards and their placement. |
+| What can the right panel edit? | [Inspector design](nle-studio-inspector.md) maps selected objects to fields. [Editing Surface](nle-surface.md#presentation-and-authoring-facets) defines the package contract and writeback. |
+| How do preview and export evaluate the edit? | [NLE compilation](nle.md#delivery-compilation) and [HTML delivery](html-video-delivery.md) define the evaluation and execution boundaries. |
+| What works today and what still needs a decision? | [Studio API](nle-studio-api.md) and the [capability audit](nle-backend-capability-audit.md) record current entry points and gaps. [Jensen](../examples/ranking-jensen/README.md#studio-observation-project) supplies an integrated walkthrough. |
 
 The constitution precedes package layout. The other pages project it into engineering decisions. Exact
 schemas, operations and adapters live beside their owner code.

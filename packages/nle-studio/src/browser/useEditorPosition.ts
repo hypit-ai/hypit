@@ -30,8 +30,8 @@ export function useEditorPosition(session: NleStudioOpenProjection | undefined, 
     const frame = navigationFrame.current;
     navigationFrame.current = undefined;
     restoreRef.current({
-      frame: frame ?? (Number.isSafeInteger(position?.frame)
-        ? Math.max(0, Math.min(session.timeline.scene.maximumFrame - 1, position!.frame)) : 0),
+      frame: Math.max(0, Math.min(session.timeline.scene.programmeEndFrame,
+        frame ?? (position !== undefined && Number.isSafeInteger(position.frame) ? position.frame : 0))),
       selection: editableSelection(session.timeline.scene, Array.isArray(position?.selection) ? position.selection.filter(id => typeof id === "string") : []),
       previewExpanded: initial ? saved.previewExpanded : value.previewExpanded,
     });

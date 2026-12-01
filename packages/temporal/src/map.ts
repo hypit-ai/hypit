@@ -40,6 +40,11 @@ export type TemporalMapEvaluation = {
   readonly sourceSide: TemporalMapSide;
 };
 
+export type RationalTemporalMapEvaluation = {
+  readonly position: Rational;
+  readonly sourceSide: TemporalMapSide;
+};
+
 /** One exact germ at a temporal position. `before` and `after` remain distinct at cuts. */
 export type TemporalMapPoint = {
   readonly position: ExactTemporalValue;
@@ -124,10 +129,9 @@ export type TemporalMapEvaluator = (
 
 function stagePiece(
   stage: TemporalMapStage,
-  targetAt: ExactTemporalValue,
+  target: Rational,
   side: TemporalMapSide,
 ): TemporalMapPiece | undefined {
-  const target = exactTemporalRational(targetAt);
   const inside = stage.pieces.find((candidate) => {
     const start = exactTemporalRational(candidate.target.start);
     const end = exactTemporalRational(candidate.target.end);
@@ -161,9 +165,8 @@ function cubicPosition(piece: Exclude<TemporalMapPiece, TemporalAffineMapPiece>,
   );
 }
 
-function pieceValue(piece: TemporalMapPiece, targetAt: ExactTemporalValue): ExactTemporalValue {
-  const target = exactTemporalRational(targetAt);
-  if (!isAffineTemporalMapPiece(piece)) return exactTemporalValue(cubicPosition(piece, target));
+function piecePosition(piece: TemporalMapPiece, target: Rational): Rational {
+  if (!isAffineTemporalMapPiece(piece)) return cubicPosition(piece, target);
   const delta = subtract(target, exactTemporalRational(piece.target.start));
   const rate = rational(BigInt(piece.rate.numerator), BigInt(piece.rate.denominator));
   let source = add(exactTemporalRational(piece.sourceAtStart), multiply(delta, rate));
@@ -173,7 +176,11 @@ function pieceValue(piece: TemporalMapPiece, targetAt: ExactTemporalValue): Exac
     const wrapLength = subtract(wrapEnd, wrapStart);
     source = add(wrapStart, modulo(subtract(source, wrapStart), wrapLength));
   }
-  return exactTemporalValue(source);
+  return source;
+}
+
+function pieceValue(piece: TemporalMapPiece, target: ExactTemporalValue): ExactTemporalValue {
+  return exactTemporalValue(piecePosition(piece, exactTemporalRational(target)));
 }
 
 /** Evaluate or extrapolate one affine piece without attaching it to a complete Map stage. */
@@ -215,6 +222,7 @@ function slicedCubicControls(
   piece: Exclude<TemporalMapPiece, TemporalAffineMapPiece>,
   start: ExactTemporalValue,
   end: ExactTemporalValue,
+  encode: (value: Rational) => ExactTemporalValue,
 ): readonly [ExactTemporalValue, ExactTemporalValue, ExactTemporalValue, ExactTemporalValue] {
   const targetStart = exactTemporalRational(piece.target.start);
   const targetLength = subtract(exactTemporalRational(piece.target.end), targetStart);
@@ -235,18 +243,14 @@ function slicedCubicControls(
     subtract(sourceEnd, multiply(span, cubicDerivativeThird(controls, until))),
     sourceEnd,
   ] as const;
-  return [
-    exactTemporalValue(selected[0]),
-    exactTemporalValue(selected[1]),
-    exactTemporalValue(selected[2]),
-    exactTemporalValue(selected[3]),
-  ];
+  return [encode(selected[0]), encode(selected[1]), encode(selected[2]), encode(selected[3])];
 }
 
 /** Restrict or polynomially extrapolate one piece over an exact target range. */
 export function extrapolateTemporalMapPieceRange(
   piece: TemporalMapPiece,
   range: TemporalRange,
+  encodeCubicPosition = exactTemporalValue,
 ): TemporalMapPiece {
   assertExactTemporalValue(range.start, "Temporal piece range start");
   assertExactTemporalValue(range.end, "Temporal piece range end");
@@ -257,12 +261,14 @@ export function extrapolateTemporalMapPieceRange(
       sourceAtStart: extrapolateTemporalAffineMapPiece(piece, range.start),
       rate: structuredClone(piece.rate),
       ...(piece.wrap === undefined ? {} : { wrap: structuredClone(piece.wrap) }),
+      ...(piece.holdSide === undefined ? {} : { holdSide: piece.holdSide }),
     };
   }
   const [sourceAtStart, sourceControl1, sourceControl2, sourceAtEnd] = slicedCubicControls(
     piece,
     range.start,
     range.end,
+    encodeCubicPosition,
   );
   return { target: structuredClone(range), sourceAtStart, sourceControl1, sourceControl2, sourceAtEnd };
 }
@@ -271,6 +277,7 @@ export function extrapolateTemporalMapPieceRange(
 export function sliceTemporalMapPieces(
   pieces: readonly TemporalMapPiece[],
   range: TemporalRange,
+  encodeCubicPosition = exactTemporalValue,
 ): readonly TemporalMapPiece[] {
   assertExactTemporalValue(range.start, "Temporal piece slice start");
   assertExactTemporalValue(range.end, "Temporal piece slice end");
@@ -287,7 +294,7 @@ export function sliceTemporalMapPieces(
       start: subtractExactTemporalValues(start, range.start),
       end: subtractExactTemporalValues(end, range.start),
     };
-    result.push({ ...extrapolateTemporalMapPieceRange(piece, { start, end }), target });
+    result.push({ ...extrapolateTemporalMapPieceRange(piece, { start, end }, encodeCubicPosition), target });
   }
   return result;
 }
@@ -310,6 +317,7 @@ export function coalesceTemporalMapPieces(pieces: readonly TemporalMapPiece[]): 
       && previous.rate.numerator === piece.rate.numerator
       && previous.rate.denominator === piece.rate.denominator
       && sameRange(previous.wrap, piece.wrap)
+      && previous.holdSide === piece.holdSide
       && compareExactTemporalValues(
         extrapolateTemporalAffineMapPiece(previous, piece.target.start),
         piece.sourceAtStart,
@@ -325,18 +333,22 @@ export function coalesceTemporalMapPieces(pieces: readonly TemporalMapPiece[]): 
   return result;
 }
 
-function sidedPieceValue(
+function sidedPiecePosition(
   piece: TemporalMapPiece,
-  targetAt: ExactTemporalValue,
+  target: Rational,
   sourceSide: TemporalMapSide,
-): ExactTemporalValue {
-  const position = pieceValue(piece, targetAt);
+): Rational {
+  const position = piecePosition(piece, target);
   if (!isAffineTemporalMapPiece(piece) || piece.wrap === undefined || sourceSide !== "before"
-    || compareExactTemporalValues(position, piece.wrap.start) !== 0) return position;
+    || compare(position, exactTemporalRational(piece.wrap.start)) !== 0) return position;
   // wrap.start/after and wrap.end/before are the two exact representatives of
   // the cyclic seam. Keeping the representative and side together avoids a
   // renderer-specific "reverse endpoint" exception.
-  return structuredClone(piece.wrap.end);
+  return exactTemporalRational(piece.wrap.end);
+}
+
+function sidedPieceValue(piece: TemporalMapPiece, target: ExactTemporalValue, side: TemporalMapSide): ExactTemporalValue {
+  return exactTemporalValue(sidedPiecePosition(piece, exactTemporalRational(target), side));
 }
 
 function pieceDirection(piece: TemporalMapPiece): -1 | 0 | 1 {
@@ -344,6 +356,10 @@ function pieceDirection(piece: TemporalMapPiece): -1 | 0 | 1 {
     ? Math.sign(piece.rate.numerator) as -1 | 0 | 1
     : compareExactTemporalValues(piece.sourceAtStart, piece.sourceAtEnd) < 0 ? 1
       : compareExactTemporalValues(piece.sourceAtStart, piece.sourceAtEnd) > 0 ? -1 : 0;
+}
+
+function heldSide(piece: TemporalMapPiece): TemporalMapSide {
+  return isAffineTemporalMapPiece(piece) ? piece.holdSide ?? "after" : "after";
 }
 
 function assertPiece(
@@ -390,6 +406,8 @@ function assertPiece(
   assert(Number.isSafeInteger(piece.rate.numerator), "Temporal Map rate numerator is invalid.");
   assert(Number.isSafeInteger(piece.rate.denominator) && piece.rate.denominator > 0,
     "Temporal Map rate denominator is invalid.");
+  assert(piece.holdSide === undefined || (piece.rate.numerator === 0
+    && (piece.holdSide === "before" || piece.holdSide === "after")), "Temporal Map hold side requires a zero rate.");
   if (piece.wrap !== undefined) {
     const wrapStart = exactTemporalRational(piece.wrap.start);
     const wrapEnd = exactTemporalRational(piece.wrap.end);
@@ -485,27 +503,30 @@ export function composeTemporalMaps(first: TemporalMap, second: TemporalMap): Te
  * A TemporalMap is a piecewise relation, so an unsided value at a piece or gap
  * boundary is ambiguous. Content beginning at a frame or sample boundary uses
  * `after`; an exclusive interval end uses `before`. Reverse pieces flip the
- * side at every stage. A hold deliberately starts a new `after` side at its
- * fixed source position: it selects that position as content instead of
- * pretending that a zero derivative still carries an earlier orientation.
+ * side at every stage. A hold selects a fixed side, defaulting to `after`.
  */
 function evaluateTemporalMapCore(
   value: TemporalMap,
-  targetAt: ExactTemporalValue,
+  targetAt: Rational,
   side: TemporalMapSide,
-): TemporalMapEvaluation | undefined {
+): RationalTemporalMapEvaluation | undefined {
   let current = targetAt;
   let sourceSide = side;
   for (const stage of value.stages) {
     const piece = stagePiece(stage, current, sourceSide);
     if (piece === undefined) return undefined;
     const direction = pieceDirection(piece);
-    sourceSide = direction === 0 ? "after"
+    sourceSide = direction === 0 ? heldSide(piece)
       : direction > 0 ? sourceSide
         : sourceSide === "before" ? "after" : "before";
-    current = sidedPieceValue(piece, current, sourceSide);
+    current = sidedPiecePosition(piece, current, sourceSide);
   }
   return { position: current, sourceSide };
+}
+
+function evaluateWirePosition(value: TemporalMap, targetAt: ExactTemporalValue, side: TemporalMapSide): TemporalMapEvaluation | undefined {
+  const sample = evaluateTemporalMapCore(value, exactTemporalRational(targetAt), side);
+  return sample === undefined ? undefined : { position: exactTemporalValue(sample.position), sourceSide: sample.sourceSide };
 }
 
 export function evaluateTemporalMap(
@@ -514,7 +535,7 @@ export function evaluateTemporalMap(
   side: TemporalMapSide,
 ): TemporalMapEvaluation | undefined {
   assertTemporalMap(value);
-  return evaluateTemporalMapCore(value, targetAt, side);
+  return evaluateWirePosition(value, targetAt, side);
 }
 
 /**
@@ -526,7 +547,28 @@ export function evaluateTemporalMap(
  */
 export function createTemporalMapEvaluator(value: TemporalMap): TemporalMapEvaluator {
   assertTemporalMap(value);
+  return (targetAt, side) => evaluateWirePosition(value, targetAt, side);
+}
+
+/** Bind an evaluator whose intermediate and final positions stay on the exact rational clock. */
+export function createRationalTemporalMapEvaluator(value: TemporalMap): (
+  targetAt: Rational, side: TemporalMapSide,
+) => RationalTemporalMapEvaluation | undefined {
+  assertTemporalMap(value);
   return (targetAt, side) => evaluateTemporalMapCore(value, targetAt, side);
+}
+
+/** Encode a runtime sample at the output clock if its reduced rational exceeds the wire representation. */
+export function projectTemporalMapSample(
+  sample: RationalTemporalMapEvaluation,
+  timeBase: ExactTemporalValue["timeBase"],
+): TemporalMapEvaluation {
+  const { position, sourceSide } = sample;
+  if (position.denominator <= BigInt(Number.MAX_SAFE_INTEGER)) return { position: exactTemporalValue(position), sourceSide };
+  const ticks = divide(position, rational(BigInt(timeBase.numerator), BigInt(timeBase.denominator)));
+  const whole = ticks.numerator / ticks.denominator;
+  const floor = ticks.numerator < 0n && ticks.numerator % ticks.denominator !== 0n ? whole - 1n : whole;
+  return { position: { ticks: floor.toString(), timeBase }, sourceSide: "after" };
 }
 
 function compareMapPoints(left: TemporalMapPoint, right: TemporalMapPoint): number {
@@ -642,7 +684,7 @@ function rawAffinePosition(piece: TemporalAffineMapPiece, target: Rational): Rat
 
 function affinePointValue(piece: TemporalAffineMapPiece, target: TemporalMapPoint): TemporalMapPoint {
   const direction = Math.sign(piece.rate.numerator) as -1 | 0 | 1;
-  const sourceSide = direction === 0 ? "after"
+  const sourceSide = direction === 0 ? heldSide(piece)
     : direction > 0 ? target.side : flipMapSide(target.side);
   return mapPoint(sidedPieceValue(piece, target.position, sourceSide), sourceSide);
 }
@@ -742,11 +784,11 @@ function pieceImage(piece: TemporalMapPiece): TemporalMapRegion {
   const start = mapPoint(piece.target.start, "after");
   const end = mapPoint(piece.target.end, "before");
   const left = mapPoint(sidedPieceValue(piece, start.position,
-    direction === 0 ? "after" : direction > 0 ? start.side : flipMapSide(start.side)),
-  direction === 0 ? "after" : direction > 0 ? start.side : flipMapSide(start.side));
+    direction === 0 ? heldSide(piece) : direction > 0 ? start.side : flipMapSide(start.side)),
+  direction === 0 ? heldSide(piece) : direction > 0 ? start.side : flipMapSide(start.side));
   const right = mapPoint(sidedPieceValue(piece, end.position,
-    direction === 0 ? "after" : direction > 0 ? end.side : flipMapSide(end.side)),
-  direction === 0 ? "after" : direction > 0 ? end.side : flipMapSide(end.side));
+    direction === 0 ? heldSide(piece) : direction > 0 ? end.side : flipMapSide(end.side)),
+  direction === 0 ? heldSide(piece) : direction > 0 ? end.side : flipMapSide(end.side));
   return compareMapPoints(left, right) <= 0 ? mapRegion(left, right) : mapRegion(right, left);
 }
 
@@ -776,7 +818,7 @@ function stageImage(
       if (overlap === undefined) continue;
       const direction = pieceDirection(piece);
       const sourcePoint = (point: TemporalMapPoint): TemporalMapPoint => {
-        const sourceSide = direction === 0 ? "after"
+        const sourceSide = direction === 0 ? heldSide(piece)
           : direction > 0 ? point.side : flipMapSide(point.side);
         return mapPoint(sidedPieceValue(piece, point.position, sourceSide), sourceSide);
       };
@@ -940,7 +982,8 @@ function overlappingPieces(stage: TemporalMapStage, region: StructuralRegion): r
   readonly end: ExactTemporalValue;
 }[] {
   if (region.kind === "point") {
-    const pieces = [stagePiece(stage, region.at, "before"), stagePiece(stage, region.at, "after")]
+    const at = exactTemporalRational(region.at);
+    const pieces = [stagePiece(stage, at, "before"), stagePiece(stage, at, "after")]
       .filter((piece, index, all): piece is TemporalMapPiece => piece !== undefined && all.indexOf(piece) === index);
     return pieces.map((piece) => ({ piece, start: region.at, end: region.at }));
   }

@@ -5,5 +5,5 @@ export {
   type NodeProjectHost,
   type OpenNodeProjectHostOptions,
 } from "./host.js";
-export { createNodeProjectResourceResolver } from "./resources.js";
-export { prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
+export { createNodeProjectFiles, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
+export { importNodeProjectFont, maximumProjectFontBytes, observeNodeProjectFonts } from "./fonts.js";

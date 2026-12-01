@@ -13,7 +13,6 @@ import { defaultMediaSelection } from "@hypit/media";
 import { NodeProjectMediaService } from "@hypit/media-asset/service/node";
 import { inspectMediaFileForAdoption, mediaFileExtension } from "@hypit/media-local";
 import type { ProjectHostContext } from "@hypit/project";
-import { createNodeProjectResourceResolver } from "@hypit/project/node";
 import {
   CanvasError, bindingValues, identity, readAddress, readMediaReference, readSelection, record, sameAddress, text,
   type CanvasBinding, type CanvasDocument, type CanvasNode, type CanvasSelection, type CanvasValue, type MediaReference,
@@ -225,7 +224,7 @@ export class CanvasOperations {
   }
 
   async openMedia(reference: MediaReference) {
-    const { resource, interpretation } = await this.#context.media.resolveMedia(reference, createNodeProjectResourceResolver(this.#context.boundary.root));
+    const { resource, interpretation } = await this.#context.media.resolveMedia(reference);
     const duration = interpretation.domain?.duration;
     const durationSeconds = duration === undefined ? undefined
       : Number(duration.ticks) * duration.timeBase.numerator / duration.timeBase.denominator;

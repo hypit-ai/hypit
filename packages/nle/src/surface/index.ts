@@ -1,4 +1,5 @@
 export type * from "./types.js";
+export { evaluateShapePreservingCurve } from "./curve.js";
 export {
   NleEditingSurface,
   NleEditingSurfaceRevisionConflict,
@@ -6,11 +7,9 @@ export {
   type NleEditingSurfaceOptions,
 } from "./surface.js";
 export { mergeNleTimelineItemObservations, orderNleTimelineTracks, projectNleTimeline } from "./projection.js";
-export { nleTrackStackingNeighbors } from "./stacking.js";
 export {
   createNleAuthoringContribution,
   createNleAuthoringHost,
-  createNleComponentValueAuthoringContext,
   nleAuthoringContributionKind,
   type NleAuthoringContribution,
   type NleAuthoringHost,
@@ -20,8 +19,6 @@ export {
   type NleComponentAuthoring,
   type NleComponentAuthoringContext,
   type NleComponentMediaInput,
-  type NleComponentValueAuthoring,
-  type NleComponentValueAuthoringContext,
   type NleOperatorParameterAuthoring,
   type NleProcessAuthoringContext,
   type NleProcessAddress,
@@ -34,6 +31,7 @@ export {
 } from "./capabilities.js";
 export {
   createNleComponentDefinitions,
+  resolveNleComponentDefinitions,
   nleComponentDefinitionKind,
   type NleComponentDefinition,
   type NleComponentDefinitionContribution,
@@ -50,10 +48,10 @@ export {
   createNleInspectorPresentationHost,
   nleInspectorPresentationContributionKind,
   type NleInspectorComponentPresentation,
-  type NleInspectorComponentValuePresentation,
   type NleInspectorOperatorPresentation,
   type NleInspectorTransitionPresentation,
   type NleInspectorPresentationContribution,
   type NleInspectorPresentationHost,
 } from "./inspector.js";
 export type * from "./projection-types.js";
+export { nlePictureInspectorSections } from "./projection-types.js";

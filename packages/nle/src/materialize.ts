@@ -3,7 +3,6 @@ import { mediaPictureExtent, sealMediaInterpretation } from "@hypit/media";
 import {
   compareExactTemporalValues,
   exactTemporalZero,
-  subtractExactTemporalValues,
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 import {
@@ -20,12 +19,10 @@ import type { NleTransaction } from "./transaction.js";
 import type {
   NleAdjustItem,
   NleAudioAppearance,
-  NleComponentValueBinding,
   NleComponentItem,
   NleComposition,
   NleMediaInterpretation,
   NleMediaReference,
-  NleParameterBinding,
   NleMediaPictureAppearance,
   NlePictureCrop,
   NlePictureLayout,
@@ -64,7 +61,7 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
   readonly track: string;
   readonly at: ExactTemporalValue;
   readonly duration?: ExactTemporalValue;
-  readonly audio?: Partial<NleAudioAppearance> | false;
+  readonly audio?: NleAudioAppearance;
   readonly picture?: Partial<NleMediaPictureAppearance> & { readonly layout?: NlePictureLayout };
 }): NleTransaction {
   assertNleProject(project);
@@ -74,14 +71,12 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
   const duration = input.duration ?? interpretation.domain?.duration;
   assert(duration !== undefined,
     `Constant NLE Media Asset ${input.asset.path} requires an explicit occurrence duration.`);
-  assert(destination.kind !== "picture" || interpretation.picture !== undefined,
-    `NLE Media Asset ${input.asset.path} has no Picture for Track ${destination.id}.`);
-  assert(destination.kind !== "audio" || interpretation.audio !== undefined,
-    `NLE Media Asset ${input.asset.path} has no Audio for Track ${destination.id}.`);
-  assert(input.audio === undefined || input.audio === false || interpretation.audio !== undefined,
+  const role = interpretation.picture === undefined ? "audio" : "picture";
+  assert(destination.role === role,
+    `NLE Media Asset ${input.asset.path} requires a ${role} role Track.`);
+  assert(input.audio === undefined || interpretation.audio !== undefined,
     `NLE Media Asset ${input.asset.path} cannot include missing Audio.`);
 
-  const includeAudio = input.audio !== false && interpretation.audio !== undefined;
   const crop = input.picture?.crop;
   if (crop !== undefined) assertNlePictureCrop(crop);
   let picture: NleMediaPictureAppearance | undefined;
@@ -104,7 +99,7 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
         ? nleLinearTimeMapping(duration, exactTemporalZero(), { numerator: 0, denominator: 1 })
         : nleLinearTimeMapping(duration),
       enabled: true,
-      ...(includeAudio ? { audio: structuredClone(input.audio ?? {}) } : {}),
+      ...(interpretation.audio === undefined ? {} : { audio: structuredClone(input.audio ?? {}) }),
       ...(picture === undefined ? {} : { picture: structuredClone(picture) }),
     },
   }] };
@@ -117,7 +112,6 @@ export function createComponentMaterialization(project: NleProject, input: {
   readonly track: string;
   readonly component: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
-  readonly valueBindings?: readonly NleComponentValueBinding[];
   readonly media?: Readonly<Record<string, NleMediaReference>>;
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
@@ -141,8 +135,6 @@ export function createComponentMaterialization(project: NleProject, input: {
       source: "component",
       component: structuredClone(input.component),
       parameters: structuredClone(input.parameters),
-      ...(input.valueBindings === undefined
-        ? {} : { valueBindings: structuredClone(input.valueBindings) }),
       ...(input.media === undefined ? {} : { media: structuredClone(input.media) }),
       start: structuredClone(input.at),
       duration: structuredClone(input.duration),
@@ -162,7 +154,7 @@ export function createAdjustMaterialization(project: NleProject, input: {
   readonly name?: string;
   readonly track: string;
   readonly operator: PackageSymbol;
-  readonly parameters: NleParameterBinding;
+  readonly parameters: Readonly<Record<string, unknown>>;
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
   readonly controlTime?: NleTimeMapping;
@@ -183,16 +175,16 @@ export function createAdjustMaterialization(project: NleProject, input: {
   return { commands: [{ kind: "item.add", track: input.track, item }] };
 }
 
-/** Plan one package Transition by atomically turning a direct Picture cut into its canonical overlap. */
+/** Place one package Transition at an adjacent Picture cut. */
 export function createTransitionMaterialization(project: NleProject, input: {
   readonly id: string;
+  readonly name?: string;
   readonly composition: string;
   readonly outgoing: string;
   readonly incoming: string;
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration: ExactTemporalValue;
-  readonly movingItems: readonly string[];
 }): NleTransaction {
   assertNleProject(project);
   const composition = findNleComposition(project, input.composition);
@@ -210,38 +202,21 @@ export function createTransitionMaterialization(project: NleProject, input: {
   assert(nleDirectTransitionCuts(composition, outgoing.track).some(cut =>
     cut.outgoing === input.outgoing && cut.incoming === input.incoming),
   "NLE Transition materialization requires a unique direct Picture cut.");
-  assert(compareExactTemporalValues(input.duration, exactTemporalZero()) > 0,
-    "NLE Transition duration must be positive.");
-  assert(compareExactTemporalValues(input.duration, outgoing.item.duration) < 0
-    && compareExactTemporalValues(input.duration, incoming.item.duration) < 0,
-  "NLE Transition duration must be shorter than both Items.");
-  const movingItems = new Set(input.movingItems);
-  assert(movingItems.has(input.incoming), `NLE Transition requires displacement of incoming Item ${input.incoming}.`);
-  assert(!movingItems.has(input.outgoing), `NLE Transition cannot displace outgoing Item ${input.outgoing}.`);
-  const itemIds = new Set(located.map(({ item }) => item.id));
-  for (const id of movingItems) {
-    assert(itemIds.has(id), `NLE Transition cannot displace Item ${id} outside Composition ${composition.id}.`);
-  }
   assertImplementationBinding({ implementation: input.operator, parameters: input.parameters },
     `NLE Transition ${input.id}`);
-  return { commands: [
-    {
-      kind: "item.move",
-      ids: [...movingItems],
-      delta: subtractExactTemporalValues(exactTemporalZero(), input.duration),
+  return { commands: [{
+    kind: "transition.add",
+    composition: composition.id,
+    transition: {
+      id: input.id,
+      ...(input.name === undefined ? {} : { name: input.name }),
+      outgoing: input.outgoing,
+      incoming: input.incoming,
+      duration: structuredClone(input.duration),
+      operator: structuredClone(input.operator),
+      parameters: structuredClone(input.parameters),
     },
-    {
-      kind: "transition.add",
-      composition: composition.id,
-      transition: {
-        id: input.id,
-        outgoing: input.outgoing,
-        incoming: input.incoming,
-        operator: structuredClone(input.operator),
-        parameters: structuredClone(input.parameters),
-      },
-    },
-  ] };
+  }] };
 }
 
 /** Plan an occurrence of a Project Composition or a definition being added in the same transaction. */
@@ -252,26 +227,19 @@ export function createCompositionMaterialization(project: NleProject, input: {
   readonly at: ExactTemporalValue;
   readonly layout?: NlePictureLayout;
   readonly crop?: NlePictureCrop;
-  readonly audio?: NleAudioAppearance | false;
+  readonly audio?: NleAudioAppearance;
 }): NleTransaction {
   assertNleProject(project);
   const source = typeof input.composition === "string" ? findNleComposition(project, input.composition) : input.composition;
   const location = track(project, input.track);
-  const duration = nleCompositionDuration(source);
+  const duration = nleCompositionDuration(project, source);
   assert(compareExactTemporalValues(duration, exactTemporalZero()) > 0,
     `NLE Composition ${source.id} has no enabled duration to materialize.`);
-  const hasPicture = source.tracks.some((candidate) => candidate.items.some((item) =>
-    item.enabled && item.kind === "present" && item.picture !== undefined));
-  const hasAudio = source.tracks.some((candidate) => candidate.items.some((item) =>
-    item.enabled && item.kind === "present" && item.audio !== undefined));
-  assert(location.track.kind !== "picture" || hasPicture || hasAudio,
-    `NLE Composition ${source.id} has no enabled content for Track ${location.track.id}.`);
-  assert(location.track.kind !== "audio" || hasAudio,
-    `NLE Composition ${source.id} has no Audio for Track ${location.track.id}.`);
-  assert(location.track.kind !== "audio" || input.audio !== false,
-    `NLE Composition ${source.id} on Audio Track ${location.track.id} cannot exclude Audio.`);
+  assert(location.track.role === "picture",
+    `NLE Composition ${source.id} requires a picture role Track.`);
+  assert(source.tracks.some(candidate => candidate.items.some(item => item.kind === "present" && item.enabled)),
+    `NLE Composition ${source.id} requires an enabled Present to materialize.`);
   if (input.crop !== undefined) assertNlePictureCrop(input.crop);
-  const includeAudio = input.audio !== false && hasAudio;
   return { commands: [{
     kind: "item.add",
     track: location.track.id,
@@ -284,13 +252,11 @@ export function createCompositionMaterialization(project: NleProject, input: {
       duration: structuredClone(duration),
       sourceTime: nleLinearTimeMapping(duration),
       enabled: true,
-      ...(includeAudio ? { audio: structuredClone(input.audio ?? {}) } : {}),
-      ...(location.track.kind === "audio" ? {} : {
-        picture: {
-          layout: structuredClone(input.layout ?? centeredNlePictureLayout(location.composition.canvas, source.canvas, input.crop)),
-          ...(input.crop === undefined ? {} : { crop: structuredClone(input.crop) }),
-        },
-      }),
+      picture: {
+        layout: structuredClone(input.layout ?? centeredNlePictureLayout(location.composition.canvas, source.canvas, input.crop)),
+        ...(input.crop === undefined ? {} : { crop: structuredClone(input.crop) }),
+      },
+      audio: structuredClone(input.audio ?? {}),
     },
   }] };
 }

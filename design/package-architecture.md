@@ -30,11 +30,13 @@ Composition Sources -> @hypit/nle/authoring
 @hypit/html-video-local -> @hypit/html-video + local HTML/Audio execution
 @hypit/nle-delivery -> @hypit/nle + @hypit/project + @hypit/html-video + @hypit/html-program + @hypit/audio-program
 @hypit/text-fine -> @hypit/nle + @hypit/nle-delivery + @hypit/html-program
+@hypit/picture-adjustments -> @hypit/nle + @hypit/nle-delivery + @hypit/html-program + @hypit/project
 @hypit/seedance   -> @hypit/execution/model
 @hypit/provider-hypihub -> @hypit/seedance + @hypit/execution/provider
 @hypit/application -> @hypit/project + @hypit/execution (environment types)
 @hypit/application-home -> @hypit/application
-@hypit/nle-studio -> @hypit/application + @hypit/project + @hypit/nle + @hypit/nle-delivery
+@hypit/feedback -> @hypit/project + @hypit/temporal
+@hypit/nle-studio -> @hypit/application + @hypit/project + @hypit/nle + @hypit/nle-delivery + @hypit/feedback
 @hypit/hypit     -> Application + Home + selected Products + selected AIGC Execution Environments
 ```
 
@@ -69,7 +71,7 @@ The project program selects both inputs, and the chosen subtitle component owns 
 
 Owns the durable NLE Project document and SVML schema, Reader and serializer, Project Service, edit transactions,
 Composition and Track facts, Present occurrences, source-time relations, Present-local Processes and timed Adjusts,
-Transitions, Mattes, linked-edit Groups and shared values.
+Transitions, Mattes and linked-edit Groups.
 
 The `authoring` subpath validates the declarations of a synchronous Composition Source into a new Project value.
 Local input resolution and file creation are responsibilities of the calling project program.
@@ -80,6 +82,14 @@ selection, Service revision or execution plan.
 
 `@hypit/text-fine` is a selectable component package. It supplies rich text layout, text motion and editing facets.
 NLE owns each Item’s placement and source-time map. The component produces its Picture using the shared HTML text renderer.
+
+`@hypit/picture-elements` is a selectable component package for basic shapes and stickers. It owns the geometry,
+intrinsic bounds, paint, catalog defaults and editable parameters. NLE owns the Picture Tracks,
+occurrence placement, source crop and explicit Matte relations.
+
+`@hypit/picture-adjustments` is a selectable Operator package. It owns the standard SDR grade parameters,
+presets and Inspector fields. It contributes closed RGB transfer coefficients and an optional project file reference
+to the delivery compiler. The HTML Programme owns the pixel execution of the resulting RGB transfer.
 
 ### `@hypit/html-program` and `@hypit/audio-program`
 

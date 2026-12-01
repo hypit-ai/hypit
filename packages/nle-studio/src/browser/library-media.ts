@@ -12,11 +12,6 @@ export type LibrarySort = {
 
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-export function libraryMediaLabel({ name, fileExtension }: NleStudioMediaEntry): string {
-  return fileExtension === undefined || name.toLowerCase().endsWith(fileExtension.toLowerCase())
-    ? name : name + fileExtension;
-}
-
 export function libraryMediaType(entry: NleStudioMediaEntry): LibraryMediaType | undefined {
   if (entry.pictureKind === "constant") return "image";
   if (entry.pictureKind === "signal") return "video";

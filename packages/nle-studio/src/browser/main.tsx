@@ -13,6 +13,11 @@ import "./studio.css";
 
 const selectedTheme = localStorage.getItem("hypit:theme");
 if (selectedTheme === "dark") document.documentElement.dataset.theme = "dark";
+const requestedLanguage = new URLSearchParams(location.search).get("lang");
+if (requestedLanguage !== null) {
+  try { document.documentElement.lang = new Intl.Locale(requestedLanguage).baseName; }
+  catch { /* The page language covers an invalid locale value. */ }
+}
 const root = document.querySelector("#studio");
 if (root === null) throw new Error("NLE Studio root is missing.");
 createRoot(root).render(<StrictMode><MotionConfig reducedMotion="user"><NotificationScope><Studio/></NotificationScope></MotionConfig></StrictMode>);

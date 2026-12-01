@@ -1,7 +1,7 @@
 const { ipcRenderer, sharedTexture, contextBridge } = require("electron");
 
 let encoder, options, canvas, context, failure, draining, finishing = false;
-let nextOrdinal = 0, accepted = 0, pendingBytes = 0, queuedBytes = 0;
+let nextOrdinal = 0, accepted = 0, encoded = 0, pendingBytes = 0, queuedBytes = 0;
 const frames = new Map(), output = new Set(), capacity = new Set();
 let outputBatch = [], outputBatchBytes = 0;
 const submitted = new Map();
@@ -13,14 +13,15 @@ const OUTPUT_BATCH_FRAMES = 8, OUTPUT_BATCH_BYTES = 1024 * 1024;
 const notify = () => { for (const wake of capacity) wake(); capacity.clear(); };
 function check() { if (failure) throw failure; }
 function closeFrame(frame) { if (frame instanceof VideoFrame) frame.close(); }
-function fail(error) {
+function timestampAt(ordinal) { return Math.round(ordinal * 1e6 / options.fps); }
+function fail(error, acceleration = false) {
   if (failure) return;
   failure = error instanceof Error ? error : new Error(String(error));
   for (const frame of frames.values()) closeFrame(frame);
   queuedBytes -= frames.size * (options?.frameBytes ?? 0);
   frames.clear(); notify();
   if (encoder?.state === "configured") encoder.close();
-  ipcRenderer.send("hypit-capture-error", String(failure.stack ?? failure));
+  ipcRenderer.send("hypit-capture-error", acceleration === true ? failure.message : String(failure.stack ?? failure), acceleration);
 }
 function flushOutput() {
   if (outputBatch.length === 0 || failure) return;
@@ -73,6 +74,9 @@ function drain() {
         submitted.set(frame.timestamp, outputStarted);
         encoder.encode(frame, { keyFrame: nextOrdinal % Math.max(1, Math.round(options.fps * 2)) === 0 });
         maxEncodeQueueSize = Math.max(maxEncodeQueueSize, encoder.encodeQueueSize);
+      } catch (error) {
+        fail(error, true);
+        return;
       } finally { frame.close(); }
       timing.outputSubmitMs += performance.now() - outputStarted;
       nextOrdinal++; notify();
@@ -100,8 +104,13 @@ ipcRenderer.on("hypit-configure", async (_event, input) => {
     context = canvas.getContext("2d", { alpha: false, colorSpace: "srgb" });
     if (!context) throw Error("GPU encoder canvas is unavailable");
     context.imageSmoothingEnabled = false;
-    encoder = new VideoEncoder({ error: fail, output(chunk) {
+    encoder = new VideoEncoder({ error: error => fail(error, true), output(chunk) {
       if (failure) return;
+      if (chunk.timestamp !== timestampAt(encoded)) {
+        fail(new Error("WebCodecs returned H.264 frames out of presentation order."), true);
+        return;
+      }
+      encoded++;
       lastOutputProducedAt = performance.now();
       const submittedAt = submitted.get(chunk.timestamp);
       if (submittedAt !== undefined) {
@@ -114,7 +123,7 @@ ipcRenderer.on("hypit-configure", async (_event, input) => {
     encoder.addEventListener("dequeue", notify);
     encoder.configure(config);
     ipcRenderer.send("hypit-configured");
-  } catch (error) { fail(error); }
+  } catch (error) { fail(error, true); }
 });
 
 sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture: imported }, request) => {
@@ -151,8 +160,8 @@ sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture: imported 
     maxQueuedBytes = Math.max(maxQueuedBytes, queuedBytes);
     const blitStarted = performance.now();
     context.drawImage(source, 0, 0, options.width, options.height, 0, 0, options.width, options.height);
-    const timestamp = Math.round(request.ordinal * 1e6 / options.fps);
-    const end = Math.round((request.ordinal + 1) * 1e6 / options.fps);
+    const timestamp = timestampAt(request.ordinal);
+    const end = timestampAt(request.ordinal + 1);
     frame = new VideoFrame(canvas, { timestamp, duration: end - timestamp, alpha: "discard" });
     timing.blitMs += performance.now() - blitStarted;
     frames.set(request.ordinal, frame); frame = undefined;
@@ -173,7 +182,11 @@ contextBridge.exposeInMainWorld("__hypitFinishOutput", async () => {
   if (frames.size || accepted !== options.frameCount || nextOrdinal !== options.frameCount)
     throw Error("GPU encoder did not receive every output frame");
   const flushStarted = performance.now();
-  await encoder.flush();
+  try { await encoder.flush(); }
+  catch (error) { fail(error, true); }
+  check();
+  if (encoded !== options.frameCount) fail(new Error(`WebCodecs encoded ${encoded} of ${options.frameCount} frames.`), true);
+  check();
   timing.flushMs += performance.now() - flushStarted;
   flushOutput(); await Promise.all(output); check();
   if (encoder?.state === "configured") encoder.close();

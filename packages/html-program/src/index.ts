@@ -5,3 +5,6 @@ export * from "./picture-program.js";
 export * from "./text.js";
 export * from "./line-union.js";
 export * from "./reconstruction.js";
+export { htmlLut3dMaximumSize, type HtmlLut3d } from "./lut3d.js";
+export { readHtmlSrgbColor } from "./oklab.js";
+export * from "./rgb-transfer.js";

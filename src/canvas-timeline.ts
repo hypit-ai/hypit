@@ -24,9 +24,9 @@ async function observeTarget(target: Target): Promise<CanvasTimelineTarget> {
   const scene = timeline.value.scene;
   return {
     target: target.id, document: project.value.document, name: project.value.name, composition: scene.composition,
-    compositions: timeline.value.compositions, tracks: scene.tracks.filter(track => !track.locked && track.role === track.kind)
-      .map(({ id, name, kind }) => ({ id, name, kind })),
-    editRate: scene.editRate, endFrame: scene.maximumFrame,
+    compositions: timeline.value.compositions, tracks: scene.tracks.flatMap(({ id, name, kind, role, locked }) =>
+      !locked && role === kind && kind !== "layout" ? [{ id, name, kind }] : []),
+    editRate: scene.editRate, endFrame: scene.programmeEndFrame,
     projectRevision: status.value.projectRevision,
   };
 }
@@ -105,12 +105,11 @@ export function openCanvasTimeline(project: ProjectHost): CanvasTimelinePort {
       return { kind: "target", value: await observeTarget(selected) };
     }
     if (request.kind === "place") {
-      exact("target", "request", "composition", "expectedProjectRevision", "media", "track", "atFrame", "durationFrames", "insert", "includeAudio");
+      exact("target", "request", "composition", "expectedProjectRevision", "media", "track", "atFrame", "durationFrames", "insert");
       const id = identity("placement-" + text(request.request, "Placement request"), "Placement request");
       const prior = selected.placements.get(id);
       if (prior) return prior.saveIssue === undefined ? prior : await save(selected, id, prior);
       const media = readMediaReference(request.media);
-      if (request.includeAudio !== undefined && typeof request.includeAudio !== "boolean") throw new CanvasError("invalid-placement", "Include audio must be a boolean.");
       const composition = text(request.composition, "Composition");
       const trackId = request.track === undefined ? undefined : text(request.track, "Track");
       if (request.insert !== undefined && typeof request.insert !== "boolean") throw new CanvasError("invalid-placement", "Insert must be a boolean.");
@@ -122,7 +121,6 @@ export function openCanvasTimeline(project: ProjectHost): CanvasTimelinePort {
           expectedProjectRevision: frameNumber(request.expectedProjectRevision, "Project revision"),
           ...(trackId === undefined ? {} : request.insert ? { track: trackId, insertTracks: [trackId] } : { track: trackId }),
           ...(request.durationFrames === undefined ? {} : { durationFrames: frameNumber(request.durationFrames, "Duration") }),
-          ...(request.includeAudio === undefined ? {} : { includeAudio: request.includeAudio }),
         });
         const { item, track } = receipt.result ?? {};
         if (typeof item !== "string" || typeof track !== "string") throw new Error("NLE Studio returned an invalid placement receipt.");

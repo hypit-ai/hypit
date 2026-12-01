@@ -1,5 +1,5 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
+import type { HtmlComponentFrameSize, HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type {
   NleAdjustItem, NleComponentItem, NleComposition, NleMediaReference,
@@ -16,12 +16,12 @@ export type NleRenderContext = {
 
 export type NleComponentRenderContext = NleRenderContext & {
   readonly item: NleComponentItem;
-  /** Finite Source extent covering this occurrence's authored reads. */
-  readonly sourceDuration: ExactTemporalValue;
+  /** Finite Source extent requested for this compilation of the occurrence. */
+  readonly requestedSourceDuration: ExactTemporalValue;
+  /** Item frame at the authored start, in Composition pixels before placement. */
+  readonly space: { readonly frame: HtmlComponentFrameSize };
   /** Invocation-local resources resolved by the Host from the Item's persistent Media references. */
   readonly media: Readonly<Record<string, ResolvedMedia>>;
-  /** Inline and shared slot bindings resolved to the same closed package values. */
-  readonly values: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Resolve one authored font source within this Project compilation. */
   readonly resolveTextFont: ResolveNleTextFont;
 };
@@ -48,17 +48,20 @@ export type NleTransitionRenderContext = NleRenderContext & {
 };
 
 export type NleComponentPicture = {
-  readonly region: NlePictureRect;
-  /** A Picture without a source duration is constant. */
-  readonly duration?: ExactTemporalValue;
+  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects. */
+  readonly region: NlePictureRect | "intrinsic";
   readonly visual: HtmlVisual;
-  /** Optional named Control for Item-local time, independent of the Source clock. */
-  readonly itemTimeControl?: string;
 };
 
 export type NlePictureEffect = {
   readonly visual: HtmlVisual;
   readonly controls?: readonly string[];
+};
+
+export type NlePictureProcessEffect = NlePictureEffect | {
+  readonly rgbTransfer: Omit<import("@hypit/html-program").HtmlRgbTransfer, "lut"> & {
+    readonly lut?: { readonly path: string; readonly amount: number };
+  };
 };
 
 export type NleAudioEffect = {
@@ -75,7 +78,7 @@ export const nleRenderContributionKind = "hypit.nle-render";
 
 export type NleRenderContribution = {
   readonly components?: readonly RenderImplementation<NleComponentItem, NleComponentRenderContext, NleComponentPicture>[];
-  readonly pictureProcesses?: readonly RenderImplementation<NleProcess, NleProcessRenderContext, NlePictureEffect>[];
+  readonly pictureProcesses?: readonly RenderImplementation<NleProcess, NleProcessRenderContext, NlePictureProcessEffect>[];
   readonly audioProcesses?: readonly RenderImplementation<NleProcess, NleProcessRenderContext, NleAudioEffect>[];
   readonly transitions?: readonly RenderImplementation<NleTransition, NleTransitionRenderContext, NlePictureEffect>[];
   readonly pictureReconstructions?: readonly RenderImplementation<

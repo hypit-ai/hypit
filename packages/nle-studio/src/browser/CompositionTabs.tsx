@@ -1,6 +1,8 @@
+import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleComposition } from "@hypit/nle";
+import { House } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, type PointerEvent } from "react";
+import { useLayoutEffect, useRef, type PointerEvent } from "react";
 import type { NleStudioOpenProjection } from "../protocol.js";
 import { CompositionActions, NewCompositionButton } from "./CompositionActions.js";
 import { fadeMotion } from "./motion.js";
@@ -9,17 +11,17 @@ import { useGestureOrder } from "./useGestureOrder.js";
 type Canvas = NleComposition["canvas"];
 const tabDropSlop = 14;
 
-export function CompositionTabs({ tabs, active, root, canvas, busy,
-  onSelect, onMove, onCreate, onEdit, onInsert, onCopy, onRoot, onRemove }: {
+export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
+  onSelect, onMove, onCreate, onInsert, onCopy, onRoot, onRemove }: {
   readonly tabs: NleStudioOpenProjection["timeline"]["compositions"];
   readonly active: string;
   readonly root: string;
   readonly canvas: Canvas;
   readonly busy: boolean;
+  readonly editVersion: number;
   readonly onSelect: (id: string) => void;
   readonly onMove: (id: string, before?: string) => Promise<void>;
   readonly onCreate: (name: string, canvas: Canvas) => void;
-  readonly onEdit: (id: string, fields: { name?: string; canvas?: Canvas }) => void;
   readonly onInsert: (id: string) => void;
   readonly onCopy: (id: string) => void;
   readonly onRoot: (id: string) => void;
@@ -31,7 +33,7 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
   const cancel = useRef<() => void>(undefined);
   const suppressClick = useRef<string>(undefined);
   const { ordered, order, submit } = useGestureOrder(tabs, onMove);
-  useEffect(() => () => cancel.current?.(), [active, order, busy]);
+  useLayoutEffect(() => () => cancel.current?.(), [active, order, busy, editVersion]);
 
   useLayoutEffect(() => {
     const viewport = list.current;
@@ -54,7 +56,7 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
     const neighbors = ordered.filter(candidate => candidate.id !== id).map(candidate => elements.get(candidate.id));
     if (neighbors.some(element => element === undefined)) return;
 
-    const { pointerId, clientX: startX, clientY: startY } = event;
+    const { clientX: startX, clientY: startY } = event;
     const grabOffset = startX - tab.getBoundingClientRect().left;
     const original = ordered.findIndex(candidate => candidate.id === id);
     const lastTab = elements.get(ordered.at(-1)!.id)!;
@@ -101,7 +103,6 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
       animation = requestAnimationFrame(scroll);
     };
     const move = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       x = next.clientX; y = next.clientY;
       if (!dragging && Math.abs(x - startX) > 5) {
         dragging = true;
@@ -117,38 +118,16 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
       cancel.current = undefined;
       cancelAnimationFrame(animation);
       line.hidden = true;
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", abort);
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("blur", stop);
-      handle.removeEventListener("lostpointercapture", abort);
       viewport.removeEventListener("scroll", locate);
-      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
     };
     const finish = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       move(next);
       const moveTab = dragging && target !== original && insideDrop();
       const before = neighbors[target]?.dataset.compositionTab;
       stop();
       if (moveTab) submit(id, before);
     };
-    const abort = (next: globalThis.PointerEvent) => { if (next.pointerId === pointerId) stop(); };
-    const key = (next: KeyboardEvent) => {
-      if (next.key !== "Escape") return;
-      next.preventDefault();
-      next.stopPropagation();
-      stop();
-    };
-    handle.setPointerCapture(pointerId);
-    cancel.current = stop;
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", abort);
-    window.addEventListener("keydown", key, true);
-    window.addEventListener("blur", stop);
-    handle.addEventListener("lostpointercapture", abort);
+    cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: finish, cancel: stop });
     viewport.addEventListener("scroll", locate);
   };
 
@@ -156,9 +135,11 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
     <div className="nle-timeline-tabs" ref={list} role="tablist" aria-label="项目时间线" data-reorderable={!busy && ordered.length > 1}>
       <AnimatePresence initial={false}>{ordered.map(composition => {
         const current = composition.id === active;
+        const isRoot = composition.id === root;
         return <motion.div {...fadeMotion(reduced)} className={`nle-timeline-tab${current ? " current" : ""}`}
           key={composition.id} data-composition-tab={composition.id}>
           <button type="button" role="tab" disabled={busy} aria-selected={current} title={composition.name}
+            aria-description={isRoot ? "主时间线" : undefined}
             onPointerDown={event => start(event, composition.id)}
             onClick={event => {
               if (event.detail !== 0 && suppressClick.current === composition.id) {
@@ -166,10 +147,12 @@ export function CompositionTabs({ tabs, active, root, canvas, busy,
                 return;
               }
               onSelect(composition.id);
-            }}>{composition.name}</button>
-          <CompositionActions composition={composition} disabled={busy} root={composition.id === root}
+            }}>
+            {isRoot && <span className="nle-timeline-tab-root" title="主时间线" aria-hidden="true"><House size={12}/></span>}
+            <span className="nle-timeline-tab-name">{composition.name}</span>
+          </button>
+          <CompositionActions composition={composition} disabled={busy} root={isRoot}
             referenced={composition.referenced} canInsert={composition.canInsert}
-            onRename={name => onEdit(composition.id, { name })} onResize={size => onEdit(composition.id, { canvas: size })}
             onInsert={() => onInsert(composition.id)} onCopy={() => onCopy(composition.id)}
             onRoot={() => onRoot(composition.id)} onRemove={() => onRemove(composition.id)}/>
         </motion.div>;

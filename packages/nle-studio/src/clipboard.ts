@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { nleItemEnd, type NleCommand, type NleComposition, type NleEditGroup, type NleItem, type NleMatte, type NleTrack, type NleTransition } from "@hypit/nle";
+import { nleItemEnd, type NleCommand, type NleComposition, type NleEditGroup, type NleItem, type NleMatte, type NleParameterRecord, type NleProject, type NleTrack, type NleTransition } from "@hypit/nle";
 import { addExactTemporalValues, compareExactTemporalValues, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 
 export type StudioClipboard = {
@@ -7,11 +7,12 @@ export type StudioClipboard = {
   readonly transitions: readonly NleTransition[];
   readonly mattes: readonly NleMatte[];
   readonly groups: readonly NleEditGroup[];
+  readonly parameterRecords: readonly NleParameterRecord[];
   readonly origin: ExactTemporalValue;
   readonly count: number;
 };
 
-export function captureStudioClipboard(composition: NleComposition, items: readonly string[]): StudioClipboard {
+export function captureStudioClipboard(project: NleProject, composition: NleComposition, items: readonly string[]): StudioClipboard {
   const ids = new Set(items);
   const tracks = composition.tracks.flatMap(track => {
     const selected = track.items.filter(item => ids.has(item.id));
@@ -23,8 +24,10 @@ export function captureStudioClipboard(composition: NleComposition, items: reado
   }
   const origin = selection.reduce((earliest, item) =>
     compareExactTemporalValues(item.start, earliest) < 0 ? item.start : earliest, selection[0]!.start);
+  const refs = new Set(selection.flatMap(item => item.kind === "present" && item.source === "component" ? item.parameterRefs ?? [] : []));
   return structuredClone({
     tracks, origin, count: selection.length,
+    parameterRecords: (project.parameterRecords ?? []).filter(record => refs.has(record.id)),
     transitions: composition.transitions.filter(relation => ids.has(relation.outgoing) && ids.has(relation.incoming)),
     mattes: composition.mattes.filter(relation => ids.has(relation.content) && ids.has(relation.matte)),
     groups: composition.groups.filter(group => group.items.every(item => ids.has(item))),
@@ -36,15 +39,27 @@ function overlaps(left: NleItem, right: NleItem): boolean {
     && compareExactTemporalValues(right.start, nleItemEnd(left)) < 0;
 }
 
-export function planStudioPaste(clipboard: StudioClipboard, destination: NleComposition, lockedTracks: ReadonlySet<string>, at: ExactTemporalValue) {
+export function planStudioPaste(clipboard: StudioClipboard, project: NleProject, destination: NleComposition,
+  lockedTracks: ReadonlySet<string>, at: ExactTemporalValue) {
   const delta = subtractExactTemporalValues(at, clipboard.origin);
-  const ids = new Map<string, string>();
+  const records = new Set((project.parameterRecords ?? []).map(record => record.id));
+  // Undo can remove a record created before the copy. Its captured values travel with the pasted Item.
+  const missing = new Map(clipboard.parameterRecords.filter(record => !records.has(record.id)).map(record => [record.id, record.parameters]));
+  const ids = new Map(clipboard.tracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)));
   const shifted = clipboard.tracks.map(track => ({
     ...track,
     items: track.items.map(item => {
-      const id = `item-${randomUUID()}`;
-      ids.set(item.id, id);
-      return { ...structuredClone(item), id, start: addExactTemporalValues(item.start, delta) };
+      let copy = { ...structuredClone(item), id: ids.get(item.id)!, start: addExactTemporalValues(item.start, delta) };
+      if (copy.kind === "present" && copy.source === "component" && copy.parameterRefs?.some(id => missing.has(id))) {
+        const { parameterRefs, ...occurrence } = copy;
+        const refs = parameterRefs.filter(id => records.has(id));
+        const values = parameterRefs.flatMap(id => Object.entries(missing.get(id) ?? {}));
+        const parameters = { ...occurrence.parameters, ...Object.fromEntries(values) };
+        copy = { ...occurrence, parameters, ...(refs.length === 0 ? {} : { parameterRefs: refs }) };
+      }
+      if (copy.kind !== "present" || copy.picture === undefined || !("item" in copy.picture.layout)) return copy;
+      const provider = ids.get(copy.picture.layout.item);
+      return provider === undefined ? copy : { ...copy, picture: { ...copy.picture, layout: { item: provider } } };
     }),
   }));
   const original = new Map(destination.tracks.map((track, index) => [track.id, { track, index }] as const));

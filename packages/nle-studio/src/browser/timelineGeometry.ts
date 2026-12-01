@@ -1,6 +1,6 @@
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 
-export const labelWidth = 104, rulerHeight = 30, rowHeight = 62;
+export const labelWidth = 124, rulerHeight = 30, rowHeight = 62;
 export const timelineStartPadding = 8, timelineEndPadding = 12;
 export const timelineOrigin = labelWidth + timelineStartPadding;
 export const timelineSnapPixels = 7;
@@ -46,14 +46,14 @@ export function timelineFrameAt(viewport: HTMLElement, bounds: DOMRect, x: numbe
   return (x - bounds.left - timelineOrigin + viewport.scrollLeft) / pixels;
 }
 
-export function rowSize(row: NleTimelineSceneTrack | undefined): number {
+export function rowSize(row: Pick<NleTimelineSceneTrack, "role"> | undefined): number {
   return row === undefined || row.role === "picture" || row.role === "audio" ? rowHeight : 36;
 }
 
 export function timelineItemLabel(item: NleTimelineSceneItem, role: NleTimelineSceneTrack["role"]): string {
   if (role !== "text" && role !== "subtitle") return item.display.title;
   if (item.display.text?.trim()) return item.display.text;
-  return role === "text" ? "空文字" : "空字幕";
+  return item.display.title;
 }
 
 export function timelineSnapBoundaries(scene: NleTimelineScene, excluding?: ReadonlySet<string>): number[] {

@@ -59,15 +59,17 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | --- | --- | --- |
 | 文件和媒体显示 | Project Media Service、Media Executor | 接受、目录、资源读取、派生视图、素材试听和可见范围请求已具备 |
 | 轨道和拖放 | NLE Project、NLE Studio planner | Studio 后端规划最终落点、锁、关联成员与补轨 |
-| 插入和磁吸 | NLE Project、产品编辑策略 | 显式范围插入和闭合已具备；连续主轨和自动磁吸待定 |
+| 插入和磁吸 | NLE Project、产品编辑策略 | 显式范围插入和闭合已具备；接近片段边缘时可按精确时间吸附 |
 | 片段剪辑和关联 | NLE Project | move、trim、split、slip、roll、ripple 和 detach 已具备生产路径 |
 | 复制和复合片段 | Product Session clipboard、NLE Composition | 同一文档内 clipboard、多轨复合与拆解、原地独立化和 Session 导航已具备 |
-| 画面和动画 | NLE Picture layout、package Operator | frame、fit、focus、Transform 和 Filter 已具备；Crop 和关键点新增/移动规则待定 |
-| 变速和定格 | NLE source time、Reconstruction | 单段画面变速、倒放和正向 Media 定格已具备；非单位速率音频仍需终端支持 |
-| 转场 | NLE Transition、package Operator | 显式切点物化、类型替换、参数、时长和移除已具备；复杂编辑后的关系策略待定 |
-| 滤镜 | Present Process、Adjust、package Operator | 片段效果添加、启停、排序、移除和参数通路已具备 |
-| 文字和字幕 | package Component、Shared Value、NLE materialization | 文字、字幕和 ranking 已跑通物化、有限编辑、绑定和预览；字幕来源与批量导入待定 |
-| 声音 | NLE Audio Process、Reconstruction | 片段增益、已有包络点编辑与混音波形已具备；淡化与保音调变速待定 |
+| 画面和动画 | NLE Picture appearance、package Operator | 布局、源画面裁剪和效果编辑已有后端路径；关键点新增和移动待定 |
+| 变速和定格 | NLE source time、Media Frame | 定时媒体和复合片段支持符合条件的恒速及正向曲线。音频正向变速保留音调，无声画面可倒放，正向视频可定格 |
+| 转场 | NLE Transition、package Operator | 相接切点物化、效果替换、参数、对称时长和移除已具备。Roll 移动公共切点，编译读取两侧延拓画面 |
+| 滤镜、调节和特效 | Present Process、Present、Adjust、package Operator | 片段效果与独立处理片段已有创建和参数通路，特效还可由组件提供画面 |
+| 文字和字幕 | package Component、NLE materialization | 文字与字幕走同一根表单和正文读取契约。字幕支持逐段时刻、具名样式记录和同时间线跳转 |
+| 包目录 | Project Package Environment、Studio | 项目按 ID 显式选择卡片，同一符号可有多套初值。卡片支持小类、包文案及随包分发的封面和动效 |
+| 属性面板 | NLE Editing Surface、Studio selection | 已有单选投影；时间线详情与多选边界见 [属性面板审计](nle-studio-inspector.md#当前实现与验收) |
+| 声音 | NLE Audio Process、Reconstruction | 片段增益、已有包络点编辑、混音波形和正向保音调变速已具备 |
 | 播放和导出 | Audiovisual Executor | 单帧、有限音画播放区间、混音波形、导出与统一 Action 观察已具备 |
 | 保存和撤销 | NLE Project Service、Node Owner Provider | revision、事务、历史、显式保存、compact receipt 与变化事件已具备 |
 
@@ -75,15 +77,16 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 
 | 能力 | 形态与所有者 | 当前证据 | 状态与缺口 |
 | --- | --- | --- | --- |
-| 接受视频、音频和图片 | Adoption Action；Project Media Service | Node Media adoption 检查容器、写入 Media Asset、刷新 Catalog；Studio 提供文件上传 Adapter | **已具备**。本地类型策略当前覆盖常见视频、图片和音频扩展名 |
-| 接受字幕源 | Caption materialization input；字幕包或明确的字幕来源 Owner | 当前 Media 类型策略不接受 SRT，NLE 也没有字幕来源事实 | **事实缺口**。应先决定字幕源是一次性物化输入还是持久 Owner 文档 |
+| 接受视频、音频和图片 | Adoption Action；Project Media Service | Node Media adoption 检查容器、写入 Media Asset、刷新 Catalog；Studio 提供文件上传 Adapter | **已具备**。默认导入保留已知色彩与透明通道，并报告需要转换的素材 |
+| 从字幕文件创建 Item | Caption materialization input | Jensen 从 Script 和已对齐 Transcript 物化字幕。Studio 暂无 SRT 导入或分轨入口 | **产品缺口**。SRT 导入还需要确定输入文件的寿命 |
 | 目录元数据与失败诊断 | Observation；Project Media Service | Catalog 暴露引用、媒体类型、时长、画面尺寸、旋转、音频存在性及 available/missing/invalid | **已具备** |
 | 多个 Item 复用同一素材 | NLE occurrence；NLE Project | 多个 Media Present 保存同一便携 Media Asset 引用，trim、retime 和 Process 属于 occurrence | **已具备** |
 | 缺失素材保持作者结构 | Media observation + NLE reference | Catalog 可报告 missing；Timeline 提供 Item 到 Media identity，客户端可定位受影响片段 | **已具备** |
-| 移除 Project Media | Project Media Service Action | 当前 Service 没有删除操作，也不维护跨 Owner 反向引用 | **产品缺口**。若增加移除，调用者必须显式给出作用边界并由相关 Owner 校验引用 |
+| 从项目素材库移除素材 | Project Media Service + 项目引用检查 | `asset.remove` 检查已保存的引用和打开的 NLE 快照，然后移除素材清单及目录归属 | **已具备**素材库移除，源文件及附件保留 |
 | 原媒体按需读取 | Project resource capability | Project Resource Gateway 与 Studio resource route 支持 capability token 和 byte range | **已具备**，但只是资源读取，不等于解码后的逐帧/同步播放 |
-| 缩略图与 storyboard | Media Action + Timeline Media observation | 当前 revisions 和 Catalog generation 下，从可见轨道与时间范围规划派生 Action，按 atlas 样本显示 storyboard | **已具备**常量 Picture 及单段正向 source-time |
-| 波形 | Media/NLE Action | `media.waveform` 使用素材时钟；`programme-waveform` 使用当前 Composition 的混音图和节目时间范围 | **已具备** |
+| 素材与 Item 缩略图 | Media / Studio source-preview Action | 素材与媒体 Item 共用源采样，Item 通过 source-time 定位每格画面。子时间线与组件使用编译采样，缓存可复用并按需细化 | **已具备** |
+| 波形 | Media / Studio source-preview Action | Studio 以数值峰值块绘制素材与 Item 波形。子时间线使用自己的混音峰值，节目波形读取当前 Composition 的混音图 | **已具备**，包络的映射限制见下文 |
+| 包卡片预览 | Project Resource Gateway + Studio Catalog | 选中的包条目可发布静态和悬停预览，使用会话资源 URL。Jensen 的「淡入」「淡出」各有封面和动效 | **已具备** |
 | 音频试听 | Media/NLE playback Action | 素材可输出指定 Media 区间的 WAV；NLE 播放区间可包含混合音频 | **已具备**素材与节目试听；独立 occurrence 试听范围待定 |
 
 ## 2. 轨道和拖放
@@ -100,6 +103,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | Track 类型兼容 | NLE fact + product planner | 拖动沿用源轨道的输出域，物化使用各 offering 或 Media 的输出域 | **已具备** |
 | Track 锁定 | Studio 会话操作 | `track-lock.set` 与 Surface guard 已实现 | **已具备**，但多成员 Operation 必须在后端一次检查所有触达 Track |
 | Track 画面与声音开关 | NLE Project Command | `track.update` 分别写入 `pictureEnabled` 和 `audioEnabled` | **已具备**。分别控制画面和混音贡献 |
+| 空轨回收与空间联动 | NLE transaction + Studio 会话操作 | 事务回收由有片段变为空的轨道。空间联动把本次布局编辑写回同轨的自有布局，裁剪仍逐片段编辑 | **已具备** |
 
 ## 3. 插入和磁吸
 
@@ -107,7 +111,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | --- | --- | --- | --- |
 | 在播放头插入并后移范围 | NLE Studio Operation | Media、Component 和 Composition 物化接受显式目标 Track 和 `insertTracks`，后移和插入一次提交 | **已具备**边界与空隙内的插入 |
 | 关联成员随插入移动 | NLE Studio planner | 后移验证 Group、Transition、Matte 成员均在同一受影响范围，提交守卫所有触达轨道 | **已具备**显式范围 |
-| 连续主轨和自动磁吸 | Product Session policy | 当前产品 planner 没有稳定的主轨选择、插入和闭合策略 | **产品缺口**。规则由 Studio 手势与编辑规划定义 |
+| 拖动磁吸 | Product Session policy + NLE time | 浏览器选择候选边缘，Studio 放置规划器根据目标片段 ID 计算精确时间位移 | **已具备**片段边缘吸附 |
 | 关闭空隙 | NLE Studio Operation | `timeline.close-gap` 从播放头及指定 Tracks 求精确空隙边，整体位移后段，并守卫关系范围 | **已具备**单个显式空隙 |
 
 ## 4. 片段剪辑和关联
@@ -120,7 +124,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | 删除并保留空隙 | NLE Studio Operation + NLE Command | `timeline.remove` 原子删除显式选区及关联 Transition/Matte，保留其它 Item 的时间 | **已具备** |
 | 删除并闭合空隙 | NLE Studio Operation | `timeline.ripple-remove` 删除连续选区，在显式 Tracks 内整体移动后段 | **已具备**显式范围 |
 | Picture/Audio 协调编辑 | NLE Present | 一个 Present 可同时拥有 Picture 与 Audio appearance，共享 occurrence 时间和 source-time | **已具备** |
-| 分离音频 | NLE Studio Operation + NLE Command | `audio.detach` 分配目标轨后，和 `item.detach-audio` 一起原子提交 | **已具备** |
+| 分离音频 | NLE Studio Operation + NLE Command | `audio.detach` 将同一个有声媒体 Present 拆成独立画面与声音，轨道放置与拆分一次提交 | **已具备** |
 | 编辑分组 | NLE Project | Group 引用同一 Composition 内的 Item，移动统一位移，分割和删除维护成员关系 | **已具备** |
 
 ## 5. 复制和复合片段
@@ -131,7 +135,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | 复制 Transition、Matte 和 Group | NLE Studio paste planner | 完整的 Transition、Matte 和 Group 与新 Item 在同一次 Project 事务中粘贴 | **已具备** |
 | 建立复合片段 | NLE Composition + Operation | `composition.compound` 将选中的多轨 Present 和完整关系收进子 Composition，校验父时间线的画面层级和音频调节顺序 | **已具备**可等价替换的选区 |
 | 进入与返回复合片段 | Product Session | 进入按源时间映射定位内部播放头，返回时恢复 Session 保存的父播放头位置 | **已具备** |
-| 使内部时间线独立 | NLE Studio Operation | `composition.make-unique` 深复制本地定义并在原位重绑当前 Item，保留原有 Media 和 Shared Value 引用 | **已具备** |
+| 使内部时间线独立 | NLE Studio Operation | `composition.make-unique` 深复制本地定义并在原位重绑当前 Item，保留 Media 引用并复制片段参数 | **已具备** |
 | 外层移动、裁剪和变速 | Composition Present | occurrence 拥有独立 placement 与 source-time；Nested lowering 已实现 | **已具备**底层语义 |
 | 拆解复合片段 | NLE Studio Operation | `composition.explode` 将全长、原速、原布局的复合片段展开为父时间线上的有序轨道和关系 | **已具备**可等价展开的实例 |
 
@@ -141,49 +145,53 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | --- | --- | --- | --- |
 | 位置和画框尺寸 | NLE Picture layout | layout 保存 x、y、width、height；Canvas 与 Inspector 有有限投影和 guarded spatial edit | **已具备** |
 | fit 与内容焦点 | NLE Picture layout | fit、contentX、contentY 已持久化并参与 lowering | **已具备** |
-| 旋转、透明度、镜像、单轴内容缩放 | Picture Process + package Operator | Jensen 的 Transform 和 Filter 提供旋转、可带负号的双轴缩放和透明度 Inspector | **已具备** |
-| 源画面裁剪 | Picture Process + package Operator | source crop 可由 Picture Operator 的 package value 表达 | **产品缺口**。需要标准 Crop/Transform package 与 Canvas 操作 |
+| 旋转与镜像 | NLE Picture layout | 原生布局以 `rotationDegrees` 和 `mirrored` 保存方向；空间编辑可在缩放越过边界时更新手性 | **已具备** |
+| 不透明度与局部变换 | Picture Process + package Operator | Jensen 的 Filter 和 Transform 提供不透明度与局部变换参数 | **已具备** |
+| 源画面裁剪 | NLE Picture appearance | `crop.set` 写入 occurrence 的 `picture.crop`，四边按解释后的源画面归一化，编译先裁剪再适配画框 | **已具备**事实、写入与求值 |
 | 画面属性关键帧 | package Operator parameters | Jensen 的 Transform 和 Filter 通过 Inspector 编辑已有关键帧的值与插值方式 | **已具备**已有点值与插值；新增、移动和移除点仍缺 |
 | 关键帧移动、冲突和剪辑跟随 | package authoring + Process Control time | Process 的 local Control relation 会随 split、trim 和 roll 切片、重定时 | **产品缺口**。package authoring 负责点级操作，NLE 负责 occurrence 时间关系 |
 
-NLE 只拥有画面处理的放置、顺序、启用状态、Control time 和共享关系。具体属性、关键帧和插值由选中的
-Operator package 拥有；产品通过 package authoring contribution 显示并编辑它们，不为每种效果扩展中央 schema。
+NLE 保存画面处理的放置、顺序、启用状态、Control time 和实例参数。具体属性、关键帧和插值由对应的
+Operator 包定义，产品通过该包的 authoring contribution 显示并编辑它们。
 
 ## 7. 变速和定格
 
 | 能力 | 形态与所有者 | 当前证据 | 状态与缺口 |
 | --- | --- | --- | --- |
-| 恒定速度、倒放和分段映射 | NLE source-time + Studio Operation | `timeline.retime` 以精确有理速度修改单段 Picture-only Media 或 Composition 的源时间，保留 Item 位置和长度 | **已具备**单段画面速率与倒放后端；分段产品编辑待讨论 |
-| 音画协调变速 | NLE Present + Audio Executor | 同一 Present 的 Picture/Audio 共用 source-time。本机 AudioProgram 执行当前接受单位速率的直接 Media 映射 | **执行缺口**。需为选定重采样策略闭合变速音频 |
-| 保持音调策略 | Audio Executor | 变速音频需要确定音调是否随速度变化 | **执行缺口**。随音频变速一起验证 |
-| 定格 occurrence | Picture-only Present + source-time | `media.freeze` 在采样帧原轨插入零速 Picture Present，分割和联动后移同一笔提交 | **已具备**无活跃 Picture Process 的正向 Media 采样 |
-| 变速重定时动画与音量点 | Process Control time + package parameters | occurrence 编辑已切片、重基 Process Control relation；点值仍由各 package 拥有 | **产品缺口**。需要 package 参数操作与产品级 speed planner 协同 |
+| 恒定速度与倒放 | NLE source-time + Studio Operation | `timeline.retime` 保留单段源区间和 Item 左边缘，以有理倍率计算新的时长与映射。包含声音的 Item 使用正向速率 | **已具备**单段变速与无声画面倒放 |
+| 曲线变速 | NLE source-time + Studio Operation | `timeline.speed-curve` 从源位置和倍率生成连续正向映射。Studio 可加点、拖动、删除、恢复正常倍率，并在提交前查询事务可用性。子时间线切分与内裁保留已写入的曲线并调整读取窗口 | **已具备**符合条件的定时 Media 和 Composition |
+| 音画协调变速 | NLE Present + Audio Executor | 同一 Present 的 Picture/Audio 共用 source-time，本机执行器消费正向无回绕的恒速和曲线映射 | **已具备**正向变速 |
+| 保持音调策略 | Audio Executor | 恒速使用 FFmpeg 的 `atempo`，曲线按映射位置对齐并交叠 PCM 读取，预览与导出使用同一输出采样格 | **已具备** |
+| 定格 occurrence | Media Frame Present + source-time | `media.freeze` 在画面轨插入固定取样片段，分割和后续位移同一笔提交。被遮罩者的各段继续引用原位遮罩源，且须保持覆盖 | **已具备**无活跃 Picture Process、未参加联动且未充当遮罩源的正向 Media 采样 |
+| 变速期间的动画与音量点 | Process Control time + package parameters | 保留完整的显式 Control time，变速后的可见区间限制求值。出入场仍锚定片段边缘，点值由各 package 拥有 | **已具备**独立的 Process 时钟 |
 
 ## 8. 转场
 
 | 能力 | 形态与所有者 | 当前证据 | 状态与缺口 |
 | --- | --- | --- | --- |
-| 添加 Transition | NLE relationship + package Operator | 显式 outgoing/incoming relation、canonical overlap、package parameters 和原子物化 planner 已实现 | **已具备**基础路径 |
+| 添加 Transition | NLE relationship + package Operator | 相接的 outgoing/incoming、精确时长和包参数存入一条关系 | **已具备**基础路径 |
 | 从选区添加 Transition | NLE Studio Operation | 两个选中 Item 由后端按精确时间排序并校验直切关系 | **已具备** |
 | 从播放头选择切点 | NLE Studio Operation | 按显式 Picture Track 和精确播放头时间查找唯一的直切 | **已具备**后端路径 |
-| 修改类型、参数和时长 | Studio Operation + package Inspector | 可替换 offering、改变 canonical overlap，或编辑 Transition package 投影的有限字段；Jensen 实测缓动影响真实帧 | **已具备** |
-| 素材边界补帧 | source-time + Reconstruction + product policy | Project 已能选择 Reconstruction；Transition planner 可检查可用 source range | **产品缺口**。需要明确补帧 package/policy 与失败诊断 |
-| move、trim、split 后维护关系 | NLE Studio planners | Project 最终校验会拒绝失效 relation，但不会替调用者重新计算或删除关系 | **产品缺口** |
-| 删除 Transition | NLE Studio Operation | `transition.remove` 将入场侧闭包后移至相接，并原子删除关系；锁定、固定前缀和新增碰撞会阻止操作 | **已具备** |
+| 修改类型、参数和时长 | Studio Operation + package Inspector | 可替换 offering，用转场把手编辑关系时长，用右栏编辑包投影的有限字段。时间线标题来自算子展示贡献 | **已具备** |
+| 素材边界补帧 | NLE lowering + exact source mapping | 切点两侧读取 Picture，沿方向和速率延拓到 Source 边界并保持边界帧 | **已具备** |
+| move、trim、split 后维护关系 | NLE Studio planners + NLE transaction | 移动随关系展开，Roll 协调裁剪公共边，分割在转场窗口外重绑切点端点 | **已具备** |
+| 删除 Transition | NLE Studio Operation | `transition.remove` 删除切点关系，并检查端点轨道锁 | **已具备** |
 
-## 9. 滤镜和效果
+## 9. 滤镜、调节和特效
 
 | 能力 | 形态与所有者 | 当前证据 | 状态与缺口 |
 | --- | --- | --- | --- |
 | occurrence-local 处理 | Present Process | Picture/Audio appearance、Reader、Serializer、validator 与 lowering 使用同一 `processes` 事实 | **已具备** |
 | Programme-scope 处理 | Adjust Item | Adjust 是独立 Timeline Item，对同层以下累计信号生效 | **已具备**事实和求值 |
-| 添加片段效果 | NLE Studio catalog + Operation | `hypit.nle-process` 物化到已有 Present 对应的信号处理链；Jensen 选择 Transform、Filter、Gain | **已具备** |
+| 添加片段效果 | NLE Studio catalog + Operation | `hypit.nle-process` 物化到已有 Present 对应的信号处理链；Adjust offering 也可显式声明 `onItem` 配方。多目标统一校验并以一笔事务提交 | **已具备** |
 | 启用、停用、排序、删除 | Studio Operations + NLE Commands | 有限 Inspector 投影各信号处理链；操作寻址当前 Process 并检查 Project revision 和会话轨道锁 | **已具备** |
 | 独立效果创建与长度编辑 | Adjust offering + Timeline edit | Adjust 通过目录放置，沿用通用 move/trim，裁剪由 NLE 切片 Control 时间 | **已具备**基础路径 |
-| 参数编辑与共享 | package authoring + Inspector + Shared Value | Operator authoring、Inspector 和 Project-owned Operator Shared Value 已实现 | **已具备**基础路径 |
+| 标准调节 | 调节轨 Adjust + `@hypit/picture-adjustments#grade` | 同一个 Item 开放明暗、色彩、HSL、曲线、色轮、细节和可选项目内 `.cube`，从中性值或包预设物化 | **已具备**后端参数、写回与渲染，见[标准调节设计](nle-picture-adjustment.md) |
+| 参数编辑 | package authoring + Inspector | Operator 通过 Inspector 写回所选对象的参数 | **已具备**基础路径 |
 | 效果预览 | NLE Preview Action | 单帧和播放区间消费含 Process/Adjust 的同一 NLE Programme | **已具备** |
 
-具体滤镜种类和数值范围由选中的 package Operator 声明，不进入 NLE 中央 schema。
+滤镜和特效的控制由各自的 package symbol 声明。标准调节的控件和值域由调节算子包声明，与它们共用
+现有的 NLE 放置、有限表单和写回契约。[NLE 轨道角色](nle.md#filters-adjustments-and-effects)
 
 ## 10. 文字和字幕
 
@@ -191,12 +199,11 @@ Operator package 拥有；产品通过 package authoring contribution 显示并�
 | --- | --- | --- | --- |
 | 从 catalog 创建文字或字幕 | Component offering + materialization | Jensen 选择 Reference title 和 Fine Caption，初始时长、布局与值由 offering 提供 | **已具备** |
 | 参数显示和编辑 | package Inspector + authoring contribution | Host 投影有限标量、稳定 row collection 和可用行操作，提交时重新解析地址并调用 reducer | **已具备**有限结构化路径 |
-| 时间线标题与正文 | Track 角色、Item 名称、Component 正文读取 | 文字和字幕轨读取组件投影的正文，滤镜和特效轨显示 Item 名称。画面和音频轨消费对应预览。 | **已具备** |
+| 时间线标题与正文 | Track 角色、源标题、Component 正文读取 | 文字和字幕轨优先显示组件读取的正文。滤镜、调节和特效显示包符号的投影标题。画面和音频轨消费对应预览 | **已具备** |
 | Component Media inputs | Component occurrence + package declaration | Package 声明当前 slot 与信号要求，Studio 投影 Inspector、验证物化 seeds 并接受 bind/unbind；`ranking` 使用逐条目静态图片 slot | **已具备** |
-| Component value ownership | NLE Project + package slot owner | 创建时可用 offering 默认值内联、选择兼容共享值或原子创建命名共享值；同一 Inspector、reducer 和反向用户索引用于后续编辑 | **已具备** |
-| 字幕逐词和内部时间 | caption Component parameters、NLE source time | `caption-fine` 投影逐词内容和 timing unit 的精确有理时间。Trim 和 split 切分读取窗口，词时间沿用 cue 源坐标，整条字幕的出入场跟随 Item 边缘 | **已具备** Jensen 编辑路径 |
-| SRT 导入和多轨分配 | Caption materialization Operation | 当前无 SRT parser、字幕物化 planner 或重叠条目分轨 Operation | **产品缺口**，并依赖字幕源边界决策 |
-| 单条样式与共享样式 | inline Component value + Project Shared Value | 同一 package slot 可 inline 或 shared；Inspector 可选择本地或兼容共享值，unlink 复制解析值 inline，编辑分别守卫一个或全部用户 Track | **已具备**；命名新共享值的交互仍缺 |
+| 字幕逐段和内部时间 | caption Component parameters、NLE source time | `caption-fine` 保存字面内容和按段 ID 寻址的精确时刻。逐段高亮读组件源时间，整句出入场通过公开的 Item 本地时钟及可见时长求值 | **已具备** Jensen 编辑路径 |
+| SRT 导入和多轨分配 | Studio Operation | 批量物化已有 Jensen Script 路径。由 Studio 接收 SRT 并把重叠字幕分轨的入口待定 | **产品缺口**，并依赖导入文件的寿命决策 |
+| 字幕样式 | Component parameters、SVML parameter record | 包声明样式参数组。当前样式写向本地参数或所引用的具名记录，正文与逐段时刻保留在选中字幕。列表页可按当前时间线片段起点跳转 | **已具备** |
 | 预览和导出一致性 | NLE 交付编译 | Frame Preview、Playback Preview 与导出共用 NLE 编译入口和 `HtmlProgram` 帧接口 | **已具备** |
 
 ### 组件验收切片
@@ -206,8 +213,8 @@ Operator package 拥有；产品通过 package authoring contribution 显示并�
 | 验收 package | 必须证明的通用能力 |
 | --- | --- |
 | Reference title | Jensen 实测 Component offering、标量 Inspector、Picture layout、Timeline 文本和真实帧预览 |
-| `caption-fine` | Jensen 实测 word/unit collection、精确内部时间、物化时选择 inline/shared `style`，以及真实帧预览；批量物化依赖字幕导入决策 |
-| Ranking Tier board | Jensen 实测稳定 collection、行级排序、物化时 Media 绑定、package PNG 海报和真实帧预览 |
+| `caption-fine` | 字幕段表、精确内部时间、可引用的样式记录、按当前时间线跳转和真实帧预览 |
+| Ranking Tier board | 可重复折叠组、稳定行 ID、顺序编辑、行内 Media 绑定和真实帧预览 |
 
 ## 11. 声音
 
@@ -215,7 +222,7 @@ Operator package 拥有；产品通过 package authoring contribution 显示并�
 | --- | --- | --- | --- |
 | Audio occurrence 与处理 | NLE Audio appearance | Present 可有 Audio appearance，并绑定有序 Audio Processes | **已具备**基础 |
 | 片段增益 | Audio Process + package Operator | Jensen 选择 Gain offering，通过 Inspector 编辑倍数，播放与交付消费同一 AudioProgram | **已具备** Jensen 路径 |
-| 淡入淡出 | Audio Process + package Operator | fade 是 Audio Operator 的时间化 closed value | **产品缺口**。需要标准 envelope package 与 Timeline 手势 |
+| 淡入淡出 | Audio Process + package Operator | fade 是 Audio Operator 的时间化 closed value | **产品缺口**。需要标准 envelope package 与属性面板控件 |
 | 音量包络与关键点 | package Operator parameters | Gain 投影已有线性关键点的精确时间和可编辑增益；NLE 保存其 Process 与 Control relation | **已具备**已有点的增益编辑；创建、移动和移除点仍缺 |
 | Track 混音开关 | NLE Track | Track 的 `audioEnabled` 参与 lowering | **已具备** |
 | 混合播放、导出与波形一致性 | AudioProgram / Media Actions | 播放、交付和 Programme 波形共用 Audio lowering 与本机混音图；Jensen 验证停用轨道只改变 Programme 波形 | **已具备** |
@@ -261,7 +268,7 @@ Project 时间保持精确有理值。SVML 的 edit rate 定义工作台帧网�
 
 ```ts
 interface NleStudioProductSession {
-  observe(request: NleStudioObservationRequest): Promise<NleStudioObservation>;
+  observe(request: NleStudioObservationRequest, locale?: string): Promise<NleStudioObservation>;
   command(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt>;
   operate(operation: NleStudioOperation): Promise<NleStudioOperationReceipt>;
   subscribe(listener: NleStudioEventListener): () => void;
@@ -285,8 +292,8 @@ interface NleStudioProductSession {
 - `open`：首屏所需 status、Timeline、Canvas、Media、Catalog 与 Preview 状态；
 - `timeline`：当前 Composition 的有限 Timeline scene、affordances 与 Media 源时间映射；
 - `canvas`：NLE-owned Item frames；
-- `inspector`：一个 Item 及其 Process 和已绑定 Shared Value 的有限编辑表面；
-- `transition-inspector`：一个 Transition 的端点、重叠时长和有限字段；
+- `inspector`：一个 Item 及其 Process 的有限编辑表面；
+- `transition-inspector`：一个 Transition 的端点、精确时长和有限字段；
 - `media`：Project Media Catalog；
 - `catalog`：Project manifest 选中的 author-facing offerings；
 - `component-inputs`：一个 Component occurrence 的 Media slots 与当前绑定；
@@ -302,7 +309,6 @@ Observation 不向不可信前端发布完整 Project 文档、package 函数、
 - Media、Component、Process、Adjust、Transition 与 Composition materialization；
 - Composition compound、make-unique、explode、进入与返回；
 - Component Media bind/unbind；
-- Component value share、link 与 unlink/make-unique；
 - Inspector finite edit/action；
 - Track add、move、enable 与 会话轨锁；
 - Group create/replace/remove；
@@ -322,8 +328,9 @@ Product Session 或 owner Service 需要为自己调用的 specialized Executor 
 - owner 明确承诺时的 reopen/recover；
 - open completed resource。
 
-当前 Action kinds 包括 Media thumbnail/storyboard/waveform/audio-preview，以及 NLE frame-preview、playback-preview、
-programme-waveform 和 delivery。它们的 handle 分别属于 Media 或 NLE Product/Service。Provider/model Capability Invocation 的 handle
+当前 Action kinds 包括 Media source-preview、thumbnail、storyboard、waveform 和 audio-preview，以及 NLE
+picture.source-preview、audio.source-preview、frame-preview、playback-preview、programme-waveform 和 delivery。
+它们的 handle 分别属于 Media 或 NLE Product/Service。Provider/model Capability Invocation 的 handle
 属于选中的 AIGC Execution Environment，并按该 Environment 的恢复契约长于 Product Session 和调用者连接。
 
 ### HTTP projection
@@ -348,23 +355,17 @@ POST       /api/reload
 
 ## 待讨论的产品策略
 
-- 自动磁吸和连续主轨需要明确主轨归属、何时联动侧轨，以及锁轨冲突时的结果。
 - 穿过已有 Item 的插入需要确定切分时 Transition、Matte 和 Group 的处理。头部 ripple trim 需要确定移动的侧和保留的基准边。
 - 一次压缩多个不相交空隙需要明确各段的联动范围和处理顺序。当前单空隙操作使用调用者提供的 Tracks。
 - 字幕源需要先确定引用和寿命，再开放导入和批量分轨。
-- 跨 NLE 文档或 OS 剪贴板需要明确 Media、Shared Value 和 Composition 引用的导入与重绑边界。
+- 跨 NLE 文档或 OS 剪贴板需要明确 Media 和 Composition 引用的导入与重绑边界。
 - 多轨复合与任意解除复合需要明确跨轨混合、Adjust 作用域、外层处理和非线性时间关系如何转写为父级作者事实。
 - 独立 occurrence 试听需明确是否包含所在 Track 的 Adjust 与上层混音。
-- 会穿过 Transition 的 trim/split 需要决定保留重叠、重建或删除关系的具体意图；改变重叠需要新增素材边时，应由已选 Reconstruction 决定如何补帧。
-- Timeline 素材条跨多时间映射片段时，需要按段表示留白、倒放、回绕和零速取样边。当前按需视图使用单段正向映射。
-- 多段变速、带效果或合成图的定格，需要明确采样的是素材、片段处理后信号，还是整个 Programme，以及控制点是否跟随速度变化。
-- Crop 需要确定裁剪坐标属于源画面还是当前画框，以及 Canvas 如何编辑这个 package value。
+- 时间线画面按映射结果取样并保留间隙。波形已按可见映射分段绘制，回绕或零速段的波形表现仍待定。
 - 淡化时长、关键点添加和移动需要确定 Process Control 时间坐标、冲突与裁剪后保留策略。预览和交付已消费同一闭合值。
-- Project Media 移除需要定义受影响的 Owner 引用范围和字节删除协议，调用者承担显式删除意图。
 
 ## 待补执行能力
 
-- 变速音频需要定义输出采样、方向与音调策略。本机执行器当前支持单位速率 Media。
 - 需要精确源帧的媒体映射逐帧取样，复杂素材的连续预览吞吐仍取决于本机解码能力。
 - Delivery Action 保持打开进程内的状态。进程重启后的恢复需要持久计划、结果提交与清理协议。
 

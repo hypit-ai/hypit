@@ -1,4 +1,4 @@
-import type { NleComponentItem, NleMediaItem, NlePictureAppearance, NleValueBinding } from "@hypit/nle";
+import type { NleComponentItem, NleMediaItem, NlePictureAppearance } from "@hypit/nle";
 import type { TimedScriptCue } from "@hypit/script/timing";
 import type { TemporalRange } from "@hypit/temporal/algebra";
 
@@ -7,6 +7,6 @@ export function captionItemFromScriptCue(cue: TimedScriptCue, placement: NleMedi
   readonly id: string;
   readonly documentId: string;
   readonly picture: NlePictureAppearance;
-  readonly style: NleValueBinding<Readonly<Record<string, unknown>>>;
+  readonly style: Readonly<Record<string, unknown>>;
   readonly window?: TemporalRange;
 }): NleComponentItem;

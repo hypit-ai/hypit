@@ -126,7 +126,8 @@ export class RenderedAudioPreviews {
 
   async #run(action: Action, request: NleStudioRenderedAudioPreviewRequest, project: NleProject,
     validate: () => Promise<void>): Promise<void> {
-    const { handle, kind } = action.observation;
+    const { handle } = action.observation;
+    const { kind } = request;
     const update = (observation: NleStudioActionObservation) => {
       action.observation = observation;
       this.publish(observation);

@@ -3,11 +3,10 @@ import type { NodeProjectMediaService } from "@hypit/media-asset/service/node";
 import { defaultMediaSelection } from "@hypit/media";
 import { inspectMediaFileForAdoption, mediaTypeFromFile } from "@hypit/media-local";
 import type { ProjectHost } from "@hypit/project";
-import { createNodeProjectResourceResolver } from "@hypit/project/node";
 import type { MediaReference } from "@hypit/canvas";
 
 export async function openProjectMedia(project: ProjectHost, reference: MediaReference) {
-  const { resource } = await project.media.resolveMedia(reference, createNodeProjectResourceResolver(project.boundary.root));
+  const { resource } = await project.media.resolveMedia(reference);
   return { mediaType: resource.mediaType, ...(resource.size === undefined ? {} : { size: resource.size }),
     bytes: (async function* () { yield* createReadStream(resource.address); })() };
 }

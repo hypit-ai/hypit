@@ -24,7 +24,7 @@ const usage = `Usage: hypit <command> [options]
   execution resource <invocation> --output <name> --resource <name> --to <file>
   transcript align <transcript.json|-> --words <words.json|-> --end <seconds> [--start <seconds>] --to <file>
   nle open|inspect <file.svml> [--project <directory>]
-  nle export <file.svml> --to <project-relative.mp4> [--profile <file>]
+  nle export <file.svml> --to <project-relative.mp4> [--profile <file>] [--renderer chromium|electron]
   canvas create <file.canvas.json> --name <name>
   canvas open|inspect|catalog <file.canvas.json> [--project <directory>]
   canvas node|history <file.canvas.json> <node>
@@ -70,7 +70,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "canvas" && ["apply", "adopt"].includes(action) ? { input: { type: "string" } } as const : {}),
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" }, "if-revision": { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
-    ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" } } as const : {}),
+    ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" } } as const : {}),
   };
   return parseArgs({ args: raw, options, allowPositionals: true, strict: true });
 }
@@ -215,10 +215,12 @@ async function command(args: string[]): Promise<void> {
     } else if (group === "nle") {
       const to = text("to");
       const profile = text("profile");
+      const renderer = text("renderer");
       output(await nleCommand(host, action, subject!, {
         ...project, progress: !values.json && process.stderr.isTTY === true,
         ...(to === undefined ? {} : { to }),
         ...(profile === undefined ? {} : { profile }),
+        ...(renderer === undefined ? {} : { renderer }),
         noOpen: values["no-open"] === true,
       }, signal));
     } else {

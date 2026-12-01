@@ -1,6 +1,7 @@
-import { nleGroupMoveItems } from "@hypit/nle";
+import { trackPointerGesture } from "./pointer-gesture.js";
+import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { NleStudioTimelineDrop } from "../protocol.js";
 import { labelWidth, locateTimelineDrop, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
@@ -18,6 +19,7 @@ type FloatingItem = {
   readonly width: number;
   readonly height: number;
   readonly startFrame: number;
+  readonly durationFrames: number;
   readonly pending?: boolean;
   readonly picture?: HTMLCanvasElement;
 };
@@ -49,25 +51,6 @@ function copyFilmstrip(element: HTMLElement, clip: DOMRect): HTMLCanvasElement |
   return canvas;
 }
 
-function relatedItems(scene: NleTimelineScene, seeds: readonly string[]): Set<string> {
-  let result = new Set(seeds);
-  const relations = [
-    ...scene.transitions.map(transition => [transition.outgoing, transition.incoming]),
-    ...scene.mattes.map(matte => [matte.content, matte.matte]),
-  ];
-  let changed = true;
-  while (changed) {
-    const size = result.size;
-    result = nleGroupMoveItems(scene, result);
-    for (const members of relations) {
-      if (!members.some((id) => result.has(id))) continue;
-      for (const id of members) result.add(id);
-    }
-    changed = size !== result.size;
-  }
-  return result;
-}
-
 type NeighborSnap = { alignment: NonNullable<ItemDropIntent["alignment"]>; frame: number; delta: number };
 
 function snapNeighbor(moving: readonly NleTimelineSceneItem[], stationary: readonly NleTimelineSceneItem[],
@@ -87,13 +70,14 @@ function snapNeighbor(moving: readonly NleTimelineSceneItem[], stationary: reado
 }
 
 /** Session-local pointer feedback. The operation resolves destinations after release. */
-export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, selection, onSelect, onMove }: {
+export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, editVersion, selection, onSelect, onMove }: {
   readonly scene: NleTimelineScene;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly pixels: number;
   readonly frame: number;
   readonly snap: boolean;
   readonly busy: boolean;
+  readonly editVersion: number;
   readonly selection: readonly string[];
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
@@ -103,11 +87,11 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
   const cancel = useRef<() => void>(() => undefined);
   const scale = useRef(pixels);
   useLayoutEffect(() => { scale.current = pixels; }, [pixels]);
-  useEffect(() => () => cancel.current(), [scene.composition, busy]);
+  useLayoutEffect(() => () => cancel.current(), [scene.composition, busy, editVersion]);
 
   const start = (event: PointerEvent<HTMLElement>, item: NleTimelineSceneItem, track: NleTimelineSceneTrack) => {
     const viewport = scroller.current;
-    if (!viewport || busy || event.button !== 0 || track.locked) return;
+    if (!viewport || busy || event.button !== 0 || !event.isPrimary || track.locked) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.metaKey || event.ctrlKey) {
@@ -117,7 +101,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
       return;
     }
     const seeds = selection.includes(item.id) ? selection : [item.id];
-    const ids = relatedItems(scene, seeds);
+    const ids = nleLinkedItems(scene, seeds);
     const members = scene.tracks.flatMap((row) => row.items
       .filter((candidate) => ids.has(candidate.id))
       .map((candidate) => ({ item: candidate, track: row })));
@@ -130,7 +114,6 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
     const handle = event.currentTarget;
     const fromPending = handle.hasAttribute("data-pending-clip-id");
     const capture = fromPending ? viewport : handle;
-    const pointerId = event.pointerId;
     const startX = event.clientX, startY = event.clientY;
     const pointerStart = timelineFrameAt(viewport, viewport.getBoundingClientRect(), startX, pixels);
     const origins = new Map(Array.from(viewport.querySelectorAll<HTMLElement>("[data-clip-id]"))
@@ -145,7 +128,6 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
     const movingEdges = members.flatMap(({ item }) => [startOf(item), startOf(item) + item.durationFrames]);
     const anchorLaneItems = track.items.filter(candidate => ids.has(candidate.id));
     const minimum = -Math.min(...members.map(({ item }) => startOf(item)));
-    capture.setPointerCapture(pointerId);
     let active = false, animation = 0;
     let pointer = { x: startX, y: startY, alt: event.altKey };
     let proposed: ItemDropIntent | undefined;
@@ -211,6 +193,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
           top: origin.bounds.top + (movedVertically ? pointer.y - startY : 0),
           width: Math.max(8, member.item.durationFrames * frameWidth), height: origin.bounds.height,
           startFrame: startOf(member.item) + displacement,
+          durationFrames: member.item.durationFrames,
           ...(picture === undefined ? {} : { picture }) }];
       });
       proposed = valid ? { anchor: item.id, items: seeds, deltaFrames: Math.round(displacement), target,
@@ -220,7 +203,6 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
     };
 
     const move = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       pointer = { x: next.clientX, y: next.clientY, alt: next.altKey };
       active ||= Math.abs(pointer.x - startX) > 3 || Math.abs(pointer.y - startY) > 3;
       locate();
@@ -238,16 +220,9 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
     };
     const cleanup = () => {
       cancelAnimationFrame(animation);
-      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", abort); window.removeEventListener("keydown", key, true);
-      window.removeEventListener("blur", cleanup); capture.removeEventListener("lostpointercapture", abort);
-      if (capture.hasPointerCapture(pointerId)) capture.releasePointerCapture(pointerId);
       setGesture(undefined); cancel.current = () => undefined;
     };
-    const abort = (next: globalThis.PointerEvent) => { if (next.pointerId === pointerId) cleanup(); };
-    const key = (next: KeyboardEvent) => { if (next.key === "Escape") { next.preventDefault(); cleanup(); } };
     const up = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       move(next); const accepted = proposed, wasActive = active; cleanup();
       if (!wasActive) { onSelect([item.id]); return; }
       if (accepted === undefined || (displacement === 0
@@ -258,10 +233,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, sel
       const continuation = fromPending ? { startFrame: startOf(item) + displacement, followAnchorTrack } : undefined;
       void onMove(accepted, continuation).then(done, done);
     };
-    cancel.current = cleanup;
-    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", abort); window.addEventListener("keydown", key, true);
-    window.addEventListener("blur", cleanup); capture.addEventListener("lostpointercapture", abort);
+    cancel.current = trackPointerGesture(capture, event.pointerId, { move, release: up, cancel: cleanup });
     animation = requestAnimationFrame(scroll);
   };
 

@@ -1,5 +1,6 @@
+import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
-import { useEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { labelWidth, rulerHeight, timelineStartPadding } from "./timelineGeometry.js";
 
@@ -47,19 +48,20 @@ export function useTrackReorder(
   scroller: RefObject<HTMLDivElement | null>,
   displayRows: readonly NleTimelineSceneTrack[],
   busy: boolean,
+  editVersion: number,
   onMove: (track: string, before: string | undefined) => Promise<void>,
 ) {
   const [position, setPosition] = useState<DropPosition>();
   const cancel = useRef<() => void>(() => {});
   const { ordered, order, pending, submit } = useGestureOrder(displayRows, onMove);
-  useEffect(() => () => cancel.current(), [busy, order]);
+  useLayoutEffect(() => () => cancel.current(), [busy, order, editVersion]);
 
   const start = (event: PointerEvent<HTMLDivElement>, track: NleTimelineSceneTrack) => {
     const viewport = scroller.current;
     const host = viewport?.parentElement;
     const handle = event.currentTarget;
     const source = handle.closest<HTMLElement>(".nle-track");
-    if (!viewport || !host || !source || ordered.length < 2 || event.button !== 0 || track.locked
+    if (!viewport || !host || !source || ordered.length < 2 || event.button !== 0 || !event.isPrimary || track.locked
       || busy || (event.target as Element).closest("button")) return;
     const rows = new Map(Array.from(viewport.querySelectorAll<HTMLElement>(".nle-track[data-track-id]"),
       row => [row.dataset.trackId, row]));
@@ -70,12 +72,11 @@ export function useTrackReorder(
     cancel.current();
     event.preventDefault();
     event.stopPropagation();
-    const { pointerId, clientY: startY } = event;
+    const { clientY: startY } = event;
     const bounds = source.getBoundingClientRect();
     const grabOffset = startY - bounds.top;
     let pointerY = startY, destination = originalIndex, animation = 0;
     let ghost: ReturnType<typeof makeTrackGhost> | undefined;
-    handle.setPointerCapture(pointerId);
     const insideDrop = () => {
       const rect = viewport.getBoundingClientRect();
       return pointerY >= rect.top + rulerHeight && pointerY < rect.top + viewport.clientHeight;
@@ -101,7 +102,6 @@ export function useTrackReorder(
       });
     };
     const move = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       pointerY = next.clientY;
       if (ghost === undefined && Math.abs(pointerY - startY) > 4) ghost = makeTrackGhost(source, host);
       locate();
@@ -119,41 +119,20 @@ export function useTrackReorder(
     };
     const cleanup = () => {
       cancelAnimationFrame(animation);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", abort);
-      window.removeEventListener("blur", cleanup);
-      window.removeEventListener("keydown", key, true);
       viewport.removeEventListener("scroll", locate);
-      handle.removeEventListener("lostpointercapture", abort);
-      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
       ghost?.remove();
       setPosition(undefined);
       cancel.current = () => {};
     };
-    const abort = (next: globalThis.PointerEvent) => { if (next.pointerId === pointerId) cleanup(); };
-    const key = (next: KeyboardEvent) => {
-      if (next.key !== "Escape") return;
-      next.preventDefault();
-      next.stopPropagation();
-      cleanup();
-    };
     const finish = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       move(next);
       const moveTrack = ghost !== undefined && destination !== originalIndex && insideDrop();
       const before = remaining[destination]?.dataset.trackId;
       cleanup();
       if (moveTrack) submit(track.id, before);
     };
-    cancel.current = cleanup;
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish);
-    window.addEventListener("pointercancel", abort);
-    window.addEventListener("blur", cleanup);
-    window.addEventListener("keydown", key, true);
+    cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: finish, cancel: cleanup });
     viewport.addEventListener("scroll", locate);
-    handle.addEventListener("lostpointercapture", abort);
     animation = requestAnimationFrame(scroll);
   };
   return { position, ordered, pending, start };

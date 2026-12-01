@@ -2,6 +2,7 @@ import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { runMediaProcessLines } from "./process.js";
 
 export type LocalVideoFrameIndex = {
+  readonly codec?: string;
   readonly width: number;
   readonly height: number;
   readonly timestamps: readonly bigint[];
@@ -17,13 +18,14 @@ export async function indexLocalVideoFrames(input: {
 }): Promise<LocalVideoFrameIndex> {
   const timestamps: bigint[] = [];
   const keyframes: number[] = [];
+  let codec: string | undefined;
   let width = 0;
   let height = 0;
   let timeBase: LocalVideoFrameIndex["timeBase"] | undefined;
   await runMediaProcessLines({
     executable: input.ffprobePath ?? "ffprobe",
     argv: ["-v", "error", "-select_streams", String(input.stream),
-      "-show_entries", "stream=index,width,height,time_base:frame=key_frame,best_effort_timestamp",
+      "-show_entries", "stream=index,codec_name,width,height,time_base:frame=key_frame,best_effort_timestamp",
       "-of", "compact=print_section=1:nokey=0", input.address],
     timeoutMs: 120_000,
     maxLineBytes: 8192,
@@ -46,6 +48,7 @@ export async function indexLocalVideoFrames(input: {
         return [field.slice(0, offset), field.slice(offset + 1)] as const;
       }));
       if (Number(fields.get("index")) !== input.stream) return;
+      codec = fields.get("codec_name");
       width = Number(fields.get("width"));
       height = Number(fields.get("height"));
       const base = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(fields.get("time_base") ?? "");
@@ -56,7 +59,7 @@ export async function indexLocalVideoFrames(input: {
     || timeBase === undefined || timestamps.length === 0) {
     throw new Error(`Selected Media stream ${input.stream} has no usable frame index.`);
   }
-  return { width, height, timestamps, keyframes, timeBase };
+  return { ...(codec === undefined ? {} : { codec }), width, height, timestamps, keyframes, timeBase };
 }
 
 /** Select by exact container timestamp. Source-local callers add the accepted stream presentation start. */

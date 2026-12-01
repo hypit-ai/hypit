@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HtmlFrameCapture, HtmlFrameExecutor } from "@hypit/html-video";
+import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/html-video";
 import { isPicturePreviewRate, type MediaResource } from "@hypit/media";
 import type { ProjectMediaPreviewResource } from "@hypit/media-asset/service";
 import { nleCompositionDuration, nleItemEnd, type NleComponentItem, type NleComposition, type NleProject } from "@hypit/nle";
@@ -105,6 +105,7 @@ export class RenderedPicturePreviews {
     private readonly document: string,
     private readonly openCapture: OpenCapture,
     private readonly publish: (state: NleStudioActionObservation) => void,
+    private readonly measurePictures?: MeasureHtmlPictures,
   ) {}
 
   start(request: NleStudioRenderedPicturePreviewRequest, project: NleProject, subject: Subject,
@@ -119,7 +120,7 @@ export class RenderedPicturePreviews {
     const density = request.samplesPerSecond ?? 2;
     if (!isPicturePreviewRate(density)) throw new Error("Picture preview requires a supported sampling density.");
     const { composition, item } = subject;
-    const range = item === undefined ? { start: exactTemporalZero(), end: nleCompositionDuration(composition) }
+    const range = item === undefined ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
       : { start: item.start, end: nleItemEnd(item) };
     const grid = sampleGrid(range, project.editRate, BigInt(density));
     const samples = sampleSlots(request.positions, range, grid);
@@ -135,7 +136,8 @@ export class RenderedPicturePreviews {
   }
 
   async #prepare(project: NleProject, { composition, item }: Subject, signal: AbortSignal): Promise<PreparedPicture> {
-    const input = { host: this.host, document: this.document, snapshot: project, composition: composition.id, signal };
+    const input = { host: this.host, document: this.document, snapshot: project, composition: composition.id, signal,
+      measurePictures: this.measurePictures };
     if (item === undefined) {
       const { compilePicture } = await prepareNleCompilation({ ...input, pictureOnly: true });
       return { compilePicture, region: composition.canvas };
@@ -268,7 +270,8 @@ export class RenderedPicturePreviews {
 
   async #run(action: Action, project: NleProject, subject: Subject, version: string, range: TemporalRange,
     grid: SampleGrid, samples: readonly Sample[], uncovered: boolean, validate: () => Promise<void>): Promise<void> {
-    const { handle, kind } = action.observation;
+    const { handle } = action.observation;
+    const kind = "picture.source-preview";
     const update = (observation: NleStudioActionObservation) => {
       action.observation = observation;
       this.publish(observation);

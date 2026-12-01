@@ -1,37 +1,32 @@
 /**
  * Browser-local execution for the Fine Caption component.
  *
- * Caption owns cue/unit semantics and visual behavior. The HTML terminal still owns only text
+ * Caption owns cue and segment semantics and visual behavior. The HTML terminal owns text
  * shaping, ordered Paint and line-union primitives. All static timing, grapheme and box geometry is
  * prepared once; the returned evaluator only projects one requested frame into DOM state.
  */
 export const captionFineHtmlRuntime = String.raw`
-const layout = root.querySelector('[data-caption-layout]');
 const cue = root.querySelector('[data-caption-cue]');
 const cueUnion = root.querySelector('[data-caption-cue-union] path');
 const activeUnion = root.querySelector('[data-caption-active-union] path');
 const baseLayer = root.querySelector('[data-caption-text-layer="base"]');
 const activeLayer = root.querySelector('[data-caption-text-layer="active"]');
 const underlineLayer = root.querySelector('[data-caption-text-layer="active-underline"]');
-if (layout === null || cue === null || cueUnion === null || activeUnion === null || baseLayer === null) {
+if (cue === null || cueUnion === null || activeUnion === null || baseLayer === null) {
   throw new Error('Fine Caption HTML structure is incomplete.');
 }
 
-const unitMap = layer => new Map([...layer.querySelectorAll('[data-hypit-text-kind="group"]')]
+const textMap = layer => new Map([...layer?.querySelectorAll('[data-hypit-text-node^="caption-run-"]') ?? []]
   .map(element => [element.getAttribute('data-hypit-text-node'), element]));
-const wordMap = layer => new Map([...layer.querySelectorAll('[data-hypit-text-kind="text"]')]
-  .map(element => [element.getAttribute('data-hypit-text-node'), element]));
-const baseUnits = unitMap(baseLayer);
-const activeUnits = activeLayer === null ? new Map() : unitMap(activeLayer);
-const underlineUnits = underlineLayer === null ? new Map() : unitMap(underlineLayer);
-const baseWords = wordMap(baseLayer);
-const activeWords = activeLayer === null ? new Map() : wordMap(activeLayer);
-const underlineWords = underlineLayer === null ? new Map() : wordMap(underlineLayer);
-const authoredWords = new Map(data.words.map(word => [word.id, word]));
-const visibleBaseWords = data.words.map(word => baseWords.get(word.id)).filter(Boolean);
-const seconds = value => Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
+const baseRuns = textMap(baseLayer);
+const activeRuns = textMap(activeLayer);
+const underlineRuns = textMap(underlineLayer);
+const isolatedBoxes = root.querySelector('[data-caption-isolated-boxes]');
+const rational = value => [BigInt(value.ticks) * BigInt(value.timeBase.numerator), BigInt(value.timeBase.denominator)];
+const seconds = value => Number(value[0]) / Number(value[1]);
+const secondsOfTime = value => seconds(rational(value));
+const before = (left, right) => left[0] * right[1] < right[0] * left[1];
 const fps = typeof context.frameRate === 'number' ? context.frameRate : context.frameRate.numerator / context.frameRate.denominator;
-const durationFrames = Math.ceil(seconds(data.duration) * fps);
 const clamp = value => Math.max(0, Math.min(1, value));
 
 const styleCache = new WeakMap();
@@ -69,27 +64,13 @@ const boxFilter = shadow => {
 setStyle(cueUnion.closest('svg'), 'filter', boxFilter(data.cueBox.shadow));
 setStyle(activeUnion.closest('svg'), 'filter', boxFilter(data.activeBox.shadow));
 
-const isolatedBoxes = new Map([...baseUnits].map(([id, element]) => {
-  const layer = document.createElement('span');
-  layer.setAttribute('data-caption-active-box', 'isolated');
-  layer.style.position = 'absolute';
-  layer.style.pointerEvents = 'none';
-  layer.style.transformOrigin = 'center';
-  layer.style.zIndex = '-1';
-  element.style.position = 'relative';
-  element.style.isolation = 'isolate';
-  element.prepend(layer);
-  return [id, layer];
-}));
+setStyle(isolatedBoxes, 'filter', boxFilter(data.activeBox.shadow));
 
 const segmenter = data.atom.reveal === 'typewriter'
   ? new Intl.Segmenter('und', { granularity: 'grapheme' }) : undefined;
-const graphemesByWord = new Map();
-const prepareGraphemes = (wordId, elements) => {
+const prepareGraphemes = (text, elements) => {
   if (segmenter === undefined) return [];
-  const authored = authoredWords.get(wordId);
-  if (authored === undefined) return [];
-  const graphemes = [...segmenter.segment(authored.text)].map(part => part.segment);
+  const graphemes = [...segmenter.segment(text)].map(part => part.segment);
   const columns = graphemes.map(() => []);
   for (const element of elements.filter(Boolean)) {
     const paints = [...element.children].filter(child => child.hasAttribute('data-hypit-text-paint'));
@@ -106,77 +87,70 @@ const prepareGraphemes = (wordId, elements) => {
   }
   return columns;
 };
-if (segmenter !== undefined) for (const word of data.words) {
-  graphemesByWord.set(word.id, prepareGraphemes(word.id,
-    [baseWords.get(word.id), activeWords.get(word.id), underlineWords.get(word.id)]));
-}
-
-const records = data.unitsInPlaybackOrder.map((unit, index, units) => {
-  const next = units[index + 1];
-  // A spoken unit owns every output frame touched by its exact time range. Starting on the containing
-  // frame and ending after the last touched frame also gives every response
-  // animation a stable integer-frame phase instead of entering partway through.
-  const startFrame = Math.max(0, Math.floor(seconds(unit.start) * fps));
-  const endFrame = Math.max(startFrame + 1, Math.ceil(seconds(unit.end) * fps));
-  // The next start hands off current emphasis even when the earlier unit has a later end.
-  const nextStartFrame = next === undefined
-    ? undefined : Math.max(0, Math.floor(seconds(next.start) * fps));
-  const activationEndFrame = next === undefined ? endFrame
-    : Math.min(endFrame, nextStartFrame);
-  const graphemes = unit.wordIds.flatMap(wordId => graphemesByWord.get(wordId) || []);
+const records = data.timed.map(({ timing, runs }, index, timed) => {
+  const start = rational(timing.start);
+  const end = rational(timing.end);
+  const next = timed[index + 1];
+  const handoff = next === undefined ? end : rational(next.timing.start);
+  const activationEnd = before(end, handoff) ? end : handoff;
+  const base = runs.map(({ id }) => baseRuns.get(id));
+  const active = runs.map(({ id }) => activeRuns.get(id));
+  const underline = runs.map(({ id }) => underlineRuns.get(id));
+  if (base.some(element => element === undefined)
+    || data.karaoke.mode !== 'off' && active.some(element => element === undefined)) {
+    throw new Error('Fine Caption segment layers are incomplete.');
+  }
   return {
-    unit,
-    startFrame,
-    endFrame,
-    activationEndFrame,
-    base: baseUnits.get(unit.id),
-    active: activeUnits.get(unit.id),
-    underline: underlineUnits.get(unit.id),
-    words: unit.wordIds.map(wordId => baseWords.get(wordId)).filter(Boolean),
-    graphemes,
+    start, end, activationEnd,
+    startFrame: seconds(start) * fps,
+    endFrame: seconds(end) * fps,
+    activationEndFrame: seconds(activationEnd) * fps,
+    base, active, underline,
+    graphemes: runs.flatMap(({ text }, index) => prepareGraphemes(text, [base[index], active[index], underline[index]])),
     revealed: -1,
     currentPath: '',
     trailPath: '',
   };
 });
-if (records.some(record => record.base === undefined
-  || data.karaoke.mode !== 'off' && record.active === undefined)) {
-  throw new Error('Fine Caption unit layers are incomplete.');
-}
 
-const pathFor = (elements, treatment) => hypitLineUnionOutline(hypitLineUnionRectangles(
-  cue, elements, treatment.paddingX, treatment.paddingY, treatment.borderWidth,
-), treatment.borderRadius);
-const prepareLayout = () => {
-  layout.style.transform = '';
-  layout.style.transformOrigin = 'center';
-  if (data.layout.overflow === 'shrink') {
-    const frame = root.querySelector('[data-hypit-caption-fine]');
-    if (frame === null) throw new Error('Fine Caption layout frame is missing.');
-    const scale = Math.max(data.layout.minimumScale,
-      Math.min(1, frame.clientWidth / Math.max(1, layout.scrollWidth),
-        frame.clientHeight / Math.max(1, layout.scrollHeight)));
-    layout.dataset.captionScale = String(scale);
-  }
+const prepareBoxes = () => {
+  const measureBoxes = data.cueBox.continuity === 'joined' || data.activeBox.mode !== 'off';
+  const measurements = measureBoxes
+    ? hypitMeasureLineUnion(cue, activeUnion.ownerSVGElement, baseRuns.values()) : undefined;
+  const pathFor = (elements, treatment) => hypitLineUnionOutline(hypitLineUnionRectangles(
+    measurements, elements, treatment.paddingX, treatment.paddingY, treatment.borderWidth,
+  ), treatment.borderRadius);
   if (data.cueBox.continuity === 'joined') {
     setAttribute(cueUnion, 'fill', data.cueBox.background);
     setAttribute(cueUnion, 'stroke', data.cueBox.borderColor);
     setAttribute(cueUnion, 'stroke-width', String(data.cueBox.borderWidth));
-    setAttribute(cueUnion, 'd', pathFor(visibleBaseWords, data.cueBox));
+    setAttribute(cueUnion, 'd', pathFor(baseRuns.values(), data.cueBox));
   } else setAttribute(cueUnion, 'd', '');
   setAttribute(activeUnion, 'fill', data.activeBox.background);
   setAttribute(activeUnion, 'stroke', data.activeBox.borderColor);
   setAttribute(activeUnion, 'stroke-width', String(data.activeBox.borderWidth));
-  const trailWords = [];
-  for (const record of records) {
-    record.currentPath = pathFor(record.words, data.activeBox);
-    trailWords.push(...record.words);
-    record.trailPath = pathFor(trailWords, data.activeBox);
+  if (data.activeBox.mode !== 'off') {
+    const trailRuns = [];
+    for (const record of records) {
+      record.currentPath = pathFor(record.base, data.activeBox);
+      if (data.activeBox.continuity === 'joined' && data.activeBox.mode === 'trail') {
+        trailRuns.push(...record.base);
+        record.trailPath = pathFor(trailRuns, data.activeBox);
+      }
+      if (data.activeBox.continuity === 'isolated') {
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        setAttribute(path, 'd', record.currentPath);
+        setAttribute(path, 'fill', data.activeBox.background);
+        setAttribute(path, 'stroke', data.activeBox.borderColor);
+        setAttribute(path, 'stroke-width', String(data.activeBox.borderWidth));
+        path.style.opacity = '0';
+        isolatedBoxes.append(path);
+        record.box = path;
+      }
+    }
   }
-  const scale = layout.dataset.captionScale;
-  if (scale !== undefined) layout.style.transform = 'scale(' + scale + ')';
 };
-prepareLayout();
+prepareBoxes();
 
 const easeOut = value => 1 - Math.pow(1 - value, 3);
 const easeOutBack = value => {
@@ -282,7 +256,7 @@ const loopAt = (localFrame, startFrame, activePaint) => {
     + translucent(selected.color, selected.opacity) + ')' };
 };
 
-const activeBoxAt = (localFrame, startFrame, endFrame, itemFrame) => {
+const activeBoxAt = (localFrame, startFrame, endFrame, itemFrame, durationFrames) => {
   const untilEnd = data.activeBox.mode === 'trail' ? durationFrames - itemFrame : endFrame - localFrame;
   const sinceStart = localFrame - startFrame;
   if (data.activeBox.mode === 'off' || sinceStart < 0 || untilEnd <= 0) {
@@ -299,26 +273,6 @@ const activeBoxAt = (localFrame, startFrame, endFrame, itemFrame) => {
   }
   return { active: true, motion: neutral };
 };
-const paintBox = (record, box) => {
-  const layer = isolatedBoxes.get(record.unit.id);
-  if (layer === undefined) return;
-  if (data.activeBox.continuity === 'joined') {
-    setStyle(layer, 'display', 'none'); return;
-  }
-  // Keep every isolated box resident. Word handoff changes only opacity and
-  // transform and never rebuilds a paint layer.
-  setStyle(layer, 'display', 'block');
-  setStyle(layer, 'inset', (-data.activeBox.paddingY) + 'px ' + (-data.activeBox.paddingX) + 'px');
-  setStyle(layer, 'background', data.activeBox.background);
-  setStyle(layer, 'border', data.activeBox.borderWidth + 'px solid ' + data.activeBox.borderColor);
-  setStyle(layer, 'borderRadius', data.activeBox.borderRadius + 'px');
-  setStyle(layer, 'boxShadow', data.activeBox.shadow.opacity <= 0 ? 'none'
-    : data.activeBox.shadow.offsetX + 'px ' + data.activeBox.shadow.offsetY + 'px '
-      + data.activeBox.shadow.blur + 'px ' + data.activeBox.shadow.spread + 'px '
-      + translucent(data.activeBox.shadow.color, data.activeBox.shadow.opacity));
-  applyMotion(layer, [box.motion]);
-};
-
 const atomLifecycleAt = (record, localFrame) => {
   const duration = Math.max(0, record.endFrame - record.startFrame);
   const enterFrames = data.atom.enter === 'none' ? 0 : Math.min(data.atom.enterFrames, duration);
@@ -340,7 +294,7 @@ const activeResponseAt = (record, localFrame) => {
     return { ...neutral, transform: 'scale(' + data.activeResponse.scale + ')' };
   }
   const frames = Math.min(data.activeResponse.frames,
-    Math.max(1, record.activationEndFrame - record.startFrame));
+    record.activationEndFrame - record.startFrame);
   const sinceStart = localFrame - record.startFrame;
   if (frames <= 0 || sinceStart > frames) return neutral;
   const progress = clamp(sinceStart / frames);
@@ -353,27 +307,22 @@ const activeResponseAt = (record, localFrame) => {
   }
   return oneShot(data.activeResponse.kind, progress);
 };
-const activationAt = (record, localFrame, mode, wipe) => {
-  if (mode === 'off') return { ...neutral, opacity: 0 };
-  const endFrame = mode === 'current' ? record.activationEndFrame : record.endFrame;
-  const active = mode === 'trail' ? localFrame >= record.startFrame
-    : localFrame >= record.startFrame && localFrame < endFrame;
+const activationAt = (record, localFrame, started, current, mode, wipe) => {
+  const active = mode === 'trail' ? started : mode === 'current' && current;
   if (!active) return { ...neutral, opacity: 0 };
-  if (!wipe || (mode === 'current' && endFrame - record.startFrame <= 1)) return neutral;
-  const revealEnd = mode === 'current' ? endFrame - 1 : endFrame;
-  const progress = localFrame > revealEnd && mode === 'trail' ? 1
-    : revealEnd === record.startFrame ? 1
-      : clamp((localFrame - record.startFrame) / (revealEnd - record.startFrame));
+  if (!wipe) return neutral;
+  const endFrame = mode === 'current' ? record.activationEndFrame : record.endFrame;
+  const progress = clamp((localFrame - record.startFrame) / (endFrame - record.startFrame));
   const hidden = (1 - progress) * 100;
   return { ...neutral, clipPath: data.direction === 'rtl'
     ? 'inset(0 0 0 ' + hidden + '%)' : 'inset(0 ' + hidden + '% 0 0)' };
 };
 const revealGraphemes = (record, localFrame) => {
   if (record.graphemes.length === 0) return;
-  const duration = Math.max(1, record.endFrame - record.startFrame);
+  const duration = record.endFrame - record.startFrame;
   let count = 0;
   while (count < record.graphemes.length
-    && localFrame >= record.startFrame + Math.floor(duration * count / record.graphemes.length)) count += 1;
+    && localFrame >= record.startFrame + duration * count / record.graphemes.length) count += 1;
   if (count === record.revealed) return;
   for (const [index, elements] of record.graphemes.entries()) {
     const visibility = index < count ? 'visible' : 'hidden';
@@ -383,9 +332,11 @@ const revealGraphemes = (record, localFrame) => {
 };
 
 let activePath = '';
-return (localFrame, outputFrame) => {
-  const itemFrame = seconds(context.controlPosition('item', outputFrame)) * fps;
-  const duration = durationFrames;
+return (_localFrame, _outputFrame, { time }) => {
+  const source = rational(time.source);
+  const localFrame = seconds(source) * fps;
+  const itemFrame = secondsOfTime(time.item) * fps;
+  const duration = Math.ceil(secondsOfTime(time.itemDuration) * fps);
   const enterFrames = data.entry.kind === 'none' ? 0 : Math.min(data.entry.frames, Math.floor(duration / 2));
   const exitFrames = data.exit.kind === 'none' ? 0 : Math.min(data.exit.frames, Math.floor(duration / 2));
   const entryProgress = enterFrames <= 0 ? 1 : clamp(itemFrame / enterFrames);
@@ -397,22 +348,25 @@ return (localFrame, outputFrame) => {
   let selectedPath = '';
   let selectedBoxMotion = neutral;
   for (const record of records) {
-    const current = localFrame >= record.startFrame && localFrame < record.activationEndFrame;
+    const started = !before(source, record.start);
+    const current = started && before(source, record.activationEnd);
     const lifecycle = atomLifecycleAt(record, localFrame);
-    const response = activeResponseAt(record, localFrame);
+    const response = current ? activeResponseAt(record, localFrame) : neutral;
     const atomLoop = data.loop.target === 'active-atom' && current
       ? loopAt(localFrame, record.startFrame, true) : neutral;
-    const karaoke = activationAt(record, localFrame, data.karaoke.mode,
+    const karaoke = activationAt(record, localFrame, started, current, data.karaoke.mode,
       data.karaoke.transition === 'wipe');
-    const underline = activationAt(record, localFrame, data.activeUnderline.mode, false);
-    applyMotion(record.base, [lifecycle, response, atomLoop]);
-    applyMotion(record.active, [lifecycle, response, atomLoop, karaoke]);
-    applyMotion(record.underline, [lifecycle, response, atomLoop, underline]);
+    const underline = activationAt(record, localFrame, started, current, data.activeUnderline.mode, false);
+    for (const element of record.base) applyMotion(element, [lifecycle, response, atomLoop]);
+    for (const element of record.active) applyMotion(element, [lifecycle, response, atomLoop, karaoke]);
+    for (const element of record.underline) applyMotion(element, [lifecycle, response, atomLoop, underline]);
     revealGraphemes(record, localFrame);
 
-    const box = activeBoxAt(localFrame, record.startFrame,
-      data.activeBox.mode === 'current' ? record.activationEndFrame : record.endFrame, itemFrame);
-    paintBox(record, box);
+    const box = data.activeBox.mode === 'current' && !current || !started
+      ? { active: false, motion: { ...neutral, opacity: 0 } }
+      : activeBoxAt(localFrame, record.startFrame,
+        data.activeBox.mode === 'current' ? record.activationEndFrame : record.endFrame, itemFrame, duration);
+    applyMotion(record.box, [box.motion]);
     if (data.activeBox.continuity === 'joined' && box.active) {
       selectedPath = data.activeBox.mode === 'trail' ? record.trailPath : record.currentPath;
       selectedBoxMotion = box.motion;

@@ -36,6 +36,7 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
 
 export type HtmlFrameCaptureWorker = {
   readonly capture: (frame: number, transparent: boolean) => Promise<Uint8Array>;
+  readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;
 };
 

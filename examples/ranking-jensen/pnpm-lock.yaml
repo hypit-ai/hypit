@@ -32,15 +32,24 @@ importers:
       '@hypit/nle-delivery':
         specifier: link:../../packages/nle-delivery
         version: link:../../packages/nle-delivery
+      '@hypit/picture-adjustments':
+        specifier: link:../../packages/picture-adjustments
+        version: link:../../packages/picture-adjustments
       '@hypit/picture-effects':
         specifier: workspace:*
         version: link:packages/picture-effects
+      '@hypit/picture-elements':
+        specifier: link:../../packages/picture-elements
+        version: link:../../packages/picture-elements
       '@hypit/project':
         specifier: link:../../packages/project
         version: link:../../packages/project
       '@hypit/script':
         specifier: link:../../packages/script
         version: link:../../packages/script
+      '@hypit/studio-components':
+        specifier: link:../nle-studio/packages/studio-components
+        version: link:../nle-studio/packages/studio-components
       '@hypit/temporal':
         specifier: link:../../packages/temporal
         version: link:../../packages/temporal
@@ -77,7 +86,11 @@ importers:
 
   packages/picture-effects: {}
 
-  packages/ranking-football-components: {}
+  packages/ranking-football-components:
+    dependencies:
+      '@hypit/temporal':
+        specifier: link:../../../../packages/temporal
+        version: link:../../../../packages/temporal
 
 packages:
 

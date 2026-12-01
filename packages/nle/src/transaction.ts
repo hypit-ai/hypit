@@ -8,12 +8,12 @@ import {
   type TemporalRate,
 } from "@hypit/temporal/algebra";
 import { assertNleProject } from "./project.js";
+import { parameterRecordUseCounts } from "./managed-parameters.js";
+import { nleSplitTransitionBlocker } from "./transition-cut.js";
 import { sliceNleProcessTime } from "./process-time.js";
-import { shiftNleTimeMapping, sliceNleTimeMapping } from "./source-time.js";
+import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime, sliceNleTimeMapping } from "./source-time.js";
 import type {
   NleCanvas,
-  NleComponentItem,
-  NleComponentValueBinding,
   NleComposition,
   NleEditGroup,
   NleItem,
@@ -21,8 +21,8 @@ import type {
   NleProcess,
   NleProcessControlTime,
   NlePresentItem,
+  NleParameterRecord,
   NleProject,
-  NleSharedValue,
   NleTimeMapping,
   NleTrack,
   NleTransition,
@@ -30,15 +30,10 @@ import type {
 
 export type NleCommand =
   | { readonly kind: "project.update"; readonly name?: string; readonly rootComposition?: string; readonly editRate?: TemporalRate }
-  | { readonly kind: "shared-value.add"; readonly value: NleSharedValue; readonly before?: string }
-  | { readonly kind: "shared-value.replace"; readonly value: NleSharedValue }
-  | { readonly kind: "shared-value.remove"; readonly id: string }
-  | {
-      readonly kind: "component-value-binding.set";
-      readonly item: string;
-      readonly binding: NleComponentValueBinding;
-    }
-  | { readonly kind: "component-value-binding.remove"; readonly item: string; readonly slot: string }
+  | { readonly kind: "parameter-record.add"; readonly record: NleParameterRecord }
+  | { readonly kind: "parameter-record.update"; readonly id: string; readonly parameters: NleParameterRecord["parameters"] }
+  | { readonly kind: "parameter-record.rename"; readonly id: string; readonly name: string }
+  | { readonly kind: "parameter-record.remove"; readonly id: string }
   | { readonly kind: "composition.add"; readonly composition: NleComposition; readonly before?: string }
   | { readonly kind: "composition.move"; readonly id: string; readonly before?: string }
   | {
@@ -59,7 +54,6 @@ export type NleCommand =
     }
   | { readonly kind: "track.remove"; readonly id: string }
   | { readonly kind: "item.add"; readonly track: string; readonly item: NleItem; readonly before?: string }
-  | { readonly kind: "item.reorder"; readonly id: string; readonly before?: string }
   | {
       readonly kind: "item.update";
       readonly id: string;
@@ -79,7 +73,12 @@ export type NleCommand =
       readonly at: ExactTemporalValue;
     }
   | { readonly kind: "item.slip"; readonly id: string; readonly delta: ExactTemporalValue }
-  | { readonly kind: "item.retime"; readonly id: string; readonly time: NleTimeMapping }
+  | {
+      readonly kind: "item.retime";
+      readonly id: string;
+      readonly time: NleTimeMapping;
+      readonly duration?: ExactTemporalValue;
+    }
   | {
       readonly kind: "item.roll";
       readonly left: string;
@@ -99,6 +98,7 @@ export type NleCommand =
       readonly id: string;
       readonly at: ExactTemporalValue;
       readonly rightId: string;
+      readonly rightMatteId?: string;
     }
   | {
       readonly kind: "item.detach-audio";
@@ -144,7 +144,6 @@ export type NleCommand =
   | { readonly kind: "transition.replace"; readonly transition: NleTransition }
   | { readonly kind: "transition.remove"; readonly id: string }
   | { readonly kind: "matte.add"; readonly composition: string; readonly matte: NleMatte }
-  | { readonly kind: "matte.replace"; readonly matte: NleMatte }
   | { readonly kind: "matte.remove"; readonly id: string }
   | { readonly kind: "group.add"; readonly composition: string; readonly group: NleEditGroup }
   | { readonly kind: "group.replace"; readonly composition: string; readonly group: NleEditGroup }
@@ -181,12 +180,12 @@ type MutableComposition = Omit<NleComposition, "canvas" | "tracks" | "transition
 };
 
 type MutableProject = Omit<NleProject,
-  "name" | "rootComposition" | "editRate" | "sharedValues" | "compositions"> & {
+  "name" | "rootComposition" | "editRate" | "compositions" | "parameterRecords"> & {
   name: string;
   rootComposition: string;
   editRate: TemporalRate;
-  sharedValues: NleSharedValue[];
   compositions: MutableComposition[];
+  parameterRecords?: NleParameterRecord[];
 };
 
 function mutableComposition(project: MutableProject, id: string): MutableComposition {
@@ -240,15 +239,6 @@ function mutableItem(project: MutableProject, id: string): {
   throw new Error(`Unknown NLE Item: ${id}.`);
 }
 
-function mutableComponentItem(project: MutableProject, id: string): NleComponentItem & {
-  valueBindings?: NleComponentValueBinding[];
-} {
-  const item = mutableItem(project, id).item;
-  if (item.kind !== "present" || item.source !== "component") {
-    throw new Error(`NLE Item ${id} is not a Component Present.`);
-  }
-  return item as NleComponentItem & { valueBindings?: NleComponentValueBinding[] };
-}
 
 function insert<T extends { readonly id: string }>(values: readonly T[], value: T, before?: string): T[] {
   const next = [...values];
@@ -259,12 +249,13 @@ function insert<T extends { readonly id: string }>(values: readonly T[], value: 
 }
 
 function itemTime(item: NleItem): NleTimeMapping {
-  return item.kind === "present" ? item.sourceTime : item.controlTime;
+  return item.kind === "adjust" ? item.controlTime : item.sourceTime;
 }
 
 function setItemTime(item: MutableItem, time: NleTimeMapping): void {
-  if (item.kind === "present") (item as { sourceTime: NleTimeMapping }).sourceTime = time;
-  else (item as { controlTime: NleTimeMapping }).controlTime = time;
+  if (item.kind === "adjust") (item as { controlTime: NleTimeMapping }).controlTime = time;
+  else (item as { sourceTime: NleTimeMapping }).sourceTime = time;
+  if (item.kind === "present" && item.source === "composition") delete (item as { sourceWindow?: unknown }).sourceWindow;
 }
 
 function mutableProcesses(
@@ -304,7 +295,9 @@ function sliceItemTime(
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
+  if (item.kind === "present" && item.source === "composition") {
+    Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
+  } else setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
   sliceOccurrenceOperators(item, oldDuration, range, splitFragment);
 }
 
@@ -344,38 +337,32 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         if (command.rootComposition !== undefined) next.rootComposition = command.rootComposition;
         if (command.editRate !== undefined) next.editRate = structuredClone(command.editRate);
         break;
-      case "shared-value.add":
-        next.sharedValues = insert(next.sharedValues, structuredClone(command.value), command.before);
+      case "parameter-record.add":
+        (next.parameterRecords ??= []).push(structuredClone(command.record));
         break;
-      case "shared-value.replace": {
-        const index = next.sharedValues.findIndex((value) => value.id === command.value.id);
-        if (index < 0) throw new Error(`Unknown NLE Shared Value: ${command.value.id}.`);
-        next.sharedValues.splice(index, 1, structuredClone(command.value));
-        break;
-      }
-      case "shared-value.remove": {
-        const index = next.sharedValues.findIndex((value) => value.id === command.id);
-        if (index < 0) throw new Error(`Unknown NLE Shared Value: ${command.id}.`);
-        next.sharedValues.splice(index, 1);
-        break;
-      }
-      case "component-value-binding.set": {
-        const item = mutableComponentItem(next, command.item);
-        const bindings = [...(item.valueBindings ?? [])];
-        const index = bindings.findIndex((binding) => binding.slot === command.binding.slot);
-        if (index < 0) bindings.push(structuredClone(command.binding));
-        else bindings.splice(index, 1, structuredClone(command.binding));
-        item.valueBindings = bindings;
-        break;
-      }
-      case "component-value-binding.remove": {
-        const item = mutableComponentItem(next, command.item);
-        const bindings = [...(item.valueBindings ?? [])];
-        const index = bindings.findIndex((binding) => binding.slot === command.slot);
-        if (index < 0) throw new Error(`NLE Item ${command.item} has no Component value slot ${command.slot}.`);
-        bindings.splice(index, 1);
-        if (bindings.length === 0) delete item.valueBindings;
-        else item.valueBindings = bindings;
+      case "parameter-record.update":
+      case "parameter-record.rename":
+      case "parameter-record.remove": {
+        const records = next.parameterRecords;
+        const index = records?.findIndex(record => record.id === command.id) ?? -1;
+        if (records === undefined || index < 0) throw new Error(`Unknown NLE parameter record ${command.id}.`);
+        const record = records[index]!;
+        if (command.kind === "parameter-record.rename") {
+          records[index] = { ...record, name: command.name };
+          break;
+        }
+        if (command.kind === "parameter-record.remove") {
+          const uses = parameterRecordUseCounts(next).get(command.id) ?? 0;
+          if (uses > 0) throw new Error(`NLE parameter record ${command.id} is referenced by ${uses} Items.`);
+          records.splice(index, 1);
+          if (records.length === 0) delete next.parameterRecords;
+          break;
+        }
+        const keys = Object.keys(record.parameters);
+        if (Object.keys(command.parameters).length !== keys.length || keys.some(key => !Object.hasOwn(command.parameters, key))) {
+          throw new Error(`NLE parameter record ${command.id} requires its declared parameter keys.`);
+        }
+        records[index] = { ...record, parameters: structuredClone(command.parameters) };
         break;
       }
       case "composition.add":
@@ -436,14 +423,6 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         track.items = insert(track.items, structuredClone(command.item) as MutableItem, command.before);
         break;
       }
-      case "item.reorder": {
-        const { track, item } = mutableItem(next, command.id);
-        if (command.before !== item.id) {
-          const remaining = track.items.filter(candidate => candidate !== item);
-          track.items = insert(remaining, item, command.before);
-        }
-        break;
-      }
       case "item.update": {
         const { item } = mutableItem(next, command.id);
         if (command.name === null) delete item.name;
@@ -489,12 +468,26 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       case "item.slip": {
         assertExactTemporalValue(command.delta, "NLE Item slip delta");
         const item = mutableItem(next, command.id).item;
-        setItemTime(item, shiftNleTimeMapping(itemTime(item), item.duration, command.delta));
+        if (item.kind === "present" && item.source === "media-frame") {
+          throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
+        }
+        if (compareExactTemporalValues(command.delta, exactTemporalZero()) === 0) break;
+        const time = item.kind === "present" && item.source === "composition" ? nleVisibleCompositionTime(item) : itemTime(item);
+        setItemTime(item, shiftNleTimeMapping(time, item.duration, command.delta));
         break;
       }
-      case "item.retime":
-        setItemTime(mutableItem(next, command.id).item, structuredClone(command.time));
+      case "item.retime": {
+        const item = mutableItem(next, command.id).item;
+        if (item.kind === "present" && item.source === "media-frame") {
+          throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
+        }
+        if (command.duration !== undefined) {
+          assertExactTemporalValue(command.duration, "NLE Item retime duration");
+          item.duration = structuredClone(command.duration);
+        }
+        setItemTime(item, structuredClone(command.time));
         break;
+      }
       case "item.roll": {
         if (command.left === command.right) throw new Error("NLE roll Items must be distinct.");
         assertExactTemporalValue(command.at, "NLE roll boundary");
@@ -560,6 +553,15 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           || compareExactTemporalValues(offset, oldDuration) >= 0) {
           throw new Error("NLE split must lie inside the Item.");
         }
+        const transition = nleSplitTransitionBlocker(composition, item, command.at);
+        if (transition !== undefined) throw new Error(`NLE split intersects Transition ${transition.id} on Item ${item.id}.`);
+        if (composition.mattes.some(value => value.matte === item.id)) {
+          throw new Error(`NLE Item ${item.id} supplies a Matte and cannot be split.`);
+        }
+        const matte = composition.mattes.find(value => value.content === item.id);
+        if ((matte === undefined) !== (command.rightMatteId === undefined)) {
+          throw new Error(`NLE split must supply a right Matte identity exactly when Item ${item.id} has a Matte.`);
+        }
         const right = structuredClone(item) as MutableItem;
         (right as { id: string }).id = command.rightId;
         right.start = structuredClone(command.at);
@@ -574,6 +576,18 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           end: offset,
         }, "start");
         track.items.splice(track.items.indexOf(item) + 1, 0, right);
+        if (item.kind === "layout") {
+          for (const track of composition.tracks) for (const target of track.items) {
+            if (target.kind !== "present" || target.picture === undefined || !("item" in target.picture.layout)
+              || target.picture.layout.item !== item.id || compareExactTemporalValues(target.start, command.at) < 0) continue;
+            (target as { picture: NlePresentItem["picture"] }).picture = { ...target.picture, layout: { item: right.id } };
+          }
+        }
+        composition.transitions = composition.transitions.map(value =>
+          value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
+        if (matte !== undefined && command.rightMatteId !== undefined) {
+          composition.mattes.push({ ...matte, id: command.rightMatteId, content: right.id });
+        }
         const groupIndex = composition.groups.findIndex(group => group.items.includes(item.id));
         if (groupIndex >= 0) {
           const group = composition.groups[groupIndex]!;
@@ -584,19 +598,19 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       case "item.detach-audio": {
         const { track, item } = mutableItem(next, command.id);
         const destination = mutableTrack(next, command.track);
-        if (item.kind !== "present") throw new Error(`NLE Item ${item.id} is not a Present.`);
+        if (item.kind !== "present" || item.source !== "media") {
+          throw new Error(`NLE Item ${item.id} requires a Media Present for audio detachment.`);
+        }
         if (track.kind !== "picture") throw new Error(`NLE Item ${item.id} is not on a Picture Track.`);
         if (destination.kind !== "audio" || destination.role !== "audio") {
           throw new Error(`NLE audio detachment requires an Audio Track with role audio.`);
         }
-        if (item.picture === undefined || item.audio === undefined) {
+        const { picture, audio, ...source } = item;
+        if (picture === undefined || audio === undefined) {
           throw new Error(`NLE Item ${item.id} does not have attached Picture and Audio.`);
         }
-        const pictureItem = structuredClone(item) as MutableItem;
-        delete (pictureItem as { audio?: NlePresentItem["audio"] }).audio;
-        const audioItem = structuredClone(item) as MutableItem;
-        (audioItem as { id: string }).id = command.audioItemId;
-        delete (audioItem as { picture?: NlePresentItem["picture"] }).picture;
+        const pictureItem = structuredClone({ ...source, picture });
+        const audioItem = structuredClone({ ...source, id: command.audioItemId, audio });
         track.items.splice(track.items.indexOf(item), 1, pictureItem);
         destination.items = insert(destination.items, audioItem, command.before);
         break;
@@ -662,14 +676,6 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       case "matte.add":
         mutableComposition(next, command.composition).mattes.push(structuredClone(command.matte));
         break;
-      case "matte.replace": {
-        const composition = next.compositions.find((candidate) =>
-          candidate.mattes.some((value) => value.id === command.matte.id));
-        if (composition === undefined) throw new Error(`Unknown NLE Matte: ${command.matte.id}.`);
-        const index = composition.mattes.findIndex((value) => value.id === command.matte.id);
-        composition.mattes.splice(index, 1, structuredClone(command.matte));
-        break;
-      }
       case "matte.remove": {
         const composition = next.compositions.find((candidate) =>
           candidate.mattes.some((value) => value.id === command.id));

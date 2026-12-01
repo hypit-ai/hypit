@@ -71,8 +71,8 @@ select:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid var(--pink);
-  outline-offset: 3px;
+  outline: 1px solid var(--control-focus);
+  outline-offset: 2px;
 }
 button {
   border: 0;
@@ -142,7 +142,7 @@ textarea::placeholder {
 input:focus,
 textarea:focus,
 select:focus {
-  border-color: var(--pink);
+  border-color: var(--control-focus);
   outline: none;
 }
 input[type="checkbox"] {
@@ -965,8 +965,7 @@ input[type="range"] {
     box-shadow 0.16s;
 }
 .composer:focus-within {
-  border-color: var(--pink);
-  box-shadow: 0 0 0 2px var(--pink-soft);
+  border-color: var(--control-focus);
 }
 .composer textarea {
   display: block;
@@ -1182,7 +1181,7 @@ input[type="range"] {
   transition-property: width, transform, box-shadow;
 }
 .agent-effort-slider:focus-visible .agent-effort-thumb {
-  outline: 2px solid var(--pink);
+  outline: 1px solid var(--control-focus);
   outline-offset: 2px;
 }
 .agent-model-list {
@@ -1486,7 +1485,7 @@ input[type="range"] {
   color: var(--muted);
 }
 .search-field:focus-within {
-  border-color: var(--pink);
+  border-color: var(--control-focus);
 }
 .search-field input {
   height: calc(var(--control-height) - 2px);
@@ -2121,7 +2120,7 @@ input[type="range"] {
   background: none;
 }
 .input-action:focus-within {
-  border-color: var(--pink);
+  border-color: var(--control-focus);
 }
 .account-card {
   border: 1px solid var(--border-faint);

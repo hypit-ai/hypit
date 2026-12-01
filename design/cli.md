@@ -47,7 +47,7 @@ See [Host operation forms](host-backend-api.md#operation-forms).
 | `execution resource <invocation> --output <name> --resource <name> --to <file>` | Stream a named Publication resource into a new file at the caller-selected path. |
 | `transcript align <transcript> --words <file> --end <seconds> --to <file>` | Align the authored word list to recognized time evidence and save a new transcript. See [alignment options](../packages/timed-transcript/README.md#align-an-authored-script). |
 | `nle open` | Open an NLE Studio Product Session on the running ApplicationHost and present its URL. |
-| `nle inspect/export` | NLE snapshot or a Delivery Action with an explicit destination in the Project Boundary. |
+| `nle inspect/export` | NLE snapshot or a Delivery Action with an explicit destination in the Project Boundary. Interactive export reports stages and rendered frame counts. |
 
 Resolve a Project from an explicit path or the current directory only for operations that use one. An Execution
 command selects a configured Environment by id or uses the sole available Environment. A Canvas command uses that Project's scoped client. Standalone
@@ -100,6 +100,9 @@ reports when its snapshot includes unsaved live edits. Editing commands need a r
 boundary before release. In particular, an edit initiated through CLI must not save another caller's drafts
 as a side effect. The existing `operate` and `save` operations have separate lifetimes, so the first CLI
 delivery slice focuses on observation and export.
+
+`nle export --renderer chromium|electron` explicitly selects an available renderer on that Host.
+The delivery profile carries the output settings. The export result reports the actual render and encoding path.
 
 ## Further terminal operations
 

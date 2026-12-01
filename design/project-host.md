@@ -133,6 +133,10 @@ A Hypit package module may publish many technical contributions and many catalog
 ```ts
 type HypitPackageModule = {
   readonly package: string;
+  readonly localization?: {
+    readonly defaultLocale: string;
+    readonly messages: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  };
   readonly contributions: readonly {
     readonly kind: string;
     readonly value: unknown;
@@ -141,6 +145,9 @@ type HypitPackageModule = {
     readonly id: string;
     readonly kind: string;
     readonly title: string;
+    readonly titleMessage?: string;
+    readonly subcategory?: string;
+    readonly preview?: { readonly poster: string; readonly motion?: string };
     readonly value: unknown;
   }[];
 };
@@ -151,6 +158,16 @@ central union of NLE Components, Operators, caption styles, filters, transitions
 future capabilities. It provides exact package selection, module provenance and duplicate detection; typed owner
 registries interpret selected contributions.
 
+An offering's optional `subcategory` is an identifier interpreted by its consuming product. The package can
+provide localized messages for offerings and other presentation contributions. The package environment resolves a
+message in the requested locale, then its parent locales, then the package's default locale, then the caller's
+literal fallback. Labels vary by locale while offering IDs, symbols and authored values use the same identities.
+An offering can also name a poster and optional motion preview using paths relative to the installed package root.
+The files ship with the package and belong to the offering's presentation.
+The package author declares each offering in `hypitPackage.catalog`. The Project selects offering IDs in
+`hypit.project.json`. Several offerings may choose the same Component or Operator symbol with different
+initial parameters, timing, titles or previews. Editing a placed occurrence updates its NLE document values.
+
 One author-facing offering may assemble several technical facets. A caption offering may use one Component Source,
 one Component definition with a Track role and text reader, parameter authoring, an Inspector projection and package resources.
 Those facets do not need separate installation records. Conversely, one package can expose caption offerings,
@@ -158,7 +175,7 @@ Operators and transitions without being split merely for taxonomy.
 
 For example, NLE Studio consumes `hypit.nle-authoring`, `hypit.nle-component-definition` and
 `hypit.nle-inspector-presentation` contributions using the public NLE Host contracts. Its creation browser consumes
-selected `hypit.nle-component`, `hypit.nle-adjust` and `hypit.nle-transition` offerings. These names and values remain NLE product contracts; ProjectHost merely
+selected `hypit.nle-component`, `hypit.nle-adjust`, `hypit.nle-process` and `hypit.nle-transition` offerings. These names and values remain NLE product contracts; ProjectHost merely
 preserves their selected package provenance and does not acquire an NLE dependency.
 
 Project-authored packages under `packages/` participate through ordinary workspace dependencies. They are selected in
@@ -171,6 +188,14 @@ Installing, updating or removing package dependencies is an explicit package-man
 installs missing packages. A missing activation reports the exact package and referring owner object. An installation
 workflow first completes the package-manager operation and validates the Hypit module, then atomically records the
 manifest activation. Catalog edits are direct Project manifest commands and do not rewrite owner documents.
+
+## Project fonts
+
+The Node Project font catalog lists font files under `fonts/` and declared Fontsource dependencies that resolve in
+the current installation. It can also check references already used by an Inspector, including project-relative font
+files outside the catalog folder. System families come from the current host and have no project file identity.
+Importing a font explicitly copies its bytes into `fonts/` without overwriting an existing file. References retain the
+project-relative path, package name or system family. The Inspector records which sources the author selects and their order.
 
 ## Host hierarchy and lifetimes
 
@@ -286,8 +311,7 @@ More concretely, it is constructed and closed by the corresponding ProjectHost. 
 surfaces in that project observe the same catalog instance.
 
 The shared Media identity is the portable project-relative Media Asset manifest path, for example
-`media/interview/interview.media.json`. Each SVML document stores a pointer relative to its own file and resolves it
-to that identity. Two documents in different directories may spell their pointers differently and share the asset.
+`media/interview/interview.media.json`. SVML documents in any project directory store that same path for this asset.
 
 Different Hypit Project Boundaries do not share a Media identity. Moving material across them is an explicit adoption
 or materialization Action into the target Project Media Service. Physical storage deduplication, if ever supplied by a
@@ -347,7 +371,8 @@ project.packages.catalog();        // selected author-facing offerings
 project.media;                     // the shared ProjectMediaService
 await project.media.adoptFile(...); // Node facet; one serialized Media adoption Action
 project.documents;                 // typed provider + path Service leases
-project.resources;                 // invocation-local Host resource addresses
+project.files;                     // project-relative file reads and versions
+project.resources;                 // revocable resource addresses for transport
 project.products;                  // Product Session launch and close
 
 await project.close();
@@ -401,9 +426,16 @@ package functions and raw Service instances remain behind the loopback adapter. 
 session-scoped projections for Media thumbnails, package posters and preview frames; they are not persistent owner
 references.
 
+Project Host exposes `files` for internal project-relative addressing. The platform adapter canonicalizes the
+path, checks the Project Boundary, and returns bounded byte reads or a file address with a version and size.
+Owner readers interpret those inputs. The Media collection uses the same adapter for Media manifests and the
+primary files they name. NLE prepares playback and delivery through a per-preparation record of the files it
+actually read or resolved, including missing dependencies. Derived values stay with that preparation.
+
 The Project Resource Gateway issues opaque project-lifetime capabilities over Host-resolved resources. A Product
 Session owns the subset it requested, turns those capabilities into its own transport URLs and revokes them when the
-session closes. The Node resolver canonicalizes a declared file inside the Project Boundary before registration.
+session closes. The Node resolver canonicalizes owner files within the Project Boundary and package resources
+within the active package's canonical installed directory before registration.
 HTTP byte ranges, response headers and browser authorization remain product-adapter behavior.
 
 The ProjectHost package does not own browser chrome or a universal JSON command protocol. Application HTTP, Desktop

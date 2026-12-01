@@ -1,69 +1,85 @@
+import { readProjectFontSource } from "@hypit/project";
+import { resolveNleItemTitle } from "./item-title.js";
+import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
-import { exactTemporalRational, subtractExactTemporalValues } from "@hypit/temporal/algebra";
+import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem } from "../managed-parameters.js";
+import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalRational,
+  type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import type { NleLayoutSource } from "../layout-source.js";
 import { nleProcessControlDuration } from "../process-time.js";
-import { projectNleProcessEdge } from "./projection.js";
-import { planNleComponentValueEdit } from "../component-value-authoring.js";
 import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { indexNleProject } from "../indexing.js";
 import {
-  findNleOperatorSharedValue,
-  findNleComponentSharedValue,
-  findNlePictureLayoutSharedValue,
-  nleItemEnd,
-  resolveNleOperatorParameters,
   resolveNlePictureLayout,
 } from "../project.js";
-import type { NleItem, NleProject, NleTrack } from "../types.js";
+import type { NleComponentItem, NleItem, NleParameterGroup, NleProcess, NleProject, NleTrack, NleTransition } from "../types.js";
+import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
   NleAuthoringHost,
   NleComponentAuthoringContext,
-  NleComponentValueAuthoringContext,
   NleProcessAddress,
   NleProcessAuthoringContext,
   NleTransitionAuthoringContext,
 } from "./authoring.js";
-import { createNleComponentValueAuthoringContext } from "./authoring.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
+import { nleInspectorButtonIcons, nlePictureInspectorSections } from "./projection-types.js";
 import type {
+  NleInspectorColorWheelEdit,
+  NleInspectorCurve,
+  NleInspectorCurveEdit,
+  NleInspectorCurvePlot,
   NleInspectorFieldDraft,
+  NleInspectorListEdit,
   NleInspectorScene,
   NleInspectorSection,
-  NleInspectorSectionDraft,
+  NleInspectorFormDraft,
+  NleInspectorArea,
+  NleAdjustmentInspectorArea,
+  NleAdjustmentInspectorDraft,
+  NleInspectorTextEdit,
+  NleInspectorEditValue,
+  NleInspectorTimeRange,
+  NleInspectorValue,
   NleTimelineItemObservation,
   NleTransitionInspectorScene,
 } from "./projection-types.js";
 
 export const nleInspectorPresentationContributionKind = "hypit.nle-inspector-presentation";
 
+type NleInspectorText = (key: string, fallback: string) => string;
+export type NleInspectorPackageMessage = (packageName: string, locale: string | undefined, key: string, fallback: string) => string;
+
 export type NleInspectorComponentPresentation = {
   readonly component: PackageSymbol;
-  readonly project: (context: NleComponentAuthoringContext) => readonly NleInspectorSectionDraft[];
+  readonly title: string;
+  readonly titleMessage?: string;
+  readonly project?: (context: NleComponentAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft;
 };
 
 export type NleInspectorOperatorPresentation = {
   readonly operator: PackageSymbol;
-  readonly project: (context: NleProcessAuthoringContext) => readonly NleInspectorSectionDraft[];
+  readonly title: string;
+  readonly titleMessage?: string;
+  /** Omit occurrence timing controls for a time-invariant treatment. */
+  readonly processTiming?: false;
+  readonly processTitle?: (process: NleProcess, text: NleInspectorText) => string;
+  readonly project?: (context: NleProcessAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft | NleAdjustmentInspectorDraft;
 };
 
 export type NleInspectorTransitionPresentation = {
   readonly operator: PackageSymbol;
-  readonly project: (context: NleTransitionAuthoringContext) => readonly Omit<NleInspectorSectionDraft, "collections">[];
-};
-
-export type NleInspectorComponentValuePresentation = {
-  readonly component: PackageSymbol;
-  readonly slot: string;
-  readonly project: (context: NleComponentValueAuthoringContext) => readonly NleInspectorSectionDraft[];
+  readonly title: string;
+  readonly titleMessage?: string;
+  readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
 };
 
 export type NleInspectorPresentationContribution = {
   readonly kind: typeof nleInspectorPresentationContributionKind;
   readonly package: string;
   readonly components: readonly NleInspectorComponentPresentation[];
-  readonly componentValues: readonly NleInspectorComponentValuePresentation[];
   readonly operators: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
 };
@@ -74,6 +90,7 @@ export type NleInspectorPresentationHost = {
     editing: NleEditingContext,
     item: string,
     observations?: readonly NleTimelineItemObservation[],
+    locale?: string,
   ) => NleInspectorScene;
   readonly planEdit: (
     project: NleProject,
@@ -81,25 +98,137 @@ export type NleInspectorPresentationHost = {
     item: string,
     section: string,
     field: string,
-    value: string | number | boolean,
+    value: NleInspectorEditValue,
   ) => NleTransaction;
   readonly planRowAction: (
     project: NleProject,
     editing: NleEditingContext,
     item: string,
-    address: { readonly section: string; readonly collection: string; readonly row: string; readonly action: string },
+    address: { readonly section: string; readonly collection: string; readonly row: string | null; readonly action: string },
   ) => NleTransaction;
-  readonly transitionScene: (project: NleProject, editing: NleEditingContext, transition: string) => NleTransitionInspectorScene;
+  readonly planListEdit: (
+    project: NleProject,
+    editing: NleEditingContext,
+    item: string,
+    address: { readonly section: string; readonly collection: string; readonly edit: NleInspectorListEdit },
+  ) => NleTransaction;
+  readonly planCurveEdit: (
+    project: NleProject,
+    editing: NleEditingContext,
+    item: string,
+    address: { readonly section: string; readonly curve: string; readonly edit: NleInspectorCurveEdit },
+  ) => NleTransaction;
+  readonly planWheelEdit: (
+    project: NleProject, editing: NleEditingContext, item: string, section: string, edit: NleInspectorColorWheelEdit,
+  ) => NleTransaction;
+  readonly itemTitle: (item: NleItem, locale?: string) => string | undefined;
+  readonly transitionTitle: (transition: NleTransition, locale?: string) => string;
+  readonly transitionScene: (project: NleProject, editing: NleEditingContext, transition: string, locale?: string) => NleTransitionInspectorScene;
   readonly planTransitionEdit: (
-    project: NleProject, editing: NleEditingContext, transition: string, section: string, field: string, value: string | number | boolean,
+    project: NleProject, editing: NleEditingContext, transition: string, section: string, field: string, value: NleInspectorValue,
   ) => NleTransaction;
 };
 
-const domains = new Set(["where", "when", "how"]);
-const controls = new Set(["readout", "text", "number", "boolean", "select", "color"]);
+const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "media-input", "exact-time", "exact-time-range"]);
+const curveInputs = new Set(["lightness", "red", "green", "blue", "hue", "saturation"]);
+const formKeys = new Set(["fields", "pairs", "toggleRows", "groups", "collections", "curvePlot", "colorWheels"]);
+const adjustmentAreas: Readonly<Record<NleAdjustmentInspectorArea, string>> = {
+  color: "色彩", light: "明暗", detail: "细节与质感", lut: "LUT", hsl: "HSL",
+  curves: "明度与 RGB 曲线", "selective-curves": "选择性曲线", wheels: "色轮",
+};
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+function unitCoordinate(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function curveOutput(value: number, offset: { readonly maximum: number } | undefined): boolean {
+  return offset === undefined ? unitCoordinate(value) : signedOffset(value, offset.maximum);
+}
+
+function signedOffset(value: number, maximum: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= maximum;
+}
+
+function assertColorWheels(wheels: NonNullable<NleInspectorFormDraft["colorWheels"]>, label: string): void {
+  assert(wheels !== null && typeof wheels === "object" && unitCoordinate(wheels.amount)
+    && [wheels.offsetMaximum, wheels.offsetStep, wheels.lightnessMaximum, wheels.lightnessStep]
+      .every(value => Number.isFinite(value) && value > 0)
+    && wheels.offsetStep <= wheels.offsetMaximum && wheels.lightnessStep <= wheels.lightnessMaximum
+    && (wheels.operation === undefined || typeof wheels.operation === "function")
+    && Array.isArray(wheels.wheels) && wheels.wheels.length > 0, `${label} color wheels are invalid.`);
+  const identities = new Set<string>();
+  for (const wheel of wheels.wheels) {
+    assert(wheel !== null && typeof wheel === "object" && typeof wheel.id === "string" && wheel.id.length > 0
+      && !identities.has(wheel.id) && typeof wheel.label === "string" && wheel.label.length > 0
+      && signedOffset(wheel.a, wheels.offsetMaximum) && signedOffset(wheel.b, wheels.offsetMaximum)
+      && signedOffset(wheel.lightness, wheels.lightnessMaximum), `${label} contains an invalid color wheel.`);
+    identities.add(wheel.id);
+  }
+}
+
+function assertCurvePoints(curve: NleInspectorCurve, plot: NleInspectorCurvePlot, points: NleInspectorCurve["points"], label: string): void {
+  assert(Array.isArray(points) && points.length >= 2 && points.length <= plot.maximumPoints,
+    `${label} has an invalid number of points.`);
+  const ids = new Set<string>();
+  let previousX = -Infinity;
+  for (const point of points) {
+    assert(point !== null && typeof point === "object" && typeof point.id === "string" && point.id.length > 0 && !ids.has(point.id)
+      && unitCoordinate(point.x) && curveOutput(point.y, curve.offset) && point.x - previousX >= plot.minimumSpacing - 1e-12,
+    `${label} contains an invalid point.`);
+    ids.add(point.id);
+    previousX = point.x;
+  }
+  assert(points[0]?.x === 0 && previousX === 1, `${label} must cover the unit interval.`);
+  assert(curve.input !== "hue" || points[0]?.y === points.at(-1)?.y,
+    `${label} must join continuously on the hue axis.`);
+}
+
+function assertCurvePlot(plot: NonNullable<NleInspectorFormDraft["curvePlot"]>, label: string): void {
+  assert(plot !== null && typeof plot === "object" && Number.isSafeInteger(plot.maximumPoints) && plot.maximumPoints >= 2
+    && (plot.display === undefined || plot.display === "stacked")
+    && Number.isFinite(plot.minimumSpacing) && plot.minimumSpacing > 0 && plot.minimumSpacing <= 1
+    && (plot.operation === undefined || typeof plot.operation === "function") && Array.isArray(plot.curves) && plot.curves.length > 0,
+  `${label} curve plot is invalid.`);
+  const curves = new Set<string>();
+  for (const curve of plot.curves) {
+    assert(curve !== null && typeof curve === "object" && typeof curve.id === "string" && curve.id.length > 0
+      && typeof curve.label === "string" && curve.label.length > 0 && curveInputs.has(curve.input) && !curves.has(curve.id),
+    `${label} contains an invalid curve.`);
+    curves.add(curve.id);
+    const { offset } = curve;
+    assert(offset === undefined || (offset !== null && typeof offset === "object"
+      && Number.isFinite(offset.maximum) && offset.maximum > 0 && (offset.unit === undefined || typeof offset.unit === "string")),
+    `${label} curve ${curve.id} has an invalid output range.`);
+    assertCurvePoints(curve, plot, curve.points, `${label} curve ${curve.id}`);
+    assertCurvePoints(curve, plot, curve.initialPoints, `${label} curve ${curve.id} initial points`);
+  }
+}
+
+function assertFontStack(value: unknown): asserts value is readonly string[] {
+  assert(Array.isArray(value), "NLE Inspector font stack requires an ordered list of font sources.");
+  for (const source of value) readProjectFontSource(source);
+}
+
+function assertTime(value: unknown, label: string, positive = false): asserts value is ExactTemporalValue {
+  assert(value !== null && typeof value === "object" && Object.keys(value).length === 2
+    && "ticks" in value && typeof value.ticks === "string" && "timeBase" in value
+    && value.timeBase !== null && typeof value.timeBase === "object" && Object.keys(value.timeBase).length === 2,
+  `${label} requires an exact time.`);
+  assertExactTemporalValue(value as ExactTemporalValue, label);
+  assert(BigInt(value.ticks) >= (positive ? 1n : 0n), `${label} requires ${positive ? "positive" : "nonnegative"} time.`);
+}
+
+function assertTimeRange(value: unknown, label: string): asserts value is NleInspectorTimeRange | null {
+  if (value === null) return;
+  assert(typeof value === "object" && value !== null && Object.keys(value).length === 2
+    && "start" in value && "end" in value, `${label} requires an exact time range or null.`);
+  assertTime(value.start, `${label}.start`);
+  assertTime(value.end, `${label}.end`);
+  assert(compareExactTemporalValues(value.start, value.end) < 0, `${label} end must be later than start.`);
 }
 
 function assertField(value: NleInspectorFieldDraft, label: string): void {
@@ -107,15 +236,48 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
   assert(typeof value.id === "string" && value.id.length > 0, `${label}.id is invalid.`);
   assert(typeof value.label === "string" && value.label.length > 0, `${label}.label is invalid.`);
   assert(controls.has(value.control), `${label}.control is invalid.`);
-  assert(typeof value.value === "string" || typeof value.value === "boolean"
+  if (value.control === "managed-parameter") {
+    const group = value.parameterGroup;
+    assert(group !== undefined && group !== null && typeof group.id === "string" && Array.isArray(group.keys)
+      && value.value === "" && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
+    `${label} requires a component parameter group.`);
+  } else assert(value.parameterGroup === undefined, `${label}.parameterGroup requires a managed-parameter control.`);
+  if (value.control === "media-input") {
+    assert(typeof value.mediaSlot === "string" && value.mediaSlot.length > 0 && value.value === ""
+      && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
+    `${label} requires a declared media slot.`);
+  } else assert(value.mediaSlot === undefined, `${label}.mediaSlot requires a media-input control.`);
+  if (value.control === "font-stack") assertFontStack(value.value);
+  else if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
+  else if (value.control === "exact-time-range") assertTimeRange(value.value, label);
+  else assert(typeof value.value === "string" || typeof value.value === "boolean"
     || typeof value.value === "number" && Number.isFinite(value.value), `${label}.value is invalid.`);
+  assert(value.fontOperation === undefined || (value.control === "font-stack" && typeof value.fontOperation === "function"),
+    `${label}.fontOperation belongs only to font stack fields.`);
+  assert(value.control !== "font-stack" || value.operation === undefined, `${label} font stack must use fontOperation.`);
+  assert(value.timeUnit === undefined || (value.control === "exact-time" && value.timeUnit === "frames"), `${label}.timeUnit is invalid.`);
+  assert(value.positiveTime === undefined || (value.control === "exact-time" && value.positiveTime === true), `${label}.positiveTime is invalid.`);
+  assert(value.timeOperation === undefined || (value.control === "exact-time" && typeof value.timeOperation === "function"),
+    `${label}.timeOperation requires an exact time field.`);
+  assert(value.timeRangeOperation === undefined || (value.control === "exact-time-range" && typeof value.timeRangeOperation === "function"),
+    `${label}.timeRangeOperation requires an exact time range field.`);
+  assert((value.control !== "exact-time" && value.control !== "exact-time-range") || value.operation === undefined,
+    `${label} exact time fields require a typed operation.`);
   if (value.control === "number") assert(typeof value.value === "number", `${label}.value must be a number.`);
   if (value.control === "boolean") assert(typeof value.value === "boolean", `${label}.value must be boolean.`);
+  assert(value.textSize === undefined || value.control === "text" && (value.textSize === "short" || value.textSize === "long"),
+    `${label}.textSize belongs only to text fields.`);
+  assert(value.display === undefined || value.control === "select" && value.display === "segments",
+    `${label}.display belongs only to choice fields.`);
   if (value.control === "select") {
     assert(typeof value.value === "string" && Array.isArray(value.options) && value.options.length > 0,
       `${label} select options are required.`);
     assert(value.options.every((option) => typeof option.value === "string" && typeof option.label === "string"),
       `${label} select options are invalid.`);
+    assert(new Set(value.options.map(option => option.value)).size === value.options.length
+      && value.options.every(option => option.icon === undefined || value.display === "segments"
+        && nleInspectorButtonIcons.includes(option.icon)),
+    `${label} select options contain duplicate values or unsupported icons.`);
     assert(value.options.some((option) => option.value === value.value), `${label} select value is not an option.`);
   } else assert(value.options === undefined, `${label}.options belong only to select fields.`);
   if (value.control !== "number") {
@@ -128,19 +290,53 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
     assert(value.minimum === undefined || value.maximum === undefined || value.minimum <= value.maximum,
       `${label} numeric bounds are reversed.`);
   }
+  if (value.slider !== undefined) {
+    const { minimum, maximum, step, slider } = value;
+    assert(value.control === "number" && step !== undefined && minimum !== undefined && maximum !== undefined
+      && maximum > minimum && Number.isFinite(maximum - minimum),
+      `${label} slider requires a bounded numeric field and step.`);
+    assert(slider !== null && typeof slider === "object" && !Array.isArray(slider)
+      && Object.keys(slider).every(key => key === "origin" || key === "rail"), `${label} slider is invalid.`);
+    const { origin, rail } = slider;
+    assert(origin === undefined || (Number.isFinite(origin) && origin >= minimum && origin <= maximum),
+      `${label} slider origin must be inside the numeric bounds.`);
+    assert(rail === undefined || rail === "temperature" || rail === "tint" || rail === "saturation" || rail === "vibrance"
+      || (rail !== null && typeof rail === "object" && !Array.isArray(rail)
+        && Object.keys(rail).every(key => key === "color" || key === "channel")
+        && typeof rail.color === "string" && /^#[\da-f]{6}$/iu.test(rail.color)
+        && (rail.channel === "hue" || rail.channel === "chroma" || rail.channel === "lightness")),
+      `${label} slider rail is invalid.`);
+  }
   assert(value.operation === undefined || typeof value.operation === "function", `${label}.operation is not callable.`);
   assert(value.control !== "readout" || value.operation === undefined, `${label} readout cannot define an operation.`);
+  assert(value.textOperation === undefined || (value.control === "multiline" && typeof value.textOperation === "function"),
+    `${label}.textOperation belongs only to multiline fields.`);
+  assert(value.control !== "multiline" || (typeof value.value === "string" && value.operation === undefined),
+    `${label} multiline fields require a string and use text replacements.`);
 }
 
-function assertDraft(value: NleInspectorSectionDraft, label: string): void {
-  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
-  assert(typeof value.id === "string" && value.id.length > 0, `${label}.id is invalid.`);
-  assert(typeof value.label === "string" && value.label.length > 0, `${label}.label is invalid.`);
-  assert(domains.has(value.domain), `${label}.domain is invalid.`);
+function assertActions(actions: NonNullable<NonNullable<NleInspectorFormDraft["collections"]>[number]["actions"]>, label: string): void {
+  assert(Array.isArray(actions), `${label} actions must be an array.`);
+  const ids = new Set<string>();
+  for (const action of actions) {
+    assert(action !== null && typeof action === "object" && typeof action.id === "string" && action.id.length > 0
+      && typeof action.label === "string" && action.label.length > 0 && typeof action.operation === "function"
+      && (action.icon === undefined || ["trash", "arrow-up", "arrow-down", "plus"].includes(action.icon)),
+    `${label} has an invalid action.`);
+    assert(!ids.has(action.id), `${label} repeats action ${action.id}.`);
+    ids.add(action.id);
+  }
+}
+
+function assertForm(value: NleInspectorFormDraft, label: string): void {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).every(key => formKeys.has(key)), `${label} must contain only form fields and control arrangements.`);
   assert(Array.isArray(value.fields), `${label}.fields must be an array.`);
   assert(value.collections === undefined || Array.isArray(value.collections), `${label}.collections must be an array.`);
-  assert(value.fields.length > 0 || (value.collections?.length ?? 0) > 0,
-    `${label} must contain fields or collections.`);
+  assert(value.fields.length > 0 || (value.collections?.length ?? 0) > 0 || value.curvePlot !== undefined || value.colorWheels !== undefined,
+    `${label} must contain fields, collections, a curve plot or color wheels.`);
+  if (value.curvePlot !== undefined) assertCurvePlot(value.curvePlot, label);
+  if (value.colorWheels !== undefined) assertColorWheels(value.colorWheels, label);
   const fields = new Set<string>();
   const validateField = (field: NleInspectorFieldDraft, fieldLabel: string): void => {
     assertField(field, fieldLabel);
@@ -149,6 +345,59 @@ function assertDraft(value: NleInspectorSectionDraft, label: string): void {
   };
   for (const [index, field] of value.fields.entries()) {
     validateField(field, `${label}.fields[${index}]`);
+  }
+  const groupedFields = new Map<string, string>();
+  if (value.groups !== undefined) {
+    assert(Array.isArray(value.groups), `${label}.groups must be an array.`);
+    const groups = new Set<string>();
+    for (const group of value.groups as NonNullable<NleInspectorFormDraft["groups"]>) {
+      assert(group !== null && typeof group === "object" && typeof group.id === "string" && group.id.trim().length > 0
+        && typeof group.label === "string" && group.label.trim().length > 0 && (group.collapsed === undefined || group.collapsed === true)
+        && Array.isArray(group.fields) && group.fields.length > 0 && !groups.has(group.id), `${label} contains an invalid field group.`);
+      groups.add(group.id);
+      const start = value.fields.findIndex(field => field.id === group.fields[0]);
+      assert(start >= 0, `${label} field group ${group.id} must start at a declared field.`);
+      for (const [index, id] of group.fields.entries()) {
+        assert(id === value.fields[start + index]?.id && !groupedFields.has(id),
+          `${label} field group ${group.id} must contain consecutive ungrouped fields.`);
+        groupedFields.set(id, group.id);
+      }
+    }
+  }
+  if (value.pairs !== undefined) {
+    assert(Array.isArray(value.pairs), `${label}.pairs must be an array.`);
+    const paired = new Set<string>();
+    for (const pair of value.pairs as NonNullable<NleInspectorFormDraft["pairs"]>) {
+      assert(pair !== null && typeof pair === "object" && typeof pair.label === "string" && pair.label.length > 0
+        && Array.isArray(pair.fields) && pair.fields.length === 2 && Array.isArray(pair.prefixes) && pair.prefixes.length === 2
+        && pair.prefixes.every(prefix => typeof prefix === "string" && prefix.length > 0), `${label} contains an invalid field pair.`);
+      const index = value.fields.findIndex(field => field.id === pair.fields[0]);
+      const first = value.fields[index], second = value.fields[index + 1];
+      assert(first?.control === "number" && second?.control === "number" && second.id === pair.fields[1]
+        && first.slider === undefined && second.slider === undefined && !paired.has(first.id) && !paired.has(second.id),
+      `${label} field pairs require two consecutive short numeric fields.`);
+      assert(groupedFields.get(first.id) === groupedFields.get(second.id), `${label} field pair must stay in the same field group.`);
+      paired.add(first.id);
+      paired.add(second.id);
+    }
+  }
+  if (value.toggleRows !== undefined) {
+    assert(Array.isArray(value.toggleRows), `${label}.toggleRows must be an array.`);
+    const arranged = new Set<string>();
+    for (const row of value.toggleRows as NonNullable<NleInspectorFormDraft["toggleRows"]>) {
+      assert(row !== null && typeof row === "object" && typeof row.label === "string" && row.label.trim().length > 0
+        && Array.isArray(row.buttons) && row.buttons.length > 0, `${label} contains an invalid toggle row.`);
+      const start = value.fields.findIndex(field => field.id === row.buttons[0]?.field);
+      const group = groupedFields.get(row.buttons[0]?.field ?? "");
+      for (const [index, button] of row.buttons.entries()) {
+        const field = value.fields[start + index];
+        assert(start >= 0 && button !== null && typeof button === "object" && typeof button.field === "string"
+          && field?.id === button.field && field.control === "boolean" && nleInspectorButtonIcons.includes(button.icon)
+          && !arranged.has(field.id) && groupedFields.get(field.id) === group,
+        `${label} toggle rows require consecutive boolean fields in the same group and supported icons.`);
+        arranged.add(field.id);
+      }
+    }
   }
   const collections = new Set<string>();
   for (const [collectionIndex, collection] of (value.collections ?? []).entries()) {
@@ -160,7 +409,26 @@ function assertDraft(value: NleInspectorSectionDraft, label: string): void {
       `${collectionLabel}.label is invalid.`);
     assert(!collections.has(collection.id), `${label} repeats collection ${collection.id}.`);
     collections.add(collection.id);
+    assert(collection.display === undefined || collection.display === "swatches" || collection.display === "timed-text" || collection.display === "disclosures",
+      `${collectionLabel}.display is invalid.`);
+    if (collection.actions !== undefined) {
+      assert(collection.display !== "timed-text" && collection.display !== "swatches", `${collectionLabel} does not use collection actions.`);
+      assertActions(collection.actions, collectionLabel);
+    }
+    if (collection.sample !== undefined) {
+      validateField(collection.sample, `${collectionLabel}.sample`);
+      assert(collection.display === "swatches" && collection.sample.control === "color"
+        && typeof collection.sample.value === "string" && /^#[\da-f]{6}$/iu.test(collection.sample.value),
+      `${collectionLabel}.sample requires a swatch collection and an sRGB color field.`);
+    }
     assert(Array.isArray(collection.rows), `${collectionLabel}.rows must be an array.`);
+    const listEdits = collection.listEdits;
+    if (listEdits !== undefined) {
+      assert(listEdits !== null && typeof listEdits === "object"
+        && Object.keys(listEdits).length === 1 && typeof listEdits.operation === "function"
+        && collection.display === "disclosures" && collection.actions === undefined && collection.rows.length > 0,
+      `${collectionLabel} list editing requires foldouts, an operation and at least one row.`);
+    }
     const rows = new Set<string>();
     for (const [rowIndex, row] of collection.rows.entries()) {
       const rowLabel = `${collectionLabel}.rows[${rowIndex}]`;
@@ -168,6 +436,13 @@ function assertDraft(value: NleInspectorSectionDraft, label: string): void {
       assert(typeof row.id === "string" && row.id.length > 0, `${rowLabel}.id is invalid.`);
       assert(row.label === undefined || typeof row.label === "string" && row.label.length > 0,
         `${rowLabel}.label is invalid.`);
+      assert(listEdits === undefined || (row.label === undefined && row.actions === undefined),
+        `${rowLabel} uses the list's numbered title and standard actions.`);
+      assert(collection.display === "swatches"
+        ? typeof row.swatch === "string" && /^#[\da-f]{6}$/iu.test(row.swatch)
+        : row.swatch === undefined, `${rowLabel}.swatch is invalid.`);
+      assert(row.modified === undefined || collection.display === "swatches" && row.modified === true,
+        `${rowLabel}.modified belongs to a swatch row.`);
       assert(!rows.has(row.id), `${collectionLabel} repeats row ${row.id}.`);
       rows.add(row.id);
       assert(Array.isArray(row.fields) && (row.actions === undefined || Array.isArray(row.actions)),
@@ -176,26 +451,41 @@ function assertDraft(value: NleInspectorSectionDraft, label: string): void {
       for (const [fieldIndex, field] of row.fields.entries()) {
         validateField(field, `${rowLabel}.fields[${fieldIndex}]`);
       }
-      const actions = new Set<string>();
-      for (const action of row.actions ?? []) {
-        assert(action !== null && typeof action === "object" && typeof action.id === "string" && action.id.length > 0
-          && typeof action.label === "string" && action.label.length > 0 && typeof action.operation === "function",
-        `${rowLabel} has an invalid action.`);
-        assert(!actions.has(action.id), `${rowLabel} repeats action ${action.id}.`);
-        actions.add(action.id);
+      if (collection.display === "timed-text") {
+        const data = row.timedText;
+        assert(data !== undefined && data !== null && typeof data === "object" && !Array.isArray(data)
+          && Object.keys(data).every(key => ["text", "range", "separator", "moveBefore", "append", "trailingSeparator"].includes(key))
+          && row.fields.some((field: NleInspectorFieldDraft) => field.id === data.text && field.control === "multiline")
+          && row.fields.some((field: NleInspectorFieldDraft) => field.id === data.range && field.control === "exact-time-range"),
+        `${rowLabel} requires a literal-text field and an interval field.`);
+        const separatorFields = [data.separator, data.trailingSeparator].filter(id => id !== undefined);
+        const commandFields = [data.moveBefore, ...(data.append === undefined ? [] : [data.append])];
+        const ids = [data.text, data.range, ...separatorFields, ...commandFields];
+        assert(ids.length === row.fields.length && new Set(ids).size === ids.length
+          && (data.append === undefined && data.trailingSeparator === undefined || rowIndex === collection.rows.length - 1)
+          && [...separatorFields, ...commandFields].every(id => row.fields.some((field: NleInspectorFieldDraft) =>
+            field.id === id && field.control === "text" && typeof field.value === "string"
+            && (separatorFields.includes(id) || field.value === "") && field.operation !== undefined)),
+        `${rowLabel} requires distinct separator and list edit fields.`);
+      } else {
+        assert(row.timedText === undefined, `${rowLabel}.timedText requires a timed-text collection.`);
       }
+      if (row.actions !== undefined) assertActions(row.actions, rowLabel);
     }
   }
 }
 
 function assertContribution(value: NleInspectorPresentationContribution): void {
   assert(value !== null && typeof value === "object", "NLE Inspector contribution must be an object.");
-  assert(Array.isArray(value.components) && Array.isArray(value.componentValues)
+  for (const key of Object.keys(value)) {
+    assert(["kind", "package", "components", "operators", "transitions"].includes(key),
+      `Unknown NLE Inspector contribution field: ${key}.`);
+  }
+  assert(Array.isArray(value.components)
     && Array.isArray(value.operators) && (value.transitions === undefined || Array.isArray(value.transitions)),
     "NLE Inspector contribution declarations must be arrays.");
   assertContributionOwner(value.package, [
     ...value.components.map((entry) => entry.component),
-    ...value.componentValues.map((entry) => entry.component),
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
   ], "NLE Inspector contribution");
@@ -204,34 +494,34 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     const key = `component:${packageSymbolKey(entry.component)}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
-    assert(typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
+    assert(typeof entry.title === "string" && entry.title.trim().length > 0,
+      `NLE Inspector ${key} title must be nonempty text.`);
+    assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
   for (const entry of value.operators) {
     const key = `operator:${packageSymbolKey(entry.operator)}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
-    assert(typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
+    assert(typeof entry.title === "string" && entry.title.trim().length > 0,
+      `NLE Inspector ${key} title must be nonempty text.`);
+    assert(entry.processTiming === undefined || entry.processTiming === false, `NLE Inspector ${key} has invalid Process timing presentation.`);
+    assert(entry.processTitle === undefined || typeof entry.processTitle === "function", `NLE Inspector ${key} Process title is not callable.`);
+    assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
   for (const entry of value.transitions ?? []) {
     const key = `transition:${packageSymbolKey(entry.operator)}`;
     assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
     keys.add(key);
-    assert(typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
+    assert(typeof entry.title === "string" && entry.title.trim().length > 0,
+      `NLE Inspector ${key} title must be nonempty text.`);
+    assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
-  for (const entry of value.componentValues) {
-    assert(/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(entry.slot),
-      "NLE Inspector Component value slot is invalid.");
-    const key = `component-value:${componentValueKey(entry.component, entry.slot)}`;
-    assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
-    keys.add(key);
-    assert(typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
-  }
+
 }
 
 export function createNleInspectorPresentationContribution(value: {
   readonly package: string;
   readonly components?: readonly NleInspectorComponentPresentation[];
-  readonly componentValues?: readonly NleInspectorComponentValuePresentation[];
   readonly operators?: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
 }): NleInspectorPresentationContribution {
@@ -239,7 +529,6 @@ export function createNleInspectorPresentationContribution(value: {
     kind: nleInspectorPresentationContributionKind,
     package: value.package,
     components: [...(value.components ?? [])],
-    componentValues: [...(value.componentValues ?? [])],
     operators: [...(value.operators ?? [])],
     ...(value.transitions === undefined ? {} : { transitions: [...value.transitions] }),
   };
@@ -262,16 +551,6 @@ function locatedItem(project: NleProject, editing: NleEditingContext, id: string
   throw new Error(`NLE Inspector Item ${id} is not in active Composition ${composition.id}.`);
 }
 
-function itemTitle(project: NleProject, item: NleItem): string {
-  if (item.name !== undefined) return item.name;
-  if (item.kind === "adjust") return item.operator.symbol;
-  if (item.source === "media") {
-    return (item.asset.path.split("/").at(-1) ?? item.asset.path).replace(/\.media\.json$/u, "");
-  }
-  if (item.source === "component") return item.component.symbol;
-  return project.compositions.find((composition) => composition.id === item.composition)?.name ?? item.composition;
-}
-
 function validateEdit(field: NleInspectorFieldDraft, value: string | number | boolean): void {
   if (field.control === "number") {
     assert(typeof value === "number" && Number.isFinite(value),
@@ -291,20 +570,40 @@ function validateEdit(field: NleInspectorFieldDraft, value: string | number | bo
   }
 }
 
+function timeFieldOperation(field: NleInspectorFieldDraft, value: unknown): unknown {
+  if (field.control === "exact-time") {
+    assert(field.timeOperation !== undefined, `NLE Inspector time ${field.id} is read-only.`);
+    assertTime(value, field.id, field.positiveTime);
+    return field.timeOperation(value);
+  }
+  assert(field.timeRangeOperation !== undefined, `NLE Inspector time range ${field.id} is read-only.`);
+  assertTimeRange(value, field.id);
+  return field.timeRangeOperation(value);
+}
+
+function validateTextEdit(field: NleInspectorFieldDraft, edit: NleInspectorTextEdit): void {
+  assert(edit !== null && typeof edit === "object" && edit.before === field.value
+    && Array.isArray(edit.replacements) && edit.replacements.length > 0,
+    `NLE Inspector text ${field.id} changed or its replacement is invalid.`);
+  let length = edit.before.length;
+  for (const replacement of edit.replacements) {
+    assert(replacement !== null && typeof replacement === "object"
+      && Number.isSafeInteger(replacement.start) && Number.isSafeInteger(replacement.end)
+      && replacement.start >= 0 && replacement.end >= replacement.start && replacement.end <= length
+      && typeof replacement.text === "string" && !replacement.text.includes("\r"),
+      `NLE Inspector text ${field.id} has an invalid replacement range.`);
+    length += replacement.text.length - (replacement.end - replacement.start);
+  }
+}
+
 type ProjectedPackageSection = {
   readonly section: NleInspectorSection;
-  readonly draft: NleInspectorSectionDraft;
+  readonly draft: NleInspectorFormDraft;
   readonly context: NleComponentAuthoringContext
-    | NleComponentValueAuthoringContext
     | NleProcessAuthoringContext;
-  readonly componentValue?: true;
   readonly address?: NleProcessAddress;
   readonly editable: boolean;
 };
-
-function componentValueKey(component: PackageSymbol, slot: string): string {
-  return `${packageSymbolKey(component)}:${slot}`;
-}
 
 function processContexts(
   project: NleProject,
@@ -312,10 +611,11 @@ function processContexts(
   track: NleTrack,
   item: NleItem,
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
+  if (item.kind === "layout") return [];
   if (item.kind === "adjust") return [{
     context: {
       project, composition, track, item, process: item,
-      parameters: resolveNleOperatorParameters(project, item.operator, item.parameters),
+      parameters: item.parameters,
       scope: { kind: "adjust" },
     },
     address: { kind: "adjust", item: item.id },
@@ -324,7 +624,7 @@ function processContexts(
     ...(item.picture?.processes ?? []).map((process) => ({
       context: {
         project, composition, track, item, process,
-        parameters: resolveNleOperatorParameters(project, process.operator, process.parameters),
+        parameters: process.parameters,
         scope: { kind: "occurrence" as const, medium: "picture" as const },
       },
       address: {
@@ -334,7 +634,7 @@ function processContexts(
     ...(item.audio?.processes ?? []).map((process) => ({
       context: {
         project, composition, track, item, process,
-        parameters: resolveNleOperatorParameters(project, process.operator, process.parameters),
+        parameters: process.parameters,
         scope: { kind: "occurrence" as const, medium: "audio" as const },
       },
       address: {
@@ -344,36 +644,103 @@ function processContexts(
   ];
 }
 
+type InspectorFormArea = { readonly area?: NleInspectorArea; readonly label?: string };
+
+function formEntries(
+  draft: NleInspectorFormDraft | NleAdjustmentInspectorDraft | undefined,
+  areas: Readonly<Partial<Record<NleInspectorArea, string | undefined>>> | undefined,
+): readonly { readonly form: NleInspectorFormDraft; readonly chrome: InspectorFormArea }[] {
+  if (draft === undefined) return [];
+  if (areas === undefined) return [{ form: draft as NleInspectorFormDraft, chrome: {} }];
+  assert(draft !== null && typeof draft === "object" && !Array.isArray(draft)
+    && Object.keys(draft).every(key => Object.hasOwn(areas, key)), "NLE Inspector requires forms for the subject's editing areas.");
+  const forms = draft as Readonly<Partial<Record<NleInspectorArea, NleInspectorFormDraft>>>;
+  return (Object.keys(areas) as NleInspectorArea[]).flatMap(area => {
+    const form = forms[area];
+    const label = areas[area];
+    return form === undefined ? [] : [{ form, chrome: { area, ...(label === undefined ? {} : { label }) } }];
+  });
+}
+
 function sceneSection(
   id: string,
-  draft: NleInspectorSectionDraft,
+  draft: NleInspectorFormDraft,
   owner: NleInspectorSection["owner"],
   editable: boolean,
+  editRate: TemporalRate,
+  chrome: InspectorFormArea = {},
+  managed?: { readonly project: NleProject; readonly item: NleComponentItem;
+    readonly groups: readonly NleParameterGroup[]; readonly writable: boolean;
+    readonly mediaSlots: () => ReadonlySet<string> },
 ): NleInspectorSection {
-  assertDraft(draft, `NLE Inspector section ${id}`);
-  return {
-    id,
-    label: draft.label,
-    domain: draft.domain,
-    owner: structuredClone(owner),
-    fields: draft.fields.map(({ operation, ...field }) => ({
+  assertForm(draft, `NLE Inspector section ${id}`);
+  const selectedGroups = new Set<string>();
+  const projectActions = (actions: NonNullable<NonNullable<NleInspectorFormDraft["collections"]>[number]["actions"]>) =>
+    actions.map(({ id, label, icon }) => ({ id, label, enabled: editable, ...(icon === undefined ? {} : { icon }) }));
+  let mediaSlots: ReadonlySet<string> | undefined;
+  const projectField = ({ operation, textOperation, fontOperation, timeOperation, timeRangeOperation, parameterGroup, ...field }: NleInspectorFieldDraft) => {
+    if (field.mediaSlot !== undefined) {
+      mediaSlots ??= managed?.mediaSlots();
+      assert(mediaSlots?.has(field.mediaSlot), `NLE Inspector field ${field.id} references undeclared Media slot ${field.mediaSlot}.`);
+    }
+    if (parameterGroup === undefined) return {
       ...structuredClone(field),
-      ...(operation !== undefined && editable ? { editable: true as const } : {}),
-    })),
+      ...(field.timeUnit === "frames" ? { timeEditRate: editRate } : {}),
+      ...(editable && (operation !== undefined || textOperation !== undefined || fontOperation !== undefined
+        || timeOperation !== undefined || timeRangeOperation !== undefined) ? { editable: true as const } : {}),
+    };
+    const group = managed?.groups.find(group => group.id === parameterGroup.id);
+    assert(managed !== undefined && group !== undefined && !selectedGroups.has(group.id)
+      && group.keys.length === parameterGroup.keys.length && group.keys.every(key => parameterGroup.keys.includes(key)),
+    `NLE Inspector field ${field.id} requires a matching component parameter group.`);
+    selectedGroups.add(group.id);
+    const records = parameterRecordOptions(managed.project, managed.item.component, group.id);
+    const record = records.find(record => managed.item.parameterRefs?.includes(record.id))?.id ?? null;
+    const uses = parameterRecordUseCounts(managed.project);
+    return {
+      ...structuredClone(field), value: record ?? "",
+      parameterSource: { record, options: records.map(({ id, name }) => ({ id, name, uses: uses.get(id) ?? 0 })) },
+      ...(managed.writable ? { editable: true as const } : {}),
+    };
+  };
+  const curvePlot = draft.curvePlot;
+  const colorWheels = draft.colorWheels;
+  return {
+    id, ...chrome, domain: "how",
+    owner: structuredClone(owner),
+    fields: draft.fields.map(projectField),
+    ...(draft.pairs === undefined ? {} : { pairs: structuredClone(draft.pairs) }),
+    ...(draft.toggleRows === undefined ? {} : { toggleRows: structuredClone(draft.toggleRows) }),
+    ...(draft.groups === undefined ? {} : { groups: structuredClone(draft.groups) }),
+    ...(colorWheels === undefined ? {} : { colorWheels: {
+      amount: colorWheels.amount, offsetMaximum: colorWheels.offsetMaximum, offsetStep: colorWheels.offsetStep,
+      lightnessMaximum: colorWheels.lightnessMaximum, lightnessStep: colorWheels.lightnessStep,
+      wheels: structuredClone(colorWheels.wheels),
+      ...(colorWheels.operation !== undefined && editable ? { editable: true as const } : {}),
+    } }),
+    ...(curvePlot === undefined ? {} : { curvePlot: {
+      curves: structuredClone(curvePlot.curves),
+      ...(curvePlot.display === undefined ? {} : { display: curvePlot.display }),
+      minimumSpacing: curvePlot.minimumSpacing,
+      maximumPoints: curvePlot.maximumPoints,
+      ...(curvePlot.operation !== undefined && editable ? { editable: true as const } : {}),
+    } }),
     ...(draft.collections === undefined ? {} : {
       collections: draft.collections.map((collection) => ({
         id: collection.id,
         label: collection.label,
+        ...(collection.display === undefined ? {} : { display: collection.display }),
+        ...(collection.sample === undefined ? {} : { sample: projectField(collection.sample) }),
+        ...(collection.actions === undefined ? {} : { actions: projectActions(collection.actions) }),
+        ...(collection.listEdits === undefined ? {} : { listEdits: { editable } }),
         rows: collection.rows.map((row) => ({
           id: row.id,
           ...(row.label === undefined ? {} : { label: row.label }),
-          fields: row.fields.map(({ operation, ...field }) => ({
-            ...structuredClone(field),
-            ...(operation !== undefined && editable ? { editable: true as const } : {}),
-          })),
-          ...(row.actions === undefined ? {} : {
-            actions: row.actions.map(({ id, label }) => ({ id, label, enabled: editable })),
-          }),
+          ...(row.swatch === undefined ? {} : { swatch: row.swatch }),
+          ...(row.modified === true ? { modified: true as const } : {}),
+          fields: row.fields.map(projectField),
+          ...(row.timedText === undefined ? {} : { timedText: structuredClone(row.timedText) }),
+          ...(row.actions === undefined ? {} : { actions: projectActions(row.actions) }),
         })),
       })),
     }),
@@ -383,9 +750,11 @@ function sceneSection(
 export function createNleInspectorPresentationHost(
   contributions: readonly NleInspectorPresentationContribution[],
   authoring?: NleAuthoringHost,
+  readLayoutSource?: (path: string) => NleLayoutSource,
+  componentDefinitions?: NleComponentDefinitions,
+  packageMessage?: NleInspectorPackageMessage,
 ): NleInspectorPresentationHost {
   const components = new Map<string, NleInspectorComponentPresentation>();
-  const componentValues = new Map<string, NleInspectorComponentValuePresentation>();
   const operators = new Map<string, NleInspectorOperatorPresentation>();
   const transitions = new Map<string, NleInspectorTransitionPresentation>();
   for (const contribution of contributions) {
@@ -405,96 +774,55 @@ export function createNleInspectorPresentationHost(
       assert(!operators.has(key), `NLE Inspector has multiple Operator presentations for ${key}.`);
       operators.set(key, entry);
     }
-    for (const entry of contribution.componentValues) {
-      const key = componentValueKey(entry.component, entry.slot);
-      assert(!componentValues.has(key),
-        `NLE Inspector has multiple Component value presentations for ${key}.`);
-      componentValues.set(key, entry);
-    }
   }
+  const textFor = (symbol: PackageSymbol, locale?: string): NleInspectorText => (key, fallback) =>
+    packageMessage?.(symbol.package, locale, key, fallback) ?? fallback;
+  const titleFor = (symbol: PackageSymbol, presentation: { title: string; titleMessage?: string } | undefined, locale?: string) => {
+    if (presentation === undefined || presentation.titleMessage === undefined) return presentation?.title;
+    return textFor(symbol, locale)(presentation.titleMessage, presentation.title);
+  };
 
   const packageSections = (
     project: NleProject,
     editing: NleEditingContext,
     itemId: string,
+    locale?: string,
   ): readonly ProjectedPackageSection[] => {
     const { composition, track, item } = locatedItem(project, editing, itemId);
     const writable = !editing.lockedTracks.has(track.id);
     const sections: ProjectedPackageSection[] = [];
     if (item.kind === "present" && item.source === "component") {
       const presentation = components.get(packageSymbolKey(item.component));
-      if (presentation !== undefined) {
-        const context = { project, composition, track, item };
-        for (const draft of presentation.project(context)) {
-          const id = `component:${draft.id}`;
-          sections.push({
-            section: sceneSection(id, draft, { kind: "package", symbol: item.component },
-              writable && authoring?.hasComponentParameterAuthoring(item.component) === true),
-            draft,
-            context,
-            editable: writable && authoring?.hasComponentParameterAuthoring(item.component) === true,
-          });
-        }
-      }
-      for (const binding of item.valueBindings ?? []) {
-        const context = createNleComponentValueAuthoringContext(project, item.id, binding.slot);
-        const component = item.component;
-        const presentation = componentValues.get(componentValueKey(component, binding.slot));
-        if (presentation === undefined) continue;
-        const allWritable = context.users.every((user) =>
-          !editing.lockedTracks.has(user.track.id));
-        const editable = allWritable
-          && authoring?.hasComponentValueAuthoring(component, binding.slot) === true;
-        for (const draft of presentation.project(context)) {
-          const id = `component-value:${binding.slot}:${draft.id}`;
-          const owner = context.sharedValue === undefined
-            ? { kind: "package" as const, symbol: item.component }
-            : {
-                kind: "shared-value" as const,
-                ref: context.sharedValue.id,
-                name: context.sharedValue.name,
-                declaration: context.sharedValue.declaration,
-                sharedBy: context.users.map((user) => user.item.id),
-              };
-          sections.push({
-            section: sceneSection(id, draft, owner, editable),
-            draft,
-            context,
-            componentValue: true,
-            editable,
-          });
-        }
+      const context = { project, composition, track, item };
+      const draft = presentation?.project?.({ ...context, item: resolveNleComponentItem(project, item) }, textFor(item.component, locale));
+      const editable = writable && authoring?.hasComponentParameterAuthoring(item.component) === true;
+      if (draft !== undefined) {
+        sections.push({
+          section: sceneSection("component:parameters", draft, { kind: "package", symbol: item.component }, editable, project.editRate, {}, {
+            project, item, writable, groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
+            mediaSlots: () => new Set(authoring?.componentMediaInputs(context).map(input => input.slot)),
+          }),
+          draft, context, editable,
+        });
       }
     }
     for (const { context, address } of processContexts(project, composition, track, item)) {
       const presentation = operators.get(packageSymbolKey(context.process.operator));
-      if (presentation === undefined) continue;
-      const shared = context.process.parameters.kind === "shared"
-        ? findNleOperatorSharedValue(project, context.process.parameters.ref) : undefined;
-      const users = shared === undefined ? [] : indexNleProject(project).sharedValueUsers(shared.id);
-      const operatorWritable = shared === undefined
-        ? writable
-        : users.every((user) => !editing.lockedTracks.has(user.track.id));
-      for (const draft of presentation.project(context)) {
+      if (presentation?.project === undefined) continue;
+      const symbol = context.process.operator;
+      const areas = symbol.package === "@hypit/picture-adjustments" && symbol.symbol === "grade" ? adjustmentAreas : undefined;
+      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)), areas)) {
         const scope = address.kind === "adjust"
           ? "adjust"
           : `${address.medium}:${address.process}`;
-        const id = `operator:${scope}:${draft.id}`;
+        const id = `operator:${scope}:${chrome.area ?? "parameters"}`;
         sections.push({
-          section: sceneSection(id, draft, shared === undefined
-            ? { kind: "package", symbol: context.process.operator }
-            : {
-                kind: "shared-value",
-                ref: shared.id,
-                name: shared.name,
-                declaration: shared.declaration,
-                sharedBy: users.map((user) => user.item.id),
-              },
-          operatorWritable && authoring?.hasOperatorParameterAuthoring(context.process.operator) === true),
+          section: sceneSection(id, draft, { kind: "package", symbol },
+            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome),
           draft,
           context,
           address,
-          editable: operatorWritable && authoring?.hasOperatorParameterAuthoring(context.process.operator) === true,
+          editable: writable && authoring?.hasOperatorParameterAuthoring(symbol) === true,
         });
       }
     }
@@ -508,16 +836,13 @@ export function createNleInspectorPresentationHost(
 
   const planPackageEdit = (section: ProjectedPackageSection, operation: unknown) => {
     assert(authoring !== undefined, "NLE Inspector package authoring is not installed.");
-    if (section.componentValue === true) {
-      return authoring.planComponentValueEdit(section.context as NleComponentValueAuthoringContext, operation);
-    }
     if (section.address === undefined) {
       return authoring.planComponentParameterEdit(section.context as NleComponentAuthoringContext, operation);
     }
     return authoring.planProcessParameterEdit(section.context as NleProcessAuthoringContext, section.address, operation);
   };
 
-  const transitionSections = (project: NleProject, editing: NleEditingContext, id: string) => {
+  const transitionSections = (project: NleProject, editing: NleEditingContext, id: string, locale?: string) => {
     const composition = findNleComposition(project, editing.activeComposition);
     const transition = composition.transitions.find(value => value.id === id);
     assert(transition !== undefined, `NLE Transition ${id} is not in active Composition ${composition.id}.`);
@@ -525,214 +850,227 @@ export function createNleInspectorPresentationHost(
     const { item: incoming } = locatedItem(project, editing, transition.incoming);
     const editable = !editing.lockedTracks.has(track.id);
     const context = { project, composition, track, transition };
-    const drafts = transitions.get(packageSymbolKey(transition.operator))?.project(context) ?? [];
+    const draft = transitions.get(packageSymbolKey(transition.operator))?.project?.(context, textFor(transition.operator, locale));
     const writeParameters = editable && authoring?.hasTransitionParameterAuthoring(transition.operator) === true;
-    const seen = new Set<string>();
-    const sections = drafts.map(draft => {
-      assert(!seen.has(draft.id), `NLE Transition Inspector repeats section ${draft.id}.`);
-      seen.add(draft.id);
-      return sceneSection(draft.id, draft, { kind: "package", symbol: transition.operator }, writeParameters);
-    });
-    const durationFrames = frames(subtractExactTemporalValues(nleItemEnd(outgoing), incoming.start), project);
-    return { context, editable, sections, drafts, writeParameters, durationFrames };
+    const sections = draft === undefined ? []
+      : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate)];
+    const durationFrames = frames(transition.duration, project);
+    const maximumDurationFrames = frames(nleTransitionMaximumDuration(composition, outgoing, incoming), project);
+    return { context, editable, sections, draft, writeParameters, durationFrames, maximumDurationFrames };
   };
 
+  const transitionTitle = (transition: NleTransition, locale?: string): string =>
+    titleFor(transition.operator, transitions.get(packageSymbolKey(transition.operator)), locale) ?? transition.operator.symbol;
+
   return {
-    transitionScene(project, editing, id) {
-      const { context: { track, transition }, editable, sections, durationFrames } = transitionSections(project, editing, id);
-      return { id, track: track.id, editable, sections, durationFrames, operator: transition.operator,
+    itemTitle(item, locale) {
+      if (item.kind === "adjust") return titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
+      if (item.kind === "present" && item.source === "component") {
+        return titleFor(item.component, components.get(packageSymbolKey(item.component)), locale);
+      }
+    },
+    transitionTitle,
+    transitionScene(project, editing, id, locale) {
+      const { context: { track, transition }, editable, sections, durationFrames, maximumDurationFrames } = transitionSections(project, editing, id, locale);
+      const title = transitionTitle(transition, locale);
+      return { id, title, track: track.id, editable, sections, durationFrames, maximumDurationFrames, operator: transition.operator,
         outgoing: transition.outgoing, incoming: transition.incoming };
     },
     planTransitionEdit(project, editing, id, section, field, value) {
-      const { context, drafts, writeParameters } = transitionSections(project, editing, id);
+      const { context, draft, writeParameters } = transitionSections(project, editing, id);
       assert(writeParameters && authoring !== undefined, `NLE Transition ${id} parameters are not editable in this session.`);
-      const selected = drafts.find(draft => draft.id === section)?.fields.find(candidate => candidate.id === field);
+      const selected = section === "parameters" ? draft?.fields.find(candidate => candidate.id === field) : undefined;
+      if (selected?.control === "exact-time" || selected?.control === "exact-time-range") {
+        return authoring.planTransitionParameterEdit(context, timeFieldOperation(selected, value));
+      }
       assert(selected?.operation !== undefined, `NLE Transition field ${section}.${field} is read-only.`);
+      assert(typeof value !== "object", `NLE Transition field ${section}.${field} requires a scalar value.`);
       validateEdit(selected, value);
       return authoring.planTransitionParameterEdit(context, selected.operation(value));
     },
-    scene(project, editing, id, observations = []) {
+    scene(project, editing, id, observations = [], locale) {
       const { composition, track, item } = locatedItem(project, editing, id);
       const writable = !editing.lockedTracks.has(track.id);
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
-      const displayedTitle = item.name ?? observedTitle ?? itemTitle(project, item);
-      const sections: NleInspectorSection[] = [{
-        id: "nle-occurrence",
-        label: "Occurrence",
-        domain: "when",
-        owner: { kind: "nle" },
-        fields: [{
-          id: "name", label: "Name", control: "text", value: displayedTitle,
-          ...(writable ? { editable: true as const } : {}),
-        }, {
-          id: "track", label: "Track", control: "readout", value: track.name,
-        }, {
-          id: "enabled", label: "Enabled", control: "boolean", value: item.enabled,
-          ...(writable ? { editable: true as const } : {}),
-        }, {
-          id: "start", label: "Start", control: "number", value: frames(item.start, project), unit: "frames",
-        }, {
-          id: "duration", label: "Duration", control: "number", value: frames(item.duration, project), unit: "frames",
-        }, {
-          id: "mapping", label: "Time mapping", control: "readout",
-          value: `${(item.kind === "present" ? item.sourceTime : item.controlTime).pieces.length} pieces`,
-        }],
-      }];
-      if (item.kind === "present" && item.picture !== undefined) {
-        const layout = resolveNlePictureLayout(project, item.picture.layout);
-        const shared = "ref" in item.picture.layout
-          ? findNlePictureLayoutSharedValue(project, item.picture.layout.ref) : undefined;
-        const users = shared === undefined ? [] : indexNleProject(project).sharedValueUsers(shared.id);
-        const layoutWritable = writable && users.every((user) =>
-          !editing.lockedTracks.has(user.track.id));
+      const displayedTitle = resolveNleItemTitle(project, item, observedTitle);
+      if (item.kind === "layout") {
+        const followers = composition.tracks.flatMap(track => track.items.filter(candidate =>
+          candidate.kind === "present" && candidate.picture !== undefined
+          && "item" in candidate.picture.layout && candidate.picture.layout.item === id));
+        const fields: NleInspectorSection["fields"][number][] = [
+          { id: "source", label: "源文件", control: "readout", value: item.path },
+          { id: "followers", label: "跟随片段", control: "readout",
+            value: followers.length === 0 ? "暂无" : followers.map(follower =>
+              resolveNleItemTitle(project, follower, observations.find(observation => observation.item === follower.id)?.title)).join("、") },
+        ];
+        if (readLayoutSource !== undefined) {
+          try {
+            readLayoutSource(item.path);
+          } catch (error) {
+            fields.push({ id: "source-status", label: "读取状态", control: "readout",
+              value: error instanceof Error ? error.message : "轨迹源读取失败" });
+          }
+        }
+        return { item: id, title: displayedTitle, processes: [], sections: [{
+          id: "nle-layout-track-source", domain: "where", owner: { kind: "nle" }, fields,
+        }] };
+      }
+      const sections: NleInspectorSection[] = [];
+      if (item.kind === "present" && item.source === "media-frame") {
+        const { numerator, denominator } = exactTemporalRational(item.sourceTime.pieces[0]!.sourceAtStart);
+        const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
         sections.push({
-          id: "nle-picture-layout",
-          label: "Picture layout",
-          domain: "where",
-          owner: shared === undefined ? { kind: "nle" } : {
-            kind: "shared-value", ref: shared.id, name: shared.name,
-            declaration: shared.declaration,
-            sharedBy: users.map((user) => user.item.id),
-          },
+          id: "nle-source-frame", label: "定格", domain: "when", owner: { kind: "nle" },
           fields: [
-            { id: "x", label: "X", control: "number", value: layout.x, step: 1,
-              ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "y", label: "Y", control: "number", value: layout.y, step: 1,
-              ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "width", label: "Width", control: "number", value: layout.width, minimum: 1, step: 1,
-              ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "height", label: "Height", control: "number", value: layout.height, minimum: 1, step: 1,
-              ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "fit", label: "Fit", control: "select", value: layout.fit, options: [
-              { value: "fill", label: "Fill" }, { value: "contain", label: "Contain" },
-              { value: "cover", label: "Cover" },
-            ], ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "contentX", label: "Horizontal focus", control: "number", value: layout.contentX ?? 0.5,
-              minimum: 0, maximum: 1, step: 0.01, ...(layoutWritable ? { editable: true as const } : {}) },
-            { id: "contentY", label: "Vertical focus", control: "number", value: layout.contentY ?? 0.5,
-              minimum: 0, maximum: 1, step: 0.01, ...(layoutWritable ? { editable: true as const } : {}) },
+            { id: "asset", label: "素材", control: "readout", value: item.asset.path },
+            { id: "sample", label: "源取样时间", control: "readout", value: `${time} s` },
           ],
         });
       }
-      if (item.kind === "present" && item.source === "component") {
-        const compatibleValues = (slot: string) => project.sharedValues.filter((value) =>
-          value.declaration.kind === "component"
-          && value.declaration.slot === slot
-          && value.declaration.component.package === item.component.package
-          && value.declaration.component.symbol === item.component.symbol);
-        for (const binding of item.valueBindings ?? []) {
-          const shared = binding.kind === "shared" ? findNleComponentSharedValue(project, binding.ref) : undefined;
-          const users = shared === undefined ? [] : indexNleProject(project).sharedValueUsers(shared.id);
-          sections.push({
-            id: `nle-component-value-binding:${binding.slot}`,
-            label: `${binding.slot} ownership`,
-            domain: "how",
-            owner: shared === undefined ? { kind: "package", symbol: item.component } : {
-              kind: "shared-value",
-              ref: shared.id,
-              name: shared.name,
-              declaration: shared.declaration,
-              sharedBy: users.map((user) => user.item.id),
-            },
-            fields: [{
-              id: "binding",
-              label: "Value",
-              control: "select",
-              value: shared === undefined ? "inline" : `shared:${shared.id}`,
-              options: [
-                { value: "inline", label: "This item" },
-                ...compatibleValues(binding.slot).map((value) => ({
-                  value: `shared:${value.id}`,
-                  label: value.name,
-                })),
-              ],
-              ...(writable ? { editable: true as const } : {}),
-            }],
-          });
-        }
+      const layoutBinding = item.kind === "present" ? item.picture?.layout : undefined;
+      if (layoutBinding !== undefined && "item" in layoutBinding) {
+        const sourceItem = indexNleProject(project).item(layoutBinding.item)!.item;
+        sections.push({ id: nlePictureInspectorSections.trajectory, label: "布局来源", domain: "where", owner: { kind: "nle" },
+          fields: [{ id: "source", label: "轨迹", control: "readout", value: resolveNleItemTitle(project, sourceItem) }] });
+      } else if (item.kind === "present" && item.picture !== undefined) {
+        const layout = resolveNlePictureLayout(item.picture.layout);
+        sections.push({
+          id: nlePictureInspectorSections.placement,
+          label: "画面布局",
+          domain: "where",
+          owner: { kind: "nle" },
+          fields: [
+            { id: "x", label: "X", control: "number", value: layout.x, step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "y", label: "Y", control: "number", value: layout.y, step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "width", label: "宽度", control: "number", value: layout.width, minimum: 1, step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "height", label: "高度", control: "number", value: layout.height, minimum: 1, step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "rotationDegrees", label: "旋转", control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            ...(layout.mirrored === true ? [
+              { id: "mirrored", label: "镜像", control: "readout" as const, value: "已镜像" },
+            ] : []),
+            { id: "fit", label: "适配方式", control: "select", value: layout.fit, options: [
+              { value: "fill", label: "拉伸填满" }, { value: "contain", label: "等比适应" },
+              { value: "cover", label: "等比铺满" },
+            ], ...(writable ? { editable: true as const } : {}) },
+            ...(layout.fit === "fill" ? [] : [
+              { id: "contentX", label: "内容水平对齐", control: "number" as const, value: layout.contentX ?? 0.5,
+                minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
+              { id: "contentY", label: "内容垂直对齐", control: "number" as const, value: layout.contentY ?? 0.5,
+                minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
+            ]),
+          ],
+        });
       }
-      sections.push(...packageSections(project, editing, id).map((entry) => entry.section));
+      if (item.kind === "present" && item.picture !== undefined) {
+        const crop = item.picture.crop;
+        sections.push({
+          id: nlePictureInspectorSections.crop, label: "裁剪", domain: "where", owner: { kind: "nle" },
+          fields: ([["left", "左侧"], ["top", "上侧"], ["right", "右侧"], ["bottom", "下侧"]] as const).map(([edge, label]) => ({
+            id: edge, label, control: "number",
+            value: (crop?.[edge] ?? 0) * 100, unit: "%", minimum: 0, maximum: 100, step: 0.1,
+            ...(writable ? { editable: true as const } : {}),
+          })),
+        });
+      }
+      const contributed = packageSections(project, editing, id, locale);
+      for (const { address, section } of contributed) {
+        if (address?.kind === "occurrence") continue;
+        sections.push(section);
+      }
       const processes = item.kind !== "present" ? [] : (["picture", "audio"] as const).flatMap(medium =>
-        (item[medium]?.processes ?? []).map(process => ({
-          medium, id: process.id, label: process.operator.symbol, enabled: process.enabled, editable: writable,
-          timing: projectNleProcessEdge(process.controlTime, project.editRate) ?? {
-            edge: "mapping" as const,
-            canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n,
-          },
-        })));
+        (item[medium]?.processes ?? []).map((process): NleInspectorScene["processes"][number] => {
+          const presentation = operators.get(packageSymbolKey(process.operator));
+          return {
+            medium, id: process.id, label: presentation?.processTitle?.(process, textFor(process.operator, locale))
+              ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+            enabled: process.enabled, editable: writable,
+            sections: contributed.filter(({ address }) =>
+              address?.kind === "occurrence" && address.medium === medium && address.process === process.id,
+            ).map(entry => entry.section),
+            ...(presentation?.processTiming === false ? {} : { timing: "edge" in process.controlTime
+              ? { edge: process.controlTime.edge, durationFrames: frames(process.controlTime.duration, project) }
+              : { edge: "mapping", canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n } }),
+          };
+        }));
       return { item: id, title: displayedTitle, sections, processes };
     },
     planEdit(project, editing, id, sectionId, fieldId, value) {
       const { composition, track, item } = locatedItem(project, editing, id);
       assert(!editing.lockedTracks.has(track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      if (sectionId === "nle-occurrence") {
-        if (fieldId === "name") {
-          assert(typeof value === "string", "NLE Inspector name requires text.");
-          return { commands: [{ kind: "item.update", id, name: value.trim().length === 0 ? null : value }] };
-        }
-        if (fieldId === "enabled") {
-          assert(typeof value === "boolean", "NLE Inspector enabled requires a boolean.");
-          return { commands: [{ kind: "item.update", id, enabled: value }] };
-        }
-        throw new Error(`NLE Inspector field ${sectionId}.${fieldId} is read-only.`);
+      if (sectionId === nlePictureInspectorSections.crop) {
+        assert(item.kind === "present" && item.picture !== undefined, `NLE Item ${id} has no Picture to crop.`);
+        assert(fieldId === "left" || fieldId === "top" || fieldId === "right" || fieldId === "bottom",
+          `Unknown NLE Inspector Crop edge: ${fieldId}.`);
+        assert(typeof value === "number", `NLE Inspector Crop ${fieldId} requires a percentage.`);
+        const crop = { ...item.picture.crop, [fieldId]: value / 100 };
+        return planNleSpatialEdit(project, id, { kind: "crop.set", crop: Object.values(crop).every(inset => inset === 0) ? null : crop });
       }
-      if (sectionId === "nle-picture-layout") {
+      if (sectionId === nlePictureInspectorSections.placement) {
         assert(item.kind === "present" && item.picture !== undefined,
           `NLE Item ${id} has no Picture layout.`);
-        const layout = resolveNlePictureLayout(project, item.picture.layout);
-        if ("ref" in item.picture.layout) {
-          for (const user of indexNleProject(project).sharedValueUsers(item.picture.layout.ref)) {
-            assert(!editing.lockedTracks.has(user.track.id),
-              `NLE Track ${user.track.id} in Composition ${user.composition.id} is locked.`);
-          }
-        }
-        if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height") {
+        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
+        if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
+          || fieldId === "rotationDegrees" || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector layout ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
-            kind: "frame.resize",
-            frame: { ...layout, [fieldId]: value },
-          });
+            kind: "layout.update", fields: { [fieldId]: value },
+          }, undefined, scope);
         }
         if (fieldId === "fit") {
           assert(value === "fill" || value === "contain" || value === "cover",
             "NLE Inspector fit is invalid.");
-          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value });
-        }
-        if (fieldId === "contentX" || fieldId === "contentY") {
-          assert(typeof value === "number", `NLE Inspector ${fieldId} requires a number.`);
-          return planNleSpatialEdit(project, id, {
-            kind: "focus.set",
-            contentX: fieldId === "contentX" ? value : layout.contentX ?? 0.5,
-            contentY: fieldId === "contentY" ? value : layout.contentY ?? 0.5,
-          });
+          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, undefined, scope);
         }
         throw new Error(`Unknown NLE Inspector Picture field: ${fieldId}.`);
-      }
-      const componentValuePrefix = "nle-component-value-binding:";
-      if (sectionId.startsWith(componentValuePrefix)) {
-        assert(item.kind === "present" && item.source === "component",
-          `NLE Item ${id} is not a Component Present.`);
-        assert(fieldId === "binding" && typeof value === "string",
-          `NLE Inspector field ${sectionId}.${fieldId} is invalid.`);
-        const slot = sectionId.slice(componentValuePrefix.length);
-        return value === "inline"
-          ? planNleComponentValueEdit(project, id, { kind: "unlink", slot })
-          : value.startsWith("shared:")
-            ? planNleComponentValueEdit(project, id, { kind: "link", slot, ref: value.slice("shared:".length) })
-            : (() => { throw new Error(`NLE Inspector Component value selection ${value} is invalid.`); })();
       }
       const packageSection = packageSections(project, editing, id)
         .find((entry) => entry.section.id === sectionId);
       assert(packageSection !== undefined, `Unknown NLE Inspector section: ${sectionId}.`);
-      const field = packageSection.draft.fields.find((candidate) => candidate.id === fieldId)
+      const sample = packageSection.draft.collections?.find((collection) => collection.sample?.id === fieldId)?.sample;
+      const field = sample ?? packageSection.draft.fields.find((candidate) => candidate.id === fieldId)
         ?? packageSection.draft.collections?.flatMap((collection) => collection.rows)
           .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
-      assert(field !== undefined && field.operation !== undefined,
-        `NLE Inspector field ${sectionId}.${fieldId} is read-only.`);
+      assert(field !== undefined, `NLE Inspector field ${sectionId}.${fieldId} is unknown.`);
+      if (field.control === "managed-parameter") {
+        assert(item.kind === "present" && item.source === "component" && field.parameterGroup !== undefined,
+          `NLE Item ${id} has no parameter selector for ${fieldId}.`);
+        assert(value !== null && typeof value === "object" && "kind" in value
+          && Object.keys(value).length === (value.kind === "rename" ? 3 : 2)
+          && (value.kind === "select" && (value.record === null || typeof value.record === "string")
+            || value.kind === "create" && typeof value.name === "string"
+            || value.kind === "rename" && typeof value.record === "string" && typeof value.name === "string"
+            || value.kind === "remove" && typeof value.record === "string"), "NLE parameter source edit is invalid.");
+        return planNleParameterSource(project, item, field.parameterGroup, value);
+      }
       assert(packageSection.editable, `NLE Inspector section ${sectionId} is not editable in this session.`);
+      if (field.control === "exact-time" || field.control === "exact-time-range") {
+        return planPackageEdit(packageSection, timeFieldOperation(field, value));
+      }
+      if (field.control === "font-stack") {
+        assert(field.fontOperation !== undefined, `NLE Inspector field ${sectionId}.${fieldId} requires an editable font stack.`);
+        assertFontStack(value);
+        return planPackageEdit(packageSection, field.fontOperation(value));
+      }
+      if (field.control === "multiline") {
+        assert(field.textOperation !== undefined && value !== null && typeof value === "object" && "before" in value,
+          `NLE Inspector field ${sectionId}.${fieldId} requires editable text replacements.`);
+        validateTextEdit(field, value);
+        return planPackageEdit(packageSection, field.textOperation(value));
+      }
+      assert(field.operation !== undefined && typeof value !== "object",
+        `NLE Inspector field ${sectionId}.${fieldId} requires an editable scalar value.`);
       validateEdit(field, value);
+      if (sample !== undefined) {
+        assert(typeof value === "string" && /^#[\da-f]{6}$/iu.test(value),
+          `NLE Inspector field ${field.id} requires an sRGB hex color.`);
+      }
       return planPackageEdit(packageSection, field.operation(value));
     },
     planRowAction(project, editing, id, address) {
@@ -741,10 +1079,84 @@ export function createNleInspectorPresentationHost(
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       const section = packageSections(project, editing, id).find(entry => entry.section.id === address.section);
       assert(section?.editable === true, `NLE Inspector section ${address.section} is not editable in this session.`);
-      const action = section.draft.collections?.find(collection => collection.id === address.collection)
-        ?.rows.find(row => row.id === address.row)?.actions?.find(action => action.id === address.action);
+      const collection = section.draft.collections?.find(entry => entry.id === address.collection);
+      const actions = address.row === null ? collection?.actions : collection?.rows.find(row => row.id === address.row)?.actions;
+      const action = actions?.find(entry => entry.id === address.action);
       assert(action !== undefined, `Unknown NLE Inspector action ${address.action} on row ${address.row}.`);
       return planPackageEdit(section, action.operation());
+    },
+    planListEdit(project, editing, id, { section: sectionId, collection: collectionId, edit }) {
+      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+      const collection = section?.draft.collections?.find(entry => entry.id === collectionId);
+      assert(section?.editable === true && collection?.listEdits !== undefined,
+        `NLE Inspector list ${sectionId}.${collectionId} is read-only or unavailable.`);
+      assert(edit !== null && typeof edit === "object" && !Array.isArray(edit), "NLE Inspector list edit is invalid.");
+      const fields = Object.keys(edit);
+      const hasRow = (row: unknown) => typeof row === "string" && collection.rows.some(entry => entry.id === row);
+      if (edit.kind === "append") {
+        assert(fields.length === 1, "NLE Inspector list append is invalid.");
+      } else if (edit.kind === "remove") {
+        assert(fields.length === 2 && hasRow(edit.row) && collection.rows.length > 1,
+          "NLE Inspector list removal requires a current row and must keep at least one row.");
+      } else {
+        assert(edit.kind === "move" && fields.length === 3 && hasRow(edit.row)
+          && (edit.before === null || (edit.before !== edit.row && hasRow(edit.before))),
+        "NLE Inspector list move requires a current row and a distinct destination.");
+      }
+      return planPackageEdit(section, collection.listEdits.operation(edit));
+    },
+    planCurveEdit(project, editing, id, { section: sectionId, curve: curveId, edit }) {
+      const { composition, track } = locatedItem(project, editing, id);
+      assert(!editing.lockedTracks.has(track.id),
+        `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
+      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+      const plot = section?.draft.curvePlot;
+      assert(section?.editable === true && plot?.operation !== undefined, `NLE Inspector curve plot ${sectionId} is read-only.`);
+      const curve = plot.curves.find(candidate => candidate.id === curveId);
+      assert(curve !== undefined, `Unknown NLE Inspector curve ${curveId}.`);
+      assert(edit !== null && typeof edit === "object" && !Array.isArray(edit), "NLE Inspector curve edit is invalid.");
+      const fields = Object.keys(edit);
+      if (edit.kind === "insert" || edit.kind === "move") {
+        assert(fields.length === 4 && typeof edit.point === "string" && edit.point.length > 0
+          && unitCoordinate(edit.x) && curveOutput(edit.y, curve.offset),
+          "NLE Inspector curve edit requires coordinates within the curve bounds.");
+      } else {
+        assert((edit.kind === "remove" && fields.length === 2) || (edit.kind === "reset" && fields.length === 1),
+          "NLE Inspector curve edit is invalid.");
+      }
+      if (edit.kind === "move" || edit.kind === "remove") {
+        const index = curve.points.findIndex(point => point.id === edit.point);
+        assert(index >= 0, `Unknown NLE Inspector curve point ${edit.point}.`);
+        const endpoint = index === 0 || index === curve.points.length - 1;
+        assert(!endpoint || (edit.kind === "move" && edit.x === curve.points[index]!.x),
+          "NLE Inspector curve endpoints stay at their original X positions.");
+      }
+      if (edit.kind === "insert") {
+        assert(curve.points.length < plot.maximumPoints, "NLE Inspector curve is full.");
+        assert(!curve.points.some(point => point.id === edit.point), `NLE Inspector curve point ${edit.point} already exists.`);
+      }
+      return planPackageEdit(section, plot.operation(curveId, edit));
+    },
+    planWheelEdit(project, editing, id, sectionId, edit) {
+      const { composition, track } = locatedItem(project, editing, id);
+      assert(!editing.lockedTracks.has(track.id),
+        `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
+      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+      const wheels = section?.draft.colorWheels;
+      assert(section?.editable === true && wheels?.operation !== undefined,
+        `NLE Inspector color wheels ${sectionId} are read-only.`);
+      assert(edit !== null && typeof edit === "object" && !Array.isArray(edit), "NLE Inspector color wheel edit is invalid.");
+      const fields = Object.keys(edit).length;
+      if (edit.kind === "amount") {
+        assert(fields === 2 && unitCoordinate(edit.value), "NLE Inspector color wheel amount is invalid.");
+      } else {
+        assert(wheels.wheels.some(wheel => wheel.id === edit.wheel), `Unknown NLE Inspector color wheel ${edit.wheel}.`);
+        assert(edit.kind === "offset" && fields === 4
+          && signedOffset(edit.a, wheels.offsetMaximum) && signedOffset(edit.b, wheels.offsetMaximum)
+          || edit.kind === "lightness" && fields === 3 && signedOffset(edit.value, wheels.lightnessMaximum)
+          || edit.kind === "reset" && fields === 2, "NLE Inspector color wheel edit is invalid.");
+      }
+      return planPackageEdit(section, wheels.operation(edit));
     },
   };
 }

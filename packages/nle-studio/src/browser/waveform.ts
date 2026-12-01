@@ -32,11 +32,17 @@ export function selectWaveformTier(blocks: readonly SourcePreviewBlock[], from: 
   return best === undefined ? undefined : { resolution: best[0], tiles: best[1].tiles };
 }
 
-/** Rasterize one piecewise-linear envelope on the source clock at any display scale. */
-export function rasterizeWaveform(tier: WaveformTier, from: number, to: number, columns: number): Float32Array {
+/** Rasterize the source envelope over adjacent display-column boundaries. */
+export function rasterizeWaveform(
+  tier: WaveformTier, from: number, to: number, columns: number, sourceAt?: (fraction: number) => number,
+): Float32Array {
   const { resolution, tiles } = tier;
-  const start = from * mediaPreviewSampleRate / resolution;
-  const step = (to - from) * mediaPreviewSampleRate / resolution / columns;
+  const forward = to >= from;
+  const scale = mediaPreviewSampleRate / resolution;
+  const position = (x: number) => {
+    const fraction = (forward ? x : columns - x) / columns;
+    return (sourceAt?.(fraction) ?? (from + (to - from) * fraction)) * scale;
+  };
   const samples = [...tiles].sort(([a], [b]) => a - b);
   const center = (index: number, tile: number, envelope: MediaAudioPeaks) => {
     const head = index - tile * waveformPeaksPerBlock;
@@ -59,12 +65,10 @@ export function rasterizeWaveform(tier: WaveformTier, from: number, to: number, 
   };
 
   const result = new Float32Array(columns);
-  // Traverse from the start of the source interval, even when the Item plays in reverse.
-  const low = Math.min(start, to * mediaPreviewSampleRate / resolution);
-  const width = Math.abs(step);
   let cursor = 0;
+  let left = position(0);
   for (let x = 0; x < columns; x += 1) {
-    const left = low + x * width, right = low + (x + 1) * width;
+    const right = position(x + 1);
     let peak = Math.max(boundary(left), boundary(right));
     while (cursor < samples.length && (samples[cursor]![0] + 1) * waveformPeaksPerBlock <= left) cursor += 1;
     for (let i = cursor; i < samples.length; i += 1) {
@@ -79,7 +83,8 @@ export function rasterizeWaveform(tier: WaveformTier, from: number, to: number, 
       }
     }
     // Make quiet peaks readable in compact bands while keeping silence at zero.
-    result[step >= 0 ? x : columns - 1 - x] = Math.cbrt(peak);
+    result[forward ? x : columns - 1 - x] = Math.cbrt(peak);
+    left = right;
   }
   return result;
 }

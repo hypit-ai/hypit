@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { extname } from "node:path";
+import { genericFontFamilies, type ProjectFiles } from "@hypit/project";
 import type { MediaResource } from "@hypit/media";
 import { createNodeProjectPackageResolver } from "@hypit/project/node";
 import { readNleTextFontSource, type ResolveNleTextFont } from "./text.js";
@@ -8,12 +9,10 @@ import { readNleTextFontSource, type ResolveNleTextFont } from "./text.js";
 const fontMediaTypes: Readonly<Record<string, string>> = {
   ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
 };
-const genericFamilies = new Set([
-  "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui",
-  "ui-serif", "ui-sans-serif", "ui-monospace", "ui-rounded", "math", "emoji", "fangsong",
-]);
+const genericFamilies = new Set<string>(genericFontFamilies);
 
 type FontFile = { readonly resource: MediaResource; readonly unicodeRange?: string };
+type LoadedFace = { readonly files: readonly FontFile[]; readonly weight: string; readonly style: string };
 
 function fontFile(address: string): MediaResource {
   const mediaType = fontMediaTypes[extname(address).toLowerCase()];
@@ -22,28 +21,50 @@ function fontFile(address: string): MediaResource {
   return { address, mediaType, size: information.size };
 }
 
-/** The package CSS maps published styles and weights to local WOFF2 files and their Unicode subsets. */
+function matchStaticWeight(weights: readonly number[], requested: number): number | undefined {
+  const ordered = [...weights].sort((left, right) => left - right);
+  if (requested < 400) return ordered.findLast(weight => weight <= requested) ?? ordered[0];
+  if (requested > 500) return ordered.find(weight => weight >= requested) ?? ordered.at(-1);
+  // CSS checks upward through 500, then downward, then above 500.
+  return ordered.find(weight => weight >= requested && weight <= 500)
+    ?? ordered.findLast(weight => weight < requested) ?? ordered[0];
+}
+
+/** The package CSS supplies the selected face and its local Unicode subsets. */
 function fontsourceFiles(
   installed: ReturnType<typeof createNodeProjectPackageResolver>,
   name: string,
   weight: number,
   style: string,
-): readonly FontFile[] {
+): LoadedFace {
   const asset = (path: string) => installed(name, path, `Font ${name}`);
   const metadata = JSON.parse(readFileSync(asset("metadata.json"), "utf8")) as {
     readonly styles: readonly string[];
     readonly weights: readonly number[];
     readonly variable: false | { readonly wght?: { readonly min: string; readonly max: string } };
   };
-  if (!Array.isArray(metadata.styles) || !metadata.styles.includes(style)) {
-    throw new Error("Package does not publish style " + style + ".");
+  const styleOrder = style === "normal" ? ["normal", "oblique", "italic"]
+    : style === "italic" ? ["italic", "oblique", "normal"] : ["oblique", "italic", "normal"];
+  const selectedStyle = Array.isArray(metadata.styles) ? styleOrder.find(candidate => metadata.styles.includes(candidate)) : undefined;
+  if (selectedStyle === undefined) throw new Error("Package does not publish a supported font style.");
+  let variant: string;
+  let faceWeight: string;
+  if (metadata.variable === false) {
+    const selectedWeight = Array.isArray(metadata.weights) ? matchStaticWeight(metadata.weights, weight) : undefined;
+    if (!Number.isSafeInteger(selectedWeight) || selectedWeight === undefined || selectedWeight < 1 || selectedWeight > 1000) {
+      throw new Error("Package does not publish a supported font weight.");
+    }
+    faceWeight = variant = String(selectedWeight);
+  } else {
+    const axis = metadata.variable?.wght;
+    const minimum = Number(axis?.min), maximum = Number(axis?.max);
+    if (!Number.isSafeInteger(minimum) || !Number.isSafeInteger(maximum) || minimum < 1 || maximum < minimum || maximum > 1000) {
+      throw new Error("Package does not publish a supported weight axis.");
+    }
+    variant = "wght";
+    faceWeight = minimum === maximum ? String(minimum) : `${minimum} ${maximum}`;
   }
-  const axis = metadata.variable === false ? undefined : metadata.variable?.wght;
-  if (metadata.variable === false ? !Array.isArray(metadata.weights) || !metadata.weights.includes(weight)
-    : axis === undefined || !(weight >= Number(axis.min) && weight <= Number(axis.max))) {
-    throw new Error("Package does not publish weight " + weight + ".");
-  }
-  const stylesheet = (metadata.variable === false ? String(weight) : "wght") + (style === "italic" ? "-italic" : "") + ".css";
+  const stylesheet = variant + (selectedStyle === "normal" ? "" : `-${selectedStyle}`) + ".css";
   const css = readFileSync(asset(stylesheet), "utf8");
   const faces = [...css.matchAll(/@font-face\s*\{([^}]*)\}/gu)].map(([, declaration]) => {
     const file = /src:\s*url\(\s*['"]?\.\/files\/([a-z0-9._-]+\.woff2)['"]?\s*\)/iu.exec(declaration!)?.[1];
@@ -53,21 +74,18 @@ function fontsourceFiles(
       ...(unicodeRange === undefined ? {} : { unicodeRange }) };
   });
   if (faces.length === 0) throw new Error(stylesheet + " declares no font faces.");
-  return faces;
+  return { files: faces, weight: faceWeight, style: selectedStyle };
 }
 
 /** File access and the cache live inside one prepared compilation. */
-export function createProjectFontResolver(root: string): ResolveNleTextFont {
+export function createProjectFontResolver(root: string, files: ProjectFiles): ResolveNleTextFont {
   const installed = createNodeProjectPackageResolver(root);
   const cache = new Map<string, ReturnType<ResolveNleTextFont>>();
-  const referenceRoot = realpathSync(root);
   function projectFile(path: string): FontFile {
-    const address = realpathSync(resolve(referenceRoot, path));
-    const local = relative(referenceRoot, address);
-    if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
-      throw new Error("Font file leaves the Project Boundary.");
-    }
-    return { resource: fontFile(address) };
+    const { address, size } = files.resolve(path);
+    const mediaType = fontMediaTypes[extname(address).toLowerCase()];
+    if (mediaType === undefined) throw new Error("Expected a WOFF, WOFF2, TTF or OTF file.");
+    return { resource: { address, mediaType, size } };
   }
   return (source, weight, style) => {
     const selected = readNleTextFontSource(source);
@@ -82,13 +100,13 @@ export function createProjectFontResolver(root: string): ResolveNleTextFont {
     const previous = cache.get(key);
     if (previous !== undefined) return previous;
     try {
-      const files = selected.kind === "file" ? [projectFile(selected.path)]
+      const face = selected.kind === "file" ? { files: [projectFile(selected.path)], weight: String(weight), style }
         : fontsourceFiles(installed, selected.package, weight, style);
       const family = "hypit-font-" + createHash("sha256").update(key).digest("hex");
       const output: ReturnType<ResolveNleTextFont> = {
         family,
-        dependencies: files.map(({ resource, unicodeRange }, index) => ({
-          kind: "font", id: family + "-" + index, resource, family, weight: String(weight), style,
+        dependencies: face.files.map(({ resource, unicodeRange }, index) => ({
+          kind: "font", id: family + "-" + index, resource, family, weight: face.weight, style: face.style,
           ...(unicodeRange === undefined ? {} : { unicodeRange }),
         })),
       };

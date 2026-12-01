@@ -58,8 +58,8 @@ an NLE transaction and retains revision, View-guard and validation authority.
 `@hypit/nle/authoring` supplies a JSX factory and the synchronous `defineComposition` / `materializeComposition` seam.
 TypeScript can lower the TSX with `jsx: "react"` and `jsxFactory: "jsx"`; the factory collects declarations and has
 no React runtime. `Composition` and `Track` arrange the edit. `Media` and `Component` place occurrences with optional
-source maps and ordered Processes. `Item` places an already constructed NLE Item. `Transition`, `Matte` and
-`SharedValue` declare exact relationships and reusable values.
+source maps and ordered Processes. `Item` places an already constructed NLE Item. `Transition` and `Matte`
+declare exact relationships between placed Items.
 
 ```tsx
 import { Composition, Media, Track, defineComposition, jsx, seconds } from "@hypit/nle/authoring";
@@ -105,12 +105,13 @@ A Component Present stores:
 - a stable package and symbol selection;
 - closed occurrence parameters;
 - explicit package-defined Media input references;
-- optional package value slots with inline or Project-shared ownership.
 
-The selected package supplies the local Picture extent, optional duration and `HtmlVisual` through
-`hypit.nle-render`. The delivery compiler maps the Present's source time to the visual's local frame.
-A visual may also request an Item-local time Control for behavior attached to the visible edges. For instance a
-caption can follow source time for word timing and evaluate its own entrance and exit against the Item window.
+The selected package supplies the local Picture extent and `HtmlVisual` through `hypit.nle-render`.
+Delivery supplies every Component visual callback with read-only Source time, Item-local time, Item duration and
+the resolved Item frame dimensions. These are runtime observations of NLE facts. The package chooses their
+meaning. Caption Fine uses Source time for word timing and the Item window for its configured whole-cue entrance
+and exit. The Studio example Flag uses Source time for the wave, the Item window to unfurl and fold, and the
+frame dimensions to choose its arrangement.
 [Component render contract](../packages/nle-delivery/README.md#project-package-render-contributions)
 
 For a Component with editable Media inputs, its authoring contribution declares each current slot's identity,
@@ -131,11 +132,11 @@ and the transaction that accepts the resulting Items.
 The authoring vocabulary expresses these editing relations.
 
 ```text
-Present       places a Media, Component or local Composition in programme time
+Present       places Media, a Media Frame, a Component or a local Composition in programme time
 TimeMap       maps item-local target time to source or child time
 Process       applies an Operator to one Present with exact Item-local Control time
 Adjust        applies an Operator to the signal accumulated below one real Track position
-Transition    supplies outgoing and incoming inputs over an explicit overlap
+Transition    supplies outgoing and incoming inputs inside a duration centered on the adjacent cut
 Matte         supplies content and matte inputs without independently painting the matte
 Composition/Track establishes nested local order and Audio participation
 Control       maps a local authoring domain to an Operator parameter
@@ -177,7 +178,8 @@ internals:
 3. exact source mappings support affine pieces, reverse, hold and wrap;
 4. transitions and Mattes are explicit references between objects, not ambiguous child nesting;
 5. every Process belongs to one Present and carries exact local Control time; every Adjust has its own Programme range;
-6. Picture and Audio of one Media Present share placement and source time. A timed Media Picture may select its reconstruction;
+6. Picture and Audio of one Media Present share placement and source time. A Media Frame uses one fixed sample on the
+   accepted video's source clock and contributes Picture. A Media Picture may select its reconstruction;
 7. component and Operator parameters are closed package-owned JSON objects whose internal fields remain outside the
    central syntax;
 8. controls are local to an item, Composition or relation and are pulled through nested mappings by lowering;

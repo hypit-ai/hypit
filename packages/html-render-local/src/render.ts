@@ -73,6 +73,8 @@ async function staged<T>(program: HtmlRasterRequest["program"], selection: reado
   }
 }
 
+const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
+
 async function frameBufferVisual(input: {
   readonly backend: Extract<HtmlCaptureBackend, { readonly mode: "frame-buffer" }>;
   readonly request: HtmlRasterRequest;
@@ -87,7 +89,10 @@ async function frameBufferVisual(input: {
     "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe",
     "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
     "-i", "pipe:0", "-frames:v", String(frameCount), "-an", "-c:v", "libx264",
-    "-pix_fmt", "yuv420p", "-movflags", "+faststart", input.destination,
+    "-preset", "medium", "-crf", String(h264Crf[input.request.quality]),
+    "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+    "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:fullrange=off",
+    "-movflags", "+faststart", input.destination,
   ], { stdio: ["pipe", "ignore", "pipe"] });
   let diagnostic = "";
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
@@ -214,6 +219,40 @@ export async function captureHtmlFrameLocally(input: {
   if (input.request.frames.length !== 1) throw new Error("HTML capture requires one frame.");
   const [frame] = await captureHtmlFramesLocally(input);
   return frame!;
+}
+
+/** Measure a batch of untransformed programme elements after its fonts are ready. */
+export async function measureHtmlPicturesLocally(backend: HtmlCaptureBackend, program: HtmlRasterRequest["program"],
+  elements: readonly string[], signal?: AbortSignal): Promise<readonly { width: number; height: number }[]> {
+  if (backend.mode !== "frame-buffer") throw new Error(`HTML backend ${backend.id} cannot measure pictures.`);
+  const options = signal === undefined ? {} : { signal };
+  return await staged(program, [{ startFrame: 0, endFrameExclusive: 1 }], options, async files => {
+    const worker = await backend.createWorker({ program, frames: [0], picture: { alpha: "straight" } }, files, options);
+    try {
+      if (worker.measure === undefined) throw new Error(`HTML backend ${backend.id} cannot measure pictures.`);
+      const extents = await worker.measure(elements);
+      signal?.throwIfAborted();
+      if (!Array.isArray(extents) || extents.length !== elements.length || !extents.every(value =>
+        value !== null && typeof value === "object" && [value.width, value.height].every(size => Number.isFinite(size) && size > 0))) {
+        throw new Error("HTML backend returned invalid picture dimensions.");
+      }
+      return extents;
+    } finally {
+      await worker.close();
+    }
+  });
+}
+
+export function htmlPictureMeasurementScript(elements: readonly string[]): string {
+  return `(() => {
+    const byId = new Map(Array.from(document.querySelectorAll('[data-hypit-element-id]'), element => [element.dataset.hypitElementId, element]));
+    return ${JSON.stringify(elements)}.map(id => {
+      const element = byId.get(id);
+      if (!element) throw new Error('Cannot measure HTML picture ' + id);
+      const { width, height } = element.getBoundingClientRect();
+      return { width, height };
+    });
+  })()`;
 }
 
 export async function captureHtmlFramesLocally(input: {

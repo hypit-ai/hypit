@@ -1,0 +1,27 @@
+{
+  "name": "@hypit/picture-adjustments",
+  "version": "0.1.0",
+  "description": "Editable SDR picture adjustments for Hypit video projects",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "exports": {
+    ".": {
+      "hypit-source": "./src/grade.ts",
+      "types": "./dist/grade.d.ts",
+      "default": "./dist/grade.js"
+    },
+    "./hypit": {
+      "hypit-source": "./src/hypit.ts",
+      "types": "./dist/hypit.d.ts",
+      "default": "./dist/hypit.js"
+    }
+  },
+  "files": ["dist", "README.md", "LICENSE"],
+  "scripts": { "build": "tsc -p tsconfig.build.json" },
+  "dependencies": {
+    "@hypit/html-program": "workspace:^0.1.0",
+    "@hypit/nle": "workspace:^0.1.0",
+    "@hypit/nle-delivery": "workspace:^0.1.0",
+    "@hypit/project": "workspace:^0.1.0"
+  }
+}

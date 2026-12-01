@@ -17,6 +17,7 @@ import { pcmSampleIndex } from "./pcm-clock.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 import { indexLocalVideoFrames, localVideoFrameOrdinal, planLocalVideoFrameSeek } from "./video-frames.js";
 import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
+import { localPictureDecodeFilters, localPictureDecoderInputArgs } from "./picture-decode.js";
 
 export type LocalMediaViewResult = {
   readonly bytes: Uint8Array;
@@ -155,8 +156,9 @@ export async function renderLocalMediaView(input: {
       const cropHeight = Math.min(1, 1 / relativeAspect);
       filters.push(`crop=w='max(1,iw*${cropWidth})':h='max(1,ih*${cropHeight})':exact=1`);
     }
-    filters.push(`scale=${width}:${fittedHeight}:flags=lanczos`, "setsar=1");
+    filters.push(...localPictureDecodeFilters(picture.interpretation.picture, { width, height: fittedHeight }), "setsar=1");
     let ordinals = [0];
+    let decoderArgs: readonly string[] = [];
     let seek: ReturnType<typeof planLocalVideoFrameSeek>;
     let samples: MediaStoryboardAtlas["samples"] = [];
     if (picture.kind === "signal") {
@@ -181,6 +183,7 @@ export async function renderLocalMediaView(input: {
         address: source, stream: picture.streamIndex, ffprobePath: tools.ffprobePath,
         ...(signal === undefined ? {} : { signal }),
       });
+      decoderArgs = localPictureDecoderInputArgs(picture.interpretation.picture, index.codec, picture.streamIndex);
       const indexed = resolved.map(({ at, sample }) => ({
         at, ordinal: localVideoFrameOrdinal(index, sample.position, sample.sourceSide, "sided", picture.presentationStart),
       }));
@@ -194,7 +197,7 @@ export async function renderLocalMediaView(input: {
     const rows = Math.ceil(ordinals.length / columns);
     if (request.kind === "media.storyboard") filters.push(`tile=${columns}x${rows}:nb_frames=${ordinals.length}`);
     const args = (prefix: readonly string[], selection: readonly string[]) => [
-      ...prefix, "-noautorotate", "-i", source, "-map", `0:${picture.streamIndex}`,
+      ...prefix, ...decoderArgs, "-noautorotate", "-i", source, "-map", `0:${picture.streamIndex}`,
       "-vf", [...selection, ...filters].join(","),
       "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
     ];

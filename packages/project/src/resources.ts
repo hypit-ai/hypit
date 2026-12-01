@@ -1,10 +1,5 @@
 import type { MediaAssetReference } from "@hypit/media-asset";
-import type {
-  ProjectMediaResourceResolver,
-  ProjectMediaService,
-} from "@hypit/media-asset/service";
-
-type ResolvedProjectResource = Awaited<ReturnType<ProjectMediaResourceResolver>>;
+import type { ProjectMediaService } from "@hypit/media-asset/service";
 
 export type ProjectHostResource = {
   readonly token: string;
@@ -18,16 +13,16 @@ export type ProjectHostResourceResolution = {
   readonly size?: number;
 };
 
+type ResolvePackageFile = (packageName: string, path: string) => { readonly address: string; readonly size: number };
+
 /** Project-scoped capability addresses for resources exposed by trusted product adapters. */
 export class ProjectResourceGateway {
   readonly #media: ProjectMediaService;
-  readonly #resolver: ProjectMediaResourceResolver;
-  readonly #resources = new Map<string, ResolvedProjectResource>();
+  readonly #resources = new Map<string, ProjectHostResourceResolution>();
   #closed = false;
 
-  constructor(media: ProjectMediaService, resolver: ProjectMediaResourceResolver) {
+  constructor(media: ProjectMediaService, private readonly resolvePackageFile?: ResolvePackageFile) {
     this.#media = media;
-    this.#resolver = resolver;
   }
 
   #assertOpen(): void {
@@ -36,15 +31,26 @@ export class ProjectResourceGateway {
 
   async openMedia(reference: MediaAssetReference): Promise<ProjectHostResource> {
     this.#assertOpen();
-    const resolved = await this.#media.resolveMedia(reference, this.#resolver);
+    const resolved = await this.#media.resolveMedia(reference);
+    this.#assertOpen();
+    return this.#register(resolved.resource);
+  }
+
+  openPackageFile(packageName: string, path: string, mediaType: string): ProjectHostResource {
+    this.#assertOpen();
+    if (this.resolvePackageFile === undefined) throw new Error("Project package resources are unavailable.");
+    return this.#register({ ...this.resolvePackageFile(packageName, path), mediaType });
+  }
+
+  #register(resource: ProjectHostResourceResolution): ProjectHostResource {
     let token: string;
     do token = globalThis.crypto.randomUUID();
     while (this.#resources.has(token));
-    this.#resources.set(token, structuredClone(resolved.resource));
+    this.#resources.set(token, structuredClone(resource));
     return {
       token,
-      mediaType: resolved.resource.mediaType,
-      ...(resolved.resource.size === undefined ? {} : { size: resolved.resource.size }),
+      mediaType: resource.mediaType,
+      ...(resource.size === undefined ? {} : { size: resource.size }),
     };
   }
 
@@ -69,7 +75,7 @@ export class ProjectResourceGateway {
 
 export function openProjectResourceGateway(
   media: ProjectMediaService,
-  resolver: ProjectMediaResourceResolver,
+  resolvePackageFile?: ResolvePackageFile,
 ): ProjectResourceGateway {
-  return new ProjectResourceGateway(media, resolver);
+  return new ProjectResourceGateway(media, resolvePackageFile);
 }

@@ -1,6 +1,7 @@
 import type { ProjectMediaCatalog, ProjectMediaService } from "@hypit/media-asset/service";
 import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
+import type { ProjectFiles } from "./files.js";
 import type { ProjectResourceGateway } from "./resources.js";
 import type { ProjectBoundary, ProjectExecutionClient } from "./types.js";
 
@@ -8,6 +9,7 @@ export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
   readonly packages: ProjectPackageEnvironment;
   readonly media: ProjectMediaService;
+  readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
@@ -42,6 +44,7 @@ export class ProjectHost {
   readonly boundary: ProjectBoundary;
   readonly packages: ProjectPackageEnvironment;
   readonly media: ProjectMediaService;
+  readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
   readonly #initialExecutionClients: readonly ProjectExecutionClient[];
   readonly #executionClients = new Map<string, ProjectExecutionClient>();
@@ -71,6 +74,7 @@ export class ProjectHost {
     };
     this.packages = options.packages;
     this.media = options.media;
+    this.files = options.files;
     this.resources = options.resources;
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;

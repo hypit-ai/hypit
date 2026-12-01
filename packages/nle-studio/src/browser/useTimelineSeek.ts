@@ -1,20 +1,20 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { labelWidth, snapTimelineEdges, timelineOrigin, type TimelineSnap } from './timelineGeometry.js';
+import { trackPointerGesture } from './pointer-gesture.js';
 
 export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixels: number, endFrame: number,
-  snapBoundaries: readonly number[] | undefined, onSeek: (frame: number) => void) {
+  snapBoundaries: readonly number[] | undefined, onSeek: (frame: number) => void, enabled: boolean) {
   const cancel = useRef<() => void>(() => {});
   const [active, setActive] = useState(false);
   const [snapped, setSnapped] = useState(false);
   const seek = useRef(onSeek); seek.current = onSeek;
-  useEffect(() => () => cancel.current(), [pixels, endFrame]);
+  useLayoutEffect(() => () => cancel.current(), [pixels, endFrame, enabled]);
 
   const start = (event: ReactPointerEvent<HTMLElement>, anchorFrame?: number) => {
     const viewport = scroller.current;
-    if (!viewport || event.button !== 0) return;
+    if (!viewport || !enabled || event.button !== 0 || !event.isPrimary) return;
     cancel.current(); event.preventDefault(); event.stopPropagation();
-    const handle = event.currentTarget, pointerId = event.pointerId;
-    handle.setPointerCapture(pointerId);
+    const handle = event.currentTarget;
     setActive(true);
     // The arrow cursor stays while scrubbing, whatever the pointer passes over.
     document.documentElement.classList.add('nle-seeking');
@@ -26,16 +26,15 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     const locate = () => {
       const bounds = viewport.getBoundingClientRect();
       const pointer = Math.max(bounds.left + labelWidth, Math.min(bounds.left + viewport.clientWidth, x));
-      const raw = Math.max(0, Math.min(endFrame, (pointer - bounds.left - timelineOrigin + viewport.scrollLeft + grabOffset) / pixels));
-      heldSnap = dragged && !alt && snapBoundaries
+      const raw = Math.max(0, (pointer - bounds.left - timelineOrigin + viewport.scrollLeft + grabOffset) / pixels);
+      heldSnap = raw < endFrame && dragged && !alt && snapBoundaries
         ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels, { held: heldSnap, allows: value => value.frame <= endFrame })
         : undefined;
-      const at = Math.round(heldSnap?.frame ?? raw);
+      const at = raw >= endFrame ? endFrame : Math.min(endFrame, Math.round(heldSnap?.frame ?? raw));
       setSnapped(heldSnap !== undefined);
       if (at !== last) { last = at; seek.current(at); }
     };
     const move = (next: PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       dragged ||= x !== next.clientX;
       x = next.clientX;
       alt = next.altKey;
@@ -43,15 +42,10 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     };
     const cleanup = () => {
       cancelAnimationFrame(animation);
-      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', abort);
-      window.removeEventListener('keydown', key, true); window.removeEventListener('blur', cleanup);
-      if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
       document.documentElement.classList.remove('nle-seeking');
       setActive(false); setSnapped(false); cancel.current = () => {};
     };
-    const abort = (next: PointerEvent) => { if (next.pointerId === pointerId) cleanup(); };
-    const up = (next: PointerEvent) => { if (next.pointerId === pointerId) { move(next); cleanup(); } };
-    const key = (next: KeyboardEvent) => { if (next.key === 'Escape') { next.preventDefault(); cleanup(); } };
+    const up = (next: PointerEvent) => { move(next); cleanup(); };
     const scroll = () => {
       const bounds = viewport.getBoundingClientRect(), right = bounds.left + viewport.clientWidth;
       const delta = x < bounds.left + labelWidth + 16 ? -Math.min(12, (bounds.left + labelWidth + 16 - x) / 3)
@@ -59,9 +53,7 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
       if (dragged && delta) { viewport.scrollLeft += delta; locate(); }
       animation = requestAnimationFrame(scroll);
     };
-    cancel.current = cleanup;
-    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', abort);
-    window.addEventListener('keydown', key, true); window.addEventListener('blur', cleanup);
+    cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: cleanup });
     locate(); animation = requestAnimationFrame(scroll);
   };
   return { start, active, snapped };

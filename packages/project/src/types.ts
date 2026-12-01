@@ -22,11 +22,20 @@ export type HypitPackageCatalogOffering = {
   readonly id: string;
   readonly kind: string;
   readonly title: string;
+  readonly titleMessage?: string;
+  readonly subcategory?: string;
+  readonly preview?: { readonly poster: string; readonly motion?: string };
   readonly value: unknown;
+};
+
+export type HypitPackageLocalization = {
+  readonly defaultLocale: string;
+  readonly messages: Readonly<Record<string, Readonly<Record<string, string>>>>;
 };
 
 export type HypitPackageModule = {
   readonly package: string;
+  readonly localization?: HypitPackageLocalization;
   readonly contributions: readonly HypitPackageContribution[];
   readonly catalog: readonly HypitPackageCatalogOffering[];
 };

@@ -1,12 +1,13 @@
 import { captionItemFromScriptCue } from "@hypit/caption-fine/authoring";
 import { selectMediaSourceWindow, type MediaInterpretation } from "@hypit/media";
 import { nleLinearTimeMapping, type NleMediaItem, type NlePictureLayout, type NleProcess } from "@hypit/nle";
+import { gradeOperator, neutralGradeParameters } from "@hypit/picture-adjustments";
 import {
-  Component, Composition, Item, Media, SharedValue, Track, Transition, defineComposition, jsx, mediaItem,
+  Component, Composition, Item, Media, Track, Transition, defineComposition, jsx, mediaItem,
   projectSourceInstant, projectSourceRange, seconds,
 } from "@hypit/nle/authoring";
 import {
-  addExactTemporalValues as add, subtractExactTemporalValues as subtract,
+  addExactTemporalValues as add, compareExactTemporalValues as compare, subtractExactTemporalValues as subtract,
   type ExactTemporalValue as Time,
 } from "@hypit/temporal/algebra";
 import type { ScriptDocument } from "@hypit/script";
@@ -24,7 +25,6 @@ const fill: NlePictureLayout = { x: 0, y: 0, width: 720, height: 1280, fit: "fil
 const asset = (name: string) => ({ path: `media/${name}/${name}.media.json` });
 const pictureEffect = (symbol: string) => ({ package: "@hypit/picture-effects", symbol });
 const rankingComponent = (symbol: string) => ({ package: "@hypit-example/ranking-football-components", symbol });
-const captionComponent = { package: "@hypit/caption-fine", symbol: "fine" };
 const audioGain = { package: "@hypit/audio-effects", symbol: "gain" };
 const hold = (duration: Time) => nleLinearTimeMapping(duration, zero, { numerator: 0, denominator: 1 });
 const captionDocument = "ranking-jensen.caption";
@@ -48,43 +48,36 @@ function mediaWindow(inputs: MediaInputs, path: string, member: "audio" | "pictu
 
 function process(id: string, operator: NleProcess["operator"], value: Readonly<Record<string, unknown>>,
   controlTime: NleProcess["controlTime"]): NleProcess {
-  return { id, operator, parameters: { kind: "inline", value }, controlTime, enabled: true };
+  return { id, operator, parameters: value, controlTime, enabled: true };
 }
 
-function transform(scale = 1, translateY = 0) {
-  return { translateX: 0, translateY, scaleX: scale, scaleY: scale, rotationDegrees: 0, originX: 0.5, originY: 0.5 };
-}
-function filter(opacity: number) {
-  return { opacity, blurRadius: 0, brightness: 1, contrast: 1, saturation: 1, hue: 0, grayscale: 0, sepia: 0, invert: 0 };
-}
-const treatment = { clip: { kind: "frame" }, padding: { topPx: 0, rightPx: 0, bottomPx: 0, leftPx: 0 },
-  shadows: [{ offsetX: 0, offsetY: 18, blurPx: 34, spreadPx: -8, color: "#000000D9" }] };
-const point = (at: Time, state: Readonly<Record<string, unknown>>) => ({ at, state });
 function motion(id: string, duration: Time, style: "pop" | "rise" | "wide" | "edge") {
-  const full = nleLinearTimeMapping(duration);
   const entry = frames(style === "rise" ? 7 : 6);
-  const exit = subtract(duration, frames(4)), last = subtract(duration, frames(1));
-  const edge = (side: "start" | "end", duration: Time) => ({ edge: side, duration, controlDuration: duration });
-  const keys = (name: string, symbol: string, interpolation: string, keyframes: readonly ReturnType<typeof point>[],
-    control: NleProcess["controlTime"] = full) =>
-    process(`${id}-${name}`, pictureEffect(symbol), { kind: "keyframes", keyframes, interpolation: { kind: interpolation } }, control);
-  const startPose = style === "pop" ? transform(0.7) : style === "rise" ? transform(0.92, 80) : transform(0.9);
-  const frame = process(`${id}-frame`, pictureEffect("frame"), { treatment }, full);
-  const enter = keys("entry-transform", "transform", "ease-out", [point(zero, startPose), point(entry, transform())],
-    style === "edge" ? edge("start", seconds("1/4")) : full);
-  if (style === "edge") return [frame, enter, keys("exit-opacity", "filter", "ease-in",
-    [point(zero, filter(1)), point(seconds("1/8"), filter(0))], edge("end", seconds("1/6")))];
-  const opacity = keys("entry-opacity", "filter", "ease-out", [point(zero, filter(0)), point(entry, filter(1))]);
-  const leave = style === "rise"
-    ? keys("exit-transform", "transform", "ease-in", [point(zero, transform()), point(exit, transform()), point(last, transform(0.94))])
-    : keys("exit-opacity", "filter", "ease-in", [point(zero, filter(1)), point(exit, filter(1)), point(last, filter(0))]);
-  return style === "wide" ? [frame, enter, leave] : [frame, enter, opacity, leave];
+  const exit = frames(4);
+  const animation = (symbol: string, side: "start" | "end", values: Readonly<Record<string, number>>) => {
+    const span = side === "start" ? entry : exit;
+    return process(`${id}-${side === "start" ? "entry" : "exit"}-${symbol}`, pictureEffect(symbol), {
+      ...values, ...(side === "start" ? { easing: "ease-out" } : { easing: "ease-in", finish: 75 }),
+    }, { edge: side, duration: span, controlDuration: span });
+  };
+  return [
+    process(`${id}-shadow`, pictureEffect("shadow"), { color: "#000000", opacity: 85, x: 0, y: 18, blur: 34 },
+      nleLinearTimeMapping(duration)),
+    animation("scale", "start", { from: style === "pop" ? 70 : style === "rise" ? 92 : 90, to: 100 }),
+    ...(style === "rise" ? [animation("slide", "start", { fromX: 0, fromY: 80, toX: 0, toY: 0 })] : []),
+    ...(style === "wide" || style === "edge" ? [] : [animation("fade", "start", { from: 0, to: 100 })]),
+    style === "rise" ? animation("scale", "end", { from: 100, to: 94 }) : animation("fade", "end", { from: 100, to: 0 }),
+  ];
 }
 
 function caption(take: Take, placement: NleMediaItem, cue: Cue) {
+  const words = cue.units.reduce((count, unit) => count + unit.words.length, 0);
+  const lines = Math.max(1, Math.ceil(words / captionStyle.maxWordsPerLine));
+  const height = lines * captionStyle.typography.fontSizePx * captionStyle.typography.lineHeight;
   return captionItemFromScriptCue(cue, placement, {
     id: `${take}-captions:${captionDocument}:cue:${cue.id}`, documentId: captionDocument,
-    picture: { layout: { ref: "caption-bottom" } }, style: { kind: "shared", ref: "caption-style:nvidia" }, window: cue,
+    picture: { layout: { x: 43, y: (1280 * 0.6) - height / 2, width: 634, height, fit: "contain" } },
+    style: captionStyle, window: cue,
   });
 }
 
@@ -111,35 +104,41 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
   };
   const entries = subjects.map(({ take, label, tier }) => {
     const ranked = speech.get(take)!.timing.selection("ranked");
-    return { id: take, label, tier, input: `subject.${take}`, preset: false,
+    return { id: take, label, tier,
       window: projectSourceRange(ranked, shots.get(take)!, `${take}:ranked`) };
   });
   const boardAt = zero;
-  const boardEntries = entries.map(entry => ({
-    ...entry,
-    window: { start: subtract(entry.window.start, boardAt), end: subtract(entry.window.end, boardAt) },
+  const boardEntries = entries.map(({ id, tier, window }) => ({ id, tier,
+    entrance: { kind: "pop", at: subtract(window.start, boardAt), duration: frames(8) }, exit: { kind: "none" },
   }));
-  const allBroll = groups.flatMap((group, groupIndex) => {
+  const brollLanes: NleMediaItem[][] = [];
+  groups.forEach((group, groupIndex) => {
     const next = groups[groupIndex + 1];
     const groupEnd = next === undefined ? end : next.take === group.take
       ? anchor(next.take, next.shots[0]!.at) : shots.get(next.take)!.start;
-    return group.shots.map((shot, index) => {
+    const items = group.shots.map((shot, index) => {
       const id = `broll-${group.id}-${shot.id}`;
       const at = anchor(group.take, shot.at);
       const following = group.shots[index + 1];
       const until = group.crossfadeFrames !== undefined && following !== undefined
-        ? add(anchor(group.take, following.at), frames(group.crossfadeFrames)) : groupEnd;
+        ? anchor(group.take, following.at) : groupEnd;
       const duration = subtract(until, at);
       const loop = shot.loop === undefined ? undefined : mediaWindow(media, shot.media, "picture", { duration: seconds(shot.loop) });
       const sourceTime = loop ? nleLinearTimeMapping(duration, loop.start, { numerator: 1, denominator: 1 },
         { start: loop.start, end: loop.end }) : hold(duration);
-      return <Media id={id} name={`B-roll ${group.id}.${index + 1} · ${shot.id}`} asset={{ path: shot.media }} at={at}
-        duration={duration} sourceTime={sourceTime} picture={{ layout: shot.layout, processes: motion(id, duration, shot.motion) }} />;
+      return mediaItem({ id, name: `B-roll ${group.id}.${index + 1} · ${shot.id}`, asset: { path: shot.media }, at,
+        duration, sourceTime, picture: { layout: shot.layout, processes: motion(id, duration, shot.motion) } });
     });
+    // Keep transition partners together and place each arriving overlay above every overlapping earlier shot.
+    for (const batch of group.crossfadeFrames === undefined ? items.map(item => [item]) : [items]) {
+      const lane = brollLanes.findLastIndex(prior => prior.some(a => batch.some(b =>
+        compare(a.start, add(b.start, b.duration)) < 0 && compare(b.start, add(a.start, a.duration)) < 0))) + 1;
+      (brollLanes[lane] ??= []).push(...batch);
+    }
   });
 
   const musicCut = seconds("37.4"), firstMusic = seconds("37.6"), secondMusic = subtract(end, musicCut), musicIn = seconds("49.9");
-  const sample = seconds("1/48000");
+  const sample = seconds("1/48000"), adjustmentDuration = seconds("5");
   const gainPoint = (at: Time, gain: number) => ({ at, gain });
   const envelope = (id: string, duration: Time, keyframes: readonly ReturnType<typeof gainPoint>[]) => ({
     processes: [process(id, audioGain, { kind: "keyframes", keyframes, interpolation: { kind: "linear" } }, nleLinearTimeMapping(duration))],
@@ -149,16 +148,14 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
   const soundDuration = mediaWindow(media, revealSound.path, "audio").duration, flashDuration = frames(9);
 
   return [
-    <SharedValue value={{ id: "caption-style:nvidia", name: "nvidia",
-      declaration: { kind: "component", component: captionComponent, slot: "style" }, value: captionStyle }} />,
-    <SharedValue value={{ id: "caption-bottom", name: "Caption bottom",
-      declaration: { kind: "nle", slot: "picture.layout" }, value: { x: 43, y: 653, width: 634, height: 230, fit: "fill" } }} />,
     <Composition id="main" name={project.name} width={fill.width} height={fill.height}>
       <Track id="performance" name="Jensen A-roll" kind="picture" role="picture">{[...shots.values()].map(value => <Item value={value} />)}</Track>
-      <Track id="music" name="Music bed" kind="audio" role="audio">
+      <Track id="music-opening" name="Music bed · opening" kind="audio" role="audio">
         <Media id="thank-you-instrumental-opening" name="THANK YOU instrumental — opening" asset={music} at={zero} duration={openingMusic.duration}
           audio={envelope("thank-you-opening-envelope", firstMusic,
             [gainPoint(zero, 0.14), gainPoint(musicCut, 0.14), gainPoint(subtract(firstMusic, sample), 0)])} />
+      </Track>
+      <Track id="music-return" name="Music bed · return" kind="audio" role="audio">
         <Media id="thank-you-instrumental-return" name="THANK YOU instrumental — return" asset={music} at={musicCut} duration={returnMusic.duration}
           sourceTime={nleLinearTimeMapping(returnMusic.duration, returnMusic.start)} audio={envelope("thank-you-return-envelope", returnMusic.duration, [
             gainPoint(zero, 0), gainPoint({ ticks: "200000", timeBase: { numerator: 1, denominator: 1_000_000 } }, 0.14),
@@ -173,25 +170,36 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
       </Track>
       <Track id="ranking" name="Date ranking board" kind="picture" role="picture">
         <Component id="jensen-date-tier-board" name="Jensen date tier list" at={boardAt} duration={subtract(end, boardAt)}
-          component={rankingComponent("tier-board")} media={Object.fromEntries(boardEntries.map(({ id, input }) => [input, asset(`icon-${id}`)]))}
-          parameters={{ boardHeightRatio: 0.4, entryMotion: "pop-in-place", rows: [
-            { id: "s", label: "S", color: "#ee5f52" }, { id: "a", label: "A", color: "#f0a04c" },
-            { id: "b", label: "B", color: "#f0c84d" }, { id: "c", label: "C", color: "#ede356" }, { id: "d", label: "D", color: "#a6da7b" },
-          ], entries: boardEntries }} picture={{ layout: fill }} />
+          component={rankingComponent("tier-board")} media={Object.fromEntries(boardEntries.map(({ id }) => [`subject.${id}`, asset(`icon-${id}`)]))}
+          parameters={{ entries: boardEntries }} picture={{ layout: fill }} />
       </Track>
-      <Track id="broll" name="B-roll groups" kind="picture" role="picture">{allBroll}</Track>
+      {brollLanes.map((items, index) => <Track id={`broll-${index + 1}`} name={`B-roll ${index + 1}`}
+        kind="picture" role="picture">{items.map(value => <Item value={value} />)}</Track>)}
       <Track id="programme-filters" name="滤镜轨道" kind="picture" role="filter">
         <Item value={{ kind: "adjust", id: "programme-warm-film", name: "淡暖胶片", enabled: true,
-          start: zero, duration: end, controlTime: nleLinearTimeMapping(end), operator: pictureEffect("filter"),
-          parameters: { kind: "inline", value: {
-            kind: "constant", state: { brightness: 1.025, contrast: 1.055, saturation: 0.9, sepia: 0.12 },
-          } },
+          start: zero, duration: end, controlTime: nleLinearTimeMapping(end), operator: pictureEffect("warm-film"),
+          parameters: { strength: 1 },
         }} />
+      </Track>
+      <Track id="programme-adjustments" name="调节轨道" kind="picture" role="adjustment">
+        <Item value={{ kind: "adjust", id: "programme-base-adjustment", name: "基础调节", enabled: true,
+          start: zero, duration: adjustmentDuration, controlTime: nleLinearTimeMapping(adjustmentDuration),
+          operator: gradeOperator, parameters: neutralGradeParameters(),
+        }} />
+      </Track>
+      <Track id="title-background-track" name="Title background" kind="picture" role="shape">
+        <Component id="jensen-title-background" name="Title background" at={zero} duration={end} sourceTime={hold(end)}
+          component={{ package: "@hypit/picture-elements", symbol: "shape" }}
+          parameters={{ kind: "rectangle", fill: { color: "#f4f2e8" } }}
+          picture={{ layout: { ...fill, y: 74, height: 94 }, processes: [
+            process("jensen-title-background-border", pictureEffect("border"),
+              { color: "#000000", width: 2 }, nleLinearTimeMapping(end)),
+          ] }}/>
       </Track>
       <Track id="title" name="Title" kind="picture" role="text">
         <Component id="jensen-ranking-title" name={project.name} at={zero} duration={end} sourceTime={hold(end)}
           component={{ package: "@hypit/text-fine", symbol: "fine" }} parameters={titleStyle}
-          picture={{ layout: { ...fill, y: 74, height: 94 } }} />
+          picture={{ layout: { x: 20, y: 79, width: 680, height: 86, fit: "contain" } }} />
       </Track>
       <Track id="captions" name="Captions" kind="picture" role="subtitle">
         {subjects.flatMap(({ take }) => speech.get(take)!.cues.map(cue => <Item value={caption(take, shots.get(take)!, cue)} />))}
@@ -203,7 +211,7 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
       </Track>
       {groups.filter(group => group.crossfadeFrames !== undefined).map(group => <Transition value={{
         id: `broll-${group.id}-crossfade`, outgoing: `broll-${group.id}-${group.shots[0]!.id}`, incoming: `broll-${group.id}-${group.shots[1]!.id}`,
-        operator: pictureEffect("transition"), parameters: { kind: "cross-dissolve", easing: "ease-in-out" },
+        duration: frames(group.crossfadeFrames!), operator: pictureEffect("transition"), parameters: { kind: "cross-dissolve", easing: "ease-in-out" },
       }} />)}
     </Composition>,
   ];

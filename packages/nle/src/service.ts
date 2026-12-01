@@ -57,8 +57,9 @@ export class NleProjectService {
   #revision = 0;
   readonly #listeners = new Set<NleServiceListener>();
 
-  constructor(project: NleProject) {
+  constructor(project: NleProject, private readonly validateBindings?: (project: NleProject) => void) {
     this.#current = { project: sealNleProject(project), stateId: 0 };
+    this.validateBindings?.(this.#current.project);
   }
 
   snapshot(): NleServiceSnapshot {
@@ -97,6 +98,7 @@ export class NleProjectService {
   transact(value: NleServiceTransaction): NleServiceSnapshot {
     this.#requireRevision(value.expectedRevision);
     const next = applyNleTransaction(this.#current.project, { commands: value.commands });
+    this.validateBindings?.(next);
     this.#undo.push(this.#current);
     this.#redo = [];
     this.#current = { project: next, stateId: this.#nextStateId++ };
@@ -138,6 +140,7 @@ export class NleProjectService {
     if (project.id !== this.#current.project.id) {
       throw new Error(`NLE Service for ${this.#current.project.id} cannot reload Project ${project.id}.`);
     }
+    this.validateBindings?.(project);
     const stateId = this.#nextStateId++;
     this.#current = { project: sealNleProject(project), stateId };
     this.#undo = [];
@@ -148,6 +151,6 @@ export class NleProjectService {
   }
 }
 
-export function openNleProjectService(project: NleProject): NleProjectService {
-  return new NleProjectService(project);
+export function openNleProjectService(project: NleProject, validateBindings?: (project: NleProject) => void): NleProjectService {
+  return new NleProjectService(project, validateBindings);
 }

@@ -33,7 +33,6 @@ export const captionStyle = {
     "kind": "pop",
     "scale": 1.04
   },
-  "blockAlign": "center",
   "color": "#ffffff",
   "cueBox": {
     "background": "#00000000",
@@ -52,7 +51,6 @@ export const captionStyle = {
     "frames": 2,
     "kind": "fade"
   },
-  "inlineSize": "hug",
   "karaoke": {
     "activeColor": "#ffffff",
     "mode": "current",
@@ -62,13 +60,11 @@ export const captionStyle = {
   "maxWordsPerLine": 5,
   "outlineColor": "#090a0f",
   "outlineWidth": 2.8,
-  "overflow": "visible",
   "shadowBlur": 7,
   "shadowColor": "#000000b8",
   "shadowOffsetX": 0,
   "shadowOffsetY": 3,
   "textAlign": "center",
-  "wrap": "word",
   "typography": {
     "fontWeight": 900,
     "lineHeight": 1.25,
@@ -122,28 +118,13 @@ export const titleStyle = {
       "text": "JENSEN EVER DATED 🔥💦🍑"
     }
   ],
-  "placement": {
-    "kind": "flow",
-    "paddingPx": {
-      "top": 5,
-      "right": 20,
-      "bottom": 4,
-      "left": 20
-    },
-    "inlineAlign": "center",
-    "blockAlign": "start",
-    "wrap": "none",
-    "overflow": "visible",
-    "columns": 1,
-    "columnGapPx": 0,
-    "background": "#f4f2e8"
-  }
+  "placement": { "kind": "paragraph", "align": "center" }
 };
 export const revealFlash = {
   "intensity": 0.72,
-  "attackFrames": 2,
-  "holdFrames": 1,
-  "decayFrames": 5,
+  "attack": { "ticks": "1", "timeBase": { "numerator": 1, "denominator": 12 } },
+  "hold": { "ticks": "1", "timeBase": { "numerator": 1, "denominator": 24 } },
+  "decay": { "ticks": "5", "timeBase": { "numerator": 1, "denominator": 24 } },
   "color": "#78ff18",
   "glowColor": "#f1ffe8"
 };

@@ -1,0 +1,93 @@
+import { validateCaptionSegmentTime } from "./timing.js";
+
+const whitespace = /[\p{White_Space}\u200b\ufeff]/u;
+const onlyWhitespace = /^[\p{White_Space}\u200b\ufeff]+$/u;
+const whitespaceParts = /([\p{White_Space}\u200b\ufeff]+)/u;
+
+export function isCaptionSeparator(value) {
+  return typeof value === "string" && (value === "" || onlyWhitespace.test(value));
+}
+
+function record(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function captionPartsForRuns(runs, segment) {
+  return runs.flatMap(({ text, attributes }) => text.split(whitespaceParts).filter(Boolean).map(text => ({
+    text,
+    ...(onlyWhitespace.test(text) ? {} : { segment }),
+    ...(attributes === undefined ? {} : { attributes }),
+  })));
+}
+
+export function captionText(parts) {
+  return parts.map(part => part.text).join("");
+}
+
+export function readCaptionContent(caption, label) {
+  if (!record(caption) || Object.keys(caption).some(key => !["cueId", "documentId", "role", "parts", "timings"].includes(key))
+    || typeof caption.cueId !== "string" || typeof caption.documentId !== "string" || typeof caption.role !== "string"
+    || !Array.isArray(caption.parts) || !record(caption.timings)) {
+    throw new Error(`${label} requires Caption text parts and a timing map.`);
+  }
+
+  const segments = [];
+  const ids = new Set();
+  for (const [index, part] of caption.parts.entries()) {
+    const subject = `${label} text part ${index + 1}`;
+    if (!record(part) || !Object.keys(part).every(key => ["text", "attributes", "segment"].includes(key))
+      || typeof part.text !== "string" || part.text === ""
+      || (part.attributes !== undefined && (!Array.isArray(part.attributes) || !part.attributes.every(attribute =>
+        record(attribute) && Object.keys(attribute).length === 2 && typeof attribute.name === "string"
+        && (["string", "boolean"].includes(typeof attribute.value) || Number.isFinite(attribute.value)))))) {
+      throw new Error(`${subject} requires literal text and valid attributes.`);
+    }
+    if (part.segment === undefined) {
+      if (!onlyWhitespace.test(part.text)) throw new Error(`${subject} requires a segment identity for visible text.`);
+      continue;
+    }
+    const id = part.segment;
+    if (typeof id !== "string" || id === "" || whitespace.test(part.text)) {
+      throw new Error(`${subject} requires a segment identity and text without whitespace.`);
+    }
+    const previous = segments.at(-1);
+    if (previous?.id === id) {
+      previous.end = index + 1;
+    } else {
+      if (ids.has(id)) throw new Error(`${subject} interrupts Caption segment ${id}.`);
+      ids.add(id);
+      segments.push({ id, start: index, end: index + 1, from: previous?.end ?? 0,
+        timing: Object.hasOwn(caption.timings, id) ? caption.timings[id] : undefined });
+    }
+  }
+  if (segments.length === 0) throw new Error(`${label} requires at least one segment of visible text.`);
+  for (const [id, timing] of Object.entries(caption.timings)) {
+    if (!ids.has(id)) throw new Error(`${label} has timing for unknown Caption segment ${id}.`);
+    validateCaptionSegmentTime(timing, `${label} segment ${id}`);
+  }
+  return { parts: caption.parts, segments };
+}
+
+/** Preserve the attributes of untouched text and assign replacements to the same edited segment. */
+export function editCaptionParts(parts, segment, { before, replacements }) {
+  if (before !== captionText(parts) || !Array.isArray(replacements)) {
+    throw new Error(`Caption segment ${segment} has changed.`);
+  }
+  let runs = parts;
+  for (const { start, end, text } of replacements) {
+    const length = runs.reduce((total, run) => total + run.text.length, 0);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > length
+      || typeof text !== "string") throw new Error("Caption text replacement is invalid.");
+    const leading = [], trailing = [];
+    let position = 0;
+    for (const run of runs) {
+      const next = position + run.text.length;
+      if (position < start) leading.push({ ...run, text: run.text.slice(0, start - position) });
+      if (next > end) trailing.push({ ...run, text: run.text.slice(Math.max(0, end - position)) });
+      position = next;
+    }
+    const attributes = leading.at(-1)?.attributes ?? trailing[0]?.attributes;
+    runs = [...leading, ...(text === "" ? [] : [{ text, attributes }]), ...trailing];
+  }
+  return captionPartsForRuns(runs, segment);
+}

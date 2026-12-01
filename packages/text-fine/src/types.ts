@@ -1,11 +1,19 @@
 import type {
   HtmlTextPaintLayer,
+  HtmlTextDecoration,
 } from "@hypit/html-program";
 import type { NleTextNode, NleTextTypography } from "@hypit/nle-delivery";
 
+type TextFineExtent = { readonly width: number; readonly height: number };
+
+export type TextFineParagraphPlacement = {
+  readonly kind: "paragraph";
+  readonly align: "left" | "center" | "right";
+};
+
 export type TextFineFlowPlacement = {
   readonly kind: "flow";
-  readonly background?: string;
+  readonly size: TextFineExtent;
   readonly paddingPx: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
   readonly inlineAlign: "left" | "center" | "right" | "justify";
   readonly blockAlign: "start" | "center" | "end";
@@ -19,6 +27,7 @@ export type TextFineFlowPlacement = {
 
 export type TextFinePointPlacement = {
   readonly kind: "point";
+  readonly size: TextFineExtent;
   readonly x: number;
   readonly y: number;
   readonly anchorInline: "start" | "center" | "end";
@@ -47,6 +56,7 @@ export type TextFinePathCommand =
 
 export type TextFinePathPlacement = {
   readonly kind: "path";
+  readonly size: TextFineExtent;
   readonly commands: readonly TextFinePathCommand[];
   readonly side: "left" | "right";
   readonly orientation: "follow" | "upright";
@@ -64,7 +74,7 @@ export type TextFinePathPlacement = {
   };
 };
 
-export type TextFinePlacement = TextFineFlowPlacement | TextFinePointPlacement | TextFinePathPlacement;
+export type TextFinePlacement = TextFineParagraphPlacement | TextFineFlowPlacement | TextFinePointPlacement | TextFinePathPlacement;
 
 export type TextFineSequenceState = {
   readonly opacity?: number;
@@ -100,9 +110,18 @@ export type TextFineSequence = {
   }[];
 };
 
+export type TextFineBackdrop = {
+  readonly background: string;
+  readonly paddingX: number;
+  readonly paddingY: number;
+  readonly borderRadius: number;
+};
+
 export type TextFineParameters = {
   readonly typography: NleTextTypography;
   readonly paints: readonly HtmlTextPaintLayer[];
+  readonly decoration?: HtmlTextDecoration;
+  readonly backdrop?: TextFineBackdrop;
   readonly children: readonly NleTextNode[];
   readonly placement: TextFinePlacement;
   /** Authored source frames per second for sequences and path margin keyframes. */

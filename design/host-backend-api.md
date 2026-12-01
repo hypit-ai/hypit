@@ -290,7 +290,7 @@ interface NleStudioProductSession {
 for interactions whose authoritative result must not be reconstructed independently by each frontend.
 
 The [Studio protocol](../packages/nle-studio/src/protocol.ts) defines the exact union. Timeline operations cover
-drop, trim, split, remove, slip, roll, end-edge ripple trim, ripple removal, closing a gap and picture-only retime.
+drop, trim, split, remove, slip, roll, end-edge ripple trim, ripple removal, closing a gap and Media retime.
 Materialization covers Media, holds, Component, Process, Adjust, Transition and nested Composition. Media,
 Component and Composition placement accept an explicit insertion scope. The session also exposes clipboard,
 Composition navigation and edits, Process and Transition edits, Component Media binding, and audio detachment.
@@ -461,7 +461,7 @@ The current implementation already provides:
 - local Media inspection, atomic adoption, Catalog refresh and byte-range resource access;
 - NLE Project Service with revisions, transactions, undo, redo, savepoints and explicit reload;
 - NLE Editing Surface observations, guards, Inspector and spatial plans;
-- direct commands for Track, Item, source-time, Process, Transition, Matte and shared-value editing;
+- direct commands for Track, Item, source-time, Process, Transition and Matte editing;
 - Media, Component, Process, Adjust, Transition and nested Composition materialization;
 - an NLE Studio Product Session capable of opening over an existing ProjectHost;
 - Application and Project observations, Studio finite observations and compact mutation receipts;

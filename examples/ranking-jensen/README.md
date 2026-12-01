@@ -31,8 +31,23 @@ B-roll consumes named points. All are projected through their A-roll placements.
 supplies `captionItemFromScriptCue` to turn the
 timed cues into editable subtitle Items with cue-local word times. The project chooses styling and visible ranges.
 
-The import creates `film.from-source.svml`. To choose another new file in the project root, run
+The import creates `film.from-source.svml`. To choose another new file inside the Project, run
 `pnpm import:composition --to film.review.svml`. Open that file in Studio as an editable NLE Project.
+
+### Studio observation project
+
+Open `film.svml` for integrated Studio walkthroughs. The main timeline has a **B-roll 04 · 布局轨迹** item
+from 9 to 11.5 seconds. It reads [a 24-sample-per-second Layout Source](layouts/broll-04.layout.json) and moves the
+LinkedIn B-roll frame slightly up and back. Select the Layout item to inspect its source and follower.
+
+| In Studio | What to inspect |
+| --- | --- |
+| Animations | The Fade In and Fade Out cards use the same `fade` Operator with different values and edge timing. Both have a package poster and a short silent preview on hover. |
+| A-roll + BGM compound | The outer Picture clip exposes layout, its supported speed controls and the child mix. Enter the clip to inspect the child timeline. |
+| B-roll 09 or B-roll 11 compound | Open the child timeline and select its Crossfade. The Timeline handles resize its window, and the Inspector edits easing. |
+| Any main caption | The Caption page shows its own text and source timing with the shared `主字幕` style. The List page seeks to any subtitle on the active timeline. |
+| Ranking | The ordered foldout rows use the shared Media picker and exact-time fields for entry and exit. |
+| Basic adjustment | The same Item exposes Overall, HSL, Curves and Wheels. The Overall page has the project LUT path and strength. |
 
 ### Prepare a replacement transcript
 
@@ -51,34 +66,40 @@ aligned transcript. Moving a Moment, moving a cue boundary or changing only the 
 the prepared transcript. See the [Script syntax](../../packages/script/README.md) for Dual text and named ranges.
 
 The ranking title is an `@hypit/text-fine#fine` Item with two editable text runs and an explicit line break.
-Its Picture layout places the banner on the canvas. Its text parameters set the font, spacing, fill and panel background.
-The title and the shared caption style each declare an ordered `typography.fonts` stack. Both reference the project's
-installed Montserrat, with system families in the positions each design calls for. Edit a source in the Item Inspector
-or set the fallback order in SVML.
+Its Picture layout contains the measured paragraph at the top of the canvas. The color panel below it is a separate
+rectangle Item in the Shape track.
+The title and the captions' shared `主字幕` style declare ordered `typography.fonts` stacks. They reference the
+project's installed Montserrat alongside system fonts. Select any caption to edit the shared style, or use
+「新建样式」 to copy the current style and bind the selected caption to the new record.
 
 Run `node deliver.mjs` after accepting the 41 referenced Media Assets. The script opens the current ProjectHost,
 compiles the accepted `film.svml` snapshot to Picture and Audio programs, submits a Delivery Action to the local HTML
 Video Executor and observes it to completion.
 
-The selected `@hypit/picture-effects` package supplies finite Inspector sections for Frame, Transform and Filter.
-Transform and Filter parameter edits replace their closed values through NLE transactions. All three support generic
-trim and split. On the B-roll clip `zero-updates`, Transform is aligned to the start for 1/4 second and Filter is
-aligned to the end for 1/6 second. Select Filter in the Inspector to expose its clip-local handle.
-Dragging that handle changes the fade duration. Trimming the clip's right edge moves the fade with it.
+The selected `@hypit/picture-effects` package offers **圆角**, **描边**, **阴影** and **不透明度** in Styles.
+Each is an independent Process, with its own controls, enable state and position in the processing chain.
+Animations offers fade, slide, scale and wipe, with entrance and exit presets. Their Inspector controls expose
+the start and end values and easing. NLE owns alignment and duration. On `zero-updates`, **缩放入场** is aligned to
+the start for 1/4 second and **淡出** to the end for 1/6 second, reaching zero opacity in 1/8 second.
+B-roll uses separate shadow, scale, slide and fade Processes. A card that starts part-way through a previously
+trimmed animation holds its exact control mapping. The title background has its own border Process.
 
-Fine Caption cues can be trimmed and split in Studio. Their timing units stay in the original cue's source clock,
+Fine Caption cues can be trimmed and split in Studio. Their timed segments stay in the original cue's source clock,
 while each visible Item has its own entrance and exit. The left edge can extend to cue time zero. The right edge
-can extend past the final timing unit, leaving the caption visible until the Item's exit.
+can extend past the final timed segment, leaving the caption visible until the Item's exit.
 
 Tier board entries also keep their windows in the board's source clock. Moving the board moves all of its internal
 reveals with it. Trimming or splitting preserves when entries appear within that source, and extending the board
 past its last reveal keeps the settled ranking visible. A split reveal flash continues its existing pulse at the cut.
+The flash stores attack, hold and decay as exact source durations. Studio shows them in frames at the editing rate.
 
-Caption layout follows the authored order of timing units. Playback orders them by exact source start time.
+Caption text parts preserve literal spacing and line breaks. Visible text parts can share one segment identity across
+several words. The separate timing map associates each timed segment with an exact source interval. Playback orders
+those intervals by source start time. Karaoke paint, wipe and highlight bounds use visible text geometry.
 In `current` mode a later start takes over the highlight, underline and active box. The current emphasis ends
 when that unit ends or the next one starts, whichever comes first. Units on the same source frame hand off
 according to exact start time, with later display order taking precedence when their starts are equal. `trail`
-accumulates units as they start. A point unit with equal start and end occupies its containing source frame.
+accumulates units as they start. Each timed segment has a strictly positive duration.
 
 Studio's Effects bin offers Transform and Picture adjustments for a selected Picture Present, and Gain for a selected Audio
 Present. The Inspector enables, reorders and removes occurrences of these effects. Gain exposes its constant value
@@ -86,17 +107,31 @@ or the values of existing linear envelope points. Preview and Delivery consume t
 
 The Filters bin offers 淡暖胶片, a mild warm film look with slightly brighter midtones, more contrast and lower
 saturation. The cut uses the look as one full-length Adjust above the A-roll, ranking board and B-roll. Titles,
-captions and reveal flashes are composited above the filter. The Item Inspector exposes the four authored controls.
+captions and reveal flashes are composited above the filter. The Inspector exposes a single strength slider from neutral
+to the full look. The same operator can be attached to an individual Picture Item.
+
+The Adjustments bin offers **新建调节** from neutral values and **柔和明暗** as an editable preset. A neutral **基础调节**
+Item spans the opening five seconds. Select it for light and colour controls, HSL, curves, wheels and picture detail.
+The Inspector offers sliders, colour selections, editable curve graphs and wheels. In the same Item, enter `looks/warm-highlights.cube`
+in the LUT field and edit its strength. To use another SDR 3D LUT, copy its
+`.cube` file into the project and enter its project-relative path. Place the adjustment below any captions or graphics
+that should keep their original colors. Both offerings come from `@hypit/picture-adjustments`.
 
 The spy B-roll at about 12.74 seconds uses a Picture Matte. Its source is an ordinary Picture Item named
 椭圆遮罩 on the neighboring track. The project package draws the ellipse. NLE uses the resulting alpha to reveal the
 spy image. Moving or resizing the ellipse Item changes where the spy image appears in the programme preview.
 
-`@hypit/caption-fine` projects stable word and timing collections plus its inline/shared typography slot. Word text,
-exact rational unit edges and typography fields reduce to replacement closed values in the backend. The ranking package projects stable
-tier and entry collections and accepts semantic label and tier edits. Studio offers a starter Tier board and
-projects a required still-Picture slot for each entry. Bind an accepted still in the Inspector or supply
-`subject.first` as a Media seed when materializing the starter through the Product Session.
+`@hypit/caption-fine` projects a table of segments and typography controls. Each segment contains literal text and
+may declare a positive source-time interval for emphasis. The order and spacing of the text follow the authored
+strings. An optional words-per-line limit inserts line breaks at the authored spacing. The browser measures the
+resulting paragraph as the intrinsic source picture, and the Item's spatial layout places it in the Composition.
+Studio can append, reorder and remove segments. Typography edits write to the selected caption or its referenced
+Project style record.
+The ranking package owns the design of the S–D tiers and exposes one ordered list of entries. Each expandable row
+edits its still-Picture binding, tier, entrance and optional exit. The exact timing is local to the component
+source. List order places pictures within each tier. Add and reorder entries in the Inspector. Removing an entry also
+removes its binding from the occurrence. Draft entries without a picture stay out of the rendered board. The starter's
+first row accepts the `subject.first` Media seed when materialized through the Product Session.
 
 Local delivery resolves `ffmpeg` and `ffprobe` from the Host `PATH`. Set `HYPIT_FFMPEG_PATH` and
 `HYPIT_FFPROBE_PATH` to select explicit executables; `HYPIT_ELECTRON_PATH` selects Electron instead of Chromium.

@@ -4,13 +4,14 @@ import {
   exactTemporalValue,
   exactTemporalZero,
   scaleExactTemporalValue,
+  sliceTemporalMapPieces,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type TemporalAffineMapPiece,
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { nleTimeMappingRequiredDuration, sliceNleTimeMapping } from "./source-time.js";
+import { nleTimeMappingRequiredDuration, projectNleTime, sliceNleTimeMapping } from "./source-time.js";
 import type { NleProcessControlTime, NleTimeMapping } from "./types.js";
 
 type EdgeControlTime = Extract<NleProcessControlTime, { readonly edge: string }>;
@@ -34,9 +35,13 @@ function controlRate(time: EdgeControlTime): TemporalRate {
 
 /** Resolve visible Item-local positions into the stable Control domain. */
 export function resolveNleProcessTime(time: NleProcessControlTime, itemDuration: ExactTemporalValue): NleTimeMapping {
-  if ("pieces" in time) return { pieces: time.pieces };
-
   const zero = exactTemporalZero();
+  if ("pieces" in time) {
+    const end = time.pieces.at(-1)?.target.end;
+    return { pieces: end !== undefined && compareExactTemporalValues(end, itemDuration) > 0
+      ? sliceTemporalMapPieces(time.pieces, { start: zero, end: itemDuration }, projectNleTime)
+      : time.pieces };
+  }
   const wholeItem = compareExactTemporalValues(time.duration, itemDuration) >= 0;
   const visibleDuration = wholeItem ? itemDuration : time.duration;
   const fromStart = time.edge === "start";
@@ -64,7 +69,9 @@ export function sliceNleProcessTime(
   splitFragment?: "start" | "end",
 ): NleProcessControlTime {
   if ("edge" in time && (splitFragment === undefined || splitFragment === time.edge)) return time;
-  const mapping = sliceNleTimeMapping(resolveNleProcessTime(time, itemDuration), itemDuration, range,
-    time.controlDuration !== undefined);
+  const authored = "pieces" in time ? time : resolveNleProcessTime(time, itemDuration);
+  const end = authored.pieces.at(-1)?.target.end;
+  const duration = end !== undefined && compareExactTemporalValues(end, itemDuration) > 0 ? end : itemDuration;
+  const mapping = sliceNleTimeMapping({ pieces: authored.pieces }, duration, range, time.controlDuration !== undefined);
   return time.controlDuration === undefined ? mapping : { ...mapping, controlDuration: time.controlDuration };
 }

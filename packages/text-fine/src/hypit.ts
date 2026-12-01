@@ -1,5 +1,6 @@
-import type { PackageSymbol } from "@hypit/nle";
-import { readNleTextFontSource, type NleRenderContribution, type NleTextNode, type NleTextTypography } from "@hypit/nle-delivery";
+import { htmlTextDecorationLines } from "@hypit/html-program";
+import type { NleCanvas, PackageSymbol } from "@hypit/nle";
+import { type NleRenderContribution, type NleTextTypography } from "@hypit/nle-delivery";
 import {
   createNleAuthoringContribution,
   createNleInspectorPresentationContribution,
@@ -7,8 +8,10 @@ import {
   type NleComponentDefinitionContribution,
   type NleComponentAuthoringContext,
   type NleInspectorFieldDraft,
-  type NleInspectorSectionDraft,
+  type NleInspectorFormDraft,
 } from "@hypit/nle/surface";
+import { editTextBackdrop, editTextPaint, textBackdropControls, textFillColor, textPaintControls } from "./appearance.js";
+import { editTextFineDocument, plainText } from "./document.js";
 import { assertTextFineParameters, textFineHasMotion } from "./parameters.js";
 import { renderTextFine } from "./render.js";
 import type { TextFineParameters } from "./types.js";
@@ -19,63 +22,92 @@ const packageName = "@hypit/text-fine";
 const component = { package: packageName, symbol: "fine" } satisfies PackageSymbol;
 
 const typographyFields = {
-  fontSizePx: { label: "Font size", control: "number", minimum: 1, unit: "px" },
-  fontWeight: { label: "Font weight", control: "number", minimum: 1, maximum: 1000, step: 1 },
-  lineHeight: { label: "Line height", control: "number", minimum: 0.01, step: 0.01 },
-  letterSpacingPx: { label: "Letter spacing", control: "number", step: 0.1, unit: "px" },
-  wordSpacingPx: { label: "Word spacing", control: "number", step: 0.1, unit: "px" },
+  fontSizePx: { label: "字号", control: "number", minimum: 1 },
+  fontWeight: { label: "字重", control: "number", minimum: 1, maximum: 1000, step: 1 },
+  letterSpacingPx: { label: "字间距", control: "number", step: 0.1 },
+  lineHeight: { label: "行高", control: "number", minimum: 0.01, step: 0.01 },
+  wordSpacingPx: { label: "词间空格", control: "number", step: 0.1 },
 } as const;
 
-function textRuns(nodes: readonly NleTextNode[]): readonly Extract<NleTextNode, { kind: "text" }>[] {
-  return nodes.flatMap(node => node.kind === "group" ? textRuns(node.children) : node.kind === "text" ? [node] : []);
-}
+const styleButtons = [
+  { field: "bold", icon: "bold" },
+  { field: "italic", icon: "italic" },
+  { field: "underline", icon: "underline" },
+  { field: "strikethrough", icon: "strikethrough" },
+] as const;
+const alignments = [{ value: "left", label: "左对齐", icon: "align-left" },
+  { value: "center", label: "居中", icon: "align-center" },
+  { value: "right", label: "右对齐", icon: "align-right" }] as const;
+const justify = { value: "justify", label: "两端对齐", icon: "align-justify" } as const;
 
-function plainText(nodes: readonly NleTextNode[]): string {
-  return nodes.map(node => node.kind === "text" ? node.text : node.kind === "break" ? "\n" : plainText(node.children)).join("");
-}
-
-function solidFillIndex(parameters: TextFineParameters): number {
-  return parameters.paints.findLastIndex(paint => paint.kind === "fill" && paint.paint.kind === "solid");
-}
-
-function inspector({ item }: NleComponentAuthoringContext): readonly NleInspectorSectionDraft[] {
+function inspector({ item }: NleComponentAuthoringContext): NleInspectorFormDraft {
   const parameters = item.parameters;
   assertTextFineParameters(parameters);
-  const typography = parameters.typography;
-  const fields: NleInspectorFieldDraft[] = [];
-  for (const field of Object.keys(typographyFields) as (keyof typeof typographyFields)[]) {
-    const value = typography[field];
-    if (value === undefined) continue;
-    fields.push({ id: field, value, ...typographyFields[field],
-      operation: next => ({ kind: "typography.set", field, value: next }) });
-  }
-  const fill = parameters.paints[solidFillIndex(parameters)];
-  if (fill?.kind === "fill" && fill.paint.kind === "solid") {
-    fields.push({ id: "fill", label: "Fill", control: "color", value: fill.paint.color,
-      operation: value => ({ kind: "fill.set", value }) });
-  }
-  return [{
-    id: "content", label: "Text", domain: "how", fields: [],
-    collections: [{ id: "runs", label: "Text runs", rows: textRuns(parameters.children).map(node => ({
-      id: node.id, label: node.text.trim() || "Text",
-      fields: [{ id: `text:${node.id}`, label: "Text", control: "text", value: node.text,
-        operation: value => ({ kind: "text.set", node: node.id, value }) }],
-    })) }],
-  }, { id: "typography", label: "Typography", domain: "how", fields,
-    ...(typography.fonts === undefined ? {} : { collections: [{
-      id: "fonts", label: "Font stack", rows: typography.fonts.map((font, index) => ({
-        id: `font:${index}`, label: font, fields: [{
-          id: `font:${index}:source`, label: "Font", control: "text" as const, value: font,
-          operation: value => ({ kind: "font.set", index, value }),
-        }],
-      })),
-    }] }),
+  const { typography, placement } = parameters;
+  const fields: NleInspectorFieldDraft[] = [{
+    id: "fonts", label: "字体", control: "font-stack", value: typography.fonts ?? [],
+    fontOperation: value => ({ kind: "fonts.set", value }),
   }];
+  const addMetric = (field: keyof typeof typographyFields, target = fields) => {
+    const value = typography[field] ?? (field === "letterSpacingPx" || field === "wordSpacingPx" ? 0 : undefined);
+    if (value !== undefined) target.push({ id: field, value, ...typographyFields[field],
+      operation: next => ({ kind: "typography.set", field, value: next }) });
+  };
+  addMetric("fontSizePx");
+  addMetric("fontWeight");
+  const decorationLines = parameters.decoration?.line.split(" ") ?? [];
+  fields.push(
+    { id: "bold", label: "粗体", control: "boolean", value: (typography.fontWeight ?? 400) >= 700,
+      operation: value => ({ kind: "typography.set", field: "fontWeight", value: value === true ? 700 : 400 }) },
+    { id: "italic", label: "斜体", control: "boolean", value: typography.fontStyle !== undefined && typography.fontStyle !== "normal",
+      operation: value => ({ kind: "italic.set", value }) },
+    { id: "underline", label: "下划线", control: "boolean", value: decorationLines.includes("underline"),
+      operation: value => ({ kind: "decoration.set", line: "underline", value }) },
+    { id: "strikethrough", label: "删除线", control: "boolean", value: decorationLines.includes("line-through"),
+      operation: value => ({ kind: "decoration.set", line: "line-through", value }) },
+  );
+  if (placement.kind === "paragraph" || placement.kind === "flow") fields.push({
+    id: "align", label: "文字对齐", control: "select", display: "segments",
+    value: placement.kind === "paragraph" ? placement.align : placement.inlineAlign,
+    options: placement.kind === "paragraph" ? alignments : [...alignments, justify],
+    operation: value => ({ kind: "placement.align", value }),
+  });
+  if (placement.kind !== "paragraph") for (const axis of ["width", "height"] as const) {
+    fields.push({ id: axis, label: axis === "width" ? "排版宽度" : "排版高度", control: "number",
+      minimum: 1, value: placement.size[axis],
+      operation: value => ({ kind: "placement.resize", axis, value }) });
+  }
+
+  const spacing: NleInspectorFieldDraft[] = [];
+  addMetric("letterSpacingPx", spacing);
+  addMetric("wordSpacingPx", spacing);
+  addMetric("lineHeight", spacing);
+  const paint = textPaintControls(parameters.paints);
+  const backdrop = textBackdropControls(parameters.backdrop);
+  return {
+    fields: [{
+      id: "body", label: "正文", control: "multiline", value: plainText(parameters.children),
+      textOperation: edit => ({ kind: "text.replace", ...edit }),
+    }, ...fields, ...paint.fillFields, ...spacing, ...backdrop.fields, ...paint.effectFields],
+    groups: [
+      { id: "spacing", label: "间距", fields: spacing.map(field => field.id), collapsed: true },
+      backdrop.group,
+      ...paint.groups,
+    ],
+    toggleRows: [{ label: "字形", buttons: styleButtons }],
+    pairs: [
+      ...(placement.kind === "paragraph" ? [] :
+        [{ label: "排版尺寸", fields: ["width", "height"], prefixes: ["W", "H"] }] as const),
+      backdrop.pair, ...paint.pairs,
+    ],
+  };
 }
 
 function editTypography(typography: NleTextTypography, field: string, value: unknown): NleTextTypography {
   if (!Object.hasOwn(typographyFields, field)) throw new Error(`Unknown Fine Text typography field ${field}.`);
-  if (typeof value !== "number" || !Number.isFinite(value) || field === "fontSizePx" && value <= 0) {
+  const bounds = typographyFields[field as keyof typeof typographyFields] as { readonly minimum?: number; readonly maximum?: number };
+  if (typeof value !== "number" || !Number.isFinite(value) || value < (bounds.minimum ?? -Infinity)
+    || value > (bounds.maximum ?? Infinity) || field === "fontWeight" && !Number.isInteger(value)) {
     throw new Error(`Fine Text typography field ${field} has an invalid value.`);
   }
   return { ...typography, [field]: value };
@@ -90,35 +122,72 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
   assertTextFineParameters(parameters);
   let next: TextFineParameters;
   switch (edit.kind) {
-    case "text.set": {
-      const { node, value } = edit;
-      if (typeof value !== "string" || !textRuns(parameters.children).some(run => run.id === node)) {
-        throw new Error(`Fine Text ${item.id} edit requires an existing text run and text.`);
+    case "text.replace":
+      next = editTextFineDocument(parameters, edit.before, edit.replacements);
+      break;
+    case "placement.align": {
+      const { value } = edit;
+      const placement = parameters.placement;
+      if (placement.kind === "flow" && value === "justify") {
+        next = { ...parameters, placement: { ...placement, inlineAlign: value } };
+      } else if (value === "left" || value === "center" || value === "right") {
+        if (placement.kind === "paragraph") next = { ...parameters, placement: { ...placement, align: value } };
+        else if (placement.kind === "flow") next = { ...parameters, placement: { ...placement, inlineAlign: value } };
+        else throw new Error(`Fine Text ${item.id} placement does not support alignment.`);
+      } else {
+        throw new Error(`Fine Text ${item.id} alignment is invalid.`);
       }
-      const replace = (children: readonly NleTextNode[]): readonly NleTextNode[] => children.map(child =>
-        child.kind === "group" ? { ...child, children: replace(child.children) }
-          : child.kind === "text" && child.id === node ? { ...child, text: value } : child);
-      next = { ...parameters, children: replace(parameters.children) };
+      break;
+    }
+    case "placement.resize": {
+      const { axis, value } = edit;
+      const placement = parameters.placement;
+      if (placement.kind === "paragraph" || (axis !== "width" && axis !== "height") || typeof value !== "number") {
+        throw new Error(`Fine Text ${item.id} placement edit requires a dimension and size.`);
+      }
+      next = { ...parameters, placement: { ...placement, size: { ...placement.size, [axis]: value } } };
       break;
     }
     case "typography.set":
       next = { ...parameters, typography: editTypography(parameters.typography, String(edit.field), edit.value) };
       break;
-    case "font.set": {
-      const { index, value } = edit;
-      const { fonts } = parameters.typography;
-      if (typeof index !== "number" || !Number.isSafeInteger(index) || fonts?.[index] === undefined
-        || typeof value !== "string") throw new Error(`Fine Text ${item.id} requires an existing font source and a replacement.`);
-      readNleTextFontSource(value);
-      next = { ...parameters, typography: { ...parameters.typography, fonts: fonts.map((font, i) => i === index ? value : font) } };
+    case "italic.set": {
+      if (typeof edit.value !== "boolean") throw new Error(`Fine Text ${item.id} italic edit is invalid.`);
+      next = { ...parameters, typography: { ...parameters.typography, fontStyle: edit.value ? "italic" : "normal" } };
       break;
     }
-    case "fill.set": {
-      const index = solidFillIndex(parameters);
+    case "fonts.set": {
       const { value } = edit;
-      if (index < 0 || typeof value !== "string") throw new Error(`Fine Text ${item.id} requires a solid fill to edit.`);
-      next = { ...parameters, paints: parameters.paints.map((paint, i) => i === index
-        ? { kind: "fill", paint: { kind: "solid", color: value } } : paint) };
+      if (!Array.isArray(value)) throw new Error(`Fine Text ${item.id} requires an ordered font list.`);
+      const { fonts: _fonts, ...typography } = parameters.typography;
+      next = { ...parameters, typography: value.length === 0 ? typography : { ...typography, fonts: [...value] } };
+      break;
+    }
+    case "paint.set":
+      next = { ...parameters, paints: editTextPaint(parameters.paints, edit.layer, edit.field, edit.value) };
+      break;
+    case "backdrop.set":
+      next = { ...parameters, backdrop: editTextBackdrop(parameters.backdrop, edit.field, edit.value) };
+      break;
+    case "decoration.set": {
+      const { decoration, ...rest } = parameters;
+      const { line, value } = edit;
+      if (typeof value !== "boolean" || (line !== "underline" && line !== "line-through")) {
+        throw new Error(`Fine Text ${item.id} decoration edit is invalid.`);
+      }
+      const lines = new Set(decoration?.line.split(" "));
+      if (value) lines.add(line);
+      else lines.delete(line);
+      const combined = htmlTextDecorationLines.find(candidate => {
+        const parts = candidate.split(" ");
+        return parts.length === lines.size && parts.every(part => lines.has(part));
+      });
+      const { offsetPx, ...paint } = decoration ?? {
+        color: textFillColor(parameters.paints), thicknessPx: Math.max(1, (parameters.typography.fontSizePx ?? 16) * 0.05),
+      };
+      next = combined === undefined ? rest : { ...rest, decoration: {
+        ...paint, line: combined, ...(lines.has("underline") && offsetPx !== undefined ? { offsetPx } : {}),
+      } };
       break;
     }
     default:
@@ -143,7 +212,7 @@ const definition = { kind: nleComponentDefinitionKind, package: packageName, com
   },
 }] } satisfies NleComponentDefinitionContribution;
 const inspectorContribution = createNleInspectorPresentationContribution({
-  package: packageName, components: [{ component, project: inspector }],
+  package: packageName, components: [{ component, title: "文本", project: inspector }],
 });
 const render = { components: [{ symbol: component.symbol, render: renderTextFine }] } satisfies NleRenderContribution;
 
@@ -152,8 +221,7 @@ const starter: TextFineParameters = {
     letterSpacingPx: 0, wordSpacingPx: 0 },
   paints: [{ kind: "fill", paint: { kind: "solid", color: "#ffffff" } }],
   children: [{ kind: "text", id: "text", text: "Title" }],
-  placement: { kind: "flow", paddingPx: { top: 0, right: 0, bottom: 0, left: 0 }, inlineAlign: "center",
-    blockAlign: "center", wrap: "word", overflow: "visible", columns: 1, columnGapPx: 0 },
+  placement: { kind: "paragraph", align: "center" },
 };
 
 export const hypitPackage = {
@@ -163,6 +231,12 @@ export const hypitPackage = {
     { kind: "hypit.nle-render", value: render },
   ],
   catalog: [{ id: "text", kind: "hypit.nle-component", title: "Fine Text", value: {
-    component, parameters: starter, duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
+    component, parameters: starter,
+    layout: ({ width, height }: NleCanvas) => {
+      const boxWidth = width * 0.8;
+      const boxHeight = Math.min(width, height) * 0.1;
+      return { x: (width - boxWidth) / 2, y: (height - boxHeight) / 2, width: boxWidth, height: boxHeight, fit: "contain" as const };
+    },
+    duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
   } }],
 };

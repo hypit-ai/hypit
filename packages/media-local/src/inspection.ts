@@ -46,7 +46,7 @@ async function pixelFormats(
     pending = jsonProbe(executable, [
       "-v", "error", "-f", "lavfi", "-i", "color=s=1x1:d=0.001",
       "-print_format", "json", "-show_pixel_formats", "-show_entries",
-      "pixel_format=name:pixel_format_flags=alpha:component=bit_depth",
+      "pixel_format=name:pixel_format_flags=alpha,rgb:component=bit_depth",
     ], options).then((value) => Array.isArray(value.pixel_formats) ? value.pixel_formats : []);
     pixelFormatsByExecutable.set(executable, pending);
     void pending.catch(() => pixelFormatsByExecutable.delete(executable));

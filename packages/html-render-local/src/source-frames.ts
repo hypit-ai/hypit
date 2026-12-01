@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "@hypit/html-program";
-import { indexLocalVideoFrames, localVideoFrameOrdinal, planLocalVideoFrameSeek, type LocalVideoFrameIndex } from "@hypit/media-local";
+import { indexLocalVideoFrames, localPictureDecodeFilters, localPictureDecoderInputArgs, localVideoFrameOrdinal, planLocalVideoFrameSeek, type LocalVideoFrameIndex } from "@hypit/media-local";
 import { SourceFrameStore } from "./source-frame-store.js";
 import type { DecodedSourceFrame, SourceFrameWindow } from "./source-frame-store.js";
 import type { HtmlSourceFrameIndexReader } from "./types.js";
@@ -107,10 +107,7 @@ function decodeFilters(source: HtmlVideoSource): string {
     : source.interpretation.rotationDegrees === 90 ? "transpose=clock,"
       : source.interpretation.rotationDegrees === 180 ? "hflip,vflip,"
         : "transpose=cclock,";
-  const conversion = picture.colorMatrix === "rgb"
-    ? "scale=in_range=pc:out_range=pc"
-    : "scale=in_color_matrix=bt709:in_range=tv:out_range=pc";
-  return `${rotation}${conversion},format=${picture.alphaMode === "opaque" ? "rgb24" : "rgba"}`;
+  return rotation + localPictureDecodeFilters(picture).join(",");
 }
 
 type FrameDecodeInput = {
@@ -131,7 +128,9 @@ async function* runFrameDecoder(input: FrameDecodeInput,
     : seek.selection;
   const filters = [`select=${selection}`, ...(seek === undefined ? [] : ["showinfo"]), decodeFilters(input.decoder.source)];
   const child = spawn(input.ffmpegPath, [
-    "-v", seek === undefined ? "error" : "info", ...(seek?.inputArgs ?? []), "-noautorotate", "-i", input.decoder.path,
+    "-v", seek === undefined ? "error" : "info", ...(seek?.inputArgs ?? []),
+    ...localPictureDecoderInputArgs(input.decoder.source.interpretation.picture, input.decoder.metadata.codec, input.decoder.source.streamIndex),
+    "-noautorotate", "-i", input.decoder.path,
     "-map", `0:${input.decoder.source.streamIndex}`,
     "-vf", filters.join(","),
     "-fps_mode", "passthrough", "-frames:v", String(count),

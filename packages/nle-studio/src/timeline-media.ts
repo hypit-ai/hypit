@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ProjectMediaCatalog } from "@hypit/media-asset/service";
-import { nleCompositionDuration, nleItemEnd, nleTimeMappingRequiredDuration,
+import { nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
   type NleComposition, type NlePresentItem, type NleProject } from "@hypit/nle";
 import { compareExactTemporalValues, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
 
 function sourceClock(item: NlePresentItem, duration: ExactTemporalValue): TemporalMap {
+  if (item.source === "composition") return nleCompositionSourceMap(item, { id: item.composition, duration });
   const required = nleTimeMappingRequiredDuration(item.sourceTime);
   return { stages: [{
     target: { id: "item", duration: item.duration },
@@ -14,20 +15,17 @@ function sourceClock(item: NlePresentItem, duration: ExactTemporalValue): Tempor
   }] };
 }
 
-type MediaIdentity = (path: string, item: string) => string;
-
 /** Snapshot freshness. Sample reuse is decided using the compiled program. */
-export function renderedPreviewVersion(revision: number, generation: number, target: NleStudioRenderedPictureTarget): string {
-  return createHash("sha256").update(JSON.stringify([revision, generation, target])).digest("hex");
+export function renderedPreviewVersion(revision: number, generation: number, files: number, target: NleStudioRenderedPictureTarget): string {
+  return createHash("sha256").update(JSON.stringify([revision, generation, files, target])).digest("hex");
 }
 
 export function timelinePreviewSources(
   project: NleProject,
   composition: NleComposition,
   catalog: ProjectMediaCatalog,
-  mediaIdentity: MediaIdentity,
   options: {
-    readonly media: boolean; readonly renderedPicture: boolean; readonly renderedAudio: boolean; readonly revision: number;
+    readonly media: boolean; readonly renderedPicture: boolean; readonly renderedAudio: boolean; readonly revision: number; readonly fileGeneration: number;
   },
 ): Readonly<Record<string, NleStudioTimelinePreview>> {
   const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry]));
@@ -37,27 +35,27 @@ export function timelinePreviewSources(
   const hasAudio = (child: NleComposition): boolean => {
     const cached = audioOutputs.get(child.id);
     if (cached !== undefined) return cached;
-    const audible = child.tracks.some(track => track.audioEnabled && track.items.some(item => {
-      if (!item.enabled) return false;
-      if (item.kind === "adjust") return track.kind === "audio";
-      if (item.audio === undefined) return false;
-      return item.source !== "composition" || hasAudio(children.get(item.composition)!)
+    const { audioOrder, located } = selectNleCompositionOutputs(project, child, { audio: true, picture: false });
+    const audible = audioOrder.some(id => {
+      const { item } = located.get(id)!;
+      return item.kind !== "present" || item.source !== "composition" || hasAudio(children.get(item.composition)!)
         || item.audio.processes?.some(process => process.enabled) === true;
-    }));
+    });
     audioOutputs.set(child.id, audible);
     return audible;
   };
   const result: [string, NleStudioTimelinePreview][] = [];
   for (const track of composition.tracks) {
-    if (track.role !== "picture" && track.role !== "audio") continue;
+    const pictureRole = track.role === "picture";
+    if (!pictureRole && track.role !== "audio") continue;
     for (const item of track.items) {
       if (item.kind !== "present") continue;
       if (item.source === "composition") {
         const child = children.get(item.composition)!;
-        const duration = nleCompositionDuration(child);
+        const duration = nleCompositionDuration(project, child);
         if (duration.ticks === "0") continue;
         const target = { kind: "composition", composition: child.id } as const;
-        const version = versions.get(child.id) ?? renderedPreviewVersion(options.revision, catalog.generation, target);
+        const version = versions.get(child.id) ?? renderedPreviewVersion(options.revision, catalog.generation, options.fileGeneration, target);
         versions.set(child.id, version);
         const clock = { duration, sourceTime: sourceClock(item, duration) };
         const picture = options.renderedPicture && item.picture !== undefined
@@ -70,15 +68,15 @@ export function timelinePreviewSources(
         }]);
         continue;
       }
-      if (item.source === "component" && options.renderedPicture && track.role === "picture" && item.picture !== undefined) {
+      if (item.source === "component" && options.renderedPicture && pictureRole && item.picture !== undefined) {
         const target = { kind: "component", composition: composition.id, item: item.id } as const;
         result.push([item.id, { start: item.start, picture: { target,
-          version: renderedPreviewVersion(options.revision, catalog.generation, target),
+          version: renderedPreviewVersion(options.revision, catalog.generation, options.fileGeneration, target),
           range: { start: item.start, end: nleItemEnd(item) } } }]);
         continue;
       }
-      if (!options.media || item.source !== "media") continue;
-      const media = mediaIdentity(item.asset.path, item.id);
+      if (!options.media || !("asset" in item)) continue;
+      const media = item.asset.path;
       const entry = entries.get(media);
       if (entry?.state !== "available") continue;
       const { picture, duration } = entry;
