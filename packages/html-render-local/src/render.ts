@@ -93,7 +93,7 @@ async function frameBufferVisual(input: {
     "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
     "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:fullrange=off",
     "-movflags", "+faststart", input.destination,
-  ], { stdio: ["pipe", "ignore", "pipe"] });
+  ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
   let diagnostic = "";
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
   const encoderExit = once(ffmpeg, "exit") as Promise<[number | null]>;
