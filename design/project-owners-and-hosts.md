@@ -46,15 +46,16 @@ lifecycle are defined in [Project Boundary and Project Host](project-host.md).
 | Layer | Persistence | Examples |
 | --- | --- | --- |
 | Author object | durable | NLE Project, Canvas, Scene, Script, Feedback |
-| View | durable editor choice | track lock, durable NLE layout |
-| Open Service session | ProjectHost lease lifetime | undo, single writer, watchers, dirty state |
-| Host or frontend session | Surface lifetime | selection, playhead, hover, panel state |
+| Open Service session | ProjectHost lease lifetime | working revision, undo, dirty state |
+| Product Session | Surface lease lifetime | active Composition, track locks, track layout linking |
+| Frontend interaction | Browser view lifetime | selection, playhead, zoom, hover |
+| Browser preference | Local browser storage | workspace panel sizes, appearance, language |
 | Projection | derived | timeline scene, canvas cards, inspector model |
 | Rebuildable cache | derived | waveform, thumbnail, preview frame, object index |
 
-A value enters an author object when it changes the work or a durable author choice. It enters a View when it
-changes the reopened editing arrangement. Session values support the current interaction. Projections and
-caches derive from their authorities.
+A value enters an author object when it changes the work or a durable author choice. For example, the layout of
+a Picture Item is an NLE fact. Session values support the current interaction. Projections and caches derive
+from their authorities.
 
 ## Local filesystem layout
 

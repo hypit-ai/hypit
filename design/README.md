@@ -1,5 +1,8 @@
 # Hypit design authority
 
+[Architecture walkthrough](package-architecture.md) explains how npm installation, package activation, component
+contributions, TSX source, SVML editing and delivery fit together.
+
 ## Reading map
 
 Read the current system from authority toward implementation.

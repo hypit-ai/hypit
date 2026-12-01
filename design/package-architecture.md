@@ -1,29 +1,58 @@
-# Package architecture and intermediate representations
+# Hypit architecture from project source to delivery
 
-> Status: current package-boundary proposal. A package is created only when its release, ownership, consumer,
-> selection, platform-weight or deployment boundary is real.
+This guide follows a project from its files and installed packages through Studio editing, preview and export.
+The [system constitution](system-constitution.md) defines the cross-owner rules.
+
+## Project files and the running application
+
+A Hypit project is an ordinary directory. Its files record the edit, its inputs and the selected implementations.
+
+| File or directory | What it controls |
+| --- | --- |
+| `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml` | npm dependencies, their exact resolved versions or workspace links, and the local packages included in the workspace. |
+| `hypit.project.json` | Which installed packages Hypit activates and which package offerings appear in creation surfaces. An activated package can resolve an existing item's symbol even when its offering is hidden. |
+| `packages/` inside the project | Project-owned Component and Operator implementations. These are ordinary npm packages and use the same activation mechanism as installed official packages. |
+| `authors/` or `scripts/` | Ordinary project code that prepares inputs, materializes an edit, or calls an owner Service explicitly. The project chooses its organization. |
+| `film.svml` or another `.svml` file | The editable NLE document, including Compositions, tracks, placed items, exact time, spatial placement and relationships. |
+| `media/` and other owner files | Accepted Media Asset records and resources, as well as separate owner documents such as Script, aligned transcripts, Canvas and Feedback. |
+| `exports/` and `.hypit/cache/` | Delivered files and rebuildable working data, respectively. A delivery becomes a Project Media Asset through an explicit Media adoption. |
+
+The [Project Boundary design](project-host.md) specifies the manifest, package loading and document lifetimes.
+The [owner map](project-owners-and-hosts.md#local-filesystem-layout) records project and per-user data locations.
+
+In the local distribution, `@hypit/hypit` wires the ApplicationHost, installed Product Providers and Executor
+ports. Desktop, the browser, CLI and Agent are callers of that backend. An open project has one ProjectHost
+within that ApplicationHost. It resolves the project packages, shares the Media Service and leases owner
+Services to callers that open specific files. An NLE Studio Product Session leases the NLE Service for its
+chosen SVML document and keeps session-level navigation and track locks. The ProjectHost lifetime can span
+several Product Sessions, including Canvas and Studio. See the [distribution entry point](../src/application-node.ts)
+and the [host hierarchy](project-host.md#host-hierarchy-and-lifetimes).
 
 ## Representation boundaries
 
-Author programs materialize durable NLE Project facts. The delivery compiler reads an accepted snapshot and
-produces resource-complete `HtmlProgram` and `AudioProgram` values for one request. Picture and Audio share the
-exact occurrence and source-time computation inside the compiler. Executors consume the resulting programs and
-own local decoding, capture, process state, caches and encoding.
+| Layer | What lives there |
+| --- | --- |
+| Project author program | TSX and ordinary modules assemble a Composition from explicitly selected inputs. A caller can materialize that source into a new NLE document. |
+| Editable NLE document | SVML stores the current edit. Studio saves edits here, including changes to the parameters or Media bindings of a placed component. Re-materializing from TSX is a separate operation. |
+| Execution programs | The delivery compiler resolves one accepted NLE revision, Media and installed render contributions into request-specific `HtmlProgram` and `AudioProgram` values. Preview and delivery use the same underlying compiler semantics. |
+| Local execution | The selected Executor runs browser capture or frame preparation and Audio processing as required by the request. It owns the relevant processes, caches and output encoding. |
+
+The project and component sources can be read and changed independently of a particular delivery.
+See [Component authoring](authoring.md), [SVML](../packages/nle/SVML.md) and
+[HTML delivery](html-video-delivery.md) for the boundaries between these representations.
 
 ## Current release shape
 
-The package graph remains small while separating platform execution from owner semantics:
+Selected source dependencies show the release boundaries:
 
 ```text
-@hypit/temporal
-  ├── @hypit/media
-  ├── @hypit/media-asset
-  └── @hypit/nle
-
 Composition Sources -> @hypit/nle/authoring
 @hypit/script/timing -> @hypit/temporal + @hypit/timed-transcript
+@hypit/media -> @hypit/temporal
+@hypit/media-asset -> @hypit/media + @hypit/temporal
+@hypit/nle -> @hypit/media + @hypit/project + @hypit/temporal
 @hypit/project    -> @hypit/media-asset + @hypit/execution (client types)
-@hypit/html-render-local -> @hypit/html-program
+@hypit/html-render-local -> @hypit/html-program + @hypit/media-local
 @hypit/html-chromium-local -> @hypit/html-render-local
 @hypit/html-electron-local -> @hypit/html-render-local
 @hypit/html-video -> @hypit/html-program + @hypit/audio-program
@@ -47,6 +76,20 @@ vocabulary and pure materialization to the NLE document within the NLE release.
 
 The NLE release contains the SVML Reader, serializer and current schema. A separate serialization release becomes
 justified when an independent owner consumes the same format with its own release lifecycle.
+
+## Repository source map
+
+| To understand or change | Start here |
+| --- | --- |
+| Local CLI and Host wiring | [CLI entry point](../src/cli.ts) and [Node distribution](../src/application-node.ts) |
+| Project package activation and owner leases | [Project Host](../packages/project/src/host.ts), [Node package lookup](../packages/project/src/node/index.ts) and [package environment](../packages/project/src/package-environment.ts) |
+| SVML shape, author programs and edit transactions | [SVML Reader and writer](../packages/nle/src/svml.ts), [JSX authoring](../packages/nle/src/authoring.ts) and [Project Service](../packages/nle/src/service.ts) |
+| What a Component declares and how an Inspector edit reaches it | [Component definition](../packages/nle/src/surface/component-definition.ts), [Inspector contract](../packages/nle/src/surface/inspector.ts) and the [Editing Surface](../packages/nle/src/surface/surface.ts) |
+| Studio session and browser UI | [Product session backend](../packages/nle-studio/src/host.ts), [session protocol](../packages/nle-studio/src/protocol.ts) and [Studio browser entry](../packages/nle-studio/src/browser/Studio.tsx) |
+| Compilation and local export | [Render contribution types](../packages/nle-delivery/src/render-contribution.ts), [Delivery Service](../packages/nle-delivery/src/index.ts) and [local video Executor](../packages/html-video-local/src/index.ts) |
+
+Add a new project's reusable behavior inside that project's `packages/`. Change the framework packages above
+when the shared loading, editor or execution contract itself needs to change.
 
 ## Core package responsibilities
 
@@ -107,8 +150,9 @@ execution state belongs to each request.
 
 `@hypit/html-video` owns the platform-neutral delivery plan and Executor contract. `@hypit/html-render-local`
 owns request-local staging, HTTP serving, worker supervision, ordered frame joining and the `HtmlCaptureBackend`
-contract. `@hypit/html-chromium-local` captures frame buffers; `@hypit/html-electron-local` transfers committed shared
-GPU textures into WebCodecs. `@hypit/media-local` closes and inspects the selected local FFmpeg/FFprobe toolchain,
+contract. `@hypit/html-chromium-local` captures frame buffers. `@hypit/html-electron-local` can transfer committed shared
+GPU textures into WebCodecs, and provides a frame-buffer path for fallback. `@hypit/media-local` closes and inspects
+the selected local FFmpeg/FFprobe toolchain,
 executes the closed Audio graph and muxes terminal outputs.
 `@hypit/html-video-local` composes these operating-system capabilities as a local `HtmlVideoExecutor`.
 
@@ -197,19 +241,24 @@ See [Invocation ownership and capacity](explicit-programs-and-execution.md#capab
 
 ## Component package contract
 
-A project component package is an ordinary npm package selected by the Project Boundary and lockfile. It may export:
+A project package exports a named `hypitPackage` from the npm subpath `./hypit`. The manifest activates the
+package. SVML references a specific implementation by `(package, symbol)`. The package can expose several
+symbols and several creation recipes for one symbol without creating separate npm packages.
 
-- an authoring component or materializer;
-- stable parameter declarations and editable slots;
-- explicit Media input names;
-- finite authoring projections for Timeline or Inspector surfaces;
-- one render contribution for a supported package symbol, with a local Picture visual, an effect
-  implementation or a Picture sampling implementation.
+| Contribution | What the package supplies | What consumes it |
+| --- | --- | --- |
+| `hypitPackage.catalog` | Stable offering IDs, labels, optional previews and concrete creation recipes with initial parameters. | The Project selects offering IDs. Studio shows the selected recipes and requests their materialization. |
+| `hypit.nle-component-definition` | The Component symbol's track role and readable source time. Text and subtitle symbols also supply `readText`. A symbol can declare groups eligible for named managed values. | The NLE owner validates the item and projects its placement and plain text. |
+| `hypit.nle-inspector-presentation` | A title and a finite form whose fields and collections describe values the package can expose. | The Editing Surface projects the form. Studio supplies controls, sections and the interaction. |
+| `hypit.nle-authoring` | Package parameter edits and explicitly named Media inputs, including inputs derived from collection rows. | The Host resolves a field operation against the current projection. The package validates the change and returns closed values for an NLE transaction. |
+| `hypit.nle-render` | Rendering for the symbol. A Picture Component returns its local region and an `HtmlVisual`. | The delivery compiler resolves Media inputs and prepares Picture sampling for preview or delivery. |
 
-The package owns parameter meaning and validation. NLE owns the occurrence, placement and bindings.
-The delivery compiler translates these facts into exact source reads and control positions. Picture
-implementations produce the same result for a given requested frame regardless of request order.
-A component with a preparation phase may derive reusable data for its local frame function.
+Package code owns parameter meaning and local rendering. The SVML occurrence owns its selected values, source-time
+map, placement and Media bindings. The compiler gives the visual read-only Source time, Item time, Item duration
+and resolved layout frame dimensions. A visual produces the same result at a given sample regardless of sampling
+order. The [Editing Surface](nle-surface.md#presentation-and-authoring-facets) and
+[render contribution contract](../packages/nle-delivery/README.md#project-package-render-contributions) specify the
+interfaces in detail.
 
 ## Dependency and ownership rules
 
@@ -222,17 +271,16 @@ A component with a preparation phase may derive reusable data for its local fram
    nodes by implication.
 6. Executor-private plans, caches and process handles never enter any durable owner document.
 
-## Established vertical slice
+## Trace a placed component
 
-The Jensen ranking Project establishes the current vertical slice:
-
-1. keep the current exact temporal foundation and NLE owner schemas;
-2. accept a 99-Item SVML Project containing Media, Components, Picture and Audio Processes and Transitions;
-3. resolve 41 Project Media Assets and five selected project packages;
-4. compile the accepted snapshot to closed Picture and Audio programs;
-5. start one Project-scoped 720×1280, 24 fps Delivery Action with a local HTML Video Executor;
-6. close one `HtmlProgram` and one `AudioProgram`, then execute 1397 Picture frames and the Audio graph into
-   H.264/AAC MP4;
-7. keep the completed resource outside Project Media until a caller explicitly adopts it.
-
-The production path establishes each durable seam before it becomes an independent release boundary.
+1. Start at the Component Present in SVML. Its `package` and `symbol` identify the implementation. Its parameters,
+   Media bindings, source-time map and layout describe this occurrence.
+2. Resolve the package through the project's npm dependencies and lockfile. Check its activation and offered
+   creation recipes in `hypit.project.json`. The package's `./hypit` entry point contributes the symbol definition
+   and its authoring, Inspector and render implementations.
+3. Look at the placement's authoring path. A TSX author program can materialize the occurrence into an SVML file.
+   In Studio, a catalog recipe supplies initial values for the same kind of occurrence. Subsequent Inspector edits
+   commit instance values and bindings to the open SVML document through the NLE owner.
+4. Follow preview and export to the render contribution. The compiler resolves the occurrence and its resources
+   from one accepted revision. A Delivery Action sends the compiled Picture and Audio programs to the selected
+   Executor, which writes the output file. A separate Media adoption can bring the output back into the project.

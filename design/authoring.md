@@ -51,7 +51,7 @@ After materialization, an installed package can make its own closed values edita
 The exact `(package, symbol)` in the Project selects bounded Timeline, Inspector, authoring and temporal facets from
 the package chosen by the project lockfile. A presentation facet produces a finite read model; a pure authoring
 reducer accepts one semantic operation and returns a replacement closed value. The Host alone turns that value into
-an NLE transaction and retains revision, View-guard and validation authority.
+an NLE transaction and enforces the expected revision, session track locks and NLE validation.
 
 ## Composition Source
 
