@@ -88,6 +88,30 @@ export function validateNoizVoiceCloneInputs(request: GenerationRequestDraft): v
   }
 }
 
+export function validateNoizVoiceDesignPicture(artifact: BlobRef): void {
+  if (!artifact.mediaType.toLowerCase().startsWith("image/")) {
+    throw new Error("Noiz Voice Design picture must be an image");
+  }
+}
+
+export function validateNoizVoiceDesignInputs(request: GenerationRequestDraft): void {
+  const description = request.ports.voiceDescription?.[0];
+  if (typeof description === "string") {
+    const length = [...description.trim()].length;
+    if (length < 20 || length > 1_000) {
+      throw new Error("Noiz Voice Design description must contain 20 to 1,000 characters");
+    }
+  }
+  const picture = request.ports.picture?.[0];
+  if (typeof picture === "object") validateNoizVoiceDesignPicture(picture.artifact);
+}
+
+export function validateNoizVoiceDesignRequest(request: GenerationRequest): void {
+  if (!request.ports.voiceDescription?.length && !request.ports.picture?.length) {
+    throw new Error("Noiz Voice Design requires a description or picture");
+  }
+}
+
 export function validateNoizYue2MusicInputs(request: GenerationRequestDraft): void {
   const ports = request.ports;
   for (const name of ["prompt", "lyrics", "lyricsPrompt", "abc", "title", "tags", "negativeTags"]) {

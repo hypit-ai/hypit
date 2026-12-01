@@ -229,6 +229,15 @@ export const hypiHubMappings: readonly GenerationWireMapping[] = [
     },
   },
   {
+    capability: { module: NOIZ_AUDIO, name: "noiz-voice-design" }, result: "audio", routes: [{ model: "noiz-voice-design" }],
+    fields: {
+      voiceDescription: { as: "value", field: "voice_description" },
+      picture: { as: "url", field: "picture" },
+      guidanceScale: { as: "value", field: "guidance_scale" },
+      loudness: { as: "value", field: "loudness" },
+    },
+  },
+  {
     capability: { module: NOIZ_AUDIO, name: "noiz-yue2-music" }, result: "audio", routes: [{ model: "noiz-yue2-music" }],
     fields: {
       prompt: { as: "value", field: "prompt" },
