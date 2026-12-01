@@ -1,12 +1,13 @@
 import { planNleSpatialEdit } from "../spatial-authoring.js";
-import { planNleComponentValueEdit } from "../component-value-authoring.js";
 import { findNleComposition } from "../project.js";
+import { indexNleProject } from "../indexing.js";
+import type { NleLayoutSource } from "../layout-source.js";
 import { type NleProjectService } from "../service.js";
-import type { NleProject } from "../types.js";
+import type { NleProject, NleTransition } from "../types.js";
 import { allNleCanvasAffordances, assertNleSpatialEditAllowed, projectNleCanvas, resolveNleSpatialItemCapabilities } from "./canvas.js";
 import { allNleTimelineAffordances, resolveNleTimelineItemCapabilities } from "./capabilities.js";
 import { assertNleProjectEditAllowed } from "./guard.js";
-import { createNleInspectorPresentationHost, type NleInspectorPresentationContribution } from "./inspector.js";
+import { createNleInspectorPresentationHost, type NleInspectorPackageMessage, type NleInspectorPresentationContribution } from "./inspector.js";
 import { mergeNleTimelineItemObservations, projectNleTimeline } from "./projection.js";
 import type { NleAuthoringHost } from "./authoring.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
@@ -38,6 +39,8 @@ export type NleEditingSurfaceOptions = {
   readonly authoring?: NleAuthoringHost;
   readonly componentDefinitions?: NleComponentDefinitions;
   readonly inspectorPresentations?: readonly NleInspectorPresentationContribution[];
+  readonly packageMessage?: NleInspectorPackageMessage;
+  readonly readLayoutSource?: (path: string) => NleLayoutSource;
   readonly timelinePolicy?: NleTimelineAffordancePolicy;
   readonly canvasPolicy?: NleCanvasAffordancePolicy;
 };
@@ -61,7 +64,7 @@ export class NleEditingSurface {
     this.#projectService = projectService;
     this.#options = options;
     this.#inspector = createNleInspectorPresentationHost(
-      options.inspectorPresentations ?? [], options.authoring,
+      options.inspectorPresentations ?? [], options.authoring, options.readLayoutSource, options.componentDefinitions, options.packageMessage,
     );
     this.#unsubscribeProject = projectService.subscribe((change) => {
       this.#emit({ kind: change.kind, status: this.status() });
@@ -104,23 +107,31 @@ export class NleEditingSurface {
     return () => this.#listeners.delete(listener);
   }
 
+  transitionTitle(transition: NleTransition, locale?: string): string {
+    this.#assertOpen();
+    return this.#inspector.transitionTitle(transition, locale);
+  }
+
   #observations(
-    project: NleProject, editing: NleEditingContext, extra: readonly NleTimelineItemObservation[],
+    project: NleProject, editing: NleEditingContext, extra: readonly NleTimelineItemObservation[], locale?: string,
   ): readonly NleTimelineItemObservation[] {
-    const packaged = this.#options.componentDefinitions?.text(
-      findNleComposition(project, editing.activeComposition),
-    ) ?? [];
-    return mergeNleTimelineItemObservations([...packaged, ...extra]);
+    const composition = findNleComposition(project, editing.activeComposition);
+    const text = this.#options.componentDefinitions?.text(project, composition) ?? [];
+    const titles = composition.tracks.flatMap(track => track.items.flatMap(item => {
+      const title = this.#inspector.itemTitle(item, locale);
+      return title === undefined ? [] : [{ item: item.id, title }];
+    }));
+    return mergeNleTimelineItemObservations([...text, ...titles, ...extra]);
   }
 
   #context(project: NleProject): NleEditingContext {
     return this.#options.context ?? { activeComposition: project.rootComposition, lockedTracks: new Set() };
   }
 
-  #open(observations: readonly NleTimelineItemObservation[]): NleEditingSurfaceOpen {
+  #open(observations: readonly NleTimelineItemObservation[], locale?: string): NleEditingSurfaceOpen {
     const project = this.#projectService.snapshot();
     const editing = this.#context(project.project);
-    const merged = this.#observations(project.project, editing, observations);
+    const merged = this.#observations(project.project, editing, observations, locale);
     const timelineCapabilities = resolveNleTimelineItemCapabilities(project.project, editing);
     const spatialCapabilities = resolveNleSpatialItemCapabilities(project.project, editing);
     return {
@@ -145,17 +156,17 @@ export class NleEditingSurface {
     };
   }
 
-  observe(request: NleEditingSurfaceObservationRequest): NleEditingSurfaceObservation {
+  observe(request: NleEditingSurfaceObservationRequest, locale?: string): NleEditingSurfaceObservation {
     this.#assertOpen();
     if (request.kind === "status") return { kind: "status", value: this.status() };
     const extra = "observations" in request ? request.observations ?? [] : [];
-    if (request.kind === "open") return { kind: "open", value: this.#open(extra) };
+    if (request.kind === "open") return { kind: "open", value: this.#open(extra, locale) };
     const project = this.#projectService.snapshot().project;
     const editing = this.#context(project);
     if (request.kind === "transition-inspector") {
-      return { kind: request.kind, value: this.#inspector.transitionScene(project, editing, request.transition) };
+      return { kind: request.kind, value: this.#inspector.transitionScene(project, editing, request.transition, locale) };
     }
-    const observations = this.#observations(project, editing, extra);
+    const observations = this.#observations(project, editing, extra, locale);
     if (request.kind === "timeline") {
       const capabilities = resolveNleTimelineItemCapabilities(project, editing);
       return { kind: "timeline", value: projectNleTimeline(
@@ -172,7 +183,7 @@ export class NleEditingSurface {
     }
     return {
       kind: "inspector",
-      value: this.#inspector.scene(project, editing, request.item, observations),
+      value: this.#inspector.scene(project, editing, request.item, observations, locale),
     };
   }
 
@@ -200,24 +211,35 @@ export class NleEditingSurface {
       case "inspector.invoke":
         transaction = this.#inspector.planRowAction(project, editing, command.item, command);
         break;
+      case "inspector.list":
+        transaction = this.#inspector.planListEdit(project, editing, command.item, command);
+        break;
+      case "inspector.curve":
+        transaction = this.#inspector.planCurveEdit(project, editing, command.item, command);
+        break;
+      case "inspector.wheel":
+        transaction = this.#inspector.planWheelEdit(project, editing, command.item, command.section, command.edit);
+        break;
       case "transition-inspector.edit":
         transaction = this.#inspector.planTransitionEdit(project, editing, command.transition, command.section, command.field, command.value);
         break;
       case "spatial.edit": {
         const capabilities = resolveNleSpatialItemCapabilities(project, editing);
         assertNleSpatialEditAllowed(capabilities, command.item, command.edit);
-        transaction = planNleSpatialEdit(project, command.item, command.edit);
+        const track = indexNleProject(project).item(command.item)!.track.id;
+        const scope = editing.layoutLinkedTracks?.has(track) ? "track" : "item";
+        transaction = planNleSpatialEdit(project, command.item, command.edit, this.#options.readLayoutSource, scope);
         break;
       }
-      case "component-value.edit":
-        transaction = planNleComponentValueEdit(project, command.item, command.edit);
-        break;
       default: {
         const unknown: never = command;
         throw new Error(`Unknown NLE Editing Surface command: ${String((unknown as { kind?: unknown }).kind)}.`);
       }
     }
 
+    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
+      return { status: this.status(), projectChanged: false, invalidated: [] };
+    }
     const completed = assertNleProjectEditAllowed(editing, project, transaction, command.kind === "project.transact"
       ? resolveNleTimelineItemCapabilities(project, editing) : undefined);
     this.#options.componentDefinitions?.assertProject(completed);

@@ -38,8 +38,8 @@ export function verifyPictureInterpretation(value: unknown, subject = "PictureIn
   const picture = object(value, subject) as unknown as PictureInterpretation;
   const image = picture.colorPrimaries === "bt709" && picture.colorTransfer === "srgb"
     && picture.colorMatrix === "rgb" && picture.colorRange === "full" && picture.bitDepth === 8;
-  const video = picture.colorPrimaries === "bt709" && picture.colorTransfer === "bt709"
-    && picture.colorMatrix === "bt709" && picture.colorRange === "limited" && picture.bitDepth === 8;
+  const video = picture.colorPrimaries === "bt709" && (picture.colorTransfer === "bt709" || picture.colorTransfer === "srgb")
+    && (picture.colorMatrix === "bt709" || picture.colorMatrix === "bt601") && (picture.colorRange === "limited" || picture.colorRange === "full") && picture.bitDepth === 8;
   assert(image || video, `${subject} is not an implemented SDR picture interpretation.`);
   assert(picture.alphaMode === "opaque" || picture.alphaMode === "straight", `${subject}.alphaMode is unsupported.`);
 }
@@ -71,7 +71,14 @@ export function verifyMediaInspection(value: unknown): asserts value is MediaIns
       assert(stream.rotationDegrees === 0 || stream.rotationDegrees === 90
         || stream.rotationDegrees === 180 || stream.rotationDegrees === 270,
       `${subject}.rotationDegrees is invalid.`);
-      object(stream.picture, `${subject}.picture`);
+      const picture = object(stream.picture, `${subject}.picture`);
+      for (const key of ["colorPrimaries", "colorTransfer", "colorMatrix", "colorRange"]) {
+        const tag = picture[key];
+        assert(tag === undefined || (typeof tag === "string" && tag.length > 0), `${subject}.picture.${key} is invalid.`);
+      }
+      if (picture.bitDepth !== undefined) integer(picture.bitDepth, `${subject}.picture.bitDepth`, true);
+      assert(picture.alphaMode === undefined || picture.alphaMode === "opaque" || picture.alphaMode === "straight"
+        || picture.alphaMode === "premultiplied", `${subject}.picture.alphaMode is invalid.`);
     } else if (stream.kind === "audio") {
       integer(stream.sampleRate, `${subject}.sampleRate`, true);
       integer(stream.channels, `${subject}.channels`, true);

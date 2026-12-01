@@ -42,29 +42,77 @@ name current Project objects directly. There are no query, expression or fallbac
 
 ```xml
 <svml id="edit" name="Main edit" root="main">
-  <!-- shared-value and composition definitions -->
+  <!-- composition definitions -->
 </svml>
 ```
 
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
-| `svml` | `id`, `name`, `root` | `edit-rate` | `shared-value`, `composition` |
+| `svml` | `id`, `name`, `root` | `edit-rate` | `composition`, `parameter-record` |
+| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | none | one `parameters` |
 | `composition` | `id`, `name`, `width`, `height` | none | `track`, `transition`, `matte`, `group` |
-| `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust` |
+| `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust`, `layout-item` |
 
 `root` references one Project-owned Composition. Sibling `composition` elements are listed in authored order.
 Root selection and nested Composition references resolve by ID. `edit-rate` is a positive rational frame grid such as
 `24000/1001`, defaulting to `30/1`. It is shared by all Compositions. Item times stay exact and delivery has its own rate. `width` and `height` define its positive, unit-neutral Picture
-canvas. `track.kind` is `picture` or `audio`. The independent `picture-enabled` and `audio-enabled` booleans
+canvas. `track.kind` is `picture`, `audio` or `layout`. The independent `picture-enabled` and `audio-enabled` booleans
 gate the Track's contributions in each signal. Audio Tracks set `picture-enabled="false"`. A Picture Track can
 carry Audio from its Presents. Tracks are authored bottom-to-top in one list.
-Picture Item order is the direct back-to-front paint order within its Track, including overlapping Items. Audio
-contributions mix.
+Each Item reserves its half-open time window within its Track. Windows on one Track are disjoint, including
+disabled Items. Picture Track order defines paint order. Audio contributions on different Tracks mix.
+An accepted edit removes a previously occupied Track that becomes empty in the same transaction. Until that edit
+commits, all commands in the transaction can still refer to the Track.
 
-Picture Tracks declare a `picture`, `text`, `subtitle`, `filter` or `effect` role. Audio Tracks declare an `audio`
-or `effect` role. Text and subtitle Tracks contain Component Presents. Filter Tracks contain Adjust Items.
-Adjust Items use a filter or effect Track. Items on either of these roles carry a name.
+The programme ends at the latest Present's directly placed Picture or Audio edge. A Picture used as a Matte source
+supplies only the alpha input to its relation. Audio on that Present can still extend the mix. Adjust windows apply
+inside the programme. Layout Items supply layout values to their consumers. The edit range reaches the end of the
+last authored Item. Item enablement and Track signal switches gate evaluation while preserving those boundaries.
+
+Picture Tracks declare a `picture`, `text`, `subtitle`, `sticker`, `shape`, `filter`, `adjustment` or `effect` role. Audio Tracks
+declare an `audio` or `effect` role. Text, subtitle and shape Tracks contain Component Presents. Stickers use Component
+or Media Presents with a Picture appearance. Filter and adjustment
+Tracks contain Adjust Items. Adjust Items use a filter, adjustment or effect Track. Items on those roles carry a name.
 The authored Track order determines Picture paint order and the signal available to each Adjust.
+
+## Layout Items
+
+```xml
+<track id="layout" name="Layout" kind="layout" role="layout"
+       picture-enabled="false" audio-enabled="false">
+  <layout-item id="follow-speaker" path="layouts/interview.layout.json"
+               start="3/1" duration="1/1" enabled="true">
+    <source-time>
+      <linear target-start="0/1" target-end="1/1" source-start="0/1" rate="1/1" />
+    </source-time>
+  </layout-item>
+</track>
+```
+
+A Layout Item accepts `id`, `path`, `start`, `duration`, `enabled` and an optional `name`. Its `source-time`
+covers the Item's whole duration. The file path is relative to the Project root. A Picture's `<layout item="…" />`
+references an enabled Layout Item in the same Composition that covers its full interval. Several Picture Items can
+use the same Layout Item. A Layout track accepts only Layout Items and contributes no Picture, Audio or delivery
+duration.
+
+The UTF-8 `.layout.json` file has exactly these top-level keys.
+
+```json
+{
+  "format": "hypit.layout-source",
+  "sampleRate": { "numerator": 2, "denominator": 1 },
+  "samples": [
+    { "x": 120, "y": 80, "width": 1680, "height": 920, "fit": "cover" },
+    { "x": 160, "y": 96, "width": 1400, "height": 920, "fit": "cover", "contentX": 0.6 }
+  ]
+}
+```
+
+Each sample has the exact shape of an inline layout in the NLE API. Optional values use the ordinary layout
+defaults on every sample. The ordered samples occupy half-open intervals at the stated rational samples per
+second. Source duration equals the sample count divided by the sample rate. The Layout Item's own mapping selects
+samples in that finite range. Transition edge extension holds the consumer's first or last layout according to the
+side being extended.
 
 ## Present Items
 
@@ -73,7 +121,7 @@ Every Present has one source kind, exact Programme placement and one source-time
 ```xml
 <present id="take" name="Take" source="media"
          start="0/1" duration="10/1" enabled="true">
-  <media path="../media/take.media.json" />
+  <media path="media/take.media.json" />
   <source-time>
     <linear target-start="0/1" target-end="10/1"
             source-start="0/1" rate="1/1" />
@@ -94,22 +142,24 @@ Every Present has one source kind, exact Programme placement and one source-time
 
 The `source` attribute selects exactly one shape:
 
-- `media`: one `media` child;
-- `component`: one `component`, one `parameters`, zero or more `value`, and zero or more `media-input` children;
-- `composition`: one `composition ref` child.
+- `media`: one `media` child and at least one of `picture` and `audio`;
+- `media-frame`: one `media` and one `picture` child on a `picture` role Track. The `source-time` consists of
+  one unwrapped `linear` with `rate="0/1"` spanning the Item. `source-start` identifies a readable video sample on
+  the accepted Media clock;
+- `component`: one `component`, one `parameters`, one `picture`, zero or more `parameter-ref` and `media-input` children;
+- `composition`: one `composition ref`, one `picture` and one `audio` child on a `picture` role Track. An empty
+  `audio` child reads the nested mix without occurrence-local Audio Processes.
 
-Media paths are portable paths relative to the SVML document. Opening SVML does not inspect the target Media Asset.
+Media paths are portable project-root-relative paths. Opening SVML does not inspect the target Media Asset.
 A Composition occurrence references a sibling definition by id; definitions are reusable and cycles are invalid.
 
-### Component values
+### Component parameters and Media inputs
 
 ```xml
 <present id="board" source="component" start="2/1" duration="6/1" enabled="true">
   <component package="@project/ranking" symbol="board" />
   <parameters>{"entries":[{"id":"first","label":"First"}]}</parameters>
-  <value slot="style" ref="ranking-style" />
-  <value slot="badge">{"shape":"round"}</value>
-  <media-input name="entry:first" path="../media/first.media.json" />
+  <media-input name="entry:first" path="media/first.media.json" />
   <source-time>
     <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
   </source-time>
@@ -119,17 +169,19 @@ A Composition occurrence references a sibling definition by id; definitions are 
 </present>
 ```
 
-`parameters` is the occurrence-local package value. Each package-declared `value` slot contains either inline closed
-JSON or one `ref` to a compatible Project Shared Value. Inline and shared values have the same package meaning and
-lower to the same resolved slot map; ownership is not exposed to Component execution. They remain separate from
-`parameters`. `media-input` maps one package-owned input name to one Media Asset. Input names and value slot names
-cannot repeat within an occurrence.
+`parameters` contains the closed local parameters for this occurrence. `media-input` maps one package-owned
+input name to one Media Asset. Input names are unique within an occurrence.
 
 | Element | Required attributes | Optional attributes | Content |
 | --- | --- | --- | --- |
-| `value` | `slot` | none | inline closed JSON object |
-| `value` | `slot`, `ref` | none | empty; `ref` selects a compatible Project Shared Value |
 | `media-input` | `name`, `path` | none | empty |
+| `parameter-ref` | `ref` | none | empty |
+
+A component definition may declare disjoint groups of top-level parameter keys. A root-level record stores exactly the
+keys of one group for one component symbol. Each `parameter-ref` names a record for the same component symbol.
+Each group has one source for an occurrence. Referenced keys are absent from its local `parameters`. The installed
+component receives the combined parameters for text, source-time validation and rendering. Record names are unique
+within the component and group. References use the record ID.
 
 ## Exact time mappings
 
@@ -154,13 +206,20 @@ A zero linear rate is a hold. A negative rate is reverse. Wrap bounds must be su
 Item-local visible time to Media, Component or child-Composition time. `control-time` maps Item-local visible time to
 one package Operator's stable Control domain.
 
+A Composition Present can give `source-time` both `window-start` and `window-duration`. They store the visible
+read offset and the full target extent of the authored mapping, respectively. The visible read has the Present's
+`duration`, measured from `window-start`. With no explicit window the mapping spans the visible Item clock.
+For example, a two-second Item with `window-start="1/1" window-duration="5/1"` reads the authored map over `[1, 3)`.
+An extended clock may also include `window-boundaries`, an ordered comma-separated list of joins between the original
+pieces and their outward continuations. These joins keep each read's audio processing phase independent.
+
 ## Picture and Audio appearances
 
 ```xml
 <picture>
   <crop left="0.25" />
   <layout x="0" y="0" width="1920" height="1080"
-          fit="cover" content-x="0.5" content-y="0.5" />
+          fit="cover" content-x="0.5" content-y="0.5" rotation-degrees="15" />
   <reconstruction package="@project/picture" symbol="nearest">
     <parameters>{}</parameters>
   </reconstruction>
@@ -168,10 +227,10 @@ one package Operator's stable Control domain.
 </picture>
 ```
 
-`layout` is either an inline NLE-owned frame or one exact linked value:
+`layout` accepts a frame with explicit dimensions or a Composition-local Layout Item:
 
 ```xml
-<layout ref="hero-layout" />
+<layout item="follow-speaker" />
 ```
 
 An optional `crop` selects a rectangle from the original displayed Source before `layout` fits it to the frame.
@@ -180,12 +239,18 @@ and opposing insets must sum to less than one. For Media the Source uses its dis
 Component or a nested Composition it uses the extent of the published Picture. The crop belongs to the Item
 and remains independent of a linked layout.
 
-Inline `fit` is `fill`, `contain` or `cover`. `content-x` and `content-y` are optional normalized focal coordinates.
-`cover` clips its fitted Picture at the frame edges before local Processes. New Media and nested Composition
+`fit` is `fill`, `contain` or `cover`. `content-x` and `content-y` are optional normalized focal coordinates.
+A Layout Item reference supplies the complete layout from its sample, including fit and focal alignment.
+`cover` clips its fitted Picture at the frame edges before local Processes. Optional `mirrored="true"`
+reverses the frame's local X axis. Optional `rotation-degrees` then turns the frame clockwise about its centre
+in the parent Composition. Zero rotation and unmirrored orientation are the defaults. The writer normalizes
+rotation to `[0°, 360°)`. The `x`, `y`, `width` and `height` attributes describe the unrotated frame.
+New Media and nested Composition
 materialization use a centered frame with the selected Source aspect and `fit="fill"` when no layout is supplied.
-Media and Composition Presents may have Audio appearances. Component Presents supply Picture appearances.
+Media Presents use their selected appearances. Composition Presents have both appearances. Component and Media Frame
+Presents have a Picture appearance.
 Each appearance may contain ordered `process` elements. A Media Picture may select a package
-`reconstruction` for its mapped read. The selected implementation samples a timed Picture.
+`reconstruction` for its mapped read, including a held Media Frame. The selected implementation samples a timed Picture.
 
 ## Processes and Adjusts
 
@@ -201,8 +266,7 @@ A Process is ordered, occurrence-local use of one package Operator:
 </process>
 ```
 
-Its parameters are either the one inline `parameters` child or one `parameters-ref` attribute naming an Operator
-Shared Value. The two forms are mutually exclusive.
+Its closed parameters are stored in the `parameters` child.
 
 An occurrence-local Process can align the start or end of its Control interval to the corresponding Present edge:
 
@@ -214,6 +278,8 @@ An occurrence-local Process can align the start or end of its Control interval t
 domain. The example plays a quarter-second curve in the last sixth of a second of the Present. The curve holds at
 its boundaries outside that interval. A short Present crops the curve at the free end. An explicit Process map may
 also specify `control-duration` to retain the complete domain when a split preserves only part of the curve.
+The explicit map may extend past the current Item end. Evaluation uses its visible portion, and retime preserves the
+authored map.
 
 An Adjust applies one package Operator to the signal accumulated below its Track position:
 
@@ -229,13 +295,14 @@ An Adjust applies one package Operator to the signal accumulated below its Track
 </adjust>
 ```
 
-The containing Track selects Picture or Audio. Static values, keyframes and interpolation are package-owned JSON;
+The containing Track selects Picture or Audio. Its active window is the intersection of the Adjust interval and the programme.
+The Operator reads its authored control clock through that window. Static values, keyframes and interpolation are package-owned JSON;
 SVML does not add one element per effect or animated property.
 
 ## Transitions and Mattes
 
 ```xml
-<transition id="cut" outgoing="a" incoming="b"
+<transition id="cut" name="Soft dissolve" outgoing="a" incoming="b" duration="1/5"
             package="@project/transitions" symbol="dissolve">
   <parameters>{"softness":0.5}</parameters>
 </transition>
@@ -243,9 +310,13 @@ SVML does not add one element per effect or animated property.
 <matte id="mask" content="title" matte="shape" />
 ```
 
-Both are Composition-local relations between enabled Presents with Picture output. Transition time is the validated
-canonical overlap of its endpoints. Its package Controls use that local domain. A Matte uses the source Picture's
-alpha over the full content time range, in Composition coordinates.
+A Transition joins adjacent enabled Picture Presents on one Track. Its positive exact duration centers on their
+common cut. Each half fits within its endpoint
+and may touch the nearest Transition window. Its package Controls use that authored duration. The optional `name`
+labels this relation in the editor. A Matte names an enabled Picture Present as `matte` and an enabled Picture
+Present or Picture Adjust as `content` in the same Composition. The source covers the full target time range.
+Its alpha in Composition coordinates weights the Present contribution or mixes the Adjust's processed Picture
+with the accumulated Picture below the Adjust.
 
 ## Edit Groups
 
@@ -261,47 +332,12 @@ Members can occupy different Tracks and time ranges. A move supplies all members
 A split adds the right piece to the same Group. Unlinking members or deleting their Items retains the Group ID
 while at least two members remain and removes the Group otherwise.
 
-## Shared Values
-
-Shared Values live at Project scope and have one exact declaration owner.
-
-### Component slot
-
-```xml
-<shared-value id="caption-style" name="Caption style" owner="component">
-  <component package="@project/captions" symbol="fine" slot="style" />
-  <value>{"font":"Inter","size":64}</value>
-</shared-value>
-```
-
-### Operator parameters
-
-```xml
-<shared-value id="motion" name="Shared motion" owner="operator">
-  <operator package="@project/picture-effects" symbol="transform" />
-  <value>{"kind":"constant","state":{"rotationDegrees":0}}</value>
-</shared-value>
-```
-
-### NLE Picture layout
-
-```xml
-<shared-value id="hero-layout" name="Hero frame" owner="nle">
-  <picture-layout x="0" y="0" width="1920" height="1080" fit="cover" />
-</shared-value>
-```
-
-Component values bind only to the exact Component and slot. An occurrence may hold that slot inline, link it to a
-Shared Value, or unlink by copying the resolved shared value back inline. Operator values bind only to the exact
-Operator. `picture.layout` binds only to Picture layout. Shared Values do not contain references to other Shared
-Values.
-
 ## Validation and package responsibility
 
 Reading proceeds without executing package code or inspecting Media:
 
 1. the XML Reader validates the exact element and attribute structure;
-2. the NLE Project validator validates ids, references, time, track rules, relations and Shared Value bindings;
+2. the NLE Project validator validates ids, references, time, track rules and relations;
 3. a selected package contribution validates and edits its own closed Component or Operator values;
 4. Delivery compilation resolves installed implementations and Media for one accepted Project snapshot.
 

@@ -2,8 +2,10 @@ import {
   applyNleTransaction,
   indexNleComposition,
   nleCompositionDuration,
+  nleCompositionSourceMap,
   nleItemEnd,
   nleLinearTimeMapping,
+  sliceNleCompositionTime,
   sliceNleProcessTime,
   sliceNleTimeMapping,
   type NleCommand,
@@ -17,14 +19,13 @@ import {
   addExactTemporalValues,
   assertTemporalMapPieces,
   compareExactTemporalValues,
-  exactTemporalRational,
   exactTemporalZero,
   sealLocalTemporalDomain,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { studioFrameTime } from "./timeline-time.js";
+import { studioFrameBoundary as editFrame, studioFrameTime } from "./timeline-time.js";
 import type { NleStudioTrimRange } from "./protocol.js";
 
 type TrimEdge = "start" | "end";
@@ -103,31 +104,31 @@ export function planTrimEdge(
     throw new Error(`NLE Item ${item.id} trim must keep at least one edit frame inside Programme time.`);
   }
   const expands = compare(range.start, zero) < 0 || compare(range.end, item.duration) > 0;
-  if (item.kind === "adjust") {
-    sliceNleTimeMapping(item.controlTime, item.duration, range);
+  if (item.kind === "adjust" || (item.kind === "present" && item.source === "media-frame")) {
+    sliceNleTimeMapping(item.kind === "adjust" ? item.controlTime : item.sourceTime, item.duration, range);
     return;
   }
   if (expands && source === undefined) throw new Error(`NLE Item ${item.id} requires readable source bounds to extend.`);
   const constantTime = expands && source?.kind === "constant"
     ? nleLinearTimeMapping(item.duration, zero, { numerator: 0, denominator: 1 }) : undefined;
-  const mapping = sliceNleTimeMapping(constantTime ?? item.sourceTime, item.duration, range);
-  if (expands && source?.kind === "timed" && source.duration !== undefined) {
-    assertTemporalMapPieces(mapping.pieces,
-      sealLocalTemporalDomain({ id: `${item.id}:trim`, duration }),
-      sealLocalTemporalDomain({ id: `${item.id}:source`, duration: source.duration }));
+  if (item.kind === "present" && item.source === "composition") {
+    const resized = { ...item, ...sliceNleCompositionTime(item, range), duration };
+    if (source?.kind === "timed" && source.duration !== undefined) {
+      nleCompositionSourceMap(resized, { id: item.composition, duration: source.duration });
+    }
+  } else {
+    const mapping = sliceNleTimeMapping(constantTime ?? item.sourceTime, item.duration, range);
+    if (expands && source?.kind === "timed" && source.duration !== undefined) {
+      assertTemporalMapPieces(mapping.pieces,
+        sealLocalTemporalDomain({ id: `${item.id}:trim`, duration }),
+        sealLocalTemporalDomain({ id: `${item.id}:source`, duration: source.duration }));
+    }
   }
+  if (item.kind === "layout") return;
   for (const process of [...item.picture?.processes ?? [], ...item.audio?.processes ?? []]) {
     sliceNleProcessTime(process.controlTime, item.duration, range);
   }
   if (constantTime !== undefined) return { kind: "item.retime", id: item.id, time: constantTime };
-}
-
-function editFrame(value: ExactTemporalValue, rate: TemporalRate, ceil: boolean): number {
-  const { numerator, denominator } = exactTemporalRational(value);
-  const n = numerator * BigInt(rate.numerator);
-  const d = denominator * BigInt(rate.denominator);
-  const rem = n % d;
-  return Number(n / d + (ceil && rem > 0n ? 1n : !ceil && rem < 0n ? -1n : 0n));
 }
 
 function farthestFrame(anchor: number, limit: number, accepts: (frame: number) => boolean): number {
@@ -148,6 +149,53 @@ function farthestFrame(anchor: number, limit: number, accepts: (frame: number) =
   return anchor + direction * accepted;
 }
 
+function projectEdgeRange(current: ExactTemporalValue, minimum: number, maximum: number, rate: TemporalRate,
+  accepts: (frame: number) => boolean): NleStudioTrimRange | undefined {
+  if (maximum < minimum || !Number.isSafeInteger(minimum) || !Number.isSafeInteger(maximum)) return;
+  const before = Math.min(maximum, editFrame(current, rate, false));
+  const after = Math.max(minimum, editFrame(current, rate, true));
+  const left = before >= minimum && accepts(before) ? farthestFrame(before, minimum, accepts) : undefined;
+  const right = after <= maximum && accepts(after) ? farthestFrame(after, maximum, accepts) : undefined;
+  if (left === undefined && right === undefined) return;
+  const range = { minimum: left ?? after, maximum: right ?? before };
+  if (range.minimum === range.maximum && compare(studioFrameTime(range.minimum, rate), current) === 0) return;
+  return range;
+}
+
+/** Prepare both authored source windows in the same edit, using the normal trim constraints. */
+export function prepareRoll(
+  left: NleItem, right: NleItem, at: ExactTemporalValue, rate: TemporalRate,
+  sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
+): NleCommand[] {
+  const result = [
+    planTrimEdge(left, "end", at, rate, sourceForItem(left)),
+    planTrimEdge(right, "start", at, rate, sourceForItem(right)),
+  ].filter(command => command !== undefined);
+  return [...result, { kind: "item.roll", left: left.id, right: right.id, at }];
+}
+
+/** Present the connected legal range for one shared cut in whole edit frames. */
+export function projectRollRange(
+  project: NleProject, left: NleItem, right: NleItem,
+  sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
+): NleStudioTrimRange | undefined {
+  const rate = project.editRate;
+  const oneFrame = studioFrameTime(1, rate);
+  const minimum = editFrame(addExactTemporalValues(left.start, oneFrame), rate, true);
+  const maximum = editFrame(subtractExactTemporalValues(nleItemEnd(right), oneFrame), rate, false);
+  const current = right.start;
+  return projectEdgeRange(current, minimum, maximum, rate, frame => {
+    const at = studioFrameTime(frame, rate);
+    if (compare(at, current) === 0) return true;
+    try {
+      applyNleTransaction(project, { commands: prepareRoll(left, right, at, rate, sourceForItem) });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Project the connected legal range around the current edge onto Studio's edit-frame grid. */
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
@@ -160,11 +208,14 @@ export function projectTrimRange(
     : editFrame(addExactTemporalValues(item.start, oneFrame), rate, true);
   const maximum = edge === "end" ? (neighbor === undefined ? Number.MAX_SAFE_INTEGER : editFrame(neighbor, rate, false))
     : editFrame(subtractExactTemporalValues(end, oneFrame), rate, false);
-  if (maximum < minimum || !Number.isSafeInteger(minimum) || !Number.isSafeInteger(maximum)) return;
   const current = edge === "start" ? item.start : end;
-  const related = composition.transitions.some(value => value.outgoing === item.id || value.incoming === item.id)
+  const related = (item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout)
+    || (item.kind === "layout" && composition.tracks.some(track => track.items.some(candidate =>
+      candidate.kind === "present" && candidate.picture !== undefined
+      && "item" in candidate.picture.layout && candidate.picture.layout.item === item.id)))
+    || composition.transitions.some(value => value.outgoing === item.id || value.incoming === item.id)
     || composition.mattes.some(value => value.content === item.id || value.matte === item.id)
-    || (edge === "end" && compare(end, nleCompositionDuration(composition)) === 0
+    || (edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
       && project.compositions.some(value => value.tracks.some(track => track.items.some(candidate =>
         candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id))));
   const accepts = (frame: number): boolean => {
@@ -180,12 +231,5 @@ export function projectTrimRange(
       return false;
     }
   };
-  const before = Math.min(maximum, editFrame(current, rate, false));
-  const after = Math.max(minimum, editFrame(current, rate, true));
-  const left = before >= minimum && accepts(before) ? farthestFrame(before, minimum, accepts) : undefined;
-  const right = after <= maximum && accepts(after) ? farthestFrame(after, maximum, accepts) : undefined;
-  if (left === undefined && right === undefined) return;
-  const range = { minimum: left ?? after, maximum: right ?? before };
-  if (range.minimum === range.maximum && compare(studioFrameTime(range.minimum, rate), current) === 0) return;
-  return range;
+  return projectEdgeRange(current, minimum, maximum, rate, accepts);
 }

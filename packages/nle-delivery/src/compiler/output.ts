@@ -3,6 +3,7 @@ import {
   addExactTemporalValues,
   compareExactTemporalValues,
   exactTemporalZero,
+  exactTemporalFrameCount,
   subtractExactTemporalValues,
   temporalRangeRegionSet,
   type ExactTemporalValue,
@@ -30,18 +31,6 @@ function framePosition(frame: number, rate: HtmlFrameRate): ExactTemporalValue {
   };
 }
 
-/** Cover one positive exact duration with the selected rational output grid. */
-function frameCount(duration: ExactTemporalValue, rate: HtmlFrameRate): number {
-  assertFrameRate(rate);
-  const ticks = BigInt(duration.ticks);
-  const numerator = ticks * BigInt(duration.timeBase.numerator) * BigInt(rate.numerator);
-  const denominator = BigInt(duration.timeBase.denominator) * BigInt(rate.denominator);
-  assert(numerator > 0n, "Picture output duration must be positive.");
-  const count = (numerator + denominator - 1n) / denominator;
-  assert(count <= BigInt(Number.MAX_SAFE_INTEGER), "Picture frame count exceeds safe integer range.");
-  return Number(count);
-}
-
 /** Close an invocation-selected Picture range and grid into exact frame observations. */
 export function pictureFramePositions(
   program: CompilationGraph,
@@ -55,7 +44,7 @@ export function pictureFramePositions(
   temporalRangeRegionSet(program.domain, range);
   assert(compareExactTemporalValues(range.start, range.end) < 0,
     "Picture output range must be positive.");
-  const count = frameCount(subtractExactTemporalValues(range.end, range.start), rate);
+  const count = exactTemporalFrameCount(subtractExactTemporalValues(range.end, range.start), rate);
   if (frames !== undefined) {
     assert(frames.length > 0 && frames.every((frame, index) => Number.isSafeInteger(frame)
       && frame >= 0 && frame < count && (index === 0 || frame > frames[index - 1]!)),

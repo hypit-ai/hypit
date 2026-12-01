@@ -1,7 +1,8 @@
-import type { TemporalRate } from "@hypit/temporal/algebra";
+import type { ExactTemporalValue, TemporalRate } from "@hypit/temporal/algebra";
 import type { NlePictureExtent, NlePictureRect } from "../picture.js";
 import type { NleSpatialEdit } from "../spatial-authoring.js";
-import type { NleCanvas, NleEditGroup, NlePictureCrop, NlePictureLayout, NleSharedValue, NleTrack } from "../types.js";
+import type { NleParameterSourceEdit } from "../managed-parameters.js";
+import type { NleCanvas, NleEditGroup, NleParameterGroup, NlePictureCrop, NlePictureLayout, NlePresentItem, NleTrack } from "../types.js";
 
 /** Invocation-local package or Host description for one exact Item. */
 export type NleTimelineItemObservation = {
@@ -26,21 +27,23 @@ export type NleTimelineAffordancePolicy = Omit<NleTimelineItemCapabilities, "ite
 
 export type NleTimelineItemAffordances = NleTimelineAffordancePolicy & {
   readonly select: true;
+  readonly setEnabled: boolean;
+  readonly bindMatte: boolean;
+  readonly followLayout: boolean;
 };
 
 export type NleTimelineSceneItem = {
   readonly id: string;
   readonly track: string;
-  readonly kind: "present" | "adjust";
-  readonly source: "media" | "component" | "composition" | "adjust";
+  readonly kind: "present" | "adjust" | "layout";
+  readonly source: NlePresentItem["source"] | "adjust" | "layout";
   readonly signals: { readonly picture: boolean; readonly audio: boolean };
   readonly nestedComposition?: string;
+  readonly layoutItem?: string;
   readonly enabled: boolean;
   readonly startFrame: number;
   readonly durationFrames: number;
-  readonly anchoredProcesses: readonly (NleProcessAddressProjection & NleEdgeProcessTiming)[];
   readonly group?: string;
-  readonly stacking?: { readonly up?: string; readonly down?: string };
   readonly display: {
     readonly title: string;
     readonly text?: string;
@@ -56,6 +59,8 @@ export type NleTimelineSceneTrack = {
   readonly pictureEnabled: boolean;
   readonly audioEnabled: boolean;
   readonly locked: boolean;
+  readonly ownLayoutCount: number;
+  readonly layoutLinked: boolean;
   readonly items: readonly NleTimelineSceneItem[];
 };
 
@@ -69,6 +74,10 @@ export type NleTimelineScene = {
     readonly outgoing: string;
     readonly incoming: string;
     readonly operator: import("../implementation.js").PackageSymbol;
+    readonly cutFrame: number;
+    readonly durationFrames: number;
+    readonly startFrame: number;
+    readonly endFrame: number;
   }[];
   readonly transitionCuts: readonly {
     readonly frame: number;
@@ -78,7 +87,10 @@ export type NleTimelineScene = {
   }[];
   readonly mattes: readonly { readonly id: string; readonly content: string; readonly matte: string }[];
   readonly tracks: readonly NleTimelineSceneTrack[];
-  readonly maximumFrame: number;
+  /** Exclusive playback end on the edit grid. The last readable frame is one frame before it. */
+  readonly programmeEndFrame: number;
+  /** Latest authored Item boundary, including fractional positions. */
+  readonly editEndFrame: number;
 };
 
 export type NleSpatialItemCapabilities = {
@@ -86,17 +98,18 @@ export type NleSpatialItemCapabilities = {
   readonly replaceLayout: boolean;
   readonly translateFrame: boolean;
   readonly resizeFrame: boolean;
+  readonly rotateFrame: boolean;
   readonly setFit: boolean;
   readonly setFocus: boolean;
   readonly setCrop: boolean;
-  readonly shareLayout: boolean;
-  readonly linkLayout: boolean;
-  readonly unlinkLayout: boolean;
+  readonly followLayout: boolean;
+  readonly unfollowLayout: boolean;
 };
 
 export type NleCanvasAffordancePolicy = {
   readonly translateFrame: boolean;
   readonly resizeFrame: boolean;
+  readonly rotateFrame: boolean;
 };
 
 export type NleCanvasSceneLayer = {
@@ -104,18 +117,19 @@ export type NleCanvasSceneLayer = {
   readonly track: string;
   readonly title: string;
   readonly role: "present" | "adjust";
-  readonly source: "media" | "component" | "composition" | "adjust";
+  readonly source: NleTimelineSceneItem["source"];
   readonly enabled: boolean;
   readonly trackPictureEnabled: boolean;
   readonly layout?: NlePictureLayout;
-  readonly layoutRef?: string;
+  readonly layoutItem?: string;
   readonly crop?: NlePictureCrop;
   readonly content?: NlePictureRect;
   readonly affordances: {
     readonly select: true;
     readonly translate: boolean;
+    readonly rotate: boolean;
     readonly resize: false | {
-      readonly handles: readonly ["nw", "ne", "se", "sw"];
+      readonly handles: readonly ["n", "e", "s", "w", "nw", "ne", "se", "sw"];
       readonly minimumWidth: number;
       readonly minimumHeight: number;
       readonly aspectRatio: number;
@@ -133,78 +147,236 @@ export type NleCanvasScene = {
 export type NleSpatialEditKind = NleSpatialEdit["kind"];
 
 export type NleInspectorDomain = "where" | "when" | "how";
-export type NleInspectorControl = "readout" | "text" | "number" | "boolean" | "select" | "color";
+export type NleInspectorControl = "readout" | "text" | "multiline" | "number" | "boolean" | "select" | "color" | "font-stack" | "managed-parameter" | "media-input" | "exact-time" | "exact-time-range";
+export type NleInspectorTimeRange = { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue };
+export type NleInspectorValue = string | number | boolean | readonly string[] | ExactTemporalValue | NleInspectorTimeRange | null;
+export type NleInspectorEditValue = NleInspectorValue | NleInspectorTextEdit | NleParameterSourceEdit;
+export type { NleParameterSourceEdit };
+
+export type NleInspectorParameterSource = {
+  readonly record: string | null;
+  readonly options: readonly { readonly id: string; readonly name: string; readonly uses: number }[];
+};
+
+export type NleInspectorTextReplacement = {
+  /** UTF-16 offsets in the value after the preceding replacements. */
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+};
+
+export type NleInspectorTextEdit = {
+  readonly before: string;
+  readonly replacements: readonly NleInspectorTextReplacement[];
+};
+
+export type NleInspectorSlider = {
+  /** The value from which the rail fills. Defaults to the minimum. */
+  readonly origin?: number;
+  readonly rail?: "temperature" | "tint" | "saturation" | "vibrance" | {
+    readonly color: string;
+    readonly channel: "hue" | "chroma" | "lightness";
+  };
+};
+
+export const nlePictureInspectorSections = {
+  placement: "nle-picture-layout",
+  trajectory: "nle-layout-source",
+  crop: "nle-picture-crop",
+} as const;
+
+export const nleInspectorButtonIcons = [
+  "align-left", "align-center", "align-right", "align-top", "align-middle", "align-bottom", "align-justify",
+  "bold", "italic", "underline", "strikethrough",
+  "square", "circle",
+] as const;
+
+export type NleInspectorButtonIcon = typeof nleInspectorButtonIcons[number];
 
 export type NleInspectorField = {
   readonly id: string;
   readonly label: string;
   readonly control: NleInspectorControl;
-  readonly value: string | number | boolean;
+  readonly value: NleInspectorValue;
+  readonly textSize?: "short" | "long";
   readonly unit?: string;
   readonly minimum?: number;
   readonly maximum?: number;
+  /** Increment for the numeric control. The operation validates the values that the field accepts. */
   readonly step?: number;
-  readonly options?: readonly { readonly value: string; readonly label: string }[];
+  readonly slider?: NleInspectorSlider;
+  /** Single exact-time fields default to seconds. Frame display uses the Project's edit rate. */
+  readonly timeUnit?: "frames";
+  readonly positiveTime?: true;
+  readonly timeEditRate?: TemporalRate;
+  readonly options?: readonly { readonly value: string; readonly label: string;
+    readonly icon?: NleInspectorButtonIcon }[];
+  readonly display?: "segments";
+  readonly parameterSource?: NleInspectorParameterSource;
+  /** A declared Component Media input; its binding is edited through the Media input operation. */
+  readonly mediaSlot?: string;
   readonly editable?: true;
 };
 
-export type NleInspectorFieldDraft = Omit<NleInspectorField, "editable"> & {
+export type NleInspectorFieldDraft = Omit<NleInspectorField, "editable" | "parameterSource" | "timeEditRate"> & {
+  readonly parameterGroup?: NleParameterGroup;
   /** Process-local semantic operation projector. It is stripped from the Scene. */
   readonly operation?: (value: string | number | boolean) => unknown;
+  readonly fontOperation?: (sources: readonly string[]) => unknown;
+  readonly textOperation?: (edit: NleInspectorTextEdit) => unknown;
+  readonly timeOperation?: (value: ExactTemporalValue) => unknown;
+  readonly timeRangeOperation?: (value: NleInspectorTimeRange | null) => unknown;
 };
 
 export type NleInspectorCollectionRow = {
   /** Stable package-owned row identity, not an array index or document path. */
   readonly id: string;
   readonly label?: string;
+  readonly swatch?: string;
+  readonly modified?: true;
   readonly fields: readonly NleInspectorField[];
   readonly actions?: readonly NleInspectorRowAction[];
+  /** Field IDs used by the timed-text editor. */
+  readonly timedText?: {
+    readonly text: string;
+    readonly range: string;
+    readonly separator?: string;
+    /** The target row ID, or an empty string to move to the end. */
+    readonly moveBefore: string;
+    readonly append?: string;
+    readonly trailingSeparator?: string;
+  };
 };
 
 export type NleInspectorRowAction = {
   readonly id: string;
   readonly label: string;
+  readonly icon?: "trash" | "arrow-up" | "arrow-down" | "plus";
   readonly enabled: boolean;
 };
+
+export type NleInspectorListEdit =
+  | { readonly kind: "append" }
+  | { readonly kind: "remove"; readonly row: string }
+  | { readonly kind: "move"; readonly row: string; readonly before: string | null };
 
 export type NleInspectorCollection = {
   readonly id: string;
   readonly label: string;
+  readonly display?: "swatches" | "timed-text" | "disclosures";
+  readonly sample?: NleInspectorField;
+  readonly actions?: readonly NleInspectorRowAction[];
+  /** Repeat the collection's title for each foldout, preserving at least one row. */
+  readonly listEdits?: { readonly editable: boolean };
   readonly rows: readonly NleInspectorCollectionRow[];
 };
 
+type NleInspectorActionDraft = Omit<NleInspectorRowAction, "enabled"> & { readonly operation: () => unknown };
+
 export type NleInspectorCollectionRowDraft = Omit<NleInspectorCollectionRow, "fields" | "actions"> & {
   readonly fields: readonly NleInspectorFieldDraft[];
-  readonly actions?: readonly (Omit<NleInspectorRowAction, "enabled"> & { readonly operation: () => unknown })[];
+  readonly actions?: readonly NleInspectorActionDraft[];
 };
 
-export type NleInspectorCollectionDraft = Omit<NleInspectorCollection, "rows"> & {
+export type NleInspectorCollectionDraft = Omit<NleInspectorCollection, "rows" | "sample" | "actions" | "listEdits"> & {
   readonly rows: readonly NleInspectorCollectionRowDraft[];
+  readonly sample?: NleInspectorFieldDraft;
+  readonly actions?: readonly NleInspectorActionDraft[];
+  readonly listEdits?: { readonly operation: (edit: NleInspectorListEdit) => unknown };
 };
+
+export type NleInspectorCurvePoint = { readonly id: string; readonly x: number; readonly y: number };
+
+export type NleInspectorCurve = {
+  readonly id: string;
+  readonly label: string;
+  /** Encoding of the input coordinate when locating a sampled sRGB color. */
+  readonly input: "lightness" | "red" | "green" | "blue" | "hue" | "saturation";
+  /** A signed output in [-maximum, maximum], with zero at the middle of the graph. */
+  readonly offset?: { readonly maximum: number; readonly unit?: string };
+  readonly points: readonly NleInspectorCurvePoint[];
+  readonly initialPoints: readonly NleInspectorCurvePoint[];
+};
+
+export type NleInspectorCurvePlot = {
+  readonly display?: "stacked";
+  readonly curves: readonly NleInspectorCurve[];
+  readonly minimumSpacing: number;
+  readonly maximumPoints: number;
+  readonly editable?: true;
+};
+
+export type NleInspectorCurveEdit =
+  | { readonly kind: "insert"; readonly point: string; readonly x: number; readonly y: number }
+  | { readonly kind: "move"; readonly point: string; readonly x: number; readonly y: number }
+  | { readonly kind: "remove"; readonly point: string }
+  | { readonly kind: "reset" };
+
+export type NleInspectorColorWheel = {
+  readonly id: string;
+  readonly label: string;
+  /** Signed OKLab offsets. */
+  readonly a: number;
+  readonly b: number;
+  readonly lightness: number;
+};
+
+export type NleInspectorColorWheels = {
+  readonly amount: number;
+  readonly offsetMaximum: number;
+  readonly offsetStep: number;
+  readonly lightnessMaximum: number;
+  readonly lightnessStep: number;
+  readonly wheels: readonly NleInspectorColorWheel[];
+  readonly editable?: true;
+};
+
+export type NleInspectorColorWheelEdit =
+  | { readonly kind: "offset"; readonly wheel: string; readonly a: number; readonly b: number }
+  | { readonly kind: "lightness"; readonly wheel: string; readonly value: number }
+  | { readonly kind: "amount"; readonly value: number }
+  | { readonly kind: "reset"; readonly wheel: string };
+
+export type NleAdjustmentInspectorArea = "color" | "light" | "detail" | "lut" | "hsl" | "curves" | "selective-curves" | "wheels";
+export type NleInspectorArea = NleAdjustmentInspectorArea;
 
 export type NleInspectorSection = {
   readonly id: string;
-  readonly label: string;
+  /** Optional visible heading; the id addresses fields with or without a heading. */
+  readonly label?: string;
   readonly domain: NleInspectorDomain;
+  readonly area?: NleInspectorArea;
   readonly owner:
     | { readonly kind: "nle" }
     | { readonly kind: "package"; readonly symbol: import("../implementation.js").PackageSymbol }
-    | {
-        readonly kind: "shared-value";
-        readonly ref: string;
-        readonly name: string;
-        readonly declaration: NleSharedValue["declaration"];
-        readonly sharedBy: readonly string[];
-      }
     | { readonly kind: "host" };
   readonly fields: readonly NleInspectorField[];
+  readonly pairs?: readonly { readonly label: string; readonly fields: readonly [string, string];
+    readonly prefixes: readonly [string, string] }[];
+  /** Consecutive boolean fields presented on one row, with independent values and operations. */
+  readonly toggleRows?: readonly { readonly label: string; readonly buttons: readonly {
+    readonly field: string; readonly icon: NleInspectorButtonIcon;
+  }[] }[];
+  /** Collapsible runs of consecutive fields within this section. */
+  readonly groups?: readonly { readonly id: string; readonly label: string; readonly fields: readonly string[];
+    readonly collapsed?: true }[];
   readonly collections?: readonly NleInspectorCollection[];
+  readonly curvePlot?: NleInspectorCurvePlot;
+  readonly colorWheels?: NleInspectorColorWheels;
 };
 
-export type NleInspectorSectionDraft = Omit<NleInspectorSection, "owner" | "fields" | "collections"> & {
+export type NleInspectorFormDraft = Pick<NleInspectorSection, "pairs" | "toggleRows" | "groups"> & {
   readonly fields: readonly NleInspectorFieldDraft[];
   readonly collections?: readonly NleInspectorCollectionDraft[];
+  readonly curvePlot?: Omit<NleInspectorCurvePlot, "editable"> & {
+    readonly operation?: (curve: string, edit: NleInspectorCurveEdit) => unknown;
+  };
+  readonly colorWheels?: Omit<NleInspectorColorWheels, "editable"> & {
+    readonly operation?: (edit: NleInspectorColorWheelEdit) => unknown;
+  };
 };
+
+export type NleAdjustmentInspectorDraft = Readonly<Partial<Record<NleAdjustmentInspectorArea, NleInspectorFormDraft>>>;
 
 export type NleInspectorScene = {
   readonly item: string;
@@ -215,10 +387,12 @@ export type NleInspectorScene = {
 
 export type NleTransitionInspectorScene = {
   readonly id: string;
+  readonly title: string;
   readonly track: string;
   readonly outgoing: string;
   readonly incoming: string;
   readonly durationFrames: number;
+  readonly maximumDurationFrames: number;
   readonly operator: import("../implementation.js").PackageSymbol;
   readonly editable: boolean;
   readonly sections: readonly NleInspectorSection[];
@@ -238,5 +412,6 @@ export type NleEdgeProcessTiming = {
 export type NleInspectorProcess = NleProcessAddressProjection & {
   readonly enabled: boolean;
   readonly editable: boolean;
-  readonly timing: NleEdgeProcessTiming | { readonly edge: "mapping"; readonly canAlign: boolean };
+  readonly timing?: NleEdgeProcessTiming | { readonly edge: "mapping"; readonly canAlign: boolean };
+  readonly sections: readonly NleInspectorSection[];
 };

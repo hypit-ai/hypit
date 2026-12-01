@@ -1,3 +1,4 @@
+import { htmlTextDecorationLines, type HtmlTextDecoration } from "@hypit/html-program";
 import { assertNleTextFragment } from "@hypit/nle-delivery";
 import type { TextFineParameters, TextFinePathCommand, TextFinePlacement, TextFineSequence, TextFineSequenceState } from "./types.js";
 
@@ -173,8 +174,22 @@ function assertPathCommand(value: unknown, label: string): asserts value is Text
 function assertPlacement(value: unknown): asserts value is TextFinePlacement {
   const label = "NLE Fine Text placement";
   record(value, label);
+  if (value.kind === "paragraph") {
+    exactFields(value, ["kind", "align"], label);
+    if (!(value.align === "left" || value.align === "center" || value.align === "right")) {
+      throw new Error(`${label} paragraph alignment is invalid.`);
+    }
+    return;
+  }
+  record(value.size, `${label}.size`);
+  exactFields(value.size, ["width", "height"], `${label}.size`);
+  for (const dimension of [value.size.width, value.size.height]) {
+    if (typeof dimension !== "number" || !Number.isFinite(dimension) || dimension <= 0) {
+      throw new Error(`${label}.size requires positive dimensions.`);
+    }
+  }
   if (value.kind === "point") {
-    exactFields(value, ["anchorBlock", "anchorInline", "kind", "x", "y"], label);
+    exactFields(value, ["anchorBlock", "anchorInline", "kind", "size", "x", "y"], label);
     finite(value.x, `${label}.x`);
     finite(value.y, `${label}.y`);
     if (!(value.anchorInline === "start" || value.anchorInline === "center" || value.anchorInline === "end")
@@ -185,7 +200,7 @@ function assertPlacement(value: unknown): asserts value is TextFinePlacement {
   }
   if (value.kind === "path") {
     exactFields(value, [
-      "align", "commands", "endMarginPx", "kind", "orientation", "overflow", "reverse", "side",
+      "align", "commands", "endMarginPx", "kind", "orientation", "overflow", "reverse", "side", "size",
       "startMarginPx", ...(value.marginAnimation === undefined ? [] : ["marginAnimation"]),
     ], label);
     if (!Array.isArray(value.commands) || value.commands.length < 2) {
@@ -229,15 +244,10 @@ function assertPlacement(value: unknown): asserts value is TextFinePlacement {
   }
   if (value.kind !== "flow") throw new Error(`${label}.kind is invalid.`);
   exactFields(value, [
-    "blockAlign", "columnGapPx", "columns", "inlineAlign", "kind", "overflow", "paddingPx", "wrap",
-    ...(value.background === undefined ? [] : ["background"]),
+    "blockAlign", "columnGapPx", "columns", "inlineAlign", "kind", "overflow", "paddingPx", "size", "wrap",
     ...(value.maxLines === undefined ? [] : ["maxLines"]),
     ...(value.minimumScale === undefined ? [] : ["minimumScale"]),
   ], label);
-  if (value.background !== undefined && (typeof value.background !== "string"
-      || !/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/iu.test(value.background))) {
-    throw new Error(`${label}.background must be an RGB or RGBA hex color.`);
-  }
   record(value.paddingPx, `${label}.paddingPx`);
   exactFields(value.paddingPx, ["bottom", "left", "right", "top"], `${label}.paddingPx`);
   for (const [name, amount] of Object.entries(value.paddingPx)) nonNegative(amount, `${label}.paddingPx.${name}`);
@@ -278,10 +288,40 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
   const label = "NLE Fine Text parameters";
   record(value, label);
   exactFields(value, ["children", "paints", "placement", "typography",
+    ...(value.backdrop === undefined ? [] : ["backdrop"]),
+    ...(value.decoration === undefined ? [] : ["decoration"]),
     ...(value.motionRate === undefined ? [] : ["motionRate"]),
     ...(value.sequences === undefined ? [] : ["sequences"])], label);
   if (!Array.isArray(value.children) || value.children.length === 0) throw new Error(`${label}.children is empty.`);
   if (!Array.isArray(value.paints)) throw new Error(`${label}.paints must be an array.`);
+  if (value.backdrop !== undefined) {
+    const backdrop = value.backdrop;
+    const boxLabel = `${label}.backdrop`;
+    record(backdrop, boxLabel);
+    exactFields(backdrop, ["background", "paddingX", "paddingY", "borderRadius"], boxLabel);
+    if (typeof backdrop.background !== "string" || !/^#[\da-f]{6}(?:[\da-f]{2})?$/iu.test(backdrop.background)) {
+      throw new Error(`${boxLabel}.background requires a hex color.`);
+    }
+    for (const field of ["paddingX", "paddingY", "borderRadius"] as const) {
+      const amount = backdrop[field];
+      if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > 200) {
+        throw new Error(`${boxLabel}.${field} must be within 0–200 pixels.`);
+      }
+    }
+  }
+  if (value.decoration !== undefined) {
+    const decoration = value.decoration;
+    const decorationLabel = `${label}.decoration`;
+    record(decoration, decorationLabel);
+    exactFields(decoration, ["line", "color", "thicknessPx",
+      ...(decoration.offsetPx === undefined ? [] : ["offsetPx"]), ...(decoration.style === undefined ? [] : ["style"])], decorationLabel);
+    if (!htmlTextDecorationLines.includes(decoration.line as HtmlTextDecoration["line"])) {
+      throw new Error(`${decorationLabel}.line is invalid.`);
+    }
+    if (decoration.style !== undefined && !["solid", "double", "dotted", "dashed", "wavy"].some(style => decoration.style === style)) {
+      throw new Error(`${decorationLabel}.style is invalid.`);
+    }
+  }
   const { placement, sequences, motionRate } = value;
   assertPlacement(placement);
   if (sequences !== undefined) assertSequences(sequences);
@@ -298,6 +338,7 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
     id: "text-fine-validation",
     typography: value.typography as TextFineParameters["typography"],
     paints: value.paints as TextFineParameters["paints"],
+    ...(value.decoration === undefined ? {} : { decoration: value.decoration as NonNullable<TextFineParameters["decoration"]> }),
     children: value.children as TextFineParameters["children"],
   });
 }

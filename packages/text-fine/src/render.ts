@@ -1,6 +1,7 @@
-import { resolveNlePictureLayout, type NleComponentItem } from "@hypit/nle";
+import type { NleComponentItem } from "@hypit/nle";
+import { htmlTextBackdropCss } from "@hypit/html-program";
 import { nleTextFragment, type NleComponentPicture, type NleComponentRenderContext, type NleTextNode } from "@hypit/nle-delivery";
-import { assertTextFineParameters, textFineHasMotion } from "./parameters.js";
+import { assertTextFineParameters } from "./parameters.js";
 import { htmlPathTextRuntime } from "./path-text.js";
 import { htmlTextSequenceRuntime } from "./text-sequence.js";
 import type { TextFineFlowPlacement, TextFineParameters, TextFinePathCommand, TextFinePathPlacement, TextFinePlacement,
@@ -11,13 +12,23 @@ function flowCss(placement: TextFineFlowPlacement): string {
     : placement.blockAlign === "center" ? "center" : "flex-end";
   const whiteSpace = placement.wrap === "none" ? "nowrap" : "normal";
   const wordBreak = placement.wrap === "grapheme" ? "break-all" : "normal";
-  const background = placement.background === undefined ? "" : `;background:${placement.background}`;
   const overflow = placement.overflow === "visible" ? "visible" : "hidden";
   const clamp = placement.overflow === "ellipsis"
     ? `;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:${placement.maxLines ?? 1};overflow:hidden` : "";
   const wrapRuns = placement.wrap === "none" ? ""
     : `:scope [data-hypit-text-fine-content] [data-hypit-text-kind="text"]{max-width:100%;min-width:0}`;
-  return `:scope>[data-hypit-text-fine-flow]{position:absolute;inset:0;box-sizing:border-box;display:flex;align-items:${vertical};padding:${placement.paddingPx.top}px ${placement.paddingPx.right}px ${placement.paddingPx.bottom}px ${placement.paddingPx.left}px;text-align:${placement.inlineAlign};overflow:${overflow}${background}}:scope [data-hypit-text-fine-content]{width:100%;white-space:${whiteSpace};overflow-wrap:${placement.wrap === "word" ? "anywhere" : "normal"};word-break:${wordBreak};column-count:${placement.columns};column-gap:${placement.columnGapPx}px${clamp}}${wrapRuns}`;
+  return `:scope>[data-hypit-text-fine-flow]{position:absolute;inset:0;box-sizing:border-box;display:flex;align-items:${vertical};padding:${placement.paddingPx.top}px ${placement.paddingPx.right}px ${placement.paddingPx.bottom}px ${placement.paddingPx.left}px;text-align:${placement.inlineAlign};overflow:${overflow}}:scope [data-hypit-text-fine-content]{width:100%;white-space:${whiteSpace};overflow-wrap:${placement.wrap === "word" ? "anywhere" : "normal"};word-break:${wordBreak};column-count:${placement.columns};column-gap:${placement.columnGapPx}px${clamp}}${wrapRuns}`;
+}
+
+function paragraphCss(align: "left" | "center" | "right", children: readonly NleTextNode[]): string {
+  const text = ":scope>[data-hypit-text-fine-paragraph]>[data-hypit-text-fragment]";
+  return `:scope>[data-hypit-text-fine-paragraph]{width:max-content;white-space:pre;text-align:${align}}${text}{display:block}`
+    + (endsWithBreak(children) ? `${text}::after{content:"\\200b"}` : "");
+}
+
+function endsWithBreak(children: readonly NleTextNode[]): boolean {
+  const last = children.at(-1);
+  return last?.kind === "break" || (last?.kind === "group" && endsWithBreak(last.children));
 }
 
 function pointCss(placement: Extract<TextFinePlacement, { readonly kind: "point" }>): string {
@@ -208,8 +219,6 @@ function compileTextSequences(
 }
 
 export function renderTextFine(item: NleComponentItem, context: NleComponentRenderContext): NleComponentPicture {
-  if (item.picture === undefined) throw new Error(`Fine Text ${item.id} requires a Picture layout.`);
-  const { width, height } = resolveNlePictureLayout(context.project, item.picture.layout);
   const parameters = item.parameters;
   assertTextFineParameters(parameters);
   const { placement } = parameters;
@@ -218,14 +227,29 @@ export function renderTextFine(item: NleComponentItem, context: NleComponentRend
   const compiledSequences = compileTextSequences(sequences, sequenced.index);
   const text = nleTextFragment({
     id: item.id, typography: parameters.typography, paints: parameters.paints, children: sequenced.children,
+    ...(parameters.decoration === undefined ? {} : { decoration: parameters.decoration }),
   }, context.resolveTextFont);
-  const html = placement.kind === "flow"
+  const html = placement.kind === "paragraph"
+    ? `<div data-hypit-text-fine-paragraph>${text.html}</div>`
+    : placement.kind === "flow"
     ? `<div data-hypit-text-fine-flow><div data-hypit-text-fine-content>${text.html}</div></div>`
     : placement.kind === "point"
       ? `<div data-hypit-text-fine-point>${text.html}</div>`
       : `<div data-hypit-text-fine-path><svg data-hypit-text-fine-path-guide aria-hidden="true"><path d="${pathData(placement.commands)}" fill="none" stroke="none"></path></svg><div data-hypit-text-fine-path-content>${text.html}</div></div>`;
-  const css = placement.kind === "flow" ? flowCss(placement)
+  const placementCss = placement.kind === "paragraph"
+    ? paragraphCss(placement.align, parameters.children)
+    : placement.kind === "flow" ? flowCss(placement)
     : placement.kind === "point" ? pointCss(placement) : pathCss(placement);
+  const backdrop = parameters.backdrop;
+  const backdropAnchor = placement.kind === "paragraph" ? ":scope>[data-hypit-text-fine-paragraph]"
+    : placement.kind === "point" ? ":scope>[data-hypit-text-fine-point]" : ":scope";
+  const css = backdrop === undefined ? placementCss : placementCss
+    + `${backdropAnchor}{isolation:isolate;${placement.kind === "paragraph" ? "position:relative" : ""}}`
+    + `${backdropAnchor}::before{content:"";z-index:-1;${htmlTextBackdropCss({
+      fill: { kind: "solid", color: backdrop.background },
+      paddingPx: { top: backdrop.paddingY, right: backdrop.paddingX, bottom: backdrop.paddingY, left: backdrop.paddingX },
+      radiusPx: backdrop.borderRadius,
+    })}}`;
 
   const init: string[] = [];
   const update: string[] = [];
@@ -260,8 +284,7 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
     update.push("hypitApplyTextSequences(sourceFrame, data.sequences, sequenceElements);");
   }
   return {
-    region: { x: 0, y: 0, width, height },
-    ...(textFineHasMotion(parameters) ? { duration: context.sourceDuration } : {}),
+    region: placement.kind === "paragraph" ? "intrinsic" : { x: 0, y: 0, ...placement.size },
     visual: {
       html, css, dependencies: text.dependencies,
       ...(update.length === 0 ? {} : {

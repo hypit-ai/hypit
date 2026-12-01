@@ -152,12 +152,25 @@ export function defaultMediaSelection(inspection: MediaInspection, mediaType: st
     && !stream.disposition.attachedPicture && stream.decodedUnitCount === 1);
   const picture = moving ? { mode: "primary-moving" as const }
     : constant ? { mode: "primary-picture" as const } : { mode: "none" as const };
+  let pictureInterpretation: MediaSelectionRequest["pictureInterpretation"] = { mode: "none" };
+  if (picture.mode !== "none") {
+    const stream = selectPictureStream(inspection, picture);
+    const observation = stream.picture;
+    const srgb = observation.colorMatrix === "rgb" || mediaType.startsWith("image/");
+    const interpretation = { ...pictureInterpretationProfile(srgb ? "srgb" : "sdr-bt709"), ...observation };
+    try {
+      verifyPictureInterpretation(interpretation, `Picture stream ${stream.index}`);
+    } catch (cause) {
+      const tags = Object.entries(observation).map(([field, value]) => `${field}=${value}`).join(", ");
+      throw new Error(`Picture stream ${stream.index} has an unsupported interpretation (${tags}). Convert the source to supported 8-bit SDR with straight alpha when needed before importing.`, { cause });
+    }
+    pictureInterpretation = { mode: "explicit", interpretation };
+  }
   const hasAudio = eligibleAudio(inspection).length > 0;
   return {
     picture,
     audio: { mode: "default-if-present" },
-    pictureInterpretation: picture.mode === "none" ? { mode: "none" }
-      : { mode: "explicit", interpretation: pictureInterpretationProfile(mediaType.startsWith("image/") ? "srgb" : "sdr-bt709") },
+    pictureInterpretation,
     ...(moving ? { domainAuthority: "picture" as const }
       : hasAudio ? { domainAuthority: "audio" as const } : {}),
   };

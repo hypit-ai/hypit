@@ -1,15 +1,18 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assertAudioProgram, type AudioProgram, type RenderedAudio } from "@hypit/audio-program";
 import type { RenderedVisual } from "@hypit/html-program";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
-  extrapolateTemporalAffineMapPiece, type ExactTemporalValue, type TemporalMap, type TemporalRange,
+  extrapolateTemporalAffineMapPiece, isAffineTemporalMapPiece, subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRange,
 } from "@hypit/temporal/algebra";
+import { prepareAudioCurveRead, renderCurveAudio } from "./audio-curve.js";
 import { audioTempo, audioTimeSegments } from "./audio-time.js";
-import { pcmSampleIndex } from "./pcm-clock.js";
+import { pcmClockIndex, pcmSampleIndex } from "./pcm-clock.js";
 import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
@@ -40,19 +43,67 @@ function controlExpression(map: TemporalMap, subject: string): string {
   return expression;
 }
 
-function audioGraph(program: AudioProgram, start: number, end: number): {
-  readonly inputArguments: readonly string[]; readonly filter: string; readonly output: string;
-} {
+function hasCurve(map: TemporalMap): boolean {
+  return map.stages.some(stage => stage.pieces.some(piece => !isAffineTemporalMapPiece(piece)));
+}
+
+type AudioMediaNode = Extract<AudioProgram["nodes"][string], { kind: "media" }>;
+
+function planAudioMediaRead(mapping: TemporalMap, memberMap: TemporalMap, targetStart: ExactTemporalValue,
+  targetRange: TemporalRange, rate: number, subject: string) {
+  const selected = mapping.stages.at(-1)?.source;
+  const [member, ...rest] = memberMap.stages;
+  if (selected === undefined || member === undefined) throw new Error(`${subject} has no readable source clock.`);
+  // Each occurrence names its own copy of the accepted Media clock.
+  const map = composeTemporalMaps(mapping, { stages: [{ ...member, target: { ...member.target, id: selected.id } }, ...rest] });
+  if (hasCurve(map)) {
+    try {
+      prepareAudioCurveRead(map, targetStart, targetRange, rate);
+    } catch (error) {
+      throw new Error(`${subject}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+    return { kind: "curve" as const, map };
+  }
+  const segments = audioTimeSegments(map, targetRange, subject);
+  if (segments.some(segment => segment.rate.numerator <= 0)) throw new Error(`${subject} requires positive source rates.`);
+  return { kind: "affine" as const, segments };
+}
+
+export function assertLocalAudioMediaReadExecutable(input: {
+  readonly mapping: TemporalMap;
+  readonly memberMap: TemporalMap;
+  readonly targetStart: ExactTemporalValue;
+  readonly targetRange: TemporalRange;
+  readonly sampleRate: number;
+  readonly subject: string;
+}): void {
+  planAudioMediaRead(input.mapping, input.memberMap, input.targetStart, input.targetRange, input.sampleRate, input.subject);
+}
+
+function audioGraph(program: AudioProgram, start: number, end: number, directory?: string,
+  compositionFile: (child: AudioProgram) => string = () => ".") {
   const inputArguments: string[] = [];
+  const curves: Omit<Parameters<typeof renderCurveAudio>[0], "ffmpeg" | "signal">[] = [];
   const filters: string[] = [];
   const compiled = new Map<string, string[]>();
   const uses = new Map<string, number>();
+  const fullInputs = new Set<string>();
   let serial = 0;
+  let nextInput = 0;
   const label = (prefix: string): string => `${prefix}${serial++}`;
   const rate = program.sampleRate;
   const layout = program.channels === 1 ? "mono" : "stereo";
   const format = `aformat=sample_fmts=flt:sample_rates=${rate}:channel_layouts=${layout}`;
   const duration = pcmSampleIndex(program.domain.duration, rate);
+
+  function retainProcessInputs(id: string) {
+    if (fullInputs.has(id)) return;
+    fullInputs.add(id);
+    const node = program.nodes[id]!;
+    if (node.kind === "restrict") retainProcessInputs(node.input);
+    if (node.kind === "mix") node.inputs.forEach(retainProcessInputs);
+    if (node.kind === "process") Object.values(node.inputs).forEach(retainProcessInputs);
+  }
 
   function countUses(id: string): void {
     const count = uses.get(id) ?? 0;
@@ -62,7 +113,10 @@ function audioGraph(program: AudioProgram, start: number, end: number): {
     if (node === undefined) throw new Error(`Audio Program references missing node ${id}.`);
     if (node.kind === "restrict") countUses(node.input);
     if (node.kind === "mix") node.inputs.forEach(countUses);
-    if (node.kind === "process") Object.values(node.inputs).forEach(countUses);
+    if (node.kind === "process") {
+      Object.values(node.inputs).forEach(retainProcessInputs);
+      Object.values(node.inputs).forEach(countUses);
+    }
   }
 
   const silence = () => {
@@ -87,6 +141,98 @@ function audioGraph(program: AudioProgram, start: number, end: number): {
 
   const delayed = (sample: number): string[] => sample === 0 ? [] : [`adelay=${sample}S:all=1`];
 
+  function curvedMedia(id: string, node: AudioMediaNode, stream: number, map: TemporalMap) {
+    const sourceFirst = pcmSampleIndex(addExactTemporalValues(node.targetStart, node.targetRange.start), rate);
+    const sourceLast = pcmSampleIndex(addExactTemporalValues(node.targetStart, node.targetRange.end), rate);
+    // Audio Operators can read before or after the requested output interval.
+    const full = fullInputs.has(id);
+    const first = full ? sourceFirst : Math.max(start, sourceFirst);
+    const last = full ? sourceLast : Math.min(end, sourceLast);
+    if (last <= first) return silence();
+    return curvedInput({ address: node.media.resource.address, stream }, map, node.targetStart, node.targetRange, first, last);
+  }
+
+  function curvedInput(source: Parameters<typeof renderCurveAudio>[0]["source"], map: TemporalMap,
+    targetStart: ExactTemporalValue, targetRange: TemporalRange, first: number, last: number,
+    boundaries?: readonly ExactTemporalValue[]): string {
+    const index = nextInput++;
+    const destination = join(directory!, `input-${index}.f32`);
+    curves.push({ source, rate, channels: program.channels, map, targetStart, targetRange,
+      requested: { first, end: last }, destination, ...(boundaries === undefined ? {} : { boundaries }) });
+    inputArguments.push("-f", "f32le", "-ar", String(rate), "-ac", String(program.channels), "-i", destination);
+    const result = label("curve");
+    filters.push(`[${index}:a]${[format, ...delayed(first)].join(",")}[${result}]`);
+    return result;
+  }
+
+  function compositionInput(id: string, node: Extract<AudioProgram["nodes"][string], { kind: "composition" }>): string {
+    const [window, basis] = node.mapping.stages;
+    const visibleFirst = pcmSampleIndex(node.targetStart, rate);
+    const visibleLast = pcmSampleIndex(addExactTemporalValues(node.targetStart, window!.target.duration), rate);
+    const first = fullInputs.has(id) ? visibleFirst : Math.max(start, visibleFirst);
+    const last = fullInputs.has(id) ? visibleLast : Math.min(end, visibleLast);
+    if (first >= last || pcmSampleIndex(node.program.domain.duration, rate) === 0) return silence();
+    const anchor = subtractExactTemporalValues(node.targetStart, window!.pieces[0]!.sourceAtStart);
+    const map = { stages: [basis!] };
+    const targetRange = { start: exactTemporalZero(), end: basis!.target.duration };
+    // Unit reads share the same sample phase and have no stretch kernel.
+    if (basis!.pieces.every(piece => isAffineTemporalMapPiece(piece) && piece.wrap === undefined
+        && piece.rate.numerator === piece.rate.denominator)) {
+      const segments = basis!.pieces.flatMap(piece => {
+        const startSample = pcmClockIndex(addExactTemporalValues(anchor, piece.target.start), rate);
+        const from = Math.max(startSample, first);
+        const to = Math.min(pcmClockIndex(addExactTemporalValues(anchor, piece.target.end), rate), last);
+        if (to <= from) return [];
+        const sourceFirst = pcmSampleIndex(piece.sourceAtStart, rate) + from - startSample;
+        return [{ first: from, sourceFirst, length: to - from }];
+      });
+      if (segments.length === 0) return silence();
+      const index = nextInput++;
+      inputArguments.push("-f", "f32le", "-ar", String(rate), "-ac", String(program.channels), "-i", compositionFile(node.program));
+      const inputs = split(`${index}:a`, segments.length);
+      return mix(segments.map(({ first: from, sourceFirst, length }, i) => {
+        const output = label("composition");
+        const chain = [format, `atrim=start_sample=${sourceFirst}:end_sample=${sourceFirst + length}`, "asetpts=N/SR/TB", ...delayed(from)];
+        filters.push(`[${inputs[i]}]${chain.join(",")}[${output}]`);
+        return output;
+      }));
+    }
+    prepareAudioCurveRead(map, anchor, targetRange, rate, node.boundaries);
+    return curvedInput({ pcm: compositionFile(node.program) }, map, anchor, targetRange, first, last, node.boundaries);
+  }
+
+  function mediaInput(id: string, node: AudioMediaNode): string {
+    const subject = `Audio media node ${id}`;
+    const audio = node.media.interpretation.audio;
+    if (audio === undefined) throw new Error(`${subject} has no selected Audio stream.`);
+    const read = planAudioMediaRead(node.mapping, audio.map, node.targetStart, node.targetRange, rate, subject);
+    if (read.kind === "curve") return curvedMedia(id, node, audio.streamIndex, read.map);
+    const segments = read.segments.flatMap(segment => {
+      const first = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.start), rate);
+      const last = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.end), rate);
+      if (last <= first) return [];
+      const sourceStart = pcmSampleIndex(segment.sourceAtStart, rate);
+      const sourceEnd = pcmSampleIndex(extrapolateTemporalAffineMapPiece(segment, segment.target.end), rate);
+      return [{ first, length: last - first, sourceStart, sourceEnd, tempo: segment.rate }];
+    });
+    if (segments.length === 0) return silence();
+    const index = nextInput++;
+    inputArguments.push("-i", node.media.resource.address);
+    const normalized = label("source");
+    filters.push(`[${index}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=${rate}:first_pts=0,${format}[${normalized}]`);
+    const inputs = split(normalized, segments.length);
+    return mix(segments.map(({ first, length, sourceStart, sourceEnd, tempo }, index) => {
+      const result = label("media");
+      const chain = [
+        `atrim=start_sample=${sourceStart}:end_sample=${Math.max(sourceStart + 1, sourceEnd)}`, "asetpts=PTS-STARTPTS",
+        ...audioTempo(tempo.numerator, tempo.denominator), `apad=whole_len=${length}`, `atrim=end_sample=${length}`,
+        "asetpts=N/SR/TB", ...delayed(first),
+      ];
+      filters.push(`[${inputs[index]}]${chain.join(",")}[${result}]`);
+      return result;
+    }));
+  }
+
   function compile(id: string): string {
     const available = compiled.get(id);
     if (available !== undefined) {
@@ -99,43 +245,9 @@ function audioGraph(program: AudioProgram, start: number, end: number): {
     if (node.kind === "silence") {
       output = silence();
     } else if (node.kind === "media") {
-      const subject = `Audio media node ${id}`;
-      const audio = node.media.interpretation.audio;
-      if (audio === undefined) throw new Error(`${subject} has no selected Audio stream.`);
-      const selected = node.mapping.stages.at(-1)?.source;
-      const [member, ...rest] = audio.map.stages;
-      if (selected === undefined || member === undefined) throw new Error(`${subject} has no readable source clock.`);
-      // Each occurrence names its own copy of the accepted Media clock.
-      const map = composeTemporalMaps(node.mapping, {
-        stages: [{ ...member, target: { ...member.target, id: selected.id } }, ...rest],
-      });
-      const segments = audioTimeSegments(map, node.targetRange, subject).flatMap(segment => {
-        if (segment.rate.numerator <= 0) throw new Error(`${subject} requires positive source rates.`);
-        const first = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.start), rate);
-        const last = pcmSampleIndex(addExactTemporalValues(node.targetStart, segment.target.end), rate);
-        if (last <= first) return [];
-        const sourceStart = pcmSampleIndex(segment.sourceAtStart, rate);
-        const sourceEnd = pcmSampleIndex(extrapolateTemporalAffineMapPiece(segment, segment.target.end), rate);
-        return [{ first, length: last - first, sourceStart, sourceEnd, tempo: segment.rate }];
-      });
-      if (segments.length === 0) output = silence();
-      else {
-        const index = inputArguments.length / 2;
-        inputArguments.push("-i", node.media.resource.address);
-        const normalized = label("source");
-        filters.push(`[${index}:${audio.streamIndex}]asetpts=PTS-STARTPTS,aresample=${rate}:first_pts=0,${format}[${normalized}]`);
-        const inputs = split(normalized, segments.length);
-        output = mix(segments.map(({ first, length, sourceStart, sourceEnd, tempo }, index) => {
-          const result = label("media");
-          const chain = [
-            `atrim=start_sample=${sourceStart}:end_sample=${Math.max(sourceStart + 1, sourceEnd)}`, "asetpts=PTS-STARTPTS",
-            ...audioTempo(tempo.numerator, tempo.denominator), `apad=whole_len=${length}`, `atrim=end_sample=${length}`,
-            "asetpts=N/SR/TB", ...delayed(first),
-          ];
-          filters.push(`[${inputs[index]}]${chain.join(",")}[${result}]`);
-          return result;
-        }));
-      }
+      output = mediaInput(id, node);
+    } else if (node.kind === "composition") {
+      output = compositionInput(id, node);
     } else if (node.kind === "restrict") {
       const input = compile(node.input);
       const first = pcmSampleIndex(node.range.start, rate);
@@ -166,7 +278,105 @@ function audioGraph(program: AudioProgram, start: number, end: number): {
   countUses(program.root);
   const root = compile(program.root);
   filters.push(`[${root}]aresample=${rate}:first_pts=0,apad,atrim=start_sample=${start}:end_sample=${end},asetpts=PTS-STARTPTS[audioOut]`);
-  return { inputArguments, filter: filters.join(";"), output: "audioOut" };
+  return { inputArguments, filter: filters.join(";"), output: "audioOut", curves };
+}
+
+type PreparedChildAudio = { readonly path: string; readonly ready: () => Promise<void> };
+type PrepareChildAudio = (program: AudioProgram) => PreparedChildAudio;
+
+const previewChildAudioBytes = 256 * 1024 * 1024;
+
+/** One closed Audio Programme snapshot owns this directory and its child mixes. */
+function childAudioPreparation(directory: string, ffmpeg: string, signal: AbortSignal | undefined, limit?: number) {
+  const children = new Map<AudioProgram, PreparedChildAudio>();
+  const pending = new Set<Promise<void>>();
+  let serial = 0;
+  let retained = 0;
+  const select = (program: AudioProgram, fallback?: PrepareChildAudio): PreparedChildAudio => {
+    const cached = children.get(program);
+    if (cached !== undefined) return cached;
+    const frames = pcmSampleIndex(program.domain.duration, program.sampleRate);
+    const bytes = frames * program.channels * 4;
+    if (limit !== undefined && retained + bytes > limit) return fallback!(program);
+    const path = join(directory, `composition-${++serial}.f32`);
+    let preparation: Promise<void> | undefined;
+    const result = { path, ready: () => preparation ??= begin() };
+    const begin = (): Promise<void> => {
+      const task = (async () => {
+        try {
+          signal?.throwIfAborted();
+          const scratch = await mkdtemp(join(directory, "child-"));
+          const dependencies = childAudioPreparation(scratch, ffmpeg, signal);
+          try {
+            const graph = await prepareAudioGraph(program, 0, frames, scratch, ffmpeg, signal,
+              child => select(child, dependencies.select));
+            await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...graph.inputArguments,
+              "-filter_complex", graph.filter, "-map", `[${graph.output}]`, "-c:a", "pcm_f32le",
+              "-ar", String(program.sampleRate), "-ac", String(program.channels), "-f", "f32le", path], signal);
+          } finally {
+            await dependencies.drain();
+            await rm(scratch, { recursive: true, force: true });
+          }
+        } catch (error) {
+          try { await rm(path, { force: true }); } finally {
+            children.delete(program);
+            retained -= bytes;
+          }
+          throw error;
+        }
+      })();
+      pending.add(task);
+      void task.then(() => pending.delete(task), () => pending.delete(task));
+      return task;
+    };
+    children.set(program, result);
+    retained += bytes;
+    return result;
+  };
+  return { select, drain: () => Promise.allSettled(pending) };
+}
+
+async function prepareAudioGraph(program: AudioProgram, first: number, last: number, directory: string, ffmpeg: string,
+  signal: AbortSignal | undefined, child: PrepareChildAudio): Promise<ReturnType<typeof audioGraph>> {
+  signal?.throwIfAborted();
+  const required = new Set<PreparedChildAudio>();
+  const graph = audioGraph(program, first, last, directory, source => {
+    const entry = child(source);
+    required.add(entry);
+    return entry.path;
+  });
+  for (const entry of required) await awaitAudioPreparation(entry.ready(), signal);
+  for (const input of graph.curves) await renderCurveAudio({ ...input, ffmpeg, ...(signal === undefined ? {} : { signal }) });
+  return graph;
+}
+
+function awaitAudioPreparation(task: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal === undefined) return task;
+  return new Promise((resolve, reject) => {
+    const release = () => signal.removeEventListener("abort", abort);
+    const abort = () => { release(); reject(signal.reason); };
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    void task.then(() => { release(); resolve(); }, error => { release(); reject(error); });
+  });
+}
+
+async function withAudioGraph<T>(program: AudioProgram, first: number, last: number, ffmpeg: string, signal: AbortSignal | undefined,
+  execute: (graph: ReturnType<typeof audioGraph>) => Promise<T>,
+  preview?: ReturnType<typeof childAudioPreparation>): Promise<T> {
+  const requiresScratch = Object.values(program.nodes).some(node => node.kind === "composition"
+    || node.kind === "media" && (hasCurve(node.mapping)
+      || (node.media.interpretation.audio !== undefined && hasCurve(node.media.interpretation.audio.map))));
+  if (!requiresScratch) return await execute(audioGraph(program, first, last));
+  const directory = await mkdtemp(join(tmpdir(), "hypit-audio-"));
+  const invocation = childAudioPreparation(directory, ffmpeg, signal);
+  try {
+    const select: PrepareChildAudio = child => preview?.select(child, invocation.select) ?? invocation.select(child);
+    return await execute(await prepareAudioGraph(program, first, last, directory, ffmpeg, signal, select));
+  } finally {
+    await invocation.drain();
+    await rm(directory, { recursive: true, force: true });
+  }
 }
 
 async function run(executable: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
@@ -196,6 +406,22 @@ function audioInterval(program: AudioProgram, range?: TemporalRange) {
   return { first, last };
 }
 
+/** Plan the requested Local Audio execution before opening processes or output files. */
+export function assertLocalAudioProgramExecutable(program: AudioProgram, range?: TemporalRange): void {
+  const { first, last } = audioInterval(program, range);
+  const validated = new Set<AudioProgram>();
+  const validate = (current: AudioProgram, from: number, to: number) => {
+    if (validated.has(current)) return;
+    validated.add(current);
+    audioGraph(current, from, to, ".", child => {
+      const end = pcmSampleIndex(child.domain.duration, child.sampleRate);
+      if (end > 0) validate(child, 0, end);
+      return ".";
+    });
+  };
+  validate(program, first, last);
+}
+
 export async function renderAudioProgramLocally(input: {
   readonly program: AudioProgram;
   readonly destination: string;
@@ -204,10 +430,10 @@ export async function renderAudioProgramLocally(input: {
   readonly range?: TemporalRange;
 }): Promise<RenderedAudio> {
   const { first, last } = audioInterval(input.program, input.range);
-  const graph = audioGraph(input.program, first, last);
-  await run(input.ffmpegPath ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-y",
+  const ffmpeg = input.ffmpegPath ?? "ffmpeg";
+  await withAudioGraph(input.program, first, last, ffmpeg, input.signal, graph => run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y",
     ...graph.inputArguments, "-filter_complex", graph.filter, "-map", `[${graph.output}]`,
-    "-c:a", "pcm_s16le", "-ar", String(input.program.sampleRate), "-ac", String(input.program.channels), input.destination], input.signal);
+    "-c:a", "pcm_s16le", "-ar", String(input.program.sampleRate), "-ac", String(input.program.channels), input.destination], input.signal));
   const information = await stat(input.destination);
   return { resource: { address: input.destination, mediaType: "audio/wav", size: information.size },
     sampleRate: input.program.sampleRate, channels: input.program.channels,
@@ -221,18 +447,63 @@ export async function renderAudioProgramBufferLocally(input: {
   readonly tools: LocalMediaToolchainOptions;
   readonly signal: AbortSignal;
 }): Promise<Uint8Array> {
-  const { program, range, tools, signal } = input;
+  return await renderAudioBuffer(input.program, input.range, resolveLocalMediaToolchain(input.tools).ffmpegPath, input.signal);
+}
+
+export type LocalAudioProgramBuffer = {
+  read(range: TemporalRange, signal: AbortSignal): Promise<Uint8Array>;
+  close(): Promise<void>;
+};
+
+/** Share child mixes between bounded reads of the same compiled programme. */
+export function openLocalAudioProgramBuffer(program: AudioProgram, tools: LocalMediaToolchainOptions): LocalAudioProgramBuffer {
+  assertAudioProgram(program);
+  const ffmpeg = resolveLocalMediaToolchain(tools).ffmpegPath;
+  const lifetime = new AbortController();
+  const readers = new Set<Promise<Uint8Array>>();
+  const nested = Object.values(program.nodes).some(node => node.kind === "composition");
+  let preview: Promise<{ directory: string; pool: ReturnType<typeof childAudioPreparation> }> | undefined;
+  let closing: Promise<void> | undefined;
+  return {
+    read(range, request) {
+      const signal = AbortSignal.any([lifetime.signal, request]);
+      const task = (async () => {
+        signal.throwIfAborted();
+        if (nested) preview ??= mkdtemp(join(tmpdir(), "hypit-audio-preview-"))
+          .then(directory => ({ directory, pool: childAudioPreparation(directory, ffmpeg, lifetime.signal, previewChildAudioBytes) }))
+          .catch(error => { preview = undefined; throw error; });
+        const prepared = await preview;
+        signal.throwIfAborted();
+        return await renderAudioBuffer(program, range, ffmpeg, signal, prepared?.pool);
+      })();
+      readers.add(task);
+      void task.then(() => readers.delete(task), () => readers.delete(task));
+      return task;
+    },
+    close() {
+      return closing ??= (async () => {
+        lifetime.abort();
+        await Promise.allSettled(readers);
+        const prepared = await preview?.catch(() => undefined);
+        if (prepared === undefined) return;
+        await prepared.pool.drain();
+        await rm(prepared.directory, { recursive: true, force: true });
+      })();
+    },
+  };
+}
+
+async function renderAudioBuffer(program: AudioProgram, range: TemporalRange, ffmpegPath: string, signal: AbortSignal,
+  preview?: ReturnType<typeof childAudioPreparation>): Promise<Uint8Array> {
   const { first, last } = audioInterval(program, range);
   if (last - first > 10 * program.sampleRate) throw new Error("Audio buffer range exceeds ten seconds.");
-  const graph = audioGraph(program, first, last);
-  const { ffmpegPath } = resolveLocalMediaToolchain(tools);
-  return await runBoundedMediaProcess({
+  return await withAudioGraph(program, first, last, ffmpegPath, signal, graph => runBoundedMediaProcess({
     executable: ffmpegPath,
     argv: ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
       "-filter_complex", graph.filter, "-map", `[${graph.output}]`,
       "-c:a", "pcm_s16le", "-ar", String(program.sampleRate), "-ac", String(program.channels), "-f", "wav", "pipe:1"],
     timeoutMs: 15_000, maxStdoutBytes: (last - first) * program.channels * 2 + 4096, signal,
-  });
+  }), preview);
 }
 
 /** Measure the same mix and sample clock used by playback and delivery. */
@@ -246,13 +517,13 @@ export async function readAudioProgramWaveformPeaksLocally(input: {
   const { program, range, samplesPerPeak, tools, signal } = input;
   if (!isWaveformPreviewResolution(samplesPerPeak)) throw new Error("Programme waveform requires a supported PCM resolution.");
   const { first, last } = audioInterval(program, range);
-  const graph = audioGraph(program, first, last);
-  return await readWaveformPeaks({
-    executable: resolveLocalMediaToolchain(tools).ffmpegPath, signal,
+  const { ffmpegPath } = resolveLocalMediaToolchain(tools);
+  return await withAudioGraph(program, first, last, ffmpegPath, signal, graph => readWaveformPeaks({
+    executable: ffmpegPath, signal,
     sampleRate: program.sampleRate, sampleCount: last - first, samplesPerPeak,
     argumentsForFilter: envelope => ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
       "-filter_complex", `${graph.filter};[${graph.output}]${envelope}[peaks]`, "-map", "[peaks]", "-f", "null", "-"],
-  });
+  }));
 }
 
 /** Sample the same bounded mix and Programme clock as audio delivery, then derive peak pixels. */
@@ -266,17 +537,16 @@ export async function renderAudioProgramWaveformLocally(input: {
 }): Promise<Uint8Array> {
   const { first, last } = audioInterval(input.program, input.range);
   if (last - first > 120 * input.program.sampleRate) throw new Error("Programme waveform range exceeds 120 seconds.");
-  const graph = audioGraph(input.program, first, last);
   const waveform = peakWaveformFilter(input.width, input.height);
   const { ffmpegPath } = resolveLocalMediaToolchain(input.tools);
-  const bytes = await runBoundedMediaProcess({
+  const bytes = await withAudioGraph(input.program, first, last, ffmpegPath, input.signal, graph => runBoundedMediaProcess({
     executable: ffmpegPath,
     argv: ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
       "-filter_complex", `${graph.filter};[${graph.output}]${waveform}[peaks]`, "-map", "[peaks]",
       "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
     timeoutMs: 90_000, maxStdoutBytes: 8 * 1024 * 1024,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
-  });
+  }));
   if (bytes.byteLength === 0) throw new Error("Programme waveform produced no image.");
   return bytes;
 }

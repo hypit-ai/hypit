@@ -69,9 +69,12 @@ export class ChromiumHtmlPage {
     readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
     input.signal?.throwIfAborted();
     const directory = await mkdtemp(join(tmpdir(), "hypit-html-chromium-"));
+    // The browser window needs a paintable surface. DevTools sets the exact capture viewport below.
+    const windowWidth = Math.max(256, input.width);
+    const windowHeight = Math.max(256, input.height);
     const process = spawn(input.executable, ["--headless=new", "--hide-scrollbars", "--no-first-run",
       "--no-default-browser-check", "--allow-file-access-from-files", "--remote-debugging-port=0",
-      `--user-data-dir=${join(directory, "profile")}`, `--window-size=${input.width},${input.height}`, "about:blank"],
+      `--user-data-dir=${join(directory, "profile")}`, `--window-size=${windowWidth},${windowHeight}`, "about:blank"],
     { detached: globalThis.process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     let socket: WebSocket | undefined;
     let stage = "opening DevTools";
@@ -145,6 +148,10 @@ export class ChromiumHtmlPage {
     }, true) as { data?: unknown };
     if (typeof result.data !== "string") throw new Error("Chromium returned no frame image.");
     return Buffer.from(result.data, "base64");
+  }
+
+  measure(expression: string): Promise<unknown> {
+    return this.#evaluate(expression, true);
   }
 
   async close(): Promise<void> {

@@ -16,7 +16,7 @@ function gainExpression(parameters) {
 }
 const timeKey = at => `${at.ticks} × ${at.timeBase.numerator}/${at.timeBase.denominator} s`;
 
-function gainInspector({ process, parameters }) {
+function gainInspector({ parameters }) {
   const gainField = (id, value, operation) => ({
     id, label: "Gain", control: "number", value, minimum: 0, step: 0.01, unit: "×", operation,
   });
@@ -33,7 +33,7 @@ function gainInspector({ process, parameters }) {
       ] };
     }),
   }] : [];
-  return [{ id: "parameters", label: `Gain · ${process.id}`, domain: "how", fields, collections }];
+  return { fields, collections };
 }
 
 function editGain(operation, { parameters }) {
@@ -54,12 +54,12 @@ export const hypitPackage = {
   package: packageName,
   contributions: [
     { kind: "hypit.nle-authoring", value: {
-      kind: "hypit.nle-authoring", package: packageName, components: [], componentValues: [],
+      kind: "hypit.nle-authoring", package: packageName, components: [],
       operators: [{ operator: gainSymbol, editParameters: editGain }],
     } },
     { kind: "hypit.nle-inspector-presentation", value: {
-      kind: "hypit.nle-inspector-presentation", package: packageName, components: [], componentValues: [],
-      operators: [{ operator: gainSymbol, project: gainInspector }],
+      kind: "hypit.nle-inspector-presentation", package: packageName, components: [],
+      operators: [{ operator: gainSymbol, title: "增益", project: gainInspector }],
     } },
     { kind: "hypit.nle-render", value: { audioProcesses: [{
       symbol: "gain",
@@ -70,6 +70,6 @@ export const hypitPackage = {
     }] } },
   ],
   catalog: [{ id: "gain", kind: "hypit.nle-process", title: "Gain", value: {
-    medium: "audio", operator: gainSymbol, parameters: { kind: "constant", gain: 1 },
+    medium: "audio", category: "effect", operator: gainSymbol, parameters: { kind: "constant", gain: 1 },
   } }],
 };

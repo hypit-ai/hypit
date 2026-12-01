@@ -1,3 +1,4 @@
+import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem } from "@hypit/nle/surface";
 
 export function editableSelection(scene: NleTimelineScene, ids: readonly string[]): string[] {
@@ -28,9 +29,10 @@ export function resolveGroupSelection(scene: NleTimelineScene, ids: readonly str
 }
 
 export function directionalSelection(scene: NleTimelineScene, frame: number, direction: "left" | "right"): string[] {
-  return editableSelection(scene, scene.tracks.flatMap(track => track.items
+  const seeds = scene.tracks.filter(track => !track.locked).flatMap(track => track.items
     .filter(item => direction === "left" ? item.startFrame < frame : item.startFrame + item.durationFrames > frame)
-    .map(item => item.id)));
+    .map(item => item.id));
+  return [...nleLinkedItems(scene, seeds)];
 }
 
 export function selectionAtFrame(

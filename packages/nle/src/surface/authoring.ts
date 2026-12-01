@@ -1,15 +1,9 @@
 import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
-import {
-  findNleComponentSharedValue,
-  findNleOperatorSharedValue,
-  resolveNleComponentValue,
-} from "../project.js";
+import { planNleComponentParameters, resolveNleComponentItem } from "../managed-parameters.js";
 import type {
   NleAdjustItem,
   NleComponentItem,
-  NleComponentSharedValue,
-  NleComponentValueBinding,
   NleComposition,
   NleMediaInterpretation,
   NleMediaReference,
@@ -19,7 +13,7 @@ import type {
   NleTrack,
   NleTransition,
 } from "../types.js";
-import type { NleTransaction } from "../transaction.js";
+import { applyNleTransaction, type NleCommand, type NleTransaction } from "../transaction.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
 
 export const nleAuthoringContributionKind = "hypit.nle-authoring";
@@ -70,23 +64,6 @@ export type NleTransitionAuthoring = {
   readonly editParameters: (operation: unknown, context: NleTransitionAuthoringContext) => Readonly<Record<string, unknown>>;
 };
 
-export type NleComponentValueAuthoringContext = {
-  readonly project: NleProject;
-  readonly composition: NleComposition;
-  readonly track: NleTrack;
-  readonly item: NleComponentItem;
-  readonly slot: string;
-  readonly binding: NleComponentValueBinding;
-  readonly value: Readonly<Record<string, unknown>>;
-  readonly sharedValue?: NleComponentSharedValue;
-  /** The occurrence for inline ownership, or all current users for shared ownership. */
-  readonly users: readonly {
-    readonly composition: NleComposition;
-    readonly track: NleTrack;
-    readonly item: NleComponentItem;
-  }[];
-};
-
 export type NleComponentAuthoring = {
   readonly component: PackageSymbol;
   /** Package-owned parameter operation. The returned closed parameters replace this occurrence's parameters. */
@@ -105,16 +82,6 @@ export type NleOperatorParameterAuthoring = {
   ) => Readonly<Record<string, unknown>>;
 };
 
-/** Package-owned editing semantics for one exact reusable Component slot. */
-export type NleComponentValueAuthoring = {
-  readonly component: PackageSymbol;
-  readonly slot: string;
-  readonly editValue: (
-    operation: unknown,
-    context: NleComponentValueAuthoringContext,
-  ) => Readonly<Record<string, unknown>>;
-};
-
 export type NleProcessAddress =
   | { readonly kind: "adjust"; readonly item: string }
   | {
@@ -129,7 +96,6 @@ export type NleAuthoringContribution = {
   readonly kind: typeof nleAuthoringContributionKind;
   readonly package: string;
   readonly components: readonly NleComponentAuthoring[];
-  readonly componentValues: readonly NleComponentValueAuthoring[];
   readonly operators: readonly NleOperatorParameterAuthoring[];
   readonly transitions?: readonly NleTransitionAuthoring[];
 };
@@ -137,7 +103,6 @@ export type NleAuthoringContribution = {
 export type NleAuthoringHost = {
   readonly componentMediaInputs: (context: NleComponentAuthoringContext) => readonly NleComponentMediaInput[];
   readonly hasComponentParameterAuthoring: (component: PackageSymbol) => boolean;
-  readonly hasComponentValueAuthoring: (component: PackageSymbol, slot: string) => boolean;
   readonly hasOperatorParameterAuthoring: (operator: PackageSymbol) => boolean;
   readonly hasTransitionParameterAuthoring: (operator: PackageSymbol) => boolean;
   readonly planTransitionParameterEdit: (context: NleTransitionAuthoringContext, operation: unknown) => NleTransaction;
@@ -148,10 +113,6 @@ export type NleAuthoringHost = {
   readonly planProcessParameterEdit: (
     context: NleProcessAuthoringContext,
     address: NleProcessAddress,
-    operation: unknown,
-  ) => NleTransaction;
-  readonly planComponentValueEdit: (
-    context: NleComponentValueAuthoringContext,
     operation: unknown,
   ) => NleTransaction;
 };
@@ -187,48 +148,21 @@ export function planNleComponentMediaEdit(
   return { commands: [{ kind: "item.replace", item: { ...occurrence, ...(Object.keys(media).length === 0 ? {} : { media }) } }] };
 }
 
-function componentValueKey(component: PackageSymbol, slot: string): string {
-  return `${packageSymbolKey(component)}:${slot}`;
-}
-
-export function createNleComponentValueAuthoringContext(
-  project: NleProject,
-  itemId: string,
-  slot: string,
-): NleComponentValueAuthoringContext {
-  const index = indexNleProject(project);
-  const { composition, track, item } = createNleComponentAuthoringContext(project, itemId);
-  const binding = item.valueBindings?.find((candidate) => candidate.slot === slot);
-  if (binding === undefined) throw new Error(`NLE Component ${itemId} has no value slot ${slot}.`);
-  const sharedValue = binding.kind === "shared" ? findNleComponentSharedValue(project, binding.ref) : undefined;
-  const users = (sharedValue === undefined
-    ? [{ composition, track, item }]
-    : index.sharedValueUsers(sharedValue.id)).map(({ composition: userComposition, track: userTrack, item: userItem }) => {
-    const candidate = userItem;
-    if (candidate.kind !== "present" || candidate.source !== "component") {
-      throw new Error(`NLE Component value ${slot} has non-Component user ${candidate.id}.`);
-    }
-    return { composition: userComposition, track: userTrack, item: candidate };
-  });
-  return {
-    project, composition, track, item, slot, binding: structuredClone(binding),
-    value: resolveNleComponentValue(project, item.component, binding),
-    ...(sharedValue === undefined ? {} : { sharedValue }),
-    users,
-  };
-}
-
 function assertContribution(value: NleAuthoringContribution): void {
   if (value === null || typeof value !== "object") {
     throw new Error("NLE authoring contribution must be an object.");
   }
-  if (!Array.isArray(value.components) || !Array.isArray(value.componentValues)
+  for (const key of Object.keys(value)) {
+    if (!["kind", "package", "components", "operators", "transitions"].includes(key)) {
+      throw new Error(`Unknown NLE authoring contribution field: ${key}.`);
+    }
+  }
+  if (!Array.isArray(value.components)
     || !Array.isArray(value.operators) || (value.transitions !== undefined && !Array.isArray(value.transitions))) {
     throw new Error("NLE authoring contribution declarations must be arrays.");
   }
   assertContributionOwner(value.package, [
     ...value.components.map((entry) => entry.component),
-    ...value.componentValues.map((entry) => entry.component),
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
   ], "NLE authoring contribution");
@@ -264,23 +198,12 @@ function assertContribution(value: NleAuthoringContribution): void {
     keys.add(key);
     if (typeof entry.editParameters !== "function") throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
   }
-  for (const entry of value.componentValues) {
-    if (!/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(entry.slot)) {
-      throw new Error("NLE Component value authoring slot is invalid.");
-    }
-    const key = `component-value:${componentValueKey(entry.component, entry.slot)}`;
-    if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
-    keys.add(key);
-    if (typeof entry.editValue !== "function") {
-      throw new Error(`NLE authoring contribution ${key} editValue is not callable.`);
-    }
-  }
+
 }
 
 export function createNleAuthoringContribution(value: {
   readonly package: string;
   readonly components?: readonly NleComponentAuthoring[];
-  readonly componentValues?: readonly NleComponentValueAuthoring[];
   readonly operators?: readonly NleOperatorParameterAuthoring[];
   readonly transitions?: readonly NleTransitionAuthoring[];
 }): NleAuthoringContribution {
@@ -288,7 +211,6 @@ export function createNleAuthoringContribution(value: {
     kind: nleAuthoringContributionKind,
     package: value.package,
     components: [...(value.components ?? [])],
-    componentValues: [...(value.componentValues ?? [])],
     operators: [...(value.operators ?? [])],
     ...(value.transitions === undefined ? {} : { transitions: [...value.transitions] }),
   };
@@ -301,7 +223,6 @@ export function createNleAuthoringHost(
   contributions: readonly NleAuthoringContribution[],
 ): NleAuthoringHost {
   const components = new Map<string, NleComponentAuthoring>();
-  const componentValues = new Map<string, NleComponentValueAuthoring>();
   const operators = new Map<string, NleOperatorParameterAuthoring>();
   const transitions = new Map<string, NleTransitionAuthoring>();
   for (const contribution of contributions) {
@@ -321,20 +242,13 @@ export function createNleAuthoringHost(
       if (transitions.has(key)) throw new Error(`NLE authoring Host has multiple Transition declarations for ${key}.`);
       transitions.set(key, entry);
     }
-    for (const entry of contribution.componentValues) {
-      const key = componentValueKey(entry.component, entry.slot);
-      if (componentValues.has(key)) {
-        throw new Error(`NLE authoring Host has multiple Component value declarations for ${key}.`);
-      }
-      componentValues.set(key, entry);
-    }
   }
-  return {
+  const host: NleAuthoringHost = {
     componentMediaInputs(context) {
       const { item } = context;
       const declare = components.get(packageSymbolKey(item.component))?.mediaInputs;
       if (declare === undefined) return [];
-      const inputs = declare(context);
+      const inputs = declare({ ...context, item: resolveNleComponentItem(context.project, item) });
       if (!Array.isArray(inputs)) throw new Error(`NLE Component ${item.id} Media inputs must be an array.`);
       const slots = new Set<string>();
       for (const input of inputs as readonly NleComponentMediaInput[]) {
@@ -353,9 +267,6 @@ export function createNleAuthoringHost(
     },
     hasComponentParameterAuthoring(component) {
       return components.get(packageSymbolKey(component))?.editParameters !== undefined;
-    },
-    hasComponentValueAuthoring(component, slot) {
-      return componentValues.has(componentValueKey(component, slot));
     },
     hasOperatorParameterAuthoring(operator) {
       return operators.has(packageSymbolKey(operator));
@@ -380,13 +291,35 @@ export function createNleAuthoringHost(
       if (edit === undefined) throw new Error(`NLE Component parameter authoring ${key} is not installed.`);
       assertImplementationBinding({ implementation: context.item.component, parameters: { operation } },
         `NLE Component ${key} parameter operation`);
-      const parameters = edit(structuredClone(operation), context);
+      const parameters = edit(structuredClone(operation), {
+        ...context, item: structuredClone(resolveNleComponentItem(context.project, context.item)),
+      });
       assertImplementationBinding({ implementation: context.item.component, parameters },
         `NLE Component ${key} edited parameters`);
-      return { commands: [{
-        kind: "item.replace",
-        item: { ...structuredClone(context.item), parameters: structuredClone(parameters) },
-      }] };
+      const plan = planNleComponentParameters(context.project, context.item, parameters);
+      if (components.get(key)?.mediaInputs === undefined || plan.commands.length === 0) return plan;
+      const records = new Set(plan.commands.flatMap(command => command.kind === "parameter-record.update" ? [command.id] : []));
+      const candidates = records.size === 0 ? [context] : indexNleProject(context.project).componentUsers(context.item.component)
+        .filter(({ item }) => item.kind === "present" && item.source === "component"
+          && (item.id === context.item.id || item.parameterRefs?.some(id => records.has(id))));
+      const bound = candidates.filter(({ item }) => item.kind === "present" && item.source === "component" && item.media !== undefined);
+      if (bound.length === 0) return plan;
+      const draft = applyNleTransaction(context.project, plan);
+      const replacements = new Map<string, NleCommand>();
+      for (const { item } of bound) {
+        const previous = createNleComponentAuthoringContext(context.project, item.id);
+        const updated = createNleComponentAuthoringContext(draft, item.id);
+        const nextSlots = new Set(host.componentMediaInputs(updated).map(input => input.slot));
+        const removed = new Set(host.componentMediaInputs(previous).filter(input => !nextSlots.has(input.slot)).map(input => input.slot));
+        const { media, ...occurrence } = updated.item;
+        const remaining = Object.entries(media ?? {}).filter(([slot]) => !removed.has(slot));
+        if (remaining.length !== Object.keys(media ?? {}).length) {
+          replacements.set(item.id, { kind: "item.replace", item: { ...occurrence,
+            ...(remaining.length === 0 ? {} : { media: Object.fromEntries(remaining) }) } });
+        }
+      }
+      return { commands: [...plan.commands.filter(command => command.kind !== "item.replace" || !replacements.has(command.item.id)),
+        ...replacements.values()] };
     },
     planProcessParameterEdit(context, address, operation) {
       const key = packageSymbolKey(context.process.operator);
@@ -397,48 +330,19 @@ export function createNleAuthoringHost(
       const parameters = edit(structuredClone(operation), context);
       assertImplementationBinding({ implementation: context.process.operator, parameters },
         `NLE Operator ${key} edited parameters`);
-      if (context.process.parameters.kind === "shared") {
-        const value = findNleOperatorSharedValue(context.project, context.process.parameters.ref);
-        return { commands: [{
-          kind: "shared-value.replace",
-          value: { ...structuredClone(value), value: structuredClone(parameters) },
-        }] };
-      }
-      const binding = { kind: "inline" as const, value: structuredClone(parameters) };
       if (address.kind === "adjust") {
         return { commands: [{
           kind: "item.replace",
-          item: { ...structuredClone(context.item), parameters: binding } as NleAdjustItem,
+          item: { ...structuredClone(context.item), parameters: structuredClone(parameters) } as NleAdjustItem,
         }] };
       }
       return { commands: [{
         kind: "process.replace",
         item: address.item,
         medium: address.medium,
-        process: { ...structuredClone(context.process), parameters: binding },
+        process: { ...structuredClone(context.process), parameters: structuredClone(parameters) },
       }] };
     },
-    planComponentValueEdit(context, operation) {
-      const current = createNleComponentValueAuthoringContext(context.project, context.item.id, context.slot);
-      const component = current.item.component;
-      const key = componentValueKey(component, current.slot);
-      const edit = componentValues.get(key)?.editValue;
-      if (edit === undefined) throw new Error(`NLE Component value authoring ${key} is not installed.`);
-      assertImplementationBinding({ implementation: component, parameters: { operation } },
-        `NLE Component ${current.item.id} value ${current.slot} operation`);
-      const value = edit(structuredClone(operation), current);
-      assertImplementationBinding({ implementation: component, parameters: value },
-        `NLE Component ${current.item.id} value ${current.slot} edited value`);
-      return current.sharedValue === undefined
-        ? { commands: [{
-            kind: "component-value-binding.set",
-            item: current.item.id,
-            binding: { slot: current.slot, kind: "inline", value: structuredClone(value) },
-          }] }
-        : { commands: [{
-            kind: "shared-value.replace",
-            value: { ...structuredClone(current.sharedValue), value: structuredClone(value) },
-          }] };
-    },
   };
+  return host;
 }

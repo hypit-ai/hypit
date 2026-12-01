@@ -16,50 +16,6 @@ export type NleMediaReference = {
   readonly path: string;
 };
 
-/** One package-owned declaration that gives a shared value its exact Component meaning. */
-export type NleComponentSharedValueDeclaration = {
-  readonly kind: "component";
-  readonly component: PackageSymbol;
-  readonly slot: string;
-};
-
-/** One NLE-owned declaration for a shared Picture placement value. */
-export type NlePictureLayoutSharedValueDeclaration = {
-  readonly kind: "nle";
-  readonly slot: "picture.layout";
-};
-
-/** One package Operator owns the meaning of this complete parameter value. */
-export type NleOperatorSharedValueDeclaration = {
-  readonly kind: "operator";
-  readonly operator: PackageSymbol;
-};
-
-/** One Project-owned reusable value for one exact package Component slot. */
-export type NleComponentSharedValue = {
-  readonly id: string;
-  readonly name: string;
-  readonly declaration: NleComponentSharedValueDeclaration;
-  /** Closed package-owned data. NLE preserves it but does not interpret its fields. */
-  readonly value: Readonly<Record<string, unknown>>;
-};
-
-/** One owner-defined value, held inline by an occurrence or linked to a compatible Project value. */
-export type NleValueBinding<T> =
-  | {
-      readonly kind: "inline";
-      readonly value: T;
-    }
-  | {
-      readonly kind: "shared";
-      readonly ref: string;
-    };
-
-/** One package-owned Component slot value using the common inline/shared ownership model. */
-export type NleComponentValueBinding = NleValueBinding<Readonly<Record<string, unknown>>> & {
-  readonly slot: string;
-};
-
 /** Package selection for a non-default interpretation of one exact mapped signal read. */
 export type NlePictureReconstruction = {
   readonly using: PackageSymbol;
@@ -72,6 +28,10 @@ export type NlePictureLayout = {
   readonly width: number;
   readonly height: number;
   readonly fit: "fill" | "contain" | "cover";
+  /** Clockwise rotation of the Item frame about its centre in the parent Composition. */
+  readonly rotationDegrees?: number;
+  /** Reverse the frame's local X axis before rotating it into the Composition. */
+  readonly mirrored?: boolean;
   /** Normalized alignment inside the Item frame. Both default to the centre. */
   readonly contentX?: number;
   readonly contentY?: number;
@@ -85,36 +45,13 @@ export type NlePictureCrop = {
   readonly bottom?: number;
 };
 
-export type NlePictureLayoutSharedValue = {
-  readonly id: string;
-  readonly name: string;
-  readonly declaration: NlePictureLayoutSharedValueDeclaration;
-  readonly value: NlePictureLayout;
-};
-
-/** One Project-owned reusable parameter value for one exact package Operator. */
-export type NleOperatorSharedValue = {
-  readonly id: string;
-  readonly name: string;
-  readonly declaration: NleOperatorSharedValueDeclaration;
-  readonly value: Readonly<Record<string, unknown>>;
-};
-
-/** One typed Project value shared by explicit Component or NLE parameter slots. */
-export type NleSharedValue = NleComponentSharedValue | NleOperatorSharedValue | NlePictureLayoutSharedValue;
-
-/** Package-owned parameters use the common inline/shared ownership model. */
-export type NleParameterBinding = NleValueBinding<Readonly<Record<string, unknown>>>;
-
-export type NlePictureLayoutReference = {
-  readonly ref: string;
-};
+export type NlePictureLayoutBinding = NlePictureLayout | { readonly item: string };
 
 export type NlePictureAppearance = {
   /** Occurrence-local selection of the source Picture before fitting. */
   readonly crop?: NlePictureCrop;
-  /** Inline occurrence layout or one explicit Project-owned linked layout. */
-  readonly layout: NlePictureLayout | NlePictureLayoutReference;
+  /** Occurrence layout or placement sampled from a Layout Item. */
+  readonly layout: NlePictureLayoutBinding;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -145,7 +82,7 @@ export type NleProcess = {
   readonly id: string;
   readonly operator: PackageSymbol;
   readonly enabled: boolean;
-  readonly parameters: NleParameterBinding;
+  readonly parameters: Readonly<Record<string, unknown>>;
   /** Item-local target coordinates selecting the package Operator's Control clock. */
   readonly controlTime: NleProcessControlTime;
 };
@@ -171,24 +108,54 @@ export type NleMediaItem = NlePresentBase & {
   readonly asset: NleMediaReference;
 };
 
+/** A fixed read of one sampled video frame, held throughout the occurrence. */
+export type NleMediaFrameItem = NlePresentBase & {
+  readonly source: "media-frame";
+  readonly asset: NleMediaReference;
+  readonly picture: NleMediaPictureAppearance;
+  readonly audio?: never;
+};
+
 export type NleComponentItem = NlePresentBase & {
   readonly source: "component";
+  readonly picture: NlePictureAppearance;
   readonly audio?: never;
   readonly component: PackageSymbol;
-  /** Package-defined values remain distinct from occurrence-local parameters and may be inline or shared. */
-  readonly valueBindings?: readonly NleComponentValueBinding[];
   readonly parameters: Readonly<Record<string, unknown>>;
+  readonly parameterRefs?: readonly string[];
   /** Package-defined input names mapped to portable project Media Asset references. */
   readonly media?: Readonly<Record<string, NleMediaReference>>;
+};
+
+export type NleParameterGroup = {
+  readonly id: string;
+  readonly keys: readonly string[];
+};
+
+export type NleParameterRecord = {
+  readonly id: string;
+  readonly name: string;
+  readonly component: PackageSymbol;
+  readonly group: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
 };
 
 /** One occurrence of another Composition definition owned by the same NLE Project. */
 export type NleCompositionItem = NlePresentBase & {
   readonly source: "composition";
   readonly composition: string;
+  /** Visible origin and full extent of the clock on which sourceTime was authored. */
+  readonly sourceWindow?: {
+    readonly start: ExactTemporalValue;
+    readonly duration: ExactTemporalValue;
+    /** Boundaries between the original source clock and independent outward extensions. */
+    readonly boundaries?: readonly ExactTemporalValue[];
+  };
+  readonly picture: NlePictureAppearance;
+  readonly audio: NleAudioAppearance;
 };
 
-export type NlePresentItem = NleMediaItem | NleComponentItem | NleCompositionItem;
+export type NlePresentItem = NleMediaItem | NleMediaFrameItem | NleComponentItem | NleCompositionItem;
 
 /** Programme-scoped processing over the Picture or Audio accumulated below this Track position. */
 export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "controlTime"> & {
@@ -196,14 +163,28 @@ export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "controlTime"
   readonly kind: "adjust";
 };
 
-export type NleItem = NlePresentItem | NleAdjustItem;
+/** Placement of a finite project Layout source on the Composition clock. */
+export type NleLayoutItem = NleTimelineItemBase & {
+  readonly kind: "layout";
+  readonly path: string;
+  readonly sourceTime: NleTimeMapping;
+};
 
-export type NleTrackRole = "picture" | "audio" | "text" | "subtitle" | "filter" | "effect";
+export type NleItem = NlePresentItem | NleAdjustItem | NleLayoutItem;
+
+export type NleAdjustTrackRole = "filter" | "adjustment" | "effect";
+const componentTrackRoles = ["picture", "text", "subtitle", "sticker", "shape", "effect"] as const;
+export type NleComponentTrackRole = typeof componentTrackRoles[number];
+export type NleTrackRole = NleComponentTrackRole | "audio" | "layout" | NleAdjustTrackRole;
+
+export function isNleComponentTrackRole(value: unknown): value is NleComponentTrackRole {
+  return componentTrackRoles.some(role => role === value);
+}
 
 export type NleTrack = {
   readonly id: string;
   readonly name: string;
-  readonly kind: "picture" | "audio";
+  readonly kind: "picture" | "audio" | "layout";
   readonly role: NleTrackRole;
   readonly pictureEnabled: boolean;
   readonly audioEnabled: boolean;
@@ -211,16 +192,18 @@ export type NleTrack = {
   readonly items: readonly NleItem[];
 };
 
-/** Direct overlap relation. Active range is [incoming.start, outgoing.end). */
+/** Picture handoff centered on the common boundary of two adjacent Items. */
 export type NleTransition = {
   readonly id: string;
+  readonly name?: string;
   readonly outgoing: string;
   readonly incoming: string;
+  readonly duration: ExactTemporalValue;
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 
-/** Direct Picture dependency. The matte Item is sampled but not independently painted. */
+/** Picture Present or Adjust target, weighted by a Picture Present sampled only as a source. */
 export type NleMatte = {
   readonly id: string;
   readonly content: string;
@@ -251,8 +234,8 @@ export type NleProject = {
   readonly rootComposition: string;
   /** Frame grid for addressing edits and sampling the editor preview. Item times remain exact. */
   readonly editRate: TemporalRate;
-  /** Typed Project-wide values addressable from explicit slots in any Composition. */
-  readonly sharedValues: readonly NleSharedValue[];
+  /** Document-wide named parameter groups. */
+  readonly parameterRecords?: readonly NleParameterRecord[];
   readonly compositions: readonly NleComposition[];
 };
 

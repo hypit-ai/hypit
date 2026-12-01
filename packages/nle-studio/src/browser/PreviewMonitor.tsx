@@ -1,9 +1,10 @@
+import { mediaFileLabel } from "../media-label.js";
 import { AudioLines, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "../protocol.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
-import { libraryMediaLabel, libraryMediaType } from "./library-media.js";
+import { libraryMediaType } from "./library-media.js";
 import { timecode } from "./timecode.js";
 
 type SourcePlayback = {
@@ -107,7 +108,7 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   };
 }
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -125,18 +126,19 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onMute: () => void;
   readonly expanded: boolean;
   readonly onExpand: () => void;
+  readonly review?: { readonly previous: (() => void) | undefined; readonly next: (() => void) | undefined };
   readonly children: ReactNode;
 }) {
   const duration = source?.duration;
   const mediaDuration = duration === undefined ? undefined : Number(duration.ticks) * duration.timeBase.numerator / duration.timeBase.denominator;
   const playback = useSourcePlayback(source, mediaDuration);
   const sourceType = source === undefined ? undefined : libraryMediaType(source);
-  const title = source === undefined ? projectName : libraryMediaLabel(source);
+  const title = source === undefined ? projectName : mediaFileLabel(source);
   const playing = source === undefined ? programme.playing : playback.playing;
   const canPlay = source === undefined ? programme.canPlay : playback.timed && source.resource !== undefined && !playback.failed;
   const staticSource = source !== undefined && !playback.timed;
   const sourceEnd = mediaDuration ?? playback.duration;
-  const seekEnd = source === undefined ? Math.max(0, Math.ceil(programme.end) - 1) : sourceEnd;
+  const seekEnd = source === undefined ? programme.end : sourceEnd;
   const seekPosition = Math.min(source === undefined ? programme.frame : playback.time, seekEnd);
   const canSeek = canPlay && seekEnd > 0 && (source === undefined || playback.duration > 0);
   const seek = source === undefined ? programme.seek : playback.seek;
@@ -155,7 +157,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
 
   return <section className="nle-monitor">
     <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
-      <IconButton label={expanded ? "恢复预览" : "放大预览"} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>
+      {review === undefined && <IconButton label={expanded ? "恢复预览" : "放大预览"} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
     </div>
     <div className="nle-stage">
       <div className="nle-programme-stage" data-visible={source === undefined}>{children}</div>
@@ -183,10 +185,12 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
       <button type="button" className="nle-play" aria-label={playing ? "暂停" : "播放"} disabled={!canPlay && !playing}
         onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
       <span className="nle-transport-actions">
-        <IconButton label={source === undefined ? "上一帧" : "后退五秒"} disabled={source !== undefined && !canSeek}
-          onClick={() => source === undefined ? programme.step(-1) : playback.step(-5)}><StepBack size={15}/></IconButton>
-        <IconButton label={source === undefined ? "下一帧" : "前进五秒"} disabled={source !== undefined && !canSeek}
-          onClick={() => source === undefined ? programme.step(1) : playback.step(5)}><StepForward size={15}/></IconButton>
+        <IconButton label={review !== undefined ? "上一条评论" : source === undefined ? "上一帧" : "后退五秒"}
+          disabled={review !== undefined ? review.previous === undefined : source !== undefined && !canSeek}
+          onClick={() => review !== undefined ? review.previous?.() : source === undefined ? programme.step(-1) : playback.step(-5)}><StepBack size={15}/></IconButton>
+        <IconButton label={review !== undefined ? "下一条评论" : source === undefined ? "下一帧" : "前进五秒"}
+          disabled={review !== undefined ? review.next === undefined : source !== undefined && !canSeek}
+          onClick={() => review !== undefined ? review.next?.() : source === undefined ? programme.step(1) : playback.step(5)}><StepForward size={15}/></IconButton>
         <IconButton label={muted ? "取消静音" : "静音"} disabled={staticSource} onClick={onMute}>{muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}</IconButton>
       </span>
     </div>

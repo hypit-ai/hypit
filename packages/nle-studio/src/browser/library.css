@@ -1,6 +1,4 @@
 .project-library { display:flex; flex-direction:column; gap:12px; padding:12px; min-width:0; }
-.library-actions { display:flex; gap:8px; }
-.library-actions .button { width:100%; }
 .library-search { display:flex; gap:8px; align-items:center; color:var(--muted); }
 .library-search input { min-width:0; width:100%; padding:6px 8px; }
 .library-preview { border-top:1px solid var(--border); padding:8px; display:flex; flex-direction:column; gap:8px; }
@@ -17,7 +15,6 @@
 
 .project-library { gap: 10px; }
 .project-library.import-dragging { outline: 2px solid var(--pink); outline-offset: -2px; }
-.library-actions .button { min-height: 30px; padding: 6px 10px; font-size:var(--font-size-body); }
 .library-search { background: var(--hover); border-radius: 5px; padding: 0 8px; }
 .library-search input { border: 0; background: transparent; padding: 7px 0; min-height: 30px; font-size:var(--font-size-body); }
 .library-preview { padding: 20px; gap: 14px; border: 0; }

@@ -1,5 +1,6 @@
 import {
   add,
+  ceilBoundary,
   compare,
   multiply,
   rational,
@@ -43,6 +44,34 @@ export function exactTemporalValue(value: Rational): ExactTemporalValue {
   };
 }
 
+/** Read a decimal or fraction in seconds without passing through floating point. */
+export function parseNonnegativeRationalSeconds(text: string): Rational | undefined {
+  const value = text.trim();
+  const fraction = /^(\d+)\/([1-9]\d*)$/u.exec(value);
+  const decimal = /^(?:(\d+)(?:\.(\d{0,15}))?|\.(\d{1,15}))$/u.exec(value);
+  if (fraction === null && decimal === null) return undefined;
+  const decimals = decimal?.[2] ?? decimal?.[3] ?? "";
+  const seconds = fraction !== null
+    ? rational(BigInt(fraction[1]!), BigInt(fraction[2]!))
+    : rational(BigInt((decimal?.[1] ?? "0") + decimals), 10n ** BigInt(decimals.length));
+  return seconds.denominator <= BigInt(Number.MAX_SAFE_INTEGER) ? seconds : undefined;
+}
+
+/** Keep the exact value when encodable and otherwise use the nearest point on the caller's grid. */
+export function projectTemporalValue(value: Rational, denominator: number): ExactTemporalValue {
+  const reduced = rational(value.numerator, value.denominator);
+  if (reduced.denominator <= BigInt(Number.MAX_SAFE_INTEGER)) return exactTemporalValue(reduced);
+  return exactTemporalValue(roundRationalToGrid(reduced, denominator));
+}
+
+export function roundRationalToGrid(value: Rational, denominator: number): Rational {
+  assert(Number.isSafeInteger(denominator) && denominator > 0, "Temporal projection requires a positive safe denominator.");
+  const grid = BigInt(denominator);
+  const magnitude = value.numerator < 0n ? -value.numerator : value.numerator;
+  const ticks = (2n * magnitude * grid + value.denominator) / (2n * value.denominator);
+  return rational(value.numerator < 0n ? -ticks : ticks, grid);
+}
+
 export function exactTemporalZero(): ExactTemporalValue {
   return { ticks: "0", timeBase: { numerator: 1, denominator: 1 } };
 }
@@ -78,4 +107,12 @@ export function scaleExactTemporalValue(value: ExactTemporalValue, rate: Tempora
   return exactTemporalValue(multiply(exactTemporalRational(value), rational(
     BigInt(rate.numerator), BigInt(rate.denominator),
   )));
+}
+
+/** Number of zero-origin frame samples covering a non-negative duration. */
+export function exactTemporalFrameCount(duration: ExactTemporalValue, rate: TemporalRate): number {
+  assert(Number.isSafeInteger(rate.numerator) && rate.numerator > 0
+    && Number.isSafeInteger(rate.denominator) && rate.denominator > 0, "Frame rate must be a positive rational.");
+  return ceilBoundary(multiply(exactTemporalRational(duration),
+    rational(BigInt(rate.numerator), BigInt(rate.denominator))));
 }

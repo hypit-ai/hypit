@@ -41,12 +41,12 @@ function contentWidth(width: number, frames: number, pixelsPerFrame: number): nu
 }
 
 export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, labelWidth: number, identity: string,
-  lastClipEnd: number, maximumFrame: number, fps: number, { frame, playing, reveal }: {
+  lastClipEnd: number, fps: number, { frame, playing, reveal }: {
     readonly frame: number;
     readonly playing: boolean;
     readonly reveal: { readonly frame: number } | undefined;
   }) {
-  const contentFrames = maximumFrame + Math.ceil(fps * 15);
+  const contentFrames = lastClipEnd + Math.ceil(fps * 15);
   const storageKey = `hypit:nle:timeline:${identity}`;
   const [request, setRequest] = useState(() => read(storageKey));
   const requested = useRef(request);

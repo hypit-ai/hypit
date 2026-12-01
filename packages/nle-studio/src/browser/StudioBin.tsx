@@ -1,3 +1,5 @@
+import { mediaFileLabel } from "../media-label.js";
+import { catalogSubcategories } from "../catalog-categories.js";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media-asset/service";
@@ -5,28 +7,23 @@ import { ChevronRight, Plus, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { exactTemporalRational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
-  NleStudioAdjustCatalogEntry,
+  NleStudioCatalogEntry,
   NleStudioCatalogProjection,
-  NleStudioComponentCatalogEntry,
   NleStudioMediaEntry,
   NleStudioMediaLibraryProjection,
-  NleStudioProcessCatalogEntry,
   NleStudioMediaProjection,
-  NleStudioTransitionCatalogEntry,
 } from "../protocol.js";
-import { catalogDragId, type CatalogDrag } from "./catalogDrag.js";
+import { catalogDragId } from "./catalogDrag.js";
 import { IconButton } from "./common.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
+import type { BinTab } from "./StudioBinTabs.js";
 import { EditorDialog } from "./EditorDialog.js";
 import { LibraryDisplayOptions } from "./LibraryDisplayOptions.js";
-import { arrangeLibraryItems, filterLibraryFolders, libraryMediaLabel, type LibraryFilter, type LibrarySort } from "./library-media.js";
+import { arrangeLibraryItems, filterLibraryFolders, type LibraryFilter, type LibrarySort } from "./library-media.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
 import { studioIcons } from "./studio-icons.js";
 
-
-export type BinTab = "assets" | "text" | "subtitles" | "transitions" | "filters" | "effects";
-
-const labels: Record<BinTab, string> = { assets: "素材", text: "新建", subtitles: "字幕", transitions: "转场", filters: "滤镜", effects: "特效" };
+type ProcessSignals = Readonly<Record<"picture" | "audio", boolean>>;
 
 const fileNameSegments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const mediaSearchPlaceholder = "搜索文件名";
@@ -48,24 +45,113 @@ function MediaCardName({ name, extensionLength }: { readonly name: string; reado
   </span>;
 }
 
-function Empty({ children }: { readonly children: React.ReactNode }) {
-  return <p className="nle-preset-empty">{children}</p>;
+function BinCategories({ choices, current, onSelect }: {
+  readonly choices: readonly { readonly id: string; readonly label: string }[];
+  readonly current: string;
+  readonly onSelect?: (id: string) => void;
+}) {
+  return <nav className="nle-bin-categories" aria-label={document.documentElement.lang.startsWith("en") ? "Categories" : "栏目分类"}>
+    {choices.map(({ id, label }) => onSelect === undefined
+      ? <span key={id} aria-current={id === current ? "page" : undefined}>{label}</span>
+      : <button key={id} type="button" aria-current={id === current ? "page" : undefined}
+        onClick={() => onSelect(id)}>{label}</button>)}
+  </nav>;
 }
 
-function Browser({ heading, entries, empty, onSelect, disabled, onBeginDrag }: {
+function CatalogMotionPreview({ source }: { readonly source: string }) {
+  const [playing, setPlaying] = useState(false);
+  return <video className={playing ? "is-playing" : undefined} src={source} autoPlay muted loop playsInline
+    onPlaying={() => setPlaying(true)} onError={() => setPlaying(false)}/>;
+}
+
+function CatalogCard({ entry, disabled, unavailable, onBeginDrag, onActivate }: {
+  readonly entry: NleStudioCatalogEntry;
   readonly disabled: boolean;
-  readonly onBeginDrag: (event: PointerEvent, id: string) => void;
-  readonly heading: string;
-  readonly entries: readonly { readonly id: string; readonly name: string; readonly kind: Exclude<keyof typeof studioIcons, "assets"> }[];
-  readonly empty: string;
-  readonly onSelect: (id: string) => void;
+  readonly unavailable: boolean;
+  readonly onBeginDrag: (event: PointerEvent, entry: NleStudioCatalogEntry) => void;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
+}) {
+  const Icon = studioIcons[entry.category];
+  const [readyPoster, setReadyPoster] = useState<string>();
+  const [hovered, setHovered] = useState(false);
+  const [playMotion, setPlayMotion] = useState(false);
+  const { poster, motion } = entry.preview ?? {};
+  useEffect(() => {
+    if (!hovered || motion === undefined) return;
+    const timer = window.setTimeout(() => setPlayMotion(true), 140);
+    return () => window.clearTimeout(timer);
+  }, [hovered, motion]);
+  const stopPreview = () => {
+    setHovered(false);
+    setPlayMotion(false);
+  };
+  return <button type="button" className="nle-preset-card" disabled={disabled}
+    onPointerEnter={event => {
+      if (motion !== undefined && event.pointerType === "mouse" && event.buttons === 0
+        && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) setHovered(true);
+    }}
+    onPointerLeave={stopPreview} onPointerCancel={stopPreview} onPointerDown={event => {
+      stopPreview();
+      onBeginDrag(event, entry);
+    }} onClick={event => {
+      if (event.detail === 0 && !unavailable) onActivate(entry);
+    }}>
+    <span className="nle-preset-preview" aria-hidden="true">
+      {(poster === undefined || readyPoster !== poster) && <Icon size={22}/>}
+      {poster !== undefined && <img key={poster} className={readyPoster === poster ? "is-ready" : undefined}
+        src={poster} alt="" loading="lazy" decoding="async"
+        onLoad={() => setReadyPoster(poster)} onError={() => setReadyPoster(undefined)}/>}
+      {playMotion && motion !== undefined && <CatalogMotionPreview key={motion} source={motion}/>}
+    </span>
+    <span className="nle-preset-name" title={entry.title}>{entry.title}</span>
+  </button>;
+}
+
+function Browser({ category, entries, onActivate, disabled, onBeginDrag, processSignals }: {
+  readonly category: NleStudioCatalogEntry["category"];
+  readonly disabled: boolean;
+  readonly onBeginDrag: (event: PointerEvent, entry: NleStudioCatalogEntry) => void;
+  readonly entries: readonly NleStudioCatalogEntry[];
+  readonly processSignals: ProcessSignals | undefined;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
 }) {
   const [query, setQuery] = useState("");
-  const filtered = entries.filter(entry => entry.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  return <div className="nle-bin-split"><nav className="nle-bin-side"><button type="button" aria-pressed="true">{heading}</button></nav><div className="nle-bin-main"><div className="nle-bin-toolbar"><label className="nle-preset-search"><Search size={14}/><input value={query} placeholder="搜索" onChange={event => setQuery(event.target.value)}/></label></div><div className="nle-bin-label">{heading}</div>{filtered.length === 0 ? <Empty>{empty}</Empty> : <div className="nle-preset-grid">{filtered.map(entry => {
-    const Icon = studioIcons[entry.kind];
-    return <article className="nle-preset" key={entry.id}><button type="button" className={`nle-preset-preview studio-preset ${entry.kind}`} disabled={disabled} onPointerDown={event => onBeginDrag(event, entry.id)} onClick={event => { if (event.detail === 0) onSelect(entry.id); }}><span><Icon size={22}/></span><small>{entry.name}</small></button><IconButton className="nle-preset-add" label="添加到时间线" disabled={disabled} onClick={() => onSelect(entry.id)}><Plus size={14}/></IconButton><span className="nle-preset-name">{entry.name}</span></article>;
-  })}</div>}</div></div>;
+  const [subcategory, setSubcategory] = useState("");
+  const english = document.documentElement.lang.startsWith("en");
+  const categories = (catalogSubcategories[category] ?? []).filter(choice => entries.some(entry => entry.subcategory === choice.id));
+  const active = categories.some(choice => choice.id === subcategory) ? subcategory : "";
+  const search = query.trim().toLocaleLowerCase();
+  const filtered = entries.filter(entry => (active === "" || entry.subcategory === active)
+    && entry.title.toLocaleLowerCase().includes(search));
+  return <div className="nle-bin-subpanel">
+    <BinCategories current={active} onSelect={setSubcategory}
+      choices={[{ id: "", label: english ? "All" : "全部" }, ...categories.map(choice => ({
+        id: choice.id, label: english ? choice.en : choice.zh,
+      }))]}/>
+    <div className="nle-bin-main">
+      <div className="nle-bin-toolbar">
+        <label className="nle-preset-search">
+          <Search size={14} aria-hidden="true"/>
+          <input value={query} aria-label={english ? "Search offerings" : "搜索条目"}
+            placeholder={english ? "Search" : "搜索"} onChange={event => setQuery(event.target.value)}/>
+        </label>
+      </div>
+      {filtered.length === 0 ? <p className="nle-preset-empty">{search
+        ? (english ? "No matching offerings" : "没有匹配的条目") : (english ? "No offerings" : "暂无条目")}</p>
+        : <div className="nle-preset-grid">{filtered.map(entry => {
+          const unavailable = disabled || (entry.kind === "process" && !processSignals?.[entry.medium]);
+          const actionLabel = entry.kind === "process" ? (english ? "Apply to selected clips" : "应用到选中片段")
+            : entry.kind === "transition" ? (english ? "Apply transition" : "应用转场")
+              : (english ? "Add to timeline" : "添加到时间线");
+          return <article className="nle-preset" key={catalogDragId(entry)}>
+            <CatalogCard entry={entry} disabled={disabled} unavailable={unavailable}
+              onBeginDrag={onBeginDrag} onActivate={onActivate}/>
+            <IconButton className="nle-preset-add" label={actionLabel} disabled={unavailable}
+              onClick={() => onActivate(entry)}><Plus size={14}/></IconButton>
+          </article>;
+        })}</div>}
+    </div>
+  </div>;
 }
 
 type FolderLocation = { readonly folder: ProjectMediaLibraryFolder; readonly trail: readonly ProjectMediaLibraryFolder[] };
@@ -122,6 +208,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
   const [dialog, setDialog] = useState<LibraryDialog>();
   const [selection, setSelection] = useState<readonly string[]>([]);
   const [dragging, setDragging] = useState(false);
+  const libraryElement = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const breadcrumbs = useRef<HTMLElement>(null);
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
@@ -134,7 +221,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
   const items = useMemo(() => {
     const folders = search ? [] : filterLibraryFolders(currentFolders, media.entries, filter);
     const assigned = library.state === "available" ? new Set((current?.folder.assets ?? library.root.assets).map(asset => asset.path)) : undefined;
-    const listedMedia = media.entries.filter(entry => search ? libraryMediaLabel(entry).toLocaleLowerCase().includes(search)
+    const listedMedia = media.entries.filter(entry => search ? mediaFileLabel(entry).toLocaleLowerCase().includes(search)
       : assigned === undefined || assigned.has(entry.id));
     const present = new Set(media.entries.map(entry => entry.id));
     const missing: NleStudioMediaEntry[] = (current?.folder.assets ?? []).filter(asset => !present.has(asset.path)).map(({ path }) => ({
@@ -151,6 +238,18 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
   });
   useEffect(() => cancelMarquee, [cancelMarquee, items, listView]);
   useEffect(() => {
+    const bin = libraryElement.current?.closest(".nle-bin");
+    const workspace = bin?.closest(".nle-workspace");
+    if (!bin || !workspace) return;
+    const clearOutside = (event: Event) => {
+      if (event.target instanceof Node && !bin.contains(event.target)) {
+        setSelection(current => current.length === 0 ? current : []);
+      }
+    };
+    workspace.addEventListener("pointerdown", clearOutside, true);
+    return () => workspace.removeEventListener("pointerdown", clearOutside, true);
+  }, []);
+  useEffect(() => {
     const ids = new Set(items.map(item => item.value.id));
     setSelection(current => current.every(id => ids.has(id)) ? current : current.filter(id => ids.has(id)));
   }, [items]);
@@ -158,7 +257,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
     const nav = breadcrumbs.current;
     if (nav) nav.scrollLeft = nav.scrollWidth;
   }, [activeFolder]);
-  const emptyMessage = search || filter !== "all" ? "没有匹配的素材" : "将文件拖到这里，或点击导入";
+  const emptyMessage = search || filter !== "all" ? "没有匹配的素材" : activeFolder === null ? "暂无素材" : "文件夹为空";
   const accept = (files: FileList | null) => {
     const selected = files === null ? [] : Array.from(files);
     if (selected.length > 0) onImport(selected, activeFolder);
@@ -185,19 +284,17 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
     if (target.kind === "folder") onEdit({ kind: "folder.remove", folder: target.value.id });
     else onEditMedia({ kind: "asset.remove", asset: { path: target.value.id } });
   };
-  return <div className={`project-library library-editor${dragging ? " import-dragging" : ""}`}
+  return <div ref={libraryElement} className={`project-library library-editor nle-bin-subpanel${dragging ? " import-dragging" : ""}`}
     onDragEnter={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
     onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
     onDragLeave={event => { const target = event.relatedTarget; if (!(target instanceof Node) || !event.currentTarget.contains(target)) setDragging(false); }}
     onDrop={event => { event.preventDefault(); setDragging(false); if (!disabled) accept(event.dataTransfer.files); }}>
-    <nav className="nle-bin-side library-sources" aria-label="素材来源">
-      <span aria-current="page">导入</span>
-    </nav>
+    <BinCategories current="import" choices={[{ id: "import", label: document.documentElement.lang.startsWith("en") ? "Import" : "导入" }]}/>
     <div className="library-toolbar">
       <input ref={input} type="file" accept="image/*,audio/*,video/*" multiple hidden
         onChange={event => { accept(event.currentTarget.files); event.currentTarget.value = ""; }}/>
       <button className="button library-import" type="button" disabled={disabled} onClick={() => input.current?.click()}>
-        导入
+        {document.documentElement.lang.startsWith("en") ? "Import" : "导入"}
       </button>
       <label className="library-search">
         <Search size={14} aria-hidden="true"/>
@@ -247,7 +344,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
         const entry = item.value;
         const duration = entry.state === "available" && entry.duration !== undefined ? mediaDuration(entry.duration) : undefined;
         const used = added.has(entry.id);
-        const label = libraryMediaLabel(entry);
+        const label = mediaFileLabel(entry);
         return <ContextMenu.Root key={entry.id} disabled={!canEdit}>
         <ContextMenu.Trigger render={<article className={`library-card${selected.has(entry.id) ? " selected" : ""}`}
           data-library-entry={entry.id} title={entry.diagnostic}/>}>
@@ -318,7 +415,8 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
 }
 
 export function StudioBin({
-  tab, catalog, media, mediaLibrary, usedMedia, disabled, folderDrop, onImportMedia, onEditLibrary, onEditMedia, onPlaceMedia, onMaterialize, onMaterializeAdjust, onMaterializeTransition, onPreviewMedia, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag, processSignals, onMaterializeProcess,
+  tab, catalog, media, mediaLibrary, usedMedia, disabled, folderDrop, onImportMedia, onEditLibrary, onEditMedia, onPlaceMedia,
+  onPreviewMedia, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag, processSignals, onActivate,
 }: {
   readonly tab: BinTab;
   readonly catalog: NleStudioCatalogProjection;
@@ -333,50 +431,15 @@ export function StudioBin({
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
   readonly onOpenMediaFolder: () => void;
-  readonly onBeginPresetDrag: (event: PointerEvent, value: CatalogDrag) => void;
+  readonly onBeginPresetDrag: (event: PointerEvent, value: NleStudioCatalogEntry) => void;
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
-  readonly processSignals: { readonly picture: boolean; readonly audio: boolean } | undefined;
-  readonly onMaterializeProcess: (entry: NleStudioProcessCatalogEntry) => void;
-  readonly onMaterialize: (entry: NleStudioComponentCatalogEntry) => void;
-  readonly onMaterializeAdjust: (entry: NleStudioAdjustCatalogEntry) => void;
-  readonly onMaterializeTransition: (entry: NleStudioTransitionCatalogEntry) => void;
+  readonly processSignals: ProcessSignals | undefined;
+  readonly onActivate: (entry: NleStudioCatalogEntry) => void;
 }) {
-  const values = useMemo(() => {
-    const presets: CatalogDrag[] = [];
-    if (tab === "text" || tab === "subtitles" || tab === "effects") {
-      const role = tab === "subtitles" ? "subtitle" : tab === "effects" ? "effect" : "text";
-      for (const entry of catalog.components) {
-        if (entry.role === role || tab === "text" && entry.role === "picture") {
-          presets.push({ kind: "component", entry });
-        }
-      }
-    }
-    if (tab === "effects" || tab === "filters") {
-      const role = tab === "filters" ? "filter" : "effect";
-      for (const entry of catalog.adjusts) if (entry.role === role) presets.push({ kind: "adjust", entry });
-    }
-    if (tab === "transitions") for (const entry of catalog.transitions) presets.push({ kind: "transition", entry });
-    return presets.map(preset => ({
-      id: catalogDragId(preset),
-      name: preset.entry.title,
-      kind: preset.kind === "transition" ? preset.kind : preset.entry.role,
-      preset,
-    }));
-  }, [catalog, tab]);
   if (tab === "assets") return <Assets media={media} library={mediaLibrary} usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     onImport={onImportMedia} onEdit={onEditLibrary} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onPreview={onPreviewMedia}
     onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag}/>;
-  const processes = tab === "effects" ? catalog.processes.filter(entry => processSignals?.[entry.medium]) : [];
-  return <>{processes.length > 0 && <div className="library-actions" aria-label="片段效果">{processes.map(entry =>
-    <button type="button" className="button" disabled={disabled} key={entry.package + "/" + entry.offering}
-      onClick={() => onMaterializeProcess(entry)}>{entry.title} · 片段</button>)}</div>}
-    <Browser heading={labels[tab]} entries={values} disabled={disabled} onBeginDrag={(event, id) => {
-      const preset = values.find(value => value.id === id)?.preset;
-      if (preset !== undefined) onBeginPresetDrag(event, preset);
-    }} empty={tab === "text" ? "项目没有选择文本或图形组件" : tab === "subtitles" ? "项目没有选择字幕组件" : tab === "transitions" ? "项目没有选择转场" : tab === "filters" ? "项目没有选择滤镜" : "项目没有选择特效"} onSelect={id => {
-      const preset = values.find(value => value.id === id)?.preset;
-      if (preset?.kind === "component") onMaterialize(preset.entry);
-      else if (preset?.kind === "adjust") onMaterializeAdjust(preset.entry);
-      else if (preset?.kind === "transition") onMaterializeTransition(preset.entry);
-    }}/></>;
+  return <Browser category={tab} entries={catalog.entries.filter(entry => entry.category === tab)}
+    disabled={disabled} processSignals={processSignals}
+    onBeginDrag={onBeginPresetDrag} onActivate={onActivate}/>;
 }

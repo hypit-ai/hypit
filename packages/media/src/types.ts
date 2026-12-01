@@ -11,11 +11,11 @@ export type MediaTimestamp = {
 };
 
 export type PictureObservation = Partial<{
-  readonly colorPrimaries: "bt709";
-  readonly colorTransfer: "srgb" | "bt709";
-  readonly colorMatrix: "rgb" | "bt709";
-  readonly colorRange: "full" | "limited";
-  readonly bitDepth: 8;
+  readonly colorPrimaries: string;
+  readonly colorTransfer: string;
+  readonly colorMatrix: string;
+  readonly colorRange: string;
+  readonly bitDepth: number;
   readonly alphaMode: "opaque" | "straight" | "premultiplied";
 }>;
 
@@ -30,9 +30,9 @@ export type PictureInterpretation =
     }
   | {
       readonly colorPrimaries: "bt709";
-      readonly colorTransfer: "bt709";
-      readonly colorMatrix: "bt709";
-      readonly colorRange: "limited";
+      readonly colorTransfer: "bt709" | "srgb";
+      readonly colorMatrix: "bt709" | "bt601";
+      readonly colorRange: "limited" | "full";
       readonly bitDepth: 8;
       readonly alphaMode: "opaque" | "straight";
     };

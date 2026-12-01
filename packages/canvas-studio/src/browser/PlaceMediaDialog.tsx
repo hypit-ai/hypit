@@ -25,7 +25,6 @@ export function PlaceMediaDialog({ source, close }: { source: PlacementSource; c
   const [track, setTrack] = useState("");
   const [frame, setFrame] = useState("0");
   const [duration, setDuration] = useState("");
-  const [includeAudio, setIncludeAudio] = useState(true);
   const [insert, setInsert] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -102,7 +101,6 @@ export function PlaceMediaDialog({ source, close }: { source: PlacementSource; c
         media, atFrame: Number(frame),
         ...(duration === "" ? {} : { durationFrames: Number(duration) }),
         ...(track ? { track, ...(insert ? { insert: true } : {}) } : {}),
-        ...(!includeAudio ? { includeAudio: false } : {}),
       });
       if (current.kind !== "placed") throw new Error(t("The timeline did not return a placement.", "时间线未返回放置结果。"));
       if (current.saveIssue !== undefined) {
@@ -117,7 +115,7 @@ export function PlaceMediaDialog({ source, close }: { source: PlacementSource; c
     finally { setBusy(false); }
   }
 
-  const tracks = target?.tracks.filter(item => item.kind === "picture" ? source.picture : source.audio && includeAudio) ?? [];
+  const tracks = target?.tracks.filter(item => source.picture ? item.kind === "picture" : source.audio && item.kind === "audio") ?? [];
   const shownDocument = target?.document;
   const canEdit = !busy && !savePending;
   const fps = target && target.editRate.numerator / target.editRate.denominator;
@@ -153,14 +151,6 @@ export function PlaceMediaDialog({ source, close }: { source: PlacementSource; c
             {t("Place at end", "放到结尾")}
           </button>
         </div>
-        {source.picture && source.audio && <label className="canvas-inline-checkbox">
-          <input type="checkbox" checked={includeAudio} disabled={!canEdit} onChange={event => {
-            setIncludeAudio(event.target.checked);
-            if (!event.target.checked && target.tracks.some(item => item.id === track && item.kind === "audio")) setTrack("");
-            invalidate();
-          }}/>
-          {t("Include source audio when available", "保留源素材音频")}
-        </label>}
         {track && <label className="canvas-inline-checkbox">
           <input type="checkbox" checked={insert} disabled={!canEdit} onChange={event => { setInsert(event.target.checked); invalidate(); }}/>
           {t("Insert and move later clips", "插入并后移后续片段")}

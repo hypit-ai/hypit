@@ -1,10 +1,14 @@
 import type { NleSpatialEdit } from "../spatial-authoring.js";
-import type { NleComponentValueEdit } from "../component-value-authoring.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
 import type { NleServiceSnapshot } from "../service.js";
 import type {
   NleCanvasScene,
+  NleInspectorColorWheelEdit,
+  NleInspectorCurveEdit,
+  NleInspectorListEdit,
   NleInspectorScene,
+  NleInspectorEditValue,
+  NleInspectorValue,
   NleSpatialItemCapabilities,
   NleTimelineItemCapabilities,
   NleTimelineItemObservation,
@@ -16,6 +20,7 @@ import type {
 export type NleEditingContext = {
   readonly activeComposition: string;
   readonly lockedTracks: ReadonlySet<string>;
+  readonly layoutLinkedTracks?: ReadonlySet<string>;
 };
 
 export type NleEditingSurfaceStatus = {
@@ -67,32 +72,47 @@ export type NleEditingSurfaceCommand =
       readonly item: string;
       readonly section: string;
       readonly field: string;
-      readonly value: string | number | boolean;
+      readonly value: NleInspectorEditValue;
     })
   | (ProjectRevision & {
       readonly kind: "inspector.invoke";
       readonly item: string;
       readonly section: string;
       readonly collection: string;
-      readonly row: string;
+      readonly row: string | null;
       readonly action: string;
+    })
+  | (ProjectRevision & {
+      readonly kind: "inspector.list";
+      readonly item: string;
+      readonly section: string;
+      readonly collection: string;
+      readonly edit: NleInspectorListEdit;
+    })
+  | (ProjectRevision & {
+      readonly kind: "inspector.curve";
+      readonly item: string;
+      readonly section: string;
+      readonly curve: string;
+      readonly edit: NleInspectorCurveEdit;
+    })
+  | (ProjectRevision & {
+      readonly kind: "inspector.wheel";
+      readonly item: string;
+      readonly section: string;
+      readonly edit: NleInspectorColorWheelEdit;
     })
   | (ProjectRevision & {
       readonly kind: "transition-inspector.edit";
       readonly transition: string;
       readonly section: string;
       readonly field: string;
-      readonly value: string | number | boolean;
+      readonly value: NleInspectorValue;
     })
   | (ProjectRevision & {
       readonly kind: "spatial.edit";
       readonly item: string;
       readonly edit: NleSpatialEdit;
-    })
-  | (ProjectRevision & {
-      readonly kind: "component-value.edit";
-      readonly item: string;
-      readonly edit: NleComponentValueEdit;
     })
   | (ProjectRevision & { readonly kind: "project.undo" })
   | (ProjectRevision & { readonly kind: "project.redo" });

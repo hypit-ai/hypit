@@ -21,16 +21,18 @@ export function resolveNleTimelineItemCapabilities(
 ): readonly NleTimelineItemCapabilities[] {
   const composition = findNleComposition(project, editing.activeComposition);
   const index = indexNleComposition(composition);
+  const matteSources = new Set(composition.mattes.map(relation => relation.matte));
+  const lockedMatteContent = new Set(composition.mattes
+    .filter(relation => editing.lockedTracks.has(index.item(relation.matte)!.track.id))
+    .map(relation => relation.content));
   return composition.tracks.flatMap((track) => track.items.map((item) => {
     const writable = !editing.lockedTracks.has(track.id);
-    const related = index.transitionParticipants(item.id).length > 0
-      || index.matteParticipants(item.id).length > 0;
     return {
       item: item.id,
       move: writable,
       trimStart: writable,
       trimEnd: writable,
-      split: writable && !related,
+      split: writable && !matteSources.has(item.id) && !lockedMatteContent.has(item.id),
     };
   }));
 }

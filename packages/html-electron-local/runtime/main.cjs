@@ -8,12 +8,21 @@ const markerWidth = 32;
 const markerHeight = 2;
 let failed = false;
 
+class AccelerationError extends Error {}
+
 function fail(error) {
   if (failed) return;
   failed = true;
+  if (error instanceof AccelerationError) {
+    process.stderr.write(`HYPIT_ACCELERATION_UNAVAILABLE ${error.message.replace(/\s+/g, " ")}\n`);
+    app.exit(2);
+    return;
+  }
   process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
   app.exit(1);
 }
+
+function failAcceleration(error) { fail(new AccelerationError(error instanceof Error ? error.message : String(error))); }
 
 process.on("uncaughtException", fail);
 process.on("unhandledRejection", fail);
@@ -49,7 +58,7 @@ function runProcess(executable, args) {
 
 async function run() {
   if (sharedTexture?.importSharedTexture === undefined || sharedTexture?.sendSharedTexture === undefined) {
-    throw new Error("This Electron executable does not provide shared-texture transfer.");
+    throw new AccelerationError("This Electron executable does not provide shared-texture transfer.");
   }
   const frameCount = config.endFrameExclusive - config.startFrame;
   const fps = config.frameRate.numerator / config.frameRate.denominator;
@@ -72,7 +81,7 @@ async function run() {
   });
   const trustedOutput = event => event.sender === output.webContents;
   output.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  output.webContents.on("render-process-gone", (_event, detail) => fail(new Error(`Electron output renderer exited: ${detail.reason}.`)));
+  output.webContents.on("render-process-gone", (_event, detail) => failAcceleration(`Electron output renderer exited: ${detail.reason}.`));
   ipcMain.handle("hypit-output-batch", async (event, batch) => {
     if (!trustedOutput(event)) throw new Error("Unexpected Electron output sender.");
     if (rawFailure !== undefined) throw rawFailure;
@@ -81,7 +90,11 @@ async function run() {
     const buffer = Buffer.concat(buffers);
     await new Promise((resolve, reject) => rawWriter.write(buffer, error => error ? reject(error) : resolve()));
   });
-  const outputError = (event, detail) => { if (trustedOutput(event)) fail(new Error(detail)); };
+  const outputError = (event, detail, acceleration) => {
+    if (!trustedOutput(event)) return;
+    if (acceleration === true) failAcceleration(detail);
+    else fail(new Error(detail));
+  };
   ipcMain.on("hypit-capture-error", outputError);
   const ready = waitIpc("hypit-encoder-ready", trustedOutput);
   await output.loadFile(outputDocument);
@@ -125,13 +138,20 @@ window.__hypitCaptureCommit=token=>{for(let bit=0;bit<32;bit++){const white=((to
   });
   scene.webContents.setFrameRate(240);
   scene.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-  scene.webContents.on("render-process-gone", (_event, detail) => fail(new Error(`Electron scene renderer exited: ${detail.reason}.`)));
+  let sceneStage = "while loading the HTML program";
+  scene.webContents.on("render-process-gone", (_event, detail) => {
+    const message = `Electron shared-texture scene renderer exited ${sceneStage}: ${detail.reason} (exit code ${detail.exitCode}).`;
+    if (detail.reason === "crashed") failAcceleration(message);
+    else fail(new Error(message));
+  });
   await scene.loadURL(new URL("electron-capture.html", config.url).href);
   const documentUrl = config.url;
   const programFrame = scene.webContents.mainFrame.framesInSubtree.find(frame => frame.url === documentUrl);
   if (programFrame === undefined) throw new Error("Electron capture shell did not load the HtmlProgram.");
+  sceneStage = "while preparing the scene";
   await programFrame.executeJavaScript("window.__hypitUsePreparedSourceFrames('/__hypit_source')", true);
-  await programFrame.executeJavaScript("window.__hypitFrameProgram.prepare()", true);
+  const selection = [{ startFrame: config.startFrame, endFrameExclusive: config.endFrameExclusive }];
+  await programFrame.executeJavaScript(`window.__hypitFrameProgram.prepare(${JSON.stringify(selection)})`, true);
 
   let pending;
   let latest;
@@ -147,7 +167,7 @@ window.__hypitCaptureCommit=token=>{for(let bit=0;bit<32;bit++){const white=((to
     const resolve = pending.resolve;
     pending = undefined;
     resolve();
-    void transferLatest().catch(fail);
+    void transferLatest().catch(failAcceleration);
   };
   ipcMain.on("hypit-observed", observed);
   async function transferLatest() {
@@ -184,17 +204,21 @@ window.__hypitCaptureCommit=token=>{for(let bit=0;bit<32;bit++){const white=((to
     }
     latest?.release();
     latest = texture;
-    void transferLatest().catch(fail);
+    void transferLatest().catch(failAcceleration);
   });
 
   try {
     for (let ordinal = 0; ordinal < frameCount; ordinal += 1) {
       const frame = config.startFrame + ordinal;
+      sceneStage = `at program frame ${frame}`;
       await programFrame.executeJavaScript(`window.__hypitFrameProgram.applyFrame(${frame})`, true);
       latest?.release();
       latest = undefined;
       const token = ordinal + 1;
       const confirmation = new Promise((resolve, reject) => { pending = { token, ordinal, resolve, reject }; });
+      const textureTimeout = setTimeout(() => {
+        failAcceleration(`Electron did not deliver a shared texture for output frame ${ordinal}.`);
+      }, 15_000);
       let repaint;
       try {
         await programFrame.executeJavaScript(`parent.__hypitCaptureCommit(${token})`, true);
@@ -204,16 +228,21 @@ window.__hypitCaptureCommit=token=>{for(let bit=0;bit<32;bit++){const white=((to
           }
         }, 100);
         await confirmation;
-      } finally { clearInterval(repaint); }
+      } finally {
+        clearInterval(repaint);
+        clearTimeout(textureTimeout);
+      }
       process.stdout.write(`HYPIT_PROGRESS ${ordinal + 1} ${frameCount}\n`);
     }
     const summary = await output.webContents.executeJavaScript("window.__hypitFinishOutput()", true);
     if (summary.accepted !== frameCount) throw new Error(`Electron encoded ${summary.accepted} of ${frameCount} frames.`);
     await new Promise((resolve, reject) => rawWriter.end(error => error ? reject(error) : resolve()));
     if (rawFailure !== undefined) throw rawFailure;
+    const { numerator, denominator } = config.frameRate;
     await runProcess(config.ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
-      "-r", `${config.frameRate.numerator}/${config.frameRate.denominator}`, "-i", raw,
-      "-an", "-c:v", "copy", "-movflags", "+faststart", config.destination]);
+      "-r", `${numerator}/${denominator}`, "-i", raw,
+      "-an", "-c:v", "copy", "-bsf:v", `setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
+      "-video_track_timescale", String(numerator), "-movflags", "+faststart", config.destination]);
   } finally {
     latest?.release();
     pending?.reject(new Error("Electron capture closed."));

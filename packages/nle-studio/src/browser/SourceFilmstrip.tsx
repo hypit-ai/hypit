@@ -77,12 +77,13 @@ function nearestPicture(pictures: readonly TimedPictureSample[], seconds: number
 }
 
 export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
-  active = true, timed = false, onPictureAspect, className, placeholder }: {
+  active = true, firstPicture, timed = false, onPictureAspect, className, placeholder }: {
   readonly source: PreviewSource;
   readonly sourceAt: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
   readonly tileRatio: number;
   readonly layout?: FilmstripSize;
   readonly active?: boolean;
+  readonly firstPicture?: "visible" | "nearby";
   readonly timed?: boolean;
   readonly onPictureAspect?: (aspect: number) => void;
   readonly className: string;
@@ -141,7 +142,8 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
     return picturePreviewRates.find(rate => step * rate >= 1) ?? picturePreviewRates.at(-1)!;
   }, [cells.length, sourceAt, spanWidth, timed, width]);
   const fineSelection = useMemo(() => density === 2 ? undefined : { ...selection, samplesPerSecond: density }, [density, selection]);
-  const coarse = useSourcePreview(source, selection, active);
+  const coarse = useSourcePreview(source, selection, active,
+    firstPicture === "visible" ? "picture" : firstPicture === "nearby" ? "nearby-picture" : "detail");
   const fine = useSourcePreview(source, fineSelection, active);
   const positions = useMemo(() => cells.map(position => position === undefined ? undefined : mediaSeconds(position)), [cells]);
   const actualAspect = (fine.find(block => block.displayAspectRatio !== undefined)

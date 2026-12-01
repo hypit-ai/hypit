@@ -1,22 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { link, readFile, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 import { serializeNleProject } from "@hypit/nle";
 import { materializeComposition } from "@hypit/nle/authoring";
-import { createNodeProjectResourceResolver, openNodeProjectHost } from "@hypit/project/node";
+import { openNodeProjectHost, prepareNodeProjectFile } from "@hypit/project/node";
 import { parseScript } from "@hypit/script";
 import { decodeTimedTranscript } from "@hypit/timed-transcript";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const { values } = parseArgs({ options: { to: { type: "string", default: "film.from-source.svml" } } });
-const destination = resolve(root, values.to);
-if (dirname(destination) !== resolve(root) || !destination.endsWith(".svml")) {
-  throw new Error("Choose an .svml destination in the Jensen Project root so the output can resolve its Media.");
-}
+const target = relative(root, resolve(root, values.to)).split(sep).join("/");
+if (!target.endsWith(".svml")) throw new Error("Choose an .svml destination inside the Jensen Project.");
+const { address: destination } = await prepareNodeProjectFile(root, target, { label: "Jensen SVML destination" });
 
 async function loadComposition() {
   const config = resolve(root, "authors/tsconfig.json");
@@ -60,11 +59,10 @@ const transcripts = new Map(await Promise.all(takes.map(async take => {
   return [take, decodeTimedTranscript(await readFile(path, "utf8"), path)];
 })));
 const host = await openNodeProjectHost({ root });
-const resolveResource = createNodeProjectResourceResolver(root);
 let staging;
 try {
   const media = new Map(await Promise.all(mediaInputs.map(async path => {
-    const { interpretation } = await host.media.resolveMedia({ path }, resolveResource);
+    const { interpretation } = await host.media.resolveMedia({ path });
     return [path, interpretation];
   })));
   const edit = materializeComposition(project, compose, { media, script, transcripts });

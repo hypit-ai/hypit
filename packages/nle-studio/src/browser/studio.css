@@ -10,23 +10,14 @@
 .studio-programme-preview[data-active="true"] { opacity: 1; }
 .studio-canvas-layer { position: absolute; overflow: hidden; padding: 0; border: 0; border-radius: 0; background: transparent; }
 .studio-canvas-layer > img, .studio-canvas-layer > video { width: 100%; height: 100%; pointer-events: none; }
-.studio-text-list .studio-text-entry { display: grid; width: 100%; grid-template-columns: auto 1fr; gap: 4px 10px; text-align: left; padding: 6px; border-radius: 4px; }
-.studio-text-entry time { font-variant-numeric: tabular-nums; color: var(--muted); }
-.studio-text-entry-content { white-space: pre-wrap; overflow-wrap: anywhere; }
-.studio-text-list .selected .studio-text-entry, .studio-text-entry:hover { background: var(--nle-field); }
-.studio-text-entry-fields { overflow: hidden; }
-.studio-text-entry-fields .nle-section { padding-inline: 6px; }
+.nle-caption-entry { display: grid; width: 100%; grid-template-columns: auto 1fr; gap: 4px 10px; text-align: left; padding: 6px; border-radius: 4px; }
+.nle-caption-entry time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.nle-caption-entry-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nle-caption-list .selected .nle-caption-entry, .nle-caption-entry:hover { background: var(--nle-field); }
 .studio-composition-back { display: flex; align-items: center; padding-inline: 4px; }
 .studio-composition-back .icon-button { width: 24px; height: 24px; }
 
-/* Finite Surface Inspector fields inside the transplanted property panel. */
-.nle-properties .nle-row output { color: var(--text); font-size: var(--font-size-caption); text-align: right; }
-.nle-properties .nle-row > input { min-width: 0; width: 100%; height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 4px; background: var(--nle-field); color: var(--text); font-size: var(--font-size-caption); }
-
-/* Host projections placed into the original library and preset DOM. */
 .studio-library-thumbnail { color: var(--muted); }
-.studio-preset { display: flex; width: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: var(--text); }
-.studio-preset small { max-width: 90%; overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 
 .nle-stage { position: relative; }
 .nle-programme-stage, .nle-source-stage { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-width: 0; min-height: 0; }
@@ -38,30 +29,28 @@
 .nle-monitor-waveform > .media-waveform { inset: 0; width: 100%; height: 100%; color: var(--nle-rail-fill); }
 .nle-waveform-playhead { position: absolute; inset-block: 0; width: 1px; background: var(--pink); pointer-events: none; }
 .nle-waveform-seek { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.nle-monitor-waveform:has(.nle-waveform-seek:focus-visible) { outline: 1px solid var(--pink); outline-offset: 4px; }
-.studio-media-drop { pointer-events: none; visibility: hidden; opacity: 0; transition: opacity .15s, visibility .15s; }
-.studio-media-drop.visible { visibility: visible; opacity: .7; }
-.nle-media-placement { position: fixed; pointer-events: none; box-shadow: var(--overlay-shadow); border-radius: 4px; }
-.nle-media-placement[data-blocked] { opacity: .6; }
+.nle-monitor-waveform:has(.nle-waveform-seek:focus-visible) { outline: 1px solid var(--control-focus); outline-offset: 4px; }
+.nle-clip-placement { position: fixed; pointer-events: none; box-shadow: var(--overlay-shadow); border-radius: 4px; }
+.nle-clip-placement[data-blocked] { opacity: .6; }
 .nle-file-drop-hint {
   position: absolute; z-index: 8; max-width: 164px; padding: 5px 8px; border-radius: 5px;
   background: var(--surface); box-shadow: var(--overlay-shadow); color: var(--text);
   font-size: var(--font-size-caption); white-space: nowrap; pointer-events: none;
 }
-.nle-media-float {
-  position: fixed; display: flex; align-items: center; gap: 8px; width: 160px; height: 42px;
+.nle-drag-card {
+  position: fixed; display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 160px; height: 42px;
   padding: 6px; border-radius: 7px; background: var(--surface); color: var(--text);
   box-shadow: var(--overlay-shadow); pointer-events: none;
 }
-.nle-media-float > .library-thumbnail {
+.nle-drag-card > :is(.library-thumbnail, .nle-drag-card-icon) {
   flex: 0 0 44px; width: 44px; height: 30px; aspect-ratio: auto; overflow: hidden; border-radius: 4px;
 }
-.nle-media-float > .library-thumbnail > svg { width: 15px; height: 15px; }
-.nle-media-float > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
+.nle-drag-card > .library-thumbnail > svg { width: 15px; height: 15px; }
+.nle-drag-card-icon { display: grid; place-items: center; background: var(--nle-media-bg); }
+.nle-drag-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll,
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll * { cursor: not-allowed; }
 .studio-asset-floating { position: fixed; z-index: 100; max-width: 220px; overflow: hidden; padding: 12px 16px; border: 1px solid var(--pink); border-radius: 6px; background: var(--surface); color: var(--text); font-size: var(--font-size-caption); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; box-shadow: var(--shadow); }
-@media (prefers-reduced-motion: reduce) { .studio-media-drop { transition: none; } }
 .studio-dialog-backdrop { position: fixed; inset: 0; z-index: 200; background: #0008; transition: opacity .2s; }
 .studio-dialog { position: fixed; z-index: 201; top: 50%; left: 50%; translate: -50% -50%; width: min(400px, calc(100vw - 32px)); padding: 24px; background: var(--surface); color: var(--text); transition: opacity .2s, scale .2s; }
 .studio-dialog-backdrop[data-starting-style], .studio-dialog-backdrop[data-ending-style], .studio-dialog[data-starting-style], .studio-dialog[data-ending-style] { opacity: 0; }
@@ -73,5 +62,22 @@
 .studio-dialog-size { display: flex; gap: 16px; }
 .studio-dialog-size label { flex: 1; min-width: 0; }
 .studio-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.nle-export-dialog {
+  --nle-property-label-size: 76px;
+  --nle-short-field-size: 92px;
+  --nle-field-icon-slot: 20px;
+  --nle-field-pair-gap: 8px;
+  box-sizing: border-box;
+}
+.nle-export-dialog :is([role="status"], [role="alert"]) { margin: 0; font-size: var(--font-size-caption); overflow-wrap: anywhere; }
+.nle-export-dialog [role="alert"] { color: var(--error); }
+.nle-export-progress { display: grid; gap: 6px; }
+.nle-export-progress-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.nle-export-progress-label > span { font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; color: var(--muted); }
+.nle-export-progress > progress { appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--border); }
+.nle-export-progress > progress::-webkit-progress-bar { background: var(--border); }
+.nle-export-progress > progress::-webkit-progress-value { background: var(--pink); }
+.nle-export-progress > progress::-moz-progress-bar { background: var(--pink); }
+.dropdown-positioner.nle-export-menu { z-index: 202; }
 .nle-titlebar-name { max-width: 40cqw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font-weight: 600; border: 0; background: transparent; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .studio-dialog, .studio-dialog-backdrop { transition: none; } }

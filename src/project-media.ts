@@ -1,5 +1,5 @@
 import { readFile, readdir, realpath } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
 import type { MediaAssetReference } from "@hypit/media-asset";
 import { indexNleProject, readNleProject, type NleProject } from "@hypit/nle";
@@ -38,7 +38,7 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
   const inspectNle = async (document: NleProject, path: string) => {
     const index = indexNleProject(document);
     for (const name of index.mediaAssetPaths()) {
-      if (await matches(resolve(dirname(resolve(root, path)), name))) {
+      if (await matches(resolve(root, name))) {
         for (const { item } of index.mediaAssetUsers(name)) uses.add(`${path} · ${item.id}`);
       }
     }

@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { fitNlePictureContent, nlePicturePlacement, type NlePictureExtent } from "@hypit/nle";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { programmeAudioSampleRate, type ProgrammePlacementDraft } from "../programme-transport.js";
 import type { NleStudioProgrammeProjection } from "../protocol.js";
 import { playProgramme } from "./programme-playback.js";
 
 type Mounted = {
   readonly element: HTMLIFrameElement;
+  samples?: ReadonlyMap<string, NlePictureExtent>;
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
 };
 
-export function useProgrammePreview(programme: NleStudioProgrammeProjection | undefined, frame: number, seeking: boolean, playback: {
+export function useProgrammePreview(programme: NleStudioProgrammeProjection | undefined, frame: number, seeking: boolean, holdHandoff: boolean, playback: {
   readonly from: number | undefined;
   readonly fps: number;
   readonly muted: boolean;
@@ -20,7 +22,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const mounted = useRef(new Map<string, Mounted>());
-  const placement = useRef<ProgrammePlacementDraft>(undefined);
+  const placement = useRef<readonly ProgrammePlacementDraft[]>([]);
   const placementTick = useRef<number>(undefined);
   const sequence = useRef(0);
   const audio = useRef<{ context: AudioContext; output: GainNode }>(undefined);
@@ -34,17 +36,15 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   current.current = { programme, visible, target, seeking };
 
   const send = useCallback(() => {
-    const { programme, visible, target, seeking } = current.current;
+    const { programme, target, seeking } = current.current;
     if (!programme || running.current?.generation === programme.generation) return;
-    for (const generation of new Set([visible?.generation, programme.generation])) {
-      if (generation === undefined) continue;
-      const page = mounted.current.get(generation);
-      if (!page || (!seeking && page.sent?.transport === undefined)
-        || (page.sent?.frame === target && page.sent.transport === undefined)) continue;
-      const request = { frame: target, sequence: ++sequence.current };
-      page.sent = request;
-      page.element.contentWindow?.postMessage({ kind: "programme-seek", generation, ...request }, "*");
-    }
+    const { generation } = programme;
+    const page = mounted.current.get(generation);
+    if (!page || (!seeking && page.sent?.transport === undefined)
+      || (page.sent?.frame === target && page.sent.transport === undefined)) return;
+    const request = { frame: target, sequence: ++sequence.current };
+    page.sent = request;
+    page.element.contentWindow?.postMessage({ kind: "programme-seek", generation, ...request }, "*");
   }, []);
 
   useEffect(() => {
@@ -55,6 +55,16 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
       if (data?.kind !== "programme-presented" && data?.kind !== "programme-error") return;
       const page = mounted.current.get(data.generation);
       if (!page?.sent || page.element.contentWindow !== event.source) return;
+      if (data.kind === "programme-presented" && Array.isArray(data.samples)) {
+        const samples = new Map<string, NlePictureExtent>();
+        for (const entry of data.samples) {
+          if (!Array.isArray(entry)) continue;
+          const [item, extent] = entry;
+          if (typeof item === "string" && extent && Number.isFinite(extent.width) && extent.width > 0
+            && Number.isFinite(extent.height) && extent.height > 0) samples.set(item, extent);
+        }
+        page.samples = samples;
+      }
       if (data.transport !== undefined) {
         const run = running.current;
         if (data.kind === "programme-error" && run !== undefined && run.generation === data.generation && run.transport === data.transport
@@ -74,7 +84,6 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
       } else if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame) && Number.isSafeInteger(data.frameCount)) {
         setError(undefined);
         setPresented({ generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount });
-        setActive(programme);
       }
     };
     window.addEventListener("message", receive);
@@ -84,6 +93,9 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
+  useLayoutEffect(() => {
+    if (ready && (!holdHandoff || visible === undefined)) setActive(programme);
+  }, [ready, holdHandoff, programme, visible]);
   useEffect(() => {
     for (const key of mounted.current.keys()) {
       if (key !== visibleGeneration && key !== generation) mounted.current.delete(key);
@@ -93,23 +105,35 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     return () => cancelAnimationFrame(pending);
   }, [generation, visibleGeneration, target, seeking, from, send]);
 
-  const drawPlacement = useCallback((draft: ProgrammePlacementDraft | undefined) => {
-    placement.current = draft;
+  const drawPlacement = useCallback((drafts: readonly ProgrammePlacementDraft[]) => {
+    placement.current = drafts;
     if (placementTick.current !== undefined) return;
     placementTick.current = requestAnimationFrame(() => {
       placementTick.current = undefined;
       const generation = current.current.visible?.generation;
       if (generation !== undefined) {
-        const next = placement.current;
-        mounted.current.get(generation)?.element.contentWindow?.postMessage({
-          kind: "programme-placement-draft", generation, draft: next?.generation === generation ? next : null,
+        const page = mounted.current.get(generation);
+        const drafts = placement.current.map(({ layout, items }) => {
+          const collapsed = layout.width === 0 || layout.height === 0;
+          return {
+            frame: layout, placement: nlePicturePlacement(layout),
+            items: items.flatMap(item => {
+              if (collapsed) return [{ item }];
+              const extent = page?.samples?.get(item);
+              return extent === undefined ? [] : [{ item, content: fitNlePictureContent({ ...layout, x: 0, y: 0 }, extent) }];
+            }),
+          };
+        });
+        page?.element.contentWindow?.postMessage({
+          kind: "programme-placement-draft", generation, drafts,
         }, "*");
       }
     });
   }, []);
-  useEffect(() => {
-    if (placement.current?.generation !== visibleGeneration) drawPlacement(undefined);
-  }, [visibleGeneration, drawPlacement]);
+  const sourceExtent = useCallback((item: string) => {
+    const generation = current.current.visible?.generation;
+    return generation === undefined ? undefined : mounted.current.get(generation)?.samples?.get(item);
+  }, []);
   useEffect(() => () => {
     if (placementTick.current !== undefined) cancelAnimationFrame(placementTick.current);
   }, []);
@@ -179,7 +203,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
 
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, drawPlacement,
+    visible, loaded, unlockAudio, failure, drawPlacement, sourceExtent,
     documents: [...(visible === undefined ? [] : [visible]),
       ...(programme === undefined || programme.generation === visibleGeneration ? [] : [programme])],
   };

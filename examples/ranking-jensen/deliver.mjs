@@ -23,6 +23,7 @@ try {
   const handle = await delivery.start({
     document: process.argv[2] ?? "film.svml",
     destination: `deliveries/${deliveryName}`,
+    renderer,
     profile: {
       picture: {
         width: 720,
@@ -30,19 +31,24 @@ try {
         frameRate: { numerator: 24, denominator: 1 },
         background: "#090a0f",
         quality: "standard",
-        renderer,
       },
       audio: { sampleRate: 48000, channels: 2 },
     },
   });
   await new Promise((resolveAction, rejectAction) => {
-    let lastProgress = -1;
+    let lastStage;
     const unsubscribe = delivery.subscribe(handle, observation => {
-      const progress = Math.round(observation.progress * 100);
-      if (progress !== lastProgress || observation.state !== "running") {
-        lastProgress = progress;
-        process.stdout.write(`${observation.state} ${progress}%\n`);
+      const progress = observation.state === "running" ? observation.progress : undefined;
+      const stage = progress?.phase === "visual" ? progress.attempt : progress?.phase ?? observation.state;
+      if (progress?.phase === "visual") {
+        const { completedFrames, totalFrames } = progress;
+        if (stage !== lastStage || completedFrames % 120 === 0 || completedFrames === totalFrames) {
+          process.stdout.write(`${progress.attempt === "retry" ? "Retrying picture" : "Rendering picture"} ${completedFrames}/${totalFrames} frames\n`);
+        }
+      } else if (stage !== lastStage) {
+        process.stdout.write(`${stage}\n`);
       }
+      lastStage = stage;
       if (observation.state === "complete" || observation.state === "cancelled") {
         unsubscribe(); resolveAction();
       } else if (observation.state === "failed") {

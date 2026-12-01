@@ -1,23 +1,20 @@
 import { createHash } from "node:crypto";
 import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import { mediaPictureExtent, type ResolvedMedia } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import {
-  readMediaAssetDocumentFile,
-  resolveMediaAssetMediaFile,
-} from "../../node/index.js";
 import {
   type MediaAssetDocument,
   type MediaAssetReference,
   parseMediaAssetDocument,
+  resolveMediaAssetMedia,
   serializeMediaAssetDocument,
   verifyMediaAssetReference,
 } from "../../index.js";
 import type {
   ProjectMediaCatalogEntry,
   ProjectMediaCollectionAdapter,
-  ProjectMediaResourceResolver,
+  ProjectMediaFiles,
 } from "../index.js";
 import { nodeMediaLibraryFile } from "./library-file.js";
 
@@ -58,16 +55,29 @@ function duration(document: MediaAssetDocument): ExactTemporalValue | undefined 
   return document.media.interpretation.domain?.duration;
 }
 
-async function catalogEntry(root: string, manifest: string): Promise<ProjectMediaCatalogEntry> {
+function readDocument(files: ProjectMediaFiles, path: string) {
+  const file = files.read(path);
+  return { path: file.path, document: parseMediaAssetDocument(new TextDecoder().decode(file.bytes)) };
+}
+
+function primaryPath(manifest: string, document: MediaAssetDocument): string {
+  return posix.join(posix.dirname(manifest), document.media.file.path);
+}
+
+async function catalogEntry(root: string, manifest: string, files: ProjectMediaFiles): Promise<ProjectMediaCatalogEntry> {
   const reference = { path: portable(relative(root, manifest)) } satisfies MediaAssetReference;
   try {
-    const document = await readMediaAssetDocumentFile(manifest);
-    const primary = resolve(dirname(manifest), document.media.file.path);
-    const file = await stat(primary, { bigint: true }).catch(() => undefined);
-    const available = file?.isFile() === true;
+    const { document, path } = readDocument(files, reference.path);
+    const primary = primaryPath(path, document);
+    let source: string | undefined;
+    try { source = files.resolve(primary).version; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    }
+    const available = source !== undefined;
     const picture = document.media.interpretation.picture;
     const audio = document.media.interpretation.audio;
-    const source = available && file !== undefined ? [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":") : undefined;
     const version = (interpretation: NonNullable<typeof picture | typeof audio>) => createHash("sha256")
       .update(JSON.stringify([source, interpretation, duration(document)])).digest("hex");
     const extent = picture === undefined ? undefined : mediaPictureExtent(picture);
@@ -77,7 +87,7 @@ async function catalogEntry(root: string, manifest: string): Promise<ProjectMedi
       reference,
       mediaType: document.media.file.mediaType,
       adoptedAt: document.media.adoptedAt,
-      ...(document.media.displayName === undefined ? {} : { displayName: document.media.displayName }),
+      displayName: document.media.displayName ?? posix.basename(document.media.file.path),
       ...(fileExtension.length > 1 ? { fileExtension } : {}),
       ...(duration(document) === undefined ? {} : { duration: structuredClone(duration(document)!) }),
       ...(picture === undefined || extent === undefined ? {} : {
@@ -102,6 +112,7 @@ async function catalogEntry(root: string, manifest: string): Promise<ProjectMedi
 export type NodeProjectMediaCollectionOptions = {
   readonly root: string;
   readonly directory?: string;
+  readonly files: ProjectMediaFiles;
 };
 
 export function createNodeProjectMediaCollection(
@@ -139,10 +150,11 @@ export function createNodeProjectMediaCollection(
     ...nodeMediaLibraryFile(directory),
     async scan() {
       const paths = await manifestPaths(directory);
-      return await Promise.all(paths.map(async (path) => await catalogEntry(root, path)));
+      return await Promise.all(paths.map(async (path) => await catalogEntry(root, path, options.files)));
     },
     async open(reference) {
-      return await readMediaAssetDocumentFile(manifest(reference));
+      const target = manifest(reference);
+      return readDocument(options.files, portable(relative(root, target))).document;
     },
     async renameAsset(reference, displayName) {
       const target = await editableManifest(reference);
@@ -180,8 +192,13 @@ export function createNodeProjectMediaCollection(
         discard,
       };
     },
-    async resolveMedia(reference, resolver: ProjectMediaResourceResolver): Promise<ResolvedMedia> {
-      return await resolveMediaAssetMediaFile(manifest(reference), resolver);
+    async resolveMedia(reference, files = options.files): Promise<ResolvedMedia> {
+      const target = manifest(reference);
+      const { document, path } = readDocument(files, portable(relative(root, target)));
+      return await resolveMediaAssetMedia(document, ({ mediaType }) => {
+        const { address, size } = files.resolve(primaryPath(path, document));
+        return { address, size, mediaType };
+      });
     },
   };
 }

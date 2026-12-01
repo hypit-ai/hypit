@@ -13,7 +13,6 @@ import {
 import {
   ProjectMediaService,
   type ProjectMediaCatalog,
-  type ProjectMediaResourceResolver,
   type ProjectMediaViewExecutor,
   type ProjectMediaViews,
 } from "../index.js";
@@ -25,7 +24,7 @@ import {
 import { NodeProjectMediaViews } from "./views.js";
 
 type NodeProjectMediaServiceOptions = NodeProjectMediaCollectionOptions & {
-  readonly previews?: { readonly resolver: ProjectMediaResourceResolver; readonly executor: ProjectMediaViewExecutor };
+  readonly previews?: ProjectMediaViewExecutor;
 };
 
 export type AdoptProjectMediaFileRequest = {
@@ -92,7 +91,7 @@ export class NodeProjectMediaService extends ProjectMediaService {
     this.#root = resolve(options.root);
     this.#directory = inside(this.#root, resolve(this.#root, options.directory ?? "media"), "Project Media collection");
     this.views = options.previews === undefined ? undefined
-      : new NodeProjectMediaViews(this, options.previews.resolver, options.previews.executor);
+      : new NodeProjectMediaViews(this, options.previews);
   }
 
   async #target(request: AdoptProjectMediaFileRequest, sourceName: string): Promise<MediaAssetReference> {

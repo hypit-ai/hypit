@@ -18,7 +18,6 @@ export type NleCompositionIndex = {
   readonly item: (id: string) => NleIndexedItem | undefined;
   readonly mediaAssetUsers: (path: string) => readonly NleIndexedItem[];
   readonly componentUsers: (component: NleComponentItem["component"]) => readonly NleIndexedItem[];
-  readonly sharedValueUsers: (id: string) => readonly NleIndexedItem[];
   readonly transitionParticipants: (item: string) => readonly string[];
   readonly matteParticipants: (item: string) => readonly string[];
 };
@@ -51,7 +50,6 @@ export function indexNleComposition(composition: NleComposition): NleComposition
   const items = new Map<string, NleIndexedItem>();
   const mediaAssets = new Map<string, NleIndexedItem[]>();
   const components = new Map<string, NleIndexedItem[]>();
-  const sharedValues = new Map<string, NleIndexedItem[]>();
   const transitions = new Map<string, string[]>();
   const mattes = new Map<string, string[]>();
 
@@ -59,22 +57,11 @@ export function indexNleComposition(composition: NleComposition): NleComposition
     for (const item of track.items) {
       const indexed = { composition, track, item } as const;
       items.set(item.id, indexed);
-      if (item.kind === "adjust") {
-        if (item.parameters.kind === "shared") append(sharedValues, item.parameters.ref, indexed);
-        continue;
-      }
-      if (item.picture !== undefined && "ref" in item.picture.layout) {
-        append(sharedValues, item.picture.layout.ref, indexed);
-      }
-      for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
-        if (process.parameters.kind === "shared") append(sharedValues, process.parameters.ref, indexed);
-      }
-      if (item.source === "media") append(mediaAssets, item.asset.path, indexed);
+      if (item.kind === "adjust") continue;
+      if (item.kind !== "present") continue;
+      if ("asset" in item) append(mediaAssets, item.asset.path, indexed);
       else if (item.source === "component") {
         append(components, symbolKey(item.component), indexed);
-        for (const binding of item.valueBindings ?? []) {
-          if (binding.kind === "shared") append(sharedValues, binding.ref, indexed);
-        }
         for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
       }
     }
@@ -93,7 +80,6 @@ export function indexNleComposition(composition: NleComposition): NleComposition
     item: (id) => items.get(id),
     mediaAssetUsers: (path) => values(mediaAssets, path),
     componentUsers: (component) => values(components, symbolKey(component)),
-    sharedValueUsers: (id) => indexedValues(sharedValues, id),
     transitionParticipants: (item) => values(transitions, item),
     matteParticipants: (item) => values(mattes, item),
   };
@@ -105,7 +91,6 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
   const items = new Map<string, NleIndexedItem>();
   const mediaAssets = new Map<string, NleIndexedItem[]>();
   const components = new Map<string, NleIndexedItem[]>();
-  const sharedValues = new Map<string, NleIndexedItem[]>();
   const compositionUsers = new Map<string, NleIndexedItem[]>();
   const transitions = new Map<string, string[]>();
   const mattes = new Map<string, string[]>();
@@ -114,22 +99,11 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
       for (const item of track.items) {
         const indexed = { composition, track, item } as const;
         items.set(item.id, indexed);
-        if (item.kind === "adjust") {
-          if (item.parameters.kind === "shared") append(sharedValues, item.parameters.ref, indexed);
-          continue;
-        }
-        if (item.picture !== undefined && "ref" in item.picture.layout) {
-          append(sharedValues, item.picture.layout.ref, indexed);
-        }
-        for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
-          if (process.parameters.kind === "shared") append(sharedValues, process.parameters.ref, indexed);
-        }
-        if (item.source === "media") append(mediaAssets, item.asset.path, indexed);
+        if (item.kind === "adjust") continue;
+        if (item.kind !== "present") continue;
+        if ("asset" in item) append(mediaAssets, item.asset.path, indexed);
         else if (item.source === "component") {
           append(components, symbolKey(item.component), indexed);
-          for (const binding of item.valueBindings ?? []) {
-            if (binding.kind === "shared") append(sharedValues, binding.ref, indexed);
-          }
           for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
         } else append(compositionUsers, item.composition, indexed);
       }
@@ -150,7 +124,6 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
     mediaAssetPaths: () => [...mediaAssets.keys()],
     mediaAssetUsers: (path) => values(mediaAssets, path),
     componentUsers: (component) => values(components, symbolKey(component)),
-    sharedValueUsers: (id) => indexedValues(sharedValues, id),
     compositionUsers: (id) => values(compositionUsers, id),
     transitionParticipants: (item) => values(transitions, item),
     matteParticipants: (item) => values(mattes, item),

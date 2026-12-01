@@ -22,11 +22,12 @@ type FfprobeStream = {
   readonly color_transfer?: unknown;
   readonly color_space?: unknown;
   readonly color_range?: unknown;
+  readonly alpha_mode?: unknown;
   readonly sample_rate?: unknown;
   readonly channels?: unknown;
   readonly channel_layout?: unknown;
   readonly disposition?: { readonly default?: unknown; readonly attached_pic?: unknown };
-  readonly tags?: { readonly rotate?: unknown };
+  readonly tags?: { readonly rotate?: unknown; readonly alpha_mode?: unknown; readonly ALPHA_MODE?: unknown };
   readonly side_data_list?: readonly unknown[];
 };
 
@@ -41,7 +42,7 @@ export type MediaInspectionCollectorOptions = {
 
 type FfprobePixelFormat = {
   readonly name?: unknown;
-  readonly flags?: { readonly alpha?: unknown };
+  readonly flags?: { readonly alpha?: unknown; readonly rgb?: unknown };
   readonly components?: readonly { readonly bit_depth?: unknown }[];
 };
 
@@ -129,21 +130,33 @@ function timestamp(ticks: bigint, timeBase: MediaRational): MediaTimestamp {
 
 function pictureObservation(stream: FfprobeStream, formats: readonly FfprobePixelFormat[]): PictureObservation {
   const result: { -readonly [Key in keyof PictureObservation]?: PictureObservation[Key] } = {};
-  if (stream.color_primaries === "bt709") result.colorPrimaries = "bt709";
-  if (stream.color_transfer === "iec61966-2-1") result.colorTransfer = "srgb";
-  else if (stream.color_transfer === "bt709") result.colorTransfer = "bt709";
-  if (stream.color_space === "gbr" || stream.color_space === "rgb") result.colorMatrix = "rgb";
-  else if (stream.color_space === "bt709") result.colorMatrix = "bt709";
-  if (stream.color_range === "pc") result.colorRange = "full";
-  else if (stream.color_range === "tv") result.colorRange = "limited";
+  const observed = (value: unknown) => typeof value === "string" && value.length > 0
+    && !["unknown", "unspecified", "N/A"].includes(value) ? value : undefined;
+  const primaries = observed(stream.color_primaries);
+  const transfer = observed(stream.color_transfer);
+  const matrix = observed(stream.color_space);
+  const range = observed(stream.color_range);
+  if (primaries !== undefined) result.colorPrimaries = primaries;
+  if (transfer !== undefined) result.colorTransfer = transfer === "iec61966-2-1" ? "srgb" : transfer;
+  if (matrix !== undefined) {
+    result.colorMatrix = matrix === "gbr" ? "rgb" : matrix === "bt470bg" || matrix === "smpte170m" ? "bt601" : matrix;
+  }
+  if (range !== undefined) result.colorRange = range === "pc" ? "full" : range === "tv" ? "limited" : range;
   const format = typeof stream.pix_fmt === "string"
     ? formats.find((candidate) => candidate.name === stream.pix_fmt) : undefined;
+  if (integer(format?.flags?.rgb) === 1) {
+    result.colorRange ??= "full";
+    // Paletted formats are decoded into RGB by the codec.
+    result.colorMatrix ??= "rgb";
+  }
   const rawDepth = positiveInteger(stream.bits_per_raw_sample);
-  const componentDepths = [...new Set((format?.components ?? [])
-    .map((component) => positiveInteger(component.bit_depth)).filter((value): value is number => value !== undefined))];
-  const bitDepth = rawDepth ?? (componentDepths.length === 1 ? componentDepths[0] : undefined);
-  if (bitDepth === 8) result.bitDepth = bitDepth;
-  if (format !== undefined) result.alphaMode = integer(format.flags?.alpha) === 1 ? "straight" : "opaque";
+  const componentDepth = Math.max(0, ...(format?.components ?? []).map(component => positiveInteger(component.bit_depth) ?? 0));
+  const bitDepth = rawDepth ?? (componentDepth === 0 ? undefined : componentDepth);
+  if (bitDepth !== undefined) result.bitDepth = bitDepth;
+  const alpha = stream.alpha_mode ?? stream.tags?.alpha_mode ?? stream.tags?.ALPHA_MODE;
+  if (alpha === "premultiplied") result.alphaMode = "premultiplied";
+  else if (alpha === "straight" || integer(alpha) === 1 || integer(format?.flags?.alpha) === 1) result.alphaMode = "straight";
+  else if (format !== undefined) result.alphaMode = "opaque";
   return result;
 }
 

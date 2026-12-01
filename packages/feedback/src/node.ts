@@ -1,0 +1,80 @@
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { ProjectHost, ProjectHostContext, ProjectOwnerProvider } from "@hypit/project";
+import { prepareNodeProjectFile } from "@hypit/project/node";
+import { readFeedbackDocument, readFeedbackEdit, type FeedbackComment, type FeedbackSubject } from "./index.js";
+
+export class FeedbackRevisionConflict extends Error {
+  override readonly name = "FeedbackRevisionConflict";
+}
+
+/** The Project's shared writer for one Feedback document. */
+class NodeFeedbackService {
+  #pending: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly project: ProjectHostContext, private readonly path: string) {}
+
+  #read() {
+    try {
+      const file = this.project.files.read(this.path);
+      const document = readFeedbackDocument(JSON.parse(new TextDecoder().decode(file.bytes)));
+      return { version: file.version, comments: document.comments };
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
+      return { version: undefined, comments: [] as readonly FeedbackComment[] };
+    }
+  }
+
+  observe(subject: FeedbackSubject): readonly FeedbackComment[] {
+    return this.#read().comments.filter(comment => comment.document === subject.document && comment.composition === subject.composition);
+  }
+
+  edit(subject: FeedbackSubject, input: unknown): Promise<readonly FeedbackComment[]> {
+    const edit = readFeedbackEdit(input);
+    const saved = this.#pending.then(async () => {
+      const previous = this.#read();
+      const comments = [...previous.comments];
+      if (edit.kind === "add") {
+        comments.push({ ...subject, id: `c-${randomUUID()}`, at: edit.at, text: edit.text, resolved: false });
+      } else {
+        const { before } = edit;
+        const index = comments.findIndex(comment => comment.id === before.id);
+        if (before.document !== subject.document || before.composition !== subject.composition
+          || !isDeepStrictEqual(comments[index], before)) {
+          throw new FeedbackRevisionConflict("评论已改变，请刷新后重试。");
+        }
+        if (edit.kind === "remove") comments.splice(index, 1);
+        else comments[index] = { ...before, text: edit.text, resolved: edit.resolved };
+      }
+      const document = readFeedbackDocument({ format: "hypit.feedback", comments });
+      const destination = await prepareNodeProjectFile(this.project.boundary.root, this.path,
+        { label: "Feedback", createDirectories: true });
+      const stage = await mkdtemp(join(dirname(destination.address), ".feedback-"));
+      try {
+        const temporary = join(stage, "feedback.json");
+        await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, { flag: "wx" });
+        if (this.#read().version !== previous.version) throw new FeedbackRevisionConflict("评论文件已改变，请刷新后重试。");
+        await rename(temporary, destination.address);
+      } finally {
+        await rm(stage, { recursive: true, force: true });
+      }
+      return document.comments.filter(comment => comment.document === subject.document && comment.composition === subject.composition);
+    });
+    this.#pending = saved.catch(() => undefined);
+    return saved;
+  }
+
+  async close(): Promise<void> { await this.#pending; }
+}
+
+const feedbackProvider: ProjectOwnerProvider<NodeFeedbackService, ProjectHostContext> = {
+  owner: "hypit.feedback",
+  open: (project, path) => new NodeFeedbackService(project, path),
+  close: service => service.close(),
+};
+
+export function openNodeFeedback(project: ProjectHost, path = "feedback/project.feedback.json") {
+  return project.documents.open(feedbackProvider, path);
+}

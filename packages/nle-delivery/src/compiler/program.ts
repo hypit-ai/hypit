@@ -56,7 +56,7 @@ function reachableGraph<Node>(
   return { root: graph.root, nodes: Object.fromEntries(Object.entries(graph.nodes).filter(([id]) => visited.has(id))) };
 }
 
-export function sealCompilationGraph(value: CompilationGraph): CompilationGraph {
+export function sealCompilationGraph(value: CompilationGraph, clone = true): CompilationGraph {
   const picture = value.picture === undefined ? undefined
     : { ...value.picture, ...reachableGraph(value.picture, pictureInputs, `Programme ${value.id} Picture`) };
   const audio = value.audio === undefined ? undefined
@@ -80,5 +80,5 @@ export function sealCompilationGraph(value: CompilationGraph): CompilationGraph 
     occurrences,
   };
   assertCompilationGraph(programme);
-  return structuredClone(programme);
+  return clone ? structuredClone(programme) : programme;
 }

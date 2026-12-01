@@ -1,11 +1,12 @@
-import { findNleComposition, isNlePicturePresent } from "../project.js";
-import { nleDirectTransitionCuts } from "../transition-cut.js";
-import { nleTrackStackingNeighbors } from "./stacking.js";
+import { resolveNleItemTitle } from "./item-title.js";
+import { hasOwnNlePictureLayout } from "../spatial-authoring.js";
+import { findNleComposition, isNleMatteTarget, isNlePicturePresent, nleItemEnd } from "../project.js";
+import { resolveNleCompositionSignals } from "../composition-signals.js";
+import { nleDirectTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
 import type { NleEditingContext } from "./types.js";
-import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import type { NleItem, NleProcessControlTime, NleProject, NleTrack } from "../types.js";
+import { exactTemporalFrameCount, exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import type { NleItem, NleProject, NleTrack } from "../types.js";
 import type {
-  NleEdgeProcessTiming,
   NleTimelineAffordancePolicy,
   NleTimelineItemObservation,
   NleTimelineItemCapabilities,
@@ -15,30 +16,13 @@ import type {
 
 function frames(value: ExactTemporalValue, rate: TemporalRate): number {
   const exact = exactTemporalRational(value);
-  const result = Number(exact.numerator) / Number(exact.denominator)
-    * rate.numerator / rate.denominator;
+  const result = Number(exact.numerator * BigInt(rate.numerator)) / Number(exact.denominator * BigInt(rate.denominator));
   if (!Number.isFinite(result)) throw new Error("NLE Timeline frame projection exceeds finite UI coordinates.");
   return result;
 }
 
-export function projectNleProcessEdge(time: NleProcessControlTime, rate: TemporalRate): NleEdgeProcessTiming | undefined {
-  if ("edge" in time) return { edge: time.edge, durationFrames: frames(time.duration, rate) };
-}
-
 function source(item: NleItem): NleTimelineSceneItem["source"] {
-  return item.kind === "adjust" ? "adjust" : item.source;
-}
-
-function defaultTitle(project: NleProject, item: NleItem): string {
-  if (item.name !== undefined) return item.name;
-  if (item.kind === "adjust") return item.operator.symbol;
-  if (item.source === "media") {
-    const part = item.asset.path.split("/").at(-1) ?? item.asset.path;
-    return part.replace(/\.media\.json$/u, "");
-  }
-  if (item.source === "component") return item.component.symbol;
-  return project.compositions.find((composition) => composition.id === item.composition)?.name
-    ?? item.composition;
+  return item.kind === "present" ? item.source : item.kind;
 }
 
 function assertObservation(observation: NleTimelineItemObservation): void {
@@ -141,20 +125,27 @@ export function projectNleTimeline(
     capabilitiesByItem.set(capability.item, capability);
   }
 
-  let maximumFrame = 1;
+  const { programmeEnd, editEnd } = resolveNleCompositionSignals(project, composition);
+  const matteContents = new Set(composition.mattes.map(({ content }) => content));
+  const requiredItems = new Set([
+    ...composition.transitions.flatMap(({ outgoing, incoming }) => [outgoing, incoming]),
+    ...composition.mattes.flatMap(({ content, matte }) => [content, matte]),
+    ...composition.tracks.flatMap(track => track.items.flatMap(item => {
+      const layout = item.kind === "present" ? item.picture?.layout : undefined;
+      return layout !== undefined && "item" in layout ? [layout.item] : [];
+    })),
+  ]);
   const timelineTracks = orderNleTimelineTracks(composition.tracks);
-  const transitionItems = new Set(composition.transitions.flatMap(({ outgoing, incoming }) => [outgoing, incoming]));
   const tracks = timelineTracks.map((track) => {
     const locked = editing.lockedTracks.has(track.id);
-    const stacking = locked ? undefined : nleTrackStackingNeighbors(track, transitionItems);
     const items = track.items.map((item): NleTimelineSceneItem => {
       const startFrame = frames(item.start, project.editRate);
       const durationFrames = frames(item.duration, project.editRate);
-      maximumFrame = Math.max(maximumFrame, startFrame + durationFrames);
       const observation = byItem.get(item.id);
       const group = groupByItem.get(item.id);
       const capability = capabilitiesByItem.get(item.id);
-      const neighbors = stacking?.get(item.id);
+      const layout = item.kind === "present" ? item.picture?.layout : undefined;
+      const layoutItem = layout !== undefined && "item" in layout ? layout.item : undefined;
       return {
         id: item.id,
         track: track.id,
@@ -167,22 +158,20 @@ export function projectNleTimeline(
         ...(item.kind === "present" && item.source === "composition"
           ? { nestedComposition: item.composition }
           : {}),
+        ...(layoutItem === undefined ? {} : { layoutItem }),
         enabled: item.enabled,
         startFrame,
         durationFrames,
-        anchoredProcesses: item.kind !== "present" ? [] : (["picture", "audio"] as const).flatMap(medium =>
-          (item[medium]?.processes ?? []).flatMap(process => {
-            const timing = process.enabled ? projectNleProcessEdge(process.controlTime, project.editRate) : undefined;
-            return timing === undefined ? [] : [{ ...timing, medium, id: process.id, label: process.operator.symbol }];
-          })),
         ...(group === undefined ? {} : { group }),
-        ...(neighbors === undefined ? {} : { stacking: neighbors }),
         display: {
-          title: item.name ?? observation?.title ?? defaultTitle(project, item),
+          title: resolveNleItemTitle(project, item, observation?.title),
           ...(observation?.text === undefined ? {} : { text: observation.text }),
         },
         affordances: {
           select: true,
+          setEnabled: !locked && !requiredItems.has(item.id),
+          bindMatte: !locked && item.enabled && !matteContents.has(item.id) && isNleMatteTarget(item, track),
+          followLayout: !locked && layout !== undefined && layoutItem === undefined,
           move: capability?.move === true && policy.move,
           trimStart: capability?.trimStart === true && policy.trimStart,
           trimEnd: capability?.trimEnd === true && policy.trimEnd,
@@ -193,6 +182,8 @@ export function projectNleTimeline(
     return {
       id: track.id,
       name: track.name,
+      ownLayoutCount: track.items.filter(hasOwnNlePictureLayout).length,
+      layoutLinked: editing.layoutLinkedTracks?.has(track.id) === true,
       kind: track.kind,
       role: track.role,
       pictureEnabled: track.pictureEnabled,
@@ -201,16 +192,25 @@ export function projectNleTimeline(
       items,
     };
   });
+  const itemById = new Map(composition.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
   return {
     composition: composition.id,
     editRate: structuredClone(project.editRate),
     groups: structuredClone(composition.groups),
-    transitions: composition.transitions.map((value) => ({
-      id: value.id,
-      outgoing: value.outgoing,
-      incoming: value.incoming,
-      operator: structuredClone(value.operator),
-    })),
+    transitions: composition.transitions.map(value => {
+      const cut = nleItemEnd(itemById.get(value.outgoing)!);
+      const window = nleTransitionWindow(cut, value.duration);
+      return {
+        id: value.id,
+        outgoing: value.outgoing,
+        incoming: value.incoming,
+        operator: structuredClone(value.operator),
+        cutFrame: frames(cut, project.editRate),
+        durationFrames: frames(value.duration, project.editRate),
+        startFrame: frames(window.start, project.editRate),
+        endFrame: frames(window.end, project.editRate),
+      };
+    }),
     transitionCuts: timelineTracks.flatMap(track => editing.lockedTracks.has(track.id) ? []
       : nleDirectTransitionCuts(composition, track).map(({ at, outgoing, incoming }) => ({
         frame: frames(at, project.editRate), track: track.id, outgoing, incoming,
@@ -221,6 +221,7 @@ export function projectNleTimeline(
       matte: value.matte,
     })),
     tracks,
-    maximumFrame,
+    programmeEndFrame: exactTemporalFrameCount(programmeEnd, project.editRate),
+    editEndFrame: frames(editEnd, project.editRate),
   };
 }

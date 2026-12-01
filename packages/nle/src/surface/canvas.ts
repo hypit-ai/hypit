@@ -1,7 +1,7 @@
+import { resolveNleItemTitle } from "./item-title.js";
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
 import { cropNlePictureSource, fitNlePictureContent } from "../picture.js";
-import { indexNleProject } from "../indexing.js";
 import { resolveNlePictureLayout } from "../project.js";
 import type { NleItem, NleProject } from "../types.js";
 import type { NleSpatialEdit } from "../spatial-authoring.js";
@@ -17,20 +17,11 @@ import type {
 export const allNleCanvasAffordances: NleCanvasAffordancePolicy = {
   translateFrame: true,
   resizeFrame: true,
+  rotateFrame: true,
 };
 
-function source(item: NleItem): NleCanvasSceneLayer["source"] {
+function source(item: Exclude<NleItem, { kind: "layout" }>): NleCanvasSceneLayer["source"] {
   return item.kind === "adjust" ? "adjust" : item.source;
-}
-
-function title(project: NleProject, item: NleItem): string {
-  if (item.name !== undefined) return item.name;
-  if (item.kind === "adjust") return item.operator.symbol;
-  if (item.source === "media") {
-    return (item.asset.path.split("/").at(-1) ?? item.asset.path).replace(/\.media\.json$/u, "");
-  }
-  if (item.source === "component") return item.component.symbol;
-  return project.compositions.find((composition) => composition.id === item.composition)?.name ?? item.composition;
 }
 
 export function resolveNleSpatialItemCapabilities(
@@ -38,26 +29,22 @@ export function resolveNleSpatialItemCapabilities(
   editing: NleEditingContext,
 ): readonly NleSpatialItemCapabilities[] {
   const composition = findNleComposition(project, editing.activeComposition);
-  const index = indexNleProject(project);
   return composition.tracks.flatMap((track) => track.items.flatMap((item) => {
     if (item.kind !== "present" || item.picture === undefined) return [];
+    const timed = "item" in item.picture.layout;
     const writable = !editing.lockedTracks.has(track.id);
-    const sharedUsers = "ref" in item.picture.layout
-      ? index.sharedValueUsers(item.picture.layout.ref) : [];
-    const sharedWritable = writable && sharedUsers.every((user) =>
-      !editing.lockedTracks.has(user.track.id));
-    const editsLayout = "ref" in item.picture.layout ? sharedWritable : writable;
+    const editsLayout = writable && !timed;
     return [{
       item: item.id,
       replaceLayout: editsLayout,
       translateFrame: editsLayout,
       resizeFrame: editsLayout,
+      rotateFrame: editsLayout,
       setFit: editsLayout,
       setFocus: editsLayout,
       setCrop: writable,
-      shareLayout: writable && !("ref" in item.picture.layout),
-      linkLayout: writable,
-      unlinkLayout: writable && "ref" in item.picture.layout,
+      followLayout: writable && !timed,
+      unfollowLayout: writable && timed,
     }];
   }));
 }
@@ -69,15 +56,13 @@ export function assertNleSpatialEditAllowed(
 ): void {
   const capability = capabilities.find((candidate) => candidate.item === item);
   if (capability === undefined) throw new Error(`NLE Item ${item} has no spatial authoring capability.`);
-  const allowed = edit.kind === "layout.replace" ? capability.replaceLayout
-    : edit.kind === "frame.translate" ? capability.translateFrame
-      : edit.kind === "frame.resize" ? capability.resizeFrame
-        : edit.kind === "fit.set" ? capability.setFit
-          : edit.kind === "focus.set" ? capability.setFocus
-            : edit.kind === "crop.set" ? capability.setCrop
-              : edit.kind === "layout.share" ? capability.shareLayout
-                : edit.kind === "layout.link" ? capability.linkLayout
-                  : capability.unlinkLayout;
+  const field = {
+    "layout.replace": "replaceLayout", "layout.update": "replaceLayout", "frame.transform": "replaceLayout",
+    "frame.translate": "translateFrame", "frame.resize": "resizeFrame",
+    "frame.rotate": "rotateFrame", "fit.set": "setFit", "focus.set": "setFocus", "crop.set": "setCrop",
+    "layout.follow": "followLayout", "layout.unfollow": "unfollowLayout",
+  } as const;
+  const allowed = capability[field[edit.kind]];
   if (!allowed) throw new Error(`NLE Item ${item} does not allow spatial edit ${edit.kind}.`);
 }
 
@@ -87,7 +72,7 @@ export function projectNleCanvas(
   editing: NleEditingContext,
   observations: readonly NleTimelineItemObservation[] = [],
   capabilities: readonly NleSpatialItemCapabilities[] = [],
-  policy: NleCanvasAffordancePolicy = { translateFrame: false, resizeFrame: false },
+  policy: NleCanvasAffordancePolicy = { translateFrame: false, resizeFrame: false, rotateFrame: false },
 ): NleCanvasScene {
   const composition = findNleComposition(project, editing.activeComposition);
   const itemIds = new Set(composition.tracks.flatMap((track) => track.items.map((item) => item.id)));
@@ -116,11 +101,12 @@ export function projectNleCanvas(
   for (const track of composition.tracks) {
     if (track.kind !== "picture") continue;
     for (const item of track.items) {
+      if (item.kind === "layout") continue;
       const observation = byItem.get(item.id);
       const common = {
         id: item.id,
         track: track.id,
-        title: item.name ?? observation?.title ?? title(project, item),
+        title: resolveNleItemTitle(project, item, observation?.title),
         role: item.kind,
         source: source(item),
         enabled: item.enabled,
@@ -129,26 +115,32 @@ export function projectNleCanvas(
       if (item.kind === "adjust") {
         layers.push({
           ...common,
-          affordances: { select: true, translate: false, resize: false },
+          affordances: { select: true, translate: false, resize: false, rotate: false },
         });
         continue;
       }
       if (item.picture === undefined) continue;
-      const layout = resolveNlePictureLayout(project, item.picture.layout);
+      if ("item" in item.picture.layout) {
+        layers.push({ ...common, layoutItem: item.picture.layout.item,
+          ...(item.picture.crop === undefined ? {} : { crop: item.picture.crop }),
+          affordances: { select: true, translate: false, resize: false, rotate: false } });
+        continue;
+      }
+      const layout = resolveNlePictureLayout(item.picture.layout);
       const crop = item.picture.crop;
       const extent = observation?.picture?.sourceExtent;
       const capability = byCapability.get(item.id);
       layers.push({
         ...common,
         layout,
-        ...("ref" in item.picture.layout ? { layoutRef: item.picture.layout.ref } : {}),
         ...(crop === undefined ? {} : { crop }),
         ...(extent === undefined ? {} : { content: fitNlePictureContent(layout, cropNlePictureSource({ x: 0, y: 0, ...extent }, crop)) }),
         affordances: {
           select: true,
           translate: capability?.translateFrame === true && policy.translateFrame,
+          rotate: capability?.rotateFrame === true && policy.rotateFrame,
           resize: capability?.resizeFrame === true && policy.resizeFrame ? {
-            handles: ["nw", "ne", "se", "sw"],
+            handles: ["n", "e", "s", "w", "nw", "ne", "se", "sw"],
             minimumWidth: 1,
             minimumHeight: 1,
             aspectRatio: layout.width / layout.height,

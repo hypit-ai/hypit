@@ -10,21 +10,27 @@ import {
   type ProjectPackageEnvironment,
 } from "../index.js";
 
-export function createNodeProjectPackageResolver(root: string): (name: string, entry: string, subject: string) => string {
+export function declaredNodeProjectPackages(root: string): ReadonlySet<string> {
   const path = resolve(root, "package.json");
   const value: unknown = JSON.parse(readFileSync(path, "utf8"));
   if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error(`Project package.json must be an object at ${path}.`);
-  const declared = value as {
+  const { dependencies, optionalDependencies, devDependencies } = value as {
     dependencies?: Record<string, string>;
     optionalDependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
   };
+  return new Set([dependencies, optionalDependencies, devDependencies].flatMap(group =>
+    typeof group === "object" && group !== null && !Array.isArray(group) ? Object.keys(group) : []));
+}
+
+export function createNodeProjectPackageResolver(root: string): (name: string, entry: string, subject: string) => string {
+  const path = resolve(root, "package.json");
+  const declared = declaredNodeProjectPackages(root);
   const require = createRequire(path);
   return (name, subpath, subject) => {
     assertNpmPackageName(name);
     const specifier = `${name}/${subpath}`;
-    if (![declared.dependencies, declared.optionalDependencies, declared.devDependencies]
-      .some(group => typeof group === "object" && group !== null && Object.hasOwn(group, name))) {
+    if (!declared.has(name)) {
       throw new Error(`${subject} requires ${name}. Declare it in the Project package.json.`);
     }
     try {

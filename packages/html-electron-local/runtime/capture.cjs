@@ -43,8 +43,9 @@ async function run() {
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  let stage = "while loading the HTML program";
   win.webContents.on("render-process-gone", (_event, detail) => {
-    fail(new Error(`Electron capture renderer exited: ${detail.reason}.`));
+    fail(new Error(`Electron frame-buffer renderer exited ${stage}: ${detail.reason} (exit code ${detail.exitCode}).`));
   });
 
   await win.loadURL(config.url);
@@ -59,6 +60,7 @@ async function run() {
     mobile: false,
   });
 
+  stage = "while preparing the scene";
   await evaluate(dbg, "window.__hypitUsePreparedSourceFrames('/__hypit_source')");
   await evaluate(dbg, `window.__hypitFrameProgram.prepare(${JSON.stringify(config.selection)})`);
 
@@ -77,6 +79,12 @@ async function run() {
         return;
       }
       try {
+        if (request.measurement !== undefined) {
+          const result = await evaluate(dbg, request.measurement);
+          process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, result })}\n`);
+          return;
+        }
+        stage = `at program frame ${request.frame}`;
         await evaluate(dbg, `window.__hypitFrameProgram.applyFrame(${request.frame})`);
         await dbg.sendCommand(
           "Emulation.setDefaultBackgroundColorOverride",
@@ -88,7 +96,7 @@ async function run() {
           captureBeyondViewport: false,
         });
         if (typeof result?.data !== "string") throw new Error("Electron returned no frame image.");
-        process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, data: result.data })}\n`);
+        process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, result: result.data })}\n`);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, error: message })}\n`);

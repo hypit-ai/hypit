@@ -15,15 +15,13 @@ export type MediaDrop = {
   readonly id: string;
   readonly frame: number;
   readonly snapFrame?: number;
-  readonly durationFrames?: number;
-  readonly track?: string;
-  readonly mediaTarget?: NleStudioDropDestination;
-  readonly mediaPosition?: MediaDragPosition;
+  readonly target?: NleStudioDropDestination;
+  readonly position?: TimelinePlacementPosition;
   readonly item?: string;
   readonly transitionCut?: TransitionCut;
 };
 
-export type MediaDragPosition = {
+export type TimelinePlacementPosition = {
   readonly left: number;
   readonly top: number;
   readonly pixels: number;
@@ -31,9 +29,9 @@ export type MediaDragPosition = {
   readonly durationFrames: number;
 };
 
-export type MediaPlacementDraft = {
-  readonly position: MediaDragPosition;
-  readonly role: "picture" | "audio";
+export type TimelinePlacementDraft = {
+  readonly position: TimelinePlacementPosition;
+  readonly role: NleTimelineSceneTrack["role"];
   readonly label: string;
   readonly target?: NleStudioDropDestination;
   readonly preview?: NleStudioTimelinePreview;
@@ -71,8 +69,8 @@ export function transitionCuts(scene: NleTimelineScene): TransitionCut[] {
   return [...scene.transitionCuts, ...scene.transitions.flatMap(transition => {
     const outgoing = editable.get(transition.outgoing);
     const incoming = editable.get(transition.incoming);
-    return !outgoing || !incoming ? [] : [{ frame: incoming.startFrame, track: incoming.track,
-      endFrame: outgoing.startFrame + outgoing.durationFrames,
+    return !outgoing || !incoming ? [] : [{ frame: transition.startFrame, track: incoming.track,
+      endFrame: transition.endFrame,
       outgoing: outgoing.id, incoming: incoming.id, transition: transition.id }];
   })];
 }

@@ -10,6 +10,15 @@ export type AudioFilterProgram = {
 export type AudioProgramNode =
   | { readonly kind: "silence"; readonly id: string }
   | {
+      readonly kind: "composition";
+      readonly id: string;
+      readonly program: AudioProgram;
+      readonly targetStart: import("@hypit/temporal").ExactTemporalValue;
+      readonly mapping: TemporalMap;
+      /** Independent read boundaries on the second map stage's target clock. */
+      readonly boundaries?: readonly import("@hypit/temporal").ExactTemporalValue[];
+    }
+  | {
       readonly kind: "media";
       readonly id: string;
       readonly media: ResolvedMedia;

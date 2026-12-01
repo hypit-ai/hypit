@@ -1,6 +1,4 @@
-import type { NleStudioAdjustCatalogEntry, NleStudioComponentCatalogEntry, NleStudioTransitionCatalogEntry } from "../protocol.js";
-export type CatalogDrag =
-  | { readonly kind: "component"; readonly entry: NleStudioComponentCatalogEntry }
-  | { readonly kind: "adjust"; readonly entry: NleStudioAdjustCatalogEntry }
-  | { readonly kind: "transition"; readonly entry: NleStudioTransitionCatalogEntry };
-export const catalogDragId = (value: CatalogDrag) => `catalog:${value.kind}:${value.entry.package}:${value.entry.offering}`;
+import type { NleStudioCatalogEntry } from "../protocol.js";
+
+export const catalogDragId = ({ kind, package: packageName, offering }: NleStudioCatalogEntry) =>
+  `catalog:${kind}:${packageName}:${offering}`;

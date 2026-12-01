@@ -1,12 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:fs";
-import { access, stat, writeFile } from "node:fs/promises";
+import { access, mkdtemp, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { RenderedVisual } from "@hypit/html-program";
-import { terminateLocalProcessTree, type HtmlCaptureBackend } from "@hypit/html-render-local";
+import { htmlPictureMeasurementScript, terminateLocalProcessTree, type HtmlCaptureBackend } from "@hypit/html-render-local";
 
 function electronEnvironment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const environment = { ...process.env, ...extra };
@@ -29,6 +29,10 @@ export async function inspectElectronExecutable(path: string): Promise<string> {
   return version;
 }
 
+export class ElectronAccelerationError extends Error {
+  override readonly name = "ElectronAccelerationError";
+}
+
 export function electronHtmlBackend(electronPath: string): HtmlCaptureBackend {
   const executable = electronPath.trim();
   if (executable.length === 0) throw new Error("Electron HTML rendering requires an explicit executable path.");
@@ -36,7 +40,9 @@ export function electronHtmlBackend(electronPath: string): HtmlCaptureBackend {
     id: "hypit.html.electron",
     mode: "encoded-stream",
     async renderVisual(request, staged, destination, options): Promise<RenderedVisual> {
-      if (request.picture.alpha !== "opaque") throw new Error("Electron shared-texture delivery requires opaque Picture output.");
+      if (request.picture.alpha !== "opaque") {
+        throw new ElectronAccelerationError("Electron shared-texture delivery requires opaque Picture output.");
+      }
       await inspectElectronExecutable(executable);
       const range = request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount };
       const config = join(staged.directory, "electron-render.json");
@@ -91,6 +97,10 @@ export function electronHtmlBackend(electronPath: string): HtmlCaptureBackend {
         .finally(() => options.signal?.removeEventListener("abort", abort));
       await (stopping ?? Promise.resolve());
       options.signal?.throwIfAborted();
+      if (code === 2) {
+        const reason = /^HYPIT_ACCELERATION_UNAVAILABLE (.+)$/mu.exec(diagnostic)?.[1];
+        throw new ElectronAccelerationError(reason ?? "Electron shared-texture encoding is unavailable.");
+      }
       if (code !== 0) throw new Error(`Electron HTML rendering failed (${code ?? "signal"}): ${diagnostic.trim()}`);
       const information = await stat(destination);
       return {
@@ -116,13 +126,14 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
       const selection = "frames" in request
         ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
         : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }];
-      const config = join(staged.directory, "electron-capture.json");
+      const directory = await mkdtemp(join(staged.directory, "electron-capture-"));
+      const config = join(directory, "config.json");
       await writeFile(config, JSON.stringify({
         url: staged.url,
         width: request.program.canvas.width,
         height: request.program.canvas.height,
         selection,
-        userData: join(staged.directory, "electron-capture-profile"),
+        userData: join(directory, "profile"),
       }), "utf8");
       const runtime = fileURLToPath(new URL("../runtime/capture.cjs", import.meta.url));
       const child = spawn(executable, [runtime, config], {
@@ -139,7 +150,7 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
       child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
 
       let nextId = 1;
-      const pending = new Map<number, { resolve: (buffer: Buffer) => void; reject: (error: Error) => void }>();
+      const pending = new Map<number, { resolve: (result: unknown) => void; reject: (error: Error) => void }>();
       let stdoutBuffer = "";
       let resolveReady!: () => void;
       let rejectReady!: (error: unknown) => void;
@@ -167,15 +178,14 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
           if (line.startsWith("HYPIT_CAPTURE_RESULT ")) {
             const payload = JSON.parse(line.slice("HYPIT_CAPTURE_RESULT ".length)) as {
               id: number;
-              data?: string;
+              result?: unknown;
               error?: string;
             };
             const waiter = pending.get(payload.id);
             if (!waiter) continue;
             pending.delete(payload.id);
             if (payload.error !== undefined) waiter.reject(new Error(payload.error));
-            else if (typeof payload.data === "string") waiter.resolve(Buffer.from(payload.data, "base64"));
-            else waiter.reject(new Error("Electron returned no frame image."));
+            else waiter.resolve(payload.result);
           }
         }
       });
@@ -220,17 +230,23 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
         clearTimeout(timeout);
       }
 
+      const send = (request: { frame: number; transparent: boolean } | { measurement: string }): Promise<unknown> => {
+        if (child.exitCode !== null || child.signalCode !== null) {
+          return Promise.reject(new Error("Electron frame capture worker is closed."));
+        }
+        const id = nextId++;
+        return new Promise((resolve, reject) => {
+          pending.set(id, { resolve, reject });
+          child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
+        });
+      };
       return {
-        capture(frame: number, transparent: boolean): Promise<Buffer> {
-          if (child.exitCode !== null || child.signalCode !== null) {
-            return Promise.reject(new Error("Electron frame capture worker is closed."));
-          }
-          const id = nextId++;
-          return new Promise<Buffer>((resolve, reject) => {
-            pending.set(id, { resolve, reject });
-            child.stdin.write(`${JSON.stringify({ id, frame, transparent })}\n`);
-          });
+        async capture(frame, transparent) {
+          const data = await send({ frame, transparent });
+          if (typeof data !== "string") throw new Error("Electron returned no frame image.");
+          return Buffer.from(data, "base64");
         },
+        measure: elements => send({ measurement: htmlPictureMeasurementScript(elements) }),
         close: () => {
           options.signal?.removeEventListener("abort", abort);
           return close();

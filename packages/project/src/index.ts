@@ -38,3 +38,7 @@ export {
   type ProjectHostResource,
   type ProjectHostResourceResolution,
 } from "./resources.js";
+
+export { ProjectFileReads, type ProjectFile, type ProjectFiles } from "./files.js";
+
+export { genericFontFamilies, projectFontExtensions, readProjectFontSource, type ProjectFontEntry, type ProjectFontSource } from "./fonts.js";

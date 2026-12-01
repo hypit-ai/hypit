@@ -12,14 +12,26 @@ type WaveformPaint = {
   readonly transition?: { readonly tier: WaveformTier; readonly startedAt: number };
 };
 
-export function SourceWaveform({ source, duration, active = true, centered = false,
-  fromSeconds = 0, toSeconds = duration, placeholder }: {
+function useWaveformSelection(duration: number, from: number, to: number, samplesPerPeak: number, active: boolean) {
+  const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
+  const first = Math.max(0, Math.floor(Math.min(from, to) * mediaPreviewSampleRate / blockSamples) - 1);
+  const last = Math.min(Math.ceil(Math.round(duration * mediaPreviewSampleRate) / blockSamples),
+    Math.ceil(Math.max(from, to) * mediaPreviewSampleRate / blockSamples) + 1);
+  return useMemo(() => active && last > first
+    ? { preset: "waveform" as const, samplesPerPeak, blocks: Array.from({ length: last - first }, (_, i) => first + i) }
+    : undefined, [active, first, last, samplesPerPeak]);
+}
+
+export function SourceWaveform({ source, duration, active = true, prioritize = false, centered = false,
+  fromSeconds = 0, toSeconds = duration, sourceAt, placeholder }: {
   readonly source: PreviewSource;
   readonly duration: number;
   readonly active?: boolean;
+  readonly prioritize?: boolean;
   readonly centered?: boolean;
   readonly fromSeconds?: number;
   readonly toSeconds?: number;
+  readonly sourceAt?: (fraction: number) => number;
   readonly placeholder?: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -49,15 +61,12 @@ export function SourceWaveform({ source, duration, active = true, centered = fal
   const secondsPerPixel = Math.abs(toSeconds - fromSeconds) / Math.max(1, columns);
   // Sample past display resolution so a refined peak can move by less than a pixel in normal zoom steps.
   const samplesPerPeak = waveformPreviewResolution(secondsPerPixel / 2);
-  const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
-  const first = Math.max(0, Math.floor(Math.min(fromSeconds, toSeconds) * mediaPreviewSampleRate / blockSamples) - 1);
-  const last = Math.min(Math.ceil(Math.round(duration * mediaPreviewSampleRate) / blockSamples),
-    Math.ceil(Math.max(fromSeconds, toSeconds) * mediaPreviewSampleRate / blockSamples) + 1);
-  const sampling = columns > 0 && secondsPerPixel > 0 && last > first;
-  const selection = useMemo(() => !sampling ? undefined
-    : { preset: "waveform" as const, samplesPerPeak, blocks: Array.from({ length: last - first }, (_, i) => first + i) },
-  [sampling, first, last, samplesPerPeak]);
-  const blocks = useSourcePreview(source, selection, active);
+  const selection = useWaveformSelection(duration, fromSeconds, toSeconds, samplesPerPeak, columns > 0 && secondsPerPixel > 0);
+  const coarse = waveformPreviewResolution(secondsPerPixel * 2);
+  const overview = useWaveformSelection(duration, fromSeconds, toSeconds, coarse,
+    prioritize && (selection?.blocks.length ?? 0) > 1 && coarse > samplesPerPeak);
+  useSourcePreview(source, overview, active, "waveform");
+  const blocks = useSourcePreview(source, selection, active, prioritize && overview === undefined ? "waveform" : "detail");
   const tier = useMemo(() => selectWaveformTier(blocks, fromSeconds, toSeconds), [blocks, fromSeconds, toSeconds]);
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -75,8 +84,9 @@ export function SourceWaveform({ source, duration, active = true, centered = fal
     const transition = current === undefined || window.matchMedia("(prefers-reduced-motion: reduce)").matches
       ? undefined : current.tier.resolution === tier.resolution ? current.transition : { tier: current.tier, startedAt: now };
     paint.current = { identity, tier, ...(transition === undefined ? {} : { transition }) };
-    const amplitudes = rasterizeWaveform(tier, fromSeconds, toSeconds, columns);
-    const previous = transition === undefined ? undefined : rasterizeWaveform(transition.tier, fromSeconds, toSeconds, columns);
+    const amplitudes = rasterizeWaveform(tier, fromSeconds, toSeconds, columns, sourceAt);
+    const previous = transition === undefined ? undefined
+      : rasterizeWaveform(transition.tier, fromSeconds, toSeconds, columns, sourceAt);
     if (element.width !== columns) element.width = columns;
     if (element.height !== rows) element.height = rows;
     context.fillStyle = getComputedStyle(element).color;
@@ -110,7 +120,7 @@ export function SourceWaveform({ source, duration, active = true, centered = fal
     paintedInterval.current = [fromSeconds, toSeconds];
     setPainted(identity);
     return () => cancelAnimationFrame(pending);
-  }, [active, centered, columns, fromSeconds, identity, rows, tier, toSeconds]);
+  }, [active, centered, columns, fromSeconds, identity, rows, sourceAt, tier, toSeconds]);
   const ready = painted === identity;
   return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;

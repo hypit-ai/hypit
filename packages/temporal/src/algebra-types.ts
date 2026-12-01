@@ -26,6 +26,8 @@ export type TemporalAffineMapPiece = {
   readonly sourceAtStart: ExactTemporalValue;
   readonly rate: TemporalRate;
   readonly wrap?: TemporalRange;
+  /** Side selected by a zero-rate evaluation at the held source boundary. */
+  readonly holdSide?: "before" | "after";
 };
 
 /** One exact cubic source-position piece over a linearly parameterized target range. */

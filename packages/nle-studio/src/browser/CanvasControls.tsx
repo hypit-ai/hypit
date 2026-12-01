@@ -1,158 +1,213 @@
 import type { NleCanvasScene, NleCanvasSceneLayer } from "@hypit/nle/surface";
-import type { NlePictureFrame } from "@hypit/nle";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { fadeMotion } from "./motion.js";
+import { normalizeNleRotation, type NlePictureExtent, type NlePictureFrameGesture } from "@hypit/nle";
+import { RotateCw } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { canvasAlignments, canvasFramePlacement, canvasFramePoint, canvasGestureDistance, canvasResizeCursor, handlePosition, solveCanvasFrame,
+  type CanvasFrame, type CanvasGesture, type Guide } from "./canvas-geometry.js";
+import { trackPointerGesture } from "./pointer-gesture.js";
 
-type Frame = NlePictureFrame;
-type Mode = "move" | "nw" | "ne" | "se" | "sw";
-type Guide = { readonly axis: "x" | "y"; readonly at: number; readonly offset: number };
-export type CanvasDraft = { readonly id: string; readonly initial: Frame; readonly frame: Frame; readonly guides?: readonly Guide[] };
+export type CanvasDraft = Pick<NlePictureFrameGesture, "from" | "anchor"> & { readonly id: string; readonly frame: CanvasFrame };
+type LiveCanvasDraft = CanvasDraft & { readonly guides?: readonly Guide[]; readonly ratioSnapped?: boolean };
+type RotationDrag = { readonly x: number; readonly y: number; readonly handleY: number; angle: number; delta: number; snap?: number };
 
-function snapFrame(frame: Frame, targets: readonly Frame[], tolerance: number, held: readonly Guide[]) {
-  const guides: Guide[] = [];
-  const snap = (axis: Guide["axis"], size: "width" | "height") => {
-    const retained = held.find(guide => guide.axis === axis);
-    if (retained !== undefined && Math.abs(retained.at - frame[axis] - retained.offset) <= tolerance * 1.7) {
-      guides.push(retained);
-      return retained.at - retained.offset;
-    }
-    let best = tolerance;
-    let result = frame[axis];
-    let guide: Guide | undefined;
-    for (const target of targets) {
-      for (const fraction of [0, .5, 1]) {
-        const at = target[axis] + target[size] * fraction;
-        for (const offset of [0, frame[size] / 2, frame[size]]) {
-          const distance = Math.abs(at - (frame[axis] + offset));
-          if (distance > best || (guide !== undefined && distance === best)) continue;
-          best = distance;
-          result = at - offset;
-          guide = { axis, at, offset };
-        }
-      }
-    }
-    if (guide !== undefined) guides.push(guide);
-    return result;
-  };
-  const x = snap("x", "width"), y = snap("y", "height");
-  return { x, y, guides };
+function frameTransform(frame: CanvasFrame): string {
+  return `matrix(${canvasFramePlacement(frame).join(" ")})`;
 }
 
-export function CanvasControls({ scene, active, selection, disabled, draft, onDraft, onSelect, onCommit }: {
+function rotationHandleY(frame: CanvasFrame, canvas: NleCanvasScene["canvas"], unit: number): number {
+  for (const outside of [-20 * unit, frame.height + 20 * unit]) {
+    const { x, y } = canvasFramePoint(frame, frame.width / 2, outside);
+    if (x >= 9 * unit && x <= canvas.width - 9 * unit && y >= 9 * unit && y <= canvas.height - 9 * unit) return outside;
+  }
+  return Math.min(frame.height / 4, 22 * unit);
+}
+
+export function CanvasControls({ scene, active, selection, disabled, pendingFrames, scope, sourceExtent, onGesture, onDraft, onSelect, onCommit }: {
   readonly scene: NleCanvasScene;
   readonly active: ReadonlySet<string>;
   readonly selection: readonly string[];
   readonly disabled: boolean;
-  readonly draft: CanvasDraft | undefined;
+  readonly pendingFrames: ReadonlyMap<string, CanvasFrame>;
+  readonly scope: string;
+  readonly sourceExtent: (id: string) => NlePictureExtent | undefined;
+  readonly onGesture: (active: boolean) => void;
   readonly onDraft: (value: CanvasDraft | undefined) => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onCommit: (draft: CanvasDraft) => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
-  const [liveDraft, setLiveDraft] = useState<CanvasDraft>();
-  const reduced = useReducedMotion();
-  const gesture = useRef<{ readonly pointer: number; readonly item: NleCanvasSceneLayer; readonly mode: Mode;
-    readonly initial: Frame; readonly x: number; readonly y: number; readonly scale: number;
-    frame: Frame; moved: boolean; guides: readonly Guide[] } | undefined>(undefined);
+  const hitClip = useId();
+  const [liveDraft, setLiveDraft] = useState<LiveCanvasDraft>();
+  const callbacks = useRef({ onDraft, onGesture, onCommit });
+  callbacks.current = { onDraft, onGesture, onCommit };
+  const cancelDrag = useRef<() => void>(undefined);
+  const gesture = useRef<{ readonly item: NleCanvasSceneLayer; readonly mode: CanvasGesture;
+    readonly initial: CanvasFrame; readonly x: number; readonly y: number; readonly scale: number; readonly rotation?: RotationDrag;
+    readonly targets: ReturnType<typeof canvasAlignments>; readonly ratio: number | undefined;
+    moved: boolean; guides: readonly Guide[]; ratioSnapped: boolean; side: 1 | -1 } | undefined>(undefined);
   const layers = scene.layers.filter(layer => active.has(layer.id) && layer.enabled && layer.trackPictureEnabled && layer.layout !== undefined);
   const selected = layers.find(layer => selection.includes(layer.id));
-  const cancel = useCallback(() => {
-    const current = gesture.current; if (!current) return;
+  const clear = () => {
+    cancelDrag.current = undefined;
     gesture.current = undefined;
-    if (svg.current?.hasPointerCapture(current.pointer)) svg.current.releasePointerCapture(current.pointer);
     setLiveDraft(undefined);
-    onDraft(undefined);
-  }, [onDraft]);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && gesture.current) { event.preventDefault(); cancel(); } };
-    window.addEventListener("keydown", key, true); window.addEventListener("blur", cancel);
-    return () => { cancel(); window.removeEventListener("keydown", key, true); window.removeEventListener("blur", cancel); };
-  }, [cancel]);
-  useEffect(() => () => cancel(), [scene, active, disabled, cancel]);
-  const begin = (event: React.PointerEvent<SVGElement>, item: NleCanvasSceneLayer, mode: Mode) => {
-    if (disabled || event.button !== 0 || item.layout === undefined) return;
+    callbacks.current.onGesture(false);
+  };
+  useLayoutEffect(() => () => cancelDrag.current?.(), [scope, disabled]);
+  const poseOf = (layer: NleCanvasSceneLayer) => {
+    if (liveDraft?.id === layer.id) return liveDraft.frame;
+    return pendingFrames.get(layer.id) ?? layer.layout;
+  };
+  const begin = (event: React.PointerEvent<SVGElement>, item: NleCanvasSceneLayer, mode: CanvasGesture) => {
+    const pose = poseOf(item);
+    if (disabled || gesture.current !== undefined || event.button !== 0 || !event.isPrimary || pose === undefined) return;
     if (mode === "move" && !item.affordances.translate) { event.stopPropagation(); onSelect([item.id]); return; }
-    if (mode !== "move" && item.affordances.resize === false) return;
-    event.preventDefault(); event.stopPropagation(); onSelect([item.id]);
-    const initial = { x: item.layout.x, y: item.layout.y, width: item.layout.width, height: item.layout.height };
-    const scale = scene.canvas.width / svg.current!.getBoundingClientRect().width;
+    if (mode === "rotate" ? !item.affordances.rotate : mode !== "move" && item.affordances.resize === false) return;
+    const box = svg.current!.getBoundingClientRect();
+    const scale = scene.canvas.width / box.width;
     if (!Number.isFinite(scale) || scale <= 0) return;
-    gesture.current = { pointer: event.pointerId, item, mode, x: event.clientX, y: event.clientY,
-      scale, initial, frame: initial, moved: false, guides: [] };
-    svg.current!.setPointerCapture(event.pointerId);
+    event.preventDefault(); event.stopPropagation(); onSelect([item.id]);
+    const { x, y, width, height, rotationDegrees = 0, mirrored = false } = pose;
+    const initial = { x, y, width, height, rotationDegrees, mirrored };
+    const targets = canvasAlignments([{ x: 0, y: 0, ...scene.canvas }, ...layers.flatMap(layer =>
+      !layer.layout || layer.id === item.id
+        ? [] : [pendingFrames.get(layer.id) ?? layer.layout])]);
+    const relativeX = event.clientX - box.left - (x + width / 2) / scale;
+    const relativeY = event.clientY - box.top - (y + height / 2) / scale;
+    const rotation = mode === "rotate" ? { x: relativeX, y: relativeY, angle: Math.atan2(relativeY, relativeX),
+      delta: 0, handleY: rotationHandleY(initial, scene.canvas, scale) } : undefined;
+    const sample = sourceExtent(item.id);
+    const ratio = sample === undefined ? undefined : sample.width / sample.height;
+    gesture.current = { item, mode, x: event.clientX, y: event.clientY,
+      scale, initial, targets, ratio, moved: false, guides: [], ratioSnapped: false, side: 1,
+      ...(rotation === undefined ? {} : { rotation }) };
+    cancelDrag.current = trackPointerGesture(svg.current!, event.pointerId, { move, release: finish, cancel: () => {
+      clear();
+      callbacks.current.onDraft(undefined);
+    } });
+    onGesture(true);
   };
-  const update = (event: React.PointerEvent<SVGSVGElement>, current: NonNullable<typeof gesture.current>): CanvasDraft | undefined => {
+  const update = (event: PointerEvent, current: NonNullable<typeof gesture.current>,
+    commit = false): LiveCanvasDraft | undefined => {
+    const { mode } = current;
+    const anchor = mode === "move" || mode === "rotate" ? { x: .5, y: .5 }
+      : { x: 1 - handlePosition(mode, "x"), y: 1 - handlePosition(mode, "y") };
+    const draft = { id: current.item.id, from: current.initial, anchor };
     const xMotion = event.clientX - current.x, yMotion = event.clientY - current.y;
-    current.moved ||= Math.hypot(xMotion, yMotion) >= 3;
+    const motion = canvasGestureDistance(current.initial, mode, xMotion, yMotion);
+    current.moved ||= motion >= 3;
     if (!current.moved) return;
-    const dx = xMotion * current.scale, dy = yMotion * current.scale;
-    const minimum = current.item.affordances.resize === false ? { minimumWidth: 1, minimumHeight: 1 } : current.item.affordances.resize;
-    let { x, y, width, height } = current.initial;
-    let guides: readonly Guide[] = [];
-    if (current.mode === "move") {
-      x += dx; y += dy;
-      if ((dx !== 0 || dy !== 0) && !event.ctrlKey && !event.metaKey) {
-        const targets = [{ x: 0, y: 0, ...scene.canvas }, ...layers.flatMap(layer => layer.id === current.item.id || !layer.layout ? [] : [layer.layout])];
-        ({ x, y, guides } = snapFrame({ x, y, width, height }, targets, 5 * current.scale, current.guides));
+    if (mode === "rotate") {
+      const rotation = current.rotation!;
+      const x = rotation.x + xMotion, y = rotation.y + yMotion;
+      if (Math.hypot(x, y) > 2) {
+        const angle = Math.atan2(y, x);
+        rotation.delta += ((angle - rotation.angle) * 180 / Math.PI + 540) % 360 - 180;
+        rotation.angle = angle;
       }
+      const raw = (current.initial.rotationDegrees ?? 0) + rotation.delta;
+      const nearest = Math.round(raw / 90) * 90;
+      const snap = event.altKey ? undefined
+        : rotation.snap !== undefined && Math.abs(raw - rotation.snap) <= 6 ? rotation.snap
+        : Math.abs(raw - nearest) <= 3 ? nearest : undefined;
+      if (snap === undefined) delete rotation.snap;
+      else rotation.snap = snap;
+      const center = { x: current.initial.x + current.initial.width / 2, y: current.initial.y + current.initial.height / 2 };
+      const axis = snap === undefined ? undefined : (Math.abs(snap / 90) % 2 === 0 ? "x" : "y");
+      return { ...draft, ...(axis === undefined ? {} : { guides: [{ axis, at: center[axis], fraction: .5 }] }),
+        frame: { ...current.initial, rotationDegrees: normalizeNleRotation(snap ?? Math.round(raw * 100) / 100) } };
     }
-    else {
-      const west = current.mode.includes("w"), north = current.mode.includes("n");
-      const horizontal = west ? -dx : dx, vertical = north ? -dy : dy;
-      const scale = Math.max(minimum.minimumWidth / width, minimum.minimumHeight / height,
-        1 + (horizontal * width + vertical * height) / (width * width + height * height));
-      if (west) x += width * (1 - scale);
-      if (north) y += height * (1 - scale);
-      width *= scale;
-      height *= scale;
-    }
-    current.frame = { x, y, width, height };
+    const dx = xMotion * current.scale, dy = yMotion * current.scale;
+    const snap = !event.altKey && motion > 1e-6;
+    const { frame, guides, side, ratioSnapped } = solveCanvasFrame(current.initial, mode, dx, dy, current.item.affordances.resize,
+      current.targets, snap ? 5 * current.scale : 0, current.guides, { side: current.side, distance: 3 * current.scale, commit },
+      current.ratio === undefined ? undefined : { ratio: current.ratio, held: current.ratioSnapped });
     current.guides = guides;
-    return { id: current.item.id, initial: current.initial, frame: current.frame, guides };
+    current.side = side;
+    current.ratioSnapped = ratioSnapped;
+    return { ...draft, frame, guides, ...(ratioSnapped ? { ratioSnapped } : {}) };
   };
-  const move = (event: React.PointerEvent<SVGSVGElement>) => {
+  const move = (event: PointerEvent) => {
     const current = gesture.current;
-    if (current === undefined || current.pointer !== event.pointerId) return;
+    if (current === undefined) return;
     const next = update(event, current);
     if (next !== undefined) {
       setLiveDraft(next);
-      onDraft(next);
+      callbacks.current.onDraft(next);
     }
   };
-  const finish = (event: React.PointerEvent<SVGSVGElement>, abort = false) => {
-    const current = gesture.current; if (!current || current.pointer !== event.pointerId) return;
-    const next = abort ? undefined : update(event, current);
-    gesture.current = undefined;
-    if (svg.current?.hasPointerCapture(event.pointerId)) svg.current.releasePointerCapture(event.pointerId);
-    setLiveDraft(undefined);
-    if (next === undefined || JSON.stringify(current.initial) === JSON.stringify(current.frame)) { onDraft(undefined); return; }
-    onCommit(next);
+  const finish = (event: PointerEvent) => {
+    const current = gesture.current; if (!current) return;
+    const next = update(event, current, true);
+    clear();
+    if (next === undefined || next.frame === current.initial
+      || JSON.stringify(current.initial) === JSON.stringify(next.frame)) { callbacks.current.onDraft(undefined); return; }
+    const { id, from, anchor, frame } = next;
+    callbacks.current.onCommit({ id, from, anchor, frame });
   };
-  const visibleDraft = liveDraft ?? draft;
-  const frame = selected?.layout && (visibleDraft?.id === selected.id ? visibleDraft.frame : selected.layout);
-  const handles: readonly [Mode, number, number][] = frame ? [["nw", frame.x, frame.y], ["ne", frame.x + frame.width, frame.y], ["se", frame.x + frame.width, frame.y + frame.height], ["sw", frame.x, frame.y + frame.height]] : [];
-  return <svg ref={svg} className="nle-transform-controls" viewBox={`0 0 ${scene.canvas.width} ${scene.canvas.height}`} onPointerMove={move} onPointerUp={finish} onPointerCancel={event => finish(event, true)} onLostPointerCapture={cancel}>
+  const pose = selected === undefined ? undefined : poseOf(selected);
+  const resizeDrag = liveDraft === undefined || gesture.current?.mode === "move" || gesture.current?.mode === "rotate" ? undefined : gesture.current;
+  const frame = pose === undefined || resizeDrag === undefined ? pose
+    : { ...pose, rotationDegrees: resizeDrag.initial.rotationDegrees ?? 0 };
+  const collapsed = frame?.width === 0 || frame?.height === 0;
+  const resize = selected?.affordances.resize;
+  const handleUnit = scene.canvas.width / Math.max(1, svg.current?.getBoundingClientRect().width ?? scene.canvas.width);
+  const rotationY = frame === undefined ? undefined : gesture.current?.rotation?.handleY ?? rotationHandleY(frame, scene.canvas, handleUnit);
+  return <svg ref={svg} className="nle-transform-controls" viewBox={`0 0 ${scene.canvas.width} ${scene.canvas.height}`}>
+    <defs><clipPath id={hitClip}><rect width={scene.canvas.width} height={scene.canvas.height}/></clipPath></defs>
     {!disabled && <rect className="nle-transform-background" width={scene.canvas.width} height={scene.canvas.height}
       onPointerDown={event => { if (event.button === 0) onSelect([]); }}/>}
-    {!disabled && layers.map(layer => {
-      const value = visibleDraft?.id === layer.id ? visibleDraft.frame : layer.layout!;
-      const x = Math.max(0, value.x), y = Math.max(0, value.y);
-      const width = Math.min(scene.canvas.width, value.x + value.width) - x;
-      const height = Math.min(scene.canvas.height, value.y + value.height) - y;
-      if (width <= 0 || height <= 0) return null;
-      return <rect key={layer.id} className="nle-transform-hit" x={x} y={y} width={width} height={height}
+    {!disabled && <g clipPath={`url(#${hitClip})`}>{layers.map(layer => {
+      const value = poseOf(layer)!;
+      return <rect key={layer.id} className="nle-transform-hit" transform={frameTransform(value)} width={value.width} height={value.height}
         onPointerDown={event => begin(event, layer, "move")}/>;
-    })}
-    {selected && frame && <g className="nle-transform-selection">
-      <rect x={frame.x} y={frame.y} width={frame.width} height={frame.height} fill="none" stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
-      {selected.affordances.resize !== false && handles.map(([mode, x, y]) => <circle key={mode}
-        className="nle-transform-handle" data-corner={mode} cx={x} cy={y}
-        r={5 * scene.canvas.width / Math.max(1, svg.current?.getBoundingClientRect().width ?? scene.canvas.width)}
-        onPointerDown={event => begin(event, selected, mode)}/>)}
+    })}</g>}
+    {selected && frame && <g className="nle-transform-selection" transform={frameTransform(frame)}>
+      {collapsed
+        ? <line x2={frame.width} y2={frame.height} stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
+        : <rect width={frame.width} height={frame.height} fill="none" stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"
+          className={liveDraft?.ratioSnapped ? "nle-transform-guide nle-transform-ratio-guide" : undefined}/>}
+      {resize && resize.handles.map(handle => {
+        if (collapsed && handle !== resizeDrag?.mode) return null;
+        const x = frame.width * handlePosition(handle, "x");
+        const y = frame.height * handlePosition(handle, "y");
+        const props = {
+          className: "nle-transform-handle",
+          "data-handle": handle,
+          style: { cursor: canvasResizeCursor(handle, frame.rotationDegrees ?? 0) },
+          onPointerDown: (event: React.PointerEvent<SVGElement>) => begin(event, selected, handle),
+        };
+        if (handle.length === 2) {
+          return <circle key={handle} {...props} cx={x} cy={y} r={5 * handleUnit}/>;
+        }
+        const horizontal = handle === "n" || handle === "s";
+        const width = (horizontal ? 14 : 5) * handleUnit;
+        const height = (horizontal ? 5 : 14) * handleUnit;
+        return <rect key={handle} {...props} x={x - width / 2} y={y - height / 2}
+          width={width} height={height} rx={2.5 * handleUnit}/>;
+      })}
+      {!collapsed && selected.affordances.rotate && rotationY !== undefined && <g
+        className="nle-transform-rotate" role="button" tabIndex={disabled ? -1 : 0} aria-label="旋转画框" aria-disabled={disabled}
+        transform={`translate(${frame.width / 2} ${rotationY})`}
+        onPointerDown={event => begin(event, selected, "rotate")}
+        onKeyDown={event => {
+          const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+          if (disabled || step === 0 || gesture.current !== undefined) return;
+          event.preventDefault(); event.stopPropagation();
+          const { x, y, width, height, rotationDegrees = 0, mirrored = false } = frame;
+          const initial = { x, y, width, height, rotationDegrees, mirrored };
+          onCommit({ id: selected.id, from: initial, anchor: { x: .5, y: .5 }, frame: { ...initial,
+            rotationDegrees: normalizeNleRotation(rotationDegrees + step * (event.shiftKey ? 15 : 1)) } });
+        }}>
+        <title>旋转画框</title>
+        <line y2={(rotationY > frame.height ? frame.height : 0) - rotationY} vectorEffect="non-scaling-stroke"/>
+        <circle r={8 * handleUnit}/>
+        <RotateCw x={-5 * handleUnit} y={-5 * handleUnit} width={10 * handleUnit} height={10 * handleUnit}
+          strokeWidth={2} aria-hidden="true"/>
+      </g>}
     </g>}
-    <AnimatePresence>{visibleDraft?.guides?.map(({ axis, at }) => <motion.line key={axis} {...fadeMotion(reduced)} className="nle-transform-guide"
+    {liveDraft?.guides?.map(({ axis, at }) => <line key={axis} className="nle-transform-guide"
       x1={axis === "x" ? at : 0} x2={axis === "x" ? at : scene.canvas.width}
-      y1={axis === "y" ? at : 0} y2={axis === "y" ? at : scene.canvas.height}/>)}</AnimatePresence>
+      y1={axis === "y" ? at : 0} y2={axis === "y" ? at : scene.canvas.height}/>)}
   </svg>;
 }

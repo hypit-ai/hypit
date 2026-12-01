@@ -1,4 +1,5 @@
 import { assertNpmPackageName, assertProjectIdentity, assertProjectManifest } from "./manifest.js";
+import { assertProjectRelativePath } from "./document-registry.js";
 import type {
   HypitPackageCatalogOffering,
   HypitPackageContribution,
@@ -14,14 +15,49 @@ function kind(value: unknown, label: string): asserts value is string {
   assert(typeof value === "string" && /^[a-z][a-z0-9.-]{0,191}$/u.test(value), `${label} is invalid.`);
 }
 
+function validLocale(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try { return new Intl.Locale(value).baseName === value; }
+  catch { return false; }
+}
+
+function assertCatalogPreview(value: unknown, label: string): void {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
+  const preview = value as Readonly<Record<string, unknown>>;
+  assert(Object.keys(preview).every(key => key === "poster" || key === "motion")
+    && Object.hasOwn(preview, "poster") && typeof preview.poster === "string",
+  `${label} requires a poster path and allows one motion path.`);
+  assertProjectRelativePath(preview.poster, `${label} poster`);
+  if (preview.motion !== undefined) {
+    assert(typeof preview.motion === "string", `${label} motion must be a path.`);
+    assertProjectRelativePath(preview.motion, `${label} motion`);
+  }
+}
+
+function assertLocalization(value: unknown, label: string): void {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
+  const { defaultLocale, messages } = value as Readonly<Record<string, unknown>>;
+  assert(Object.keys(value).length === 2 && validLocale(defaultLocale)
+    && messages !== null && typeof messages === "object" && !Array.isArray(messages), `${label} fields are invalid.`);
+  for (const [locale, dictionary] of Object.entries(messages)) {
+    assert(validLocale(locale) && dictionary !== null && typeof dictionary === "object" && !Array.isArray(dictionary),
+      `${label} dictionary ${locale} is invalid.`);
+    for (const [key, text] of Object.entries(dictionary)) {
+      assertProjectIdentity(key, `${label} message key`);
+      assert(typeof text === "string" && text.trim().length > 0, `${label} ${locale}#${key} must be nonempty text.`);
+    }
+  }
+}
+
 function assertPackageModule(value: unknown): asserts value is HypitPackageModule {
   assert(value !== null && typeof value === "object" && !Array.isArray(value),
     "Hypit package module must be an object.");
   const module = value as Readonly<Record<string, unknown>>;
   const fields = Object.keys(module);
-  assert(fields.length === 3 && fields.every((field) => field === "package" || field === "contributions"
-    || field === "catalog"), "Hypit package module fields are invalid.");
+  assert(fields.every(field => ["package", "contributions", "catalog", "localization"].includes(field)),
+    "Hypit package module fields are invalid.");
   assertNpmPackageName(module.package, "Hypit package module package");
+  if (module.localization !== undefined) assertLocalization(module.localization, `Hypit package ${module.package} localization`);
   assert(Array.isArray(module.contributions), `Hypit package ${module.package} contributions must be an array.`);
   assert(Array.isArray(module.catalog), `Hypit package ${module.package} catalog must be an array.`);
   module.contributions.forEach((entry, index) => {
@@ -37,12 +73,16 @@ function assertPackageModule(value: unknown): asserts value is HypitPackageModul
     assert(entry !== null && typeof entry === "object" && !Array.isArray(entry),
       `Hypit package ${module.package} catalog entry ${index} must be an object.`);
     const offering = entry as Readonly<Record<string, unknown>>;
-    assert(Object.keys(offering).length === 4 && ["id", "kind", "title", "value"].every((field) =>
+    assert(Object.keys(offering).every(field => ["id", "kind", "title", "titleMessage", "subcategory", "preview", "value"].includes(field))
+      && ["id", "kind", "title", "value"].every((field) =>
       Object.hasOwn(offering, field)), `Hypit package ${module.package} catalog entry ${index} fields are invalid.`);
     assertProjectIdentity(offering.id, `Hypit package ${module.package} catalog entry ${index} id`);
     kind(offering.kind, `Hypit package ${module.package} catalog entry ${index} kind`);
     assert(typeof offering.title === "string" && offering.title.trim().length > 0,
       `Hypit package ${module.package} catalog entry ${index} title must be non-empty text.`);
+    if (offering.titleMessage !== undefined) assertProjectIdentity(offering.titleMessage, `Hypit package ${module.package} title message`);
+    if (offering.subcategory !== undefined) kind(offering.subcategory, `Hypit package ${module.package} subcategory`);
+    if (offering.preview !== undefined) assertCatalogPreview(offering.preview, `Hypit package ${module.package}#${offering.id} preview`);
     assert(!offeringIds.has(offering.id), `Hypit package ${module.package} repeats catalog id ${offering.id}.`);
     offeringIds.add(offering.id);
   });
@@ -103,6 +143,19 @@ export class ProjectPackageEnvironment {
 
   module(name: string): HypitPackageModule | undefined {
     return this.#modules.get(name);
+  }
+
+  message(packageName: string, locale: string | undefined, key: string, fallback: string): string {
+    const localization = this.#modules.get(packageName)?.localization;
+    if (localization === undefined) return fallback;
+    const parts = locale?.split("-") ?? [];
+    while (parts.length > 0) {
+      const dictionary = localization.messages[parts.join("-")];
+      if (dictionary !== undefined && Object.hasOwn(dictionary, key)) return dictionary[key]!;
+      parts.pop();
+    }
+    const dictionary = localization.messages[localization.defaultLocale];
+    return dictionary !== undefined && Object.hasOwn(dictionary, key) ? dictionary[key]! : fallback;
   }
 
   contributions(kindFilter?: string): readonly ProjectPackageContributionResolution[] {

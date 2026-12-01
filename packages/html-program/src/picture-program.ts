@@ -1,8 +1,11 @@
 import type { MediaResource, PictureInterpretation } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { alphaMaskRuntime } from "./alpha-mask-runtime.js";
+import { drawablePictureRuntime } from "./drawable-picture-runtime.js";
+import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
 import { assertHtmlProgram, htmlArtifactUrl } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
+import { rgbTransferRuntime } from "./rgb-transfer-runtime.js";
+import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
 import { assertHtmlVisual, placeHtmlVisualInputs } from "./visual.js";
 import type {
   HtmlArtifact,
@@ -14,27 +17,55 @@ import type {
 
 export type HtmlPictureStyle = { readonly name: string; readonly value: string | number };
 
+export type HtmlComponentFrameSize = { readonly width: number; readonly height: number };
+
+/** The third render argument of a placed Component Picture. */
+export type HtmlComponentSample = {
+  readonly time: {
+    readonly source: ExactTemporalValue;
+    readonly item: ExactTemporalValue;
+    readonly itemDuration: ExactTemporalValue;
+  };
+  readonly space: { readonly frame: HtmlComponentFrameSize };
+};
+
+type HtmlComponentSamples = {
+  readonly itemDuration: ExactTemporalValue;
+  readonly frame: HtmlComponentFrameSize;
+  readonly frames: Readonly<Record<number, {
+    readonly source: ExactTemporalValue;
+    readonly item: ExactTemporalValue;
+    readonly frame?: HtmlComponentFrameSize;
+  }>>;
+};
+
 type HtmlPictureElementBase = {
   readonly id: string;
   readonly spans: readonly HtmlFrameSpan[];
   readonly style: readonly HtmlPictureStyle[];
+  readonly frameStyles?: readonly { readonly frame: number; readonly style: readonly HtmlPictureStyle[] }[];
 };
+
+type HtmlRasterExtent = HtmlPictureElementBase & {
+  readonly size: { readonly width: number; readonly height: number };
+  readonly raster: { readonly width: number; readonly height: number };
+  readonly rasterDensity?: number;
+};
+
+type HtmlRasterPicture = HtmlRasterExtent & { readonly content: HtmlPictureElement };
 
 export type HtmlPictureElement =
   | (HtmlPictureElementBase & { readonly kind: "box"; readonly children: readonly HtmlPictureElement[] })
-  | (HtmlPictureElementBase & {
-      readonly kind: "alpha-mask";
-      readonly size: { readonly width: number; readonly height: number };
-      readonly raster: { readonly width: number; readonly height: number };
-      readonly content: HtmlPictureElement;
-      readonly matte: HtmlPictureElement;
-    })
+  | (HtmlRasterPicture & { readonly kind: "alpha-mask"; readonly matte: HtmlPictureElement })
+  | (HtmlRasterPicture & { readonly kind: "alpha-mix"; readonly effect: HtmlPictureElement; readonly matte: HtmlPictureElement })
+  | (HtmlRasterPicture & { readonly kind: "rgb-transfer"; readonly transfer: HtmlRgbTransfer })
+  | (HtmlRasterExtent & { readonly kind: "raster-reference"; readonly snapshot: string })
   | (HtmlPictureElementBase & {
       readonly kind: "program";
       readonly program: HtmlVisual;
       readonly slots: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
-      readonly renderFrames?: readonly (number | null)[];
+      readonly component?: HtmlComponentSamples;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "image";
@@ -84,7 +115,7 @@ function mergeSpans(values: readonly HtmlFrameSpan[]): HtmlFrameSpan[] {
 function cssStyle(value: readonly HtmlPictureStyle[], label: string): string {
   const names = new Set<string>();
   return value.map((entry) => {
-    assert(/^-?[a-z][a-z0-9-]*$/u.test(entry.name) && !names.has(entry.name),
+    assert(/^(?:--?)?[a-z][a-z0-9-]*$/u.test(entry.name) && !names.has(entry.name),
       `${label} contains an invalid or repeated CSS property ${entry.name}.`);
     names.add(entry.name);
     if (typeof entry.value === "number") assert(Number.isFinite(entry.value), `${label}.${entry.name} is not finite.`);
@@ -123,6 +154,8 @@ function collectArtifacts(root: HtmlPictureElement): {
   const visit = (element: HtmlPictureElement): void => {
     if (element.kind === "box") element.children.forEach(visit);
     else if (element.kind === "alpha-mask") { visit(element.content); visit(element.matte); }
+    else if (element.kind === "alpha-mix") { visit(element.content); visit(element.effect); visit(element.matte); }
+    else if (element.kind === "rgb-transfer") visit(element.content);
     else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       for (const dependency of element.program.dependencies ?? []) {
@@ -130,7 +163,7 @@ function collectArtifacts(root: HtmlPictureElement): {
       }
       element.slots.forEach((slot) => visit(slot.element));
     } else if (element.kind === "image") add(element.resource, element.spans, element.picture);
-    else add(element.resource, element.spans);
+    else if (element.kind === "video") add(element.resource, element.spans);
   };
   visit(root);
   const entries = [...plans.entries()].sort(([left], [right]) => left.localeCompare(right));
@@ -163,6 +196,8 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   assert(input.outputFrames === undefined || (input.outputFrames.length === input.frameCount
     && input.outputFrames.every((frame, index, frames) => Number.isSafeInteger(frame) && frame >= 0
       && (index === 0 || frame > frames[index - 1]!))), "HTML Picture Programme output indices are invalid.");
+  const lutTables = new Map<HtmlLut3d, number>();
+  const rgbTransfers = new Map<HtmlRgbTransfer, number>();
   const validate = (element: HtmlPictureElement): void => {
     let previousEnd = -1;
     for (const span of element.spans) {
@@ -172,19 +207,47 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       `HTML Picture ${element.id} spans are invalid.`);
       previousEnd = span.endFrameExclusive;
     }
+    let previousFrame = -1;
+    for (const change of element.frameStyles ?? []) {
+      assert(Number.isSafeInteger(change.frame) && change.frame > previousFrame && change.frame < input.frameCount,
+        `HTML Picture ${element.id} style frames are invalid.`);
+      previousFrame = change.frame;
+      cssStyle(change.style, `HTML Picture ${element.id}`);
+    }
     if (element.kind === "box") element.children.forEach(validate);
-    else if (element.kind === "alpha-mask") {
+    else if (element.kind === "alpha-mask" || element.kind === "alpha-mix" || element.kind === "rgb-transfer" || element.kind === "raster-reference") {
       const { size, raster } = element;
       assert([size.width, size.height].every(value => Number.isFinite(value) && value > 0)
         && [raster.width, raster.height].every(value => Number.isSafeInteger(value) && value > 0),
-      `HTML Picture ${element.id} alpha mask extent is invalid.`);
-      validate(element.content); validate(element.matte);
+      `HTML Picture ${element.id} raster extent is invalid.`);
+      assert(element.rasterDensity === undefined || Number.isFinite(element.rasterDensity) && element.rasterDensity > 0,
+        `HTML Picture ${element.id} raster density is invalid.`);
+      if ("content" in element) validate(element.content);
+      if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
+      if (element.kind === "alpha-mix") validate(element.effect);
+      if (element.kind === "rgb-transfer") {
+        const { transfer } = element;
+        assertHtmlRgbTransfer(transfer);
+        const table = transfer.lut?.table;
+        if (table !== undefined && !lutTables.has(table)) {
+          assertHtmlLut3d(table);
+          lutTables.set(table, lutTables.size);
+        }
+        if (!rgbTransfers.has(transfer)) rgbTransfers.set(transfer, rgbTransfers.size);
+      }
     }
     else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       element.slots.forEach((slot) => validate(slot.element));
-      assert(element.renderFrames === undefined || element.renderFrames.length === input.frameCount,
-        `HTML Picture ${element.id} render-frame map has the wrong length.`);
+      if (element.component !== undefined) {
+        const { frame, frames } = element.component;
+        const validFrame = ({ width, height }: HtmlComponentFrameSize) =>
+          [width, height].every(value => Number.isFinite(value) && value > 0);
+        assert(validFrame(frame) && Object.entries(frames).every(([key, sample]) =>
+          Number.isInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount
+          && (sample.frame === undefined || validFrame(sample.frame))),
+        `HTML Picture ${element.id} Component sampling plan is invalid.`);
+      }
       for (const [name, positions] of Object.entries(element.controlPositions ?? {})) {
         assert(name.length > 0 && positions.length === input.frameCount,
           `HTML Picture ${element.id} Control ${name} has the wrong length.`);
@@ -203,37 +266,60 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     return htmlArtifactUrl(id);
   };
   const videoSources: HtmlVideoSource[] = [];
-  const alphaVisualAssets: { readonly id: string; readonly urls: readonly string[] }[] = [];
+  const drawableVisualAssets: { readonly id: string; readonly urls: readonly string[] }[] = [];
   const programs: {
     readonly id: string;
-    readonly renderFrames?: readonly (number | null)[];
+    readonly component?: HtmlComponentSamples;
     readonly controls?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
     readonly data?: unknown;
     readonly setup: string;
     readonly resources: Readonly<Record<string, string>>;
   }[] = [];
+  const timedStyles: { id: string; changes: NonNullable<HtmlPictureElementBase["frameStyles"]> }[] = [];
   const styles: string[] = [];
   const fontRules = new Set<string>();
+  const rasterSnapshots = new Map<string, string>();
   let serial = 0;
-  const render = (element: HtmlPictureElement, alphaInput = false): string => {
+  const render = (element: HtmlPictureElement, drawableInput = false): string => {
     const domId = `hypit-picture-${++serial}`;
     const encodedSpans = element.spans.map((span) => `${span.startFrame}:${span.endFrameExclusive}`).join(",");
     const common = `id="${domId}" data-hypit-element-id="${escapeHtml(element.id)}" data-hypit-spans="${encodedSpans}" style="${escapeHtml(cssStyle(element.style, `HTML Picture ${element.id}`))}"`;
     if (element.spans.length === 0) return `<div ${common}></div>`;
-    if (element.kind === "box") return `<div ${common}>${element.children.map(child => render(child, alphaInput)).join("")}</div>`;
-    if (element.kind === "alpha-mask") {
-      const drawable = (child: HtmlPictureElement) => `<div drawable aria-hidden="true" style="position:relative;overflow:hidden;width:${element.size.width}px;height:${element.size.height}px">${render(child, true)}</div>`;
-      return `<canvas ${common} data-hypit-alpha-mask content="drawable" width="${element.raster.width}" height="${element.raster.height}">${drawable(element.content)}${drawable(element.matte)}</canvas>`;
+    if (element.frameStyles?.length) timedStyles.push({ id: domId, changes: element.frameStyles });
+    if (element.kind === "box") return `<div ${common}>${element.children.map(child => render(child, drawableInput)).join("")}</div>`;
+    if (element.kind === "alpha-mask" || element.kind === "alpha-mix" || element.kind === "rgb-transfer" || element.kind === "raster-reference") {
+      const density = element.rasterDensity;
+      const width = density === undefined ? `${element.size.width}px` : "inherit";
+      const height = density === undefined ? `${element.size.height}px` : "inherit";
+      const drawable = (markup: string) => `<div drawable aria-hidden="true" style="position:relative;overflow:hidden;width:${width};height:${height}">${markup}</div>`;
+      const extent = `${density === undefined ? "" : ` data-raster-density="${density}"`} width="${element.raster.width}" height="${element.raster.height}"`;
+      const canvas = (attributes: string, children = "") => `<canvas ${common} data-hypit-drawable="${element.kind}" ${extent}${attributes}>${children}</canvas>`;
+      if (element.kind === "raster-reference") {
+        const snapshot = rasterSnapshots.get(element.snapshot);
+        assert(snapshot !== undefined, `HTML Picture ${element.id} references an unavailable snapshot ${element.snapshot}.`);
+        return canvas(` data-hypit-snapshot="${snapshot}"`);
+      }
+      const content = drawable(render(element.content, true));
+      if (element.kind === "alpha-mix") {
+        const snapshot = `${domId}-snapshot`;
+        const base = `<canvas id="${snapshot}" data-hypit-drawable="snapshot" style="width:${width};height:${height}" ${extent} content="drawable">${content}</canvas>`;
+        rasterSnapshots.set(element.id, snapshot);
+        const effect = drawable(render(element.effect, true));
+        rasterSnapshots.delete(element.id);
+        return canvas(' content="drawable"', drawable(base) + effect + drawable(render(element.matte, true)));
+      }
+      if (element.kind === "alpha-mask") return canvas(' content="drawable"', content + drawable(render(element.matte, true)));
+      return canvas(` content="drawable" data-transfer="${rgbTransfers.get(element.transfer)}"`, content);
     }
     if (element.kind === "program") {
-      const slots = Object.fromEntries(element.slots.map((slot) => [slot.name, render(slot.element, alphaInput)]));
+      const slots = Object.fromEntries(element.slots.map((slot) => [slot.name, render(slot.element, drawableInput)]));
       if (element.program.css !== undefined) styles.push(`@scope (#${domId}) {${element.program.css}}`);
       const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
         [dependency.id, artifactUrl(dependency.resource)]));
-      if (alphaInput) {
+      if (drawableInput) {
         const urls = [...new Set((element.program.dependencies ?? []).filter(dependency =>
           dependency.resource.mediaType.startsWith("image/")).map(dependency => resources[dependency.id]!))];
-        if (urls.length > 0) alphaVisualAssets.push({ id: domId, urls });
+        if (urls.length > 0) drawableVisualAssets.push({ id: domId, urls });
       }
       for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
         const coverage = dependency.unicodeRange === undefined ? "" : `;unicode-range:${dependency.unicodeRange}`;
@@ -241,7 +327,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       }
       if (element.program.setup !== undefined) programs.push({
         id: domId,
-        ...(element.renderFrames === undefined ? {} : { renderFrames: element.renderFrames }),
+        ...(element.component === undefined ? {} : { component: element.component }),
         ...(element.controlPositions === undefined ? {} : { controls: element.controlPositions }),
         ...(element.program.data === undefined ? {} : { data: element.program.data }),
         setup: element.program.setup,
@@ -257,7 +343,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       );
       return `<div ${common}>${fragment}</div>`;
     }
-    const cors = alphaInput ? ' crossorigin="anonymous"' : "";
+    const cors = drawableInput ? ' crossorigin="anonymous"' : "";
     if (element.kind === "image") return `<img ${common}${cors} data-hypit-artifact-src="${artifactUrl(element.resource)}"/>`;
     videoSources.push({
       id: `video-source-${videoSources.length + 1}`,
@@ -275,25 +361,36 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     return `<span ${common} data-hypit-media-display-plane><span data-hypit-media-payload-host style="position:relative;display:block;width:100%;height:100%;object-fit:inherit;object-position:inherit"><video${cors} data-hypit-video-source="${videoSources.at(-1)!.id}" data-hypit-artifact-src="${artifactUrl(element.resource)}" muted playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none"></video><span data-hypit-decoded-media-slot style="position:absolute;inset:0;overflow:hidden;object-fit:inherit;object-position:inherit;pointer-events:none"></span></span></span>`;
   };
   const picture = render(input.root);
+  const transfers = [...rgbTransfers.keys()].map(({ lut, ...stages }) => ({
+    ...stages, lut: lut === undefined ? undefined : { table: lutTables.get(lut.table), amount: lut.amount },
+  }));
   const runtime = `
 const entries=${scriptJson(programs)};
 const outputFrames=${scriptJson(input.outputFrames ?? null)};
+const programmeFrameAt=index=>outputFrames===null?index:outputFrames[index];
+const grainFrameAt=index=>Number((BigInt(programmeFrameAt(index))*${24n * BigInt(input.frameRate.denominator)}n/${input.frameRate.numerator}n)&0xffffffffn);
 const sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
 const sourcePlans=${scriptJson(videoSources.map((source) => ({ id: source.id, frames: source.sourceFrames })))};
 const failures=[];
-const alphaVisualAssets=${scriptJson(alphaVisualAssets)};
-${alphaMaskRuntime}
+const drawableVisualAssets=${scriptJson(drawableVisualAssets)};
+${transfers.length === 0 ? "" : `const rgbTransfers=${scriptJson(transfers)};\nconst lutTables=${scriptJson([...lutTables.keys()].map(packHtmlLut3d))};\n${rgbTransferRuntime}`}
+${drawablePictureRuntime}
 const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
 Object.defineProperty(window,'__hypitUsePreparedSourceFrames',{configurable:false,writable:false,value:base=>{if(typeof base!=='string'||base.length===0)throw new Error('Prepared Source Frame base is invalid.');preparedSourceFrameBase=base.replace(/\\\/$/u,'');}});
 const spans=element=>(element.dataset.hypitSpans||'').split(',').filter(Boolean).map(value=>{const [start,end]=value.split(':').map(Number);return{start,end}});
+const timedStyles=${scriptJson(timedStyles)}.map(({id,changes})=>{
+  const element=document.getElementById(id);
+  const base=new Map(changes.flatMap(change=>change.style.map(({name})=>[name,element.style.getPropertyValue(name)])));
+  return {element,changes,base,index:-1};
+});
+const variableRasters=[...document.querySelectorAll('[data-raster-density]')];
 const contributions=[...document.querySelectorAll('[data-hypit-spans]')].map(element=>({element,spans:spans(element)}));
-let renders=[];
 const prepareRender=entry=>{
   const root=document.getElementById(entry.id);
   try{
     const context={
-      width:root.offsetWidth,height:root.offsetHeight,frameRate:${input.frameRate.numerator / input.frameRate.denominator},
+      get width(){return root.offsetWidth},get height(){return root.offsetHeight},frameRate:${input.frameRate.numerator / input.frameRate.denominator},
       durationFrames:${input.frameCount},resource:id=>drawableImageURLs.get(entry.resources[id])??entry.resources[id],
       controlPosition(name,frame){
         const values=entry.controls?.[name];
@@ -310,18 +407,16 @@ const prepareRender=entry=>{
     return undefined;
   }
 };
-const prepareRenders=selection=>entries.filter(entry=>selected(document.getElementById(entry.id),selection))
-  .map(prepareRender).filter(Boolean);
 const videos=sourcePlans.map(plan=>{const element=document.querySelector('[data-hypit-video-source="'+plan.id+'"]');const slot=element.parentElement.querySelector(':scope>[data-hypit-decoded-media-slot]');const image=document.createElement('img');image.dataset.hypitSourceFrameImage=plan.id;image.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none;display:none';slot.append(image);return{...plan,element,image};});
 const selected=(element,selection)=>{if(selection===undefined)return true;const values=spans(element.closest('[data-hypit-spans]')||element);return values.some(left=>selection.some(right=>left.start<right.endFrameExclusive&&right.startFrame<left.end));};
 const activate=selection=>{for(const element of document.querySelectorAll('[data-hypit-artifact-src]')){if(!selected(element,selection)||preparedSourceFrameBase!==undefined&&element.hasAttribute('data-hypit-video-source'))continue;element.src=element.dataset.hypitArtifactSrc;element.removeAttribute('data-hypit-artifact-src');}};
 async function seek(video,time){if(!Number.isFinite(time)||Math.abs(video.currentTime-time)<=.0001)return;await new Promise((resolve,reject)=>{const done=()=>{cleanup();resolve()};const failed=()=>{cleanup();reject(new Error('Cannot seek '+video.src))};const cleanup=()=>{video.removeEventListener('seeked',done);video.removeEventListener('error',failed)};video.addEventListener('seeked',done,{once:true});video.addEventListener('error',failed,{once:true});video.currentTime=Math.max(0,Math.min(time,Math.max(0,video.duration-.000001)));});}
 const drawSourceFrame=async(entry,frame)=>{const sample=entry.frames[frame];if(sample===null){entry.element.style.display='none';entry.image.style.display='none';return;}if(preparedSourceFrameBase===undefined){entry.image.style.display='none';entry.element.style.display='block';if(entry.element.hasAttribute('src'))await seek(entry.element,seconds(sample.position));return;}entry.element.style.display='none';entry.image.style.display='block';const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';if(entry.image.src!==new URL(url,document.baseURI).href)entry.image.src=url;await entry.image.decode();};
 async function prepare(selection){
-  for(const {element} of contributions)element.style.display=selected(element,selection)?'':'none';
-  document.getElementById('hypit-program').style.display='';
+  const firstFrame=selection?.[0]?.startFrame??0;
+  showFrame(firstFrame);
   activate(selection);
-  if(alphaVisualAssets.length)await prepareDrawableVisuals(element=>selected(element,selection));
+  if(drawableVisualAssets.length)await prepareDrawableVisuals(element=>selected(element,selection));
   const liveVideos=preparedSourceFrameBase===undefined?videos.filter(({element})=>element.hasAttribute('src')):[];
   await Promise.all([...document.images].filter(image=>image.hasAttribute('src')).map(image=>image.complete?Promise.resolve():image.decode()));
   await Promise.all(liveVideos.map(({element})=>element.readyState>=2?Promise.resolve():new Promise((resolve,reject)=>{
@@ -334,25 +429,61 @@ async function prepare(selection){
   document.documentElement.getBoundingClientRect();
   await document.fonts.ready;
   for(const face of document.fonts)if(face.status==='error')throw new Error('Cannot load font '+face.family);
-  renders=prepareRenders(selection);
-  if(failures.length)throw failures[0];
+  activeRenders(firstFrame);
+  checkVisual();
 }
 const inFrame=(spans,frame)=>spans.some(span=>frame>=span.start&&frame<span.end);
+const drawableCoverage=drawableCanvases.map(canvas=>{
+  const coverage=[];
+  for(let element=canvas;element;element=element.parentElement){
+    if(element.hasAttribute('data-hypit-spans'))coverage.push(spans(element));
+  }
+  return coverage;
+});
 function assertFrame(frame){
   if(!Number.isSafeInteger(frame)||frame<0||frame>=${input.frameCount})throw new Error('HTML frame is outside Programme.');
 }
 function showFrame(frame){
+  for(const entry of timedStyles){
+    let low=0,high=entry.changes.length;
+    while(low<high){
+      const middle=(low+high)>>>1;
+      if(entry.changes[middle].frame<=frame)low=middle+1;else high=middle;
+    }
+    const index=low-1;
+    if(index===entry.index)continue;
+    for(const {name} of entry.changes[entry.index]?.style??[])entry.element.style.setProperty(name,entry.base.get(name));
+    for(const {name,value} of entry.changes[index]?.style??[])entry.element.style.setProperty(name,String(value));
+    entry.index=index;
+  }
   document.getElementById('hypit-program').style.display='';
   for(const contribution of contributions)contribution.element.style.display=inFrame(contribution.spans,frame)?'':'none';
+  for(const canvas of variableRasters){
+    const density=Number(canvas.dataset.rasterDensity);
+    const style=getComputedStyle(canvas);
+    const width=Math.round(parseFloat(style.width)*density);
+    const height=Math.round(parseFloat(style.height)*density);
+    if(width>0&&height>0){
+      if(canvas.width!==width)canvas.width=width;
+      if(canvas.height!==height)canvas.height=height;
+    }
+  }
 }
+function readTime(value){Object.freeze(value.timeBase);return Object.freeze(value);}
 function renderEntry(entry,frame){
-  const output=outputFrames===null?frame:outputFrames[frame];
-  const local=entry.renderFrames===undefined?output:entry.renderFrames[frame];
-  if(local!==null)entry.render(local,output);
+  const output=programmeFrameAt(frame);
+  const component=entry.component;
+  if(component===undefined){entry.render(output,output);return;}
+  const row=component.frames[frame];
+  if(row===undefined)return;
+  const time=Object.freeze({source:readTime(row.source),item:readTime(row.item),itemDuration:readTime(component.itemDuration)});
+  const space=Object.freeze({frame:Object.freeze(row.frame??component.frame)});
+  const sample=Object.freeze({time,space});
+  entry.render(seconds(time.source)*${input.frameRate.numerator / input.frameRate.denominator},output,sample);
 }
 function frameEvents(frame){
   const pending=[];
-  window.dispatchEvent(new CustomEvent('hypit-frame',{detail:{frame:outputFrames===null?frame:outputFrames[frame],waitUntil(value){pending.push(Promise.resolve(value));}}}));
+  window.dispatchEvent(new CustomEvent('hypit-frame',{detail:{frame:programmeFrameAt(frame),waitUntil(value){pending.push(Promise.resolve(value));}}}));
   return pending;
 }
 function checkVisual(){
@@ -361,8 +492,18 @@ function checkVisual(){
 }
 const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 
-const seekRenders=new Map();
-const seekEntries=entries.map(entry=>({entry,spans:spans(document.getElementById(entry.id))}));
+const rendersById=new Map();
+const renderEntries=entries.map(entry=>({entry,spans:spans(document.getElementById(entry.id))}));
+function activeRenders(frame){
+  const active=[];
+  for(const {entry,spans:coverage} of renderEntries){
+    if(!inFrame(coverage,frame))continue;
+    if(!rendersById.has(entry.id))rendersById.set(entry.id,prepareRender(entry));
+    const render=rendersById.get(entry.id);
+    if(render)active.push(render);
+  }
+  return active;
+}
 function decodeImages(frame,signal){
   const images=[...document.querySelectorAll('img[src]:not([src=""]),img[data-hypit-artifact-src]')];
   return Promise.all(images.filter(element=>inFrame(spans(element.closest('[data-hypit-spans]')||element),frame))
@@ -451,7 +592,11 @@ function showSeekSource({entry,source,width,height}){
   context.clearRect(0,0,width,height);
   context.drawImage(source,0,0);
 }
+// Keep a few previously visible decoders warm for repeated seeks across cuts.
+const idleDecoders=new Set();
+const idleDecoderLimit=4;
 function releaseDecoder(entry){
+  idleDecoders.delete(entry);
   entry.warming?.controller.abort();
   entry.warming=undefined;
   if(!entry.element.hasAttribute('src'))return;
@@ -471,8 +616,13 @@ function warmDecoder(frame,options){
     }
   }
   for(const entry of videos){
-    if(entry.frames[frame]!==null)continue;
+    if(entry.frames[frame]!==null){
+      idleDecoders.delete(entry);
+      continue;
+    }
+    if(!entry.element.paused)pauseVideo(entry);
     if(entry===warm){
+      idleDecoders.delete(entry);
       if(entry.warming?.frame!==nextFrame){
         entry.warming?.controller.abort();
         startDecoder(entry);
@@ -480,9 +630,14 @@ function warmDecoder(frame,options){
         entry.warming={frame:nextFrame,controller};
         void seekVideo(entry.element,seconds(entry.frames[nextFrame].position),controller.signal).catch(()=>{});
       }
-    }else releaseDecoder(entry);
+    }else if(entry.element.hasAttribute('src')){
+      entry.warming?.controller.abort();
+      entry.warming=undefined;
+      idleDecoders.add(entry);
+    }
     if(entry.canvas){entry.canvas.width=0;entry.canvas.height=0;}
   }
+  while(idleDecoders.size>idleDecoderLimit)releaseDecoder(idleDecoders.values().next().value);
 }
 function pauseVideo(entry){
   entry.element.pause();
@@ -530,7 +685,7 @@ async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
   const prepared=[];
   try{
-    if(alphaVisualAssets.length)await prepareDrawableVisuals(element=>inFrame(spans(element),frame));
+    if(drawableVisualAssets.length)await prepareDrawableVisuals(element=>inFrame(spans(element),frame));
     const results=await Promise.allSettled([
       decodeImages(frame,signal),
       ...videos.map(async entry=>{
@@ -543,16 +698,11 @@ async function presentFrame(frame,options,signal,playing){
     if(failed)throw failed.reason;
     showFrame(frame);
     for(const value of prepared)showPlayingSource(value);
-    for(const {entry,spans:coverage} of seekEntries){
-      if(!inFrame(coverage,frame))continue;
-      if(!seekRenders.has(entry.id))seekRenders.set(entry.id,prepareRender(entry));
-      const render=seekRenders.get(entry.id);
-      if(render)renderEntry(render,frame);
-    }
+    for(const entry of activeRenders(frame))renderEntry(entry,frame);
     warmDecoder(frame,options);
     await Promise.all(frameEvents(frame));
     await Promise.all([decodeImages(frame,signal),document.fonts.ready]);
-    if(alphaMasks.length)await paintAlphaMasks(signal);
+    if(drawableCanvases.length)await paintDrawablePictures(frame,signal);
     if(!playing)await paint();
     signal.throwIfAborted();
     checkVisual();
@@ -562,15 +712,18 @@ async function presentFrame(frame,options,signal,playing){
 }
 window.__hypitFrameProgram={
   frameCount:${input.frameCount},prepare,
+  requiresDrawablePictureAt(frame){return drawableCoverage.some(coverage=>coverage.every(span=>inFrame(span,frame)));},
+  repaintDrawablePictures(frame,signal){return paintDrawablePictures(frame,signal,true);},
   pausePlayback(){for(const entry of videos)pauseVideo(entry);},
   seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false);},
   playFrame(frame,options,signal){return presentFrame(frame,options,signal,true);},
   async applyFrame(frame){
     assertFrame(frame);
     showFrame(frame);
-    for(const entry of renders)renderEntry(entry,frame);
+    for(const entry of activeRenders(frame))renderEntry(entry,frame);
     await Promise.all([...frameEvents(frame),...videos.map(entry=>drawSourceFrame(entry,frame))]);
-    if(alphaMasks.length)await paintAlphaMasks();
+    await document.fonts.ready;
+    if(drawableCanvases.length)await paintDrawablePictures(frame);
     await paint();
     checkVisual();
   }

@@ -9,7 +9,7 @@ import {
 import type {
   ProjectMediaCatalog,
   ProjectMediaCollectionAdapter,
-  ProjectMediaResourceResolver,
+  ProjectMediaFiles,
   ProjectMediaServiceListener,
 } from "./types.js";
 import type { ProjectMediaViews } from "./views.js";
@@ -188,10 +188,10 @@ export class ProjectMediaService {
 
   async resolveMedia(
     reference: MediaAssetReference,
-    resolver: ProjectMediaResourceResolver,
+    files?: ProjectMediaFiles,
   ): Promise<ResolvedMedia> {
     this.#assertOpen();
-    return await this.#adapter.resolveMedia(structuredClone(reference), resolver);
+    return await this.#adapter.resolveMedia(structuredClone(reference), files);
   }
 
   subscribe(listener: ProjectMediaServiceListener): () => void {

@@ -1,6 +1,7 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
+import type { HtmlComponentFrameSize, HtmlPictureReconstruction, HtmlRgbTransfer, HtmlVisual } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
+import type { NleLayoutSource, NlePictureRect } from "@hypit/nle";
 import type {
   ExactTemporalValue,
   LocalTemporalDomain,
@@ -18,14 +19,18 @@ export type ResolvedSource = {
   readonly picture?: {
     readonly spatialDomain: LocalSpatialDomain;
     readonly time?: LocalTemporalDomain;
-    readonly itemTimeControl?: string;
   };
   readonly audio?: LocalTemporalDomain;
 };
 
 export type PictureRead = {
   readonly spatialDomain: LocalSpatialDomain;
-  readonly itemTime?: { readonly name: string; readonly mapping: TemporalMap };
+  readonly component?: {
+    readonly itemDuration: ExactTemporalValue;
+    readonly clock?: TemporalMap;
+    readonly frame: HtmlComponentFrameSize;
+    readonly layout?: PictureLayoutRead;
+  };
 } & (
   | { readonly kind: "constant" }
   | { readonly kind: "signal"; readonly mapping: TemporalMap; readonly reconstruction?: HtmlPictureReconstruction }
@@ -46,15 +51,27 @@ export type Occurrence = {
   readonly audio?: TemporalMap;
 };
 
+export type PictureLayoutRead = { readonly source: NleLayoutSource; readonly mapping: TemporalMap };
+export type CompositionRead = {
+  readonly child: CompilationGraph;
+  readonly start: ExactTemporalValue;
+  readonly mapping: TemporalMap;
+};
 export type PictureNodeId = string;
 export type PictureNode =
   | { readonly kind: "transparent"; readonly spatialDomain: LocalSpatialDomain }
   | { readonly kind: "use"; readonly occurrence: string }
+  | ({ readonly kind: "composition" } & CompositionRead)
   | { readonly kind: "restrict"; readonly input: PictureNodeId; readonly range: TemporalRange }
   | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion }
+  | ({ readonly input: PictureNodeId; readonly target: LocalSpatialDomain; readonly read: PictureLayoutRead }
+      & ({ readonly kind: "layout-fit"; readonly sample: NlePictureRect } | { readonly kind: "layout-place" }))
   | { readonly kind: "remap"; readonly input: PictureNodeId; readonly mapping: SpatialMap }
   | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[] }
   | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId }
+  | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
+      readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[] }
+  | { readonly kind: "rgb-transfer"; readonly input: PictureNodeId; readonly transfer: HtmlRgbTransfer }
   | {
       readonly kind: "apply";
       readonly visual: HtmlVisual;
@@ -62,14 +79,22 @@ export type PictureNode =
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
     };
 
+export type NlePicturePlacementPart = {
+  readonly item: string;
+} & (
+  | { readonly kind: "position" | "bounds" }
+  | { readonly kind: "fit"; readonly sample: NlePictureRect }
+);
+
 export type PictureGraph = {
   readonly nodes: Readonly<Record<PictureNodeId, PictureNode>>;
   readonly root: PictureNodeId;
-  readonly placements?: Readonly<Record<PictureNodeId, string>>;
+  readonly placements?: Readonly<Record<PictureNodeId, NlePicturePlacementPart>>;
 };
 
 export type AudioNodeId = string;
 export type AudioNode =
+  | ({ readonly kind: "composition"; readonly boundaries?: readonly ExactTemporalValue[] } & CompositionRead)
   | { readonly kind: "silence" }
   | { readonly kind: "use"; readonly occurrence: string }
   | { readonly kind: "restrict"; readonly input: AudioNodeId; readonly range: TemporalRange }
@@ -86,6 +111,17 @@ export type AudioGraph = {
   readonly root: AudioNodeId;
 };
 
+/** Source motion past one edge, with the cut offsets served by its current affine read. */
+export type NleTransitionPictureEdgeRoom = {
+  readonly duration: ExactTemporalValue;
+  readonly roll?: TemporalRange;
+};
+
+export type NleTransitionPictureRoom = Readonly<Record<string, {
+  readonly outgoing?: NleTransitionPictureEdgeRoom;
+  readonly incoming?: NleTransitionPictureEdgeRoom;
+}>>;
+
 /** Closed invocation-local audiovisual Programme. */
 export type CompilationGraph = {
   readonly id: string;
@@ -94,4 +130,5 @@ export type CompilationGraph = {
   readonly occurrences: Readonly<Record<string, Occurrence>>;
   readonly picture?: PictureGraph;
   readonly audio?: AudioGraph;
+  readonly transitionPictureRoom?: NleTransitionPictureRoom;
 };

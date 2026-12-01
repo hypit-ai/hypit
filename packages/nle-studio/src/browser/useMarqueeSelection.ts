@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { trackPointerGesture } from "./pointer-gesture.js";
 
 type Point = { readonly x: number; readonly y: number };
 type Box = { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
@@ -54,7 +55,6 @@ export function useMarqueeSelection({
 
     cancel();
     event.preventDefault();
-    const { pointerId } = event;
     const additive = event.metaKey || event.ctrlKey;
     const origin = { x: event.clientX - initial.x + element.scrollLeft, y: event.clientY - initial.y + element.scrollTop };
     const startPointer = { x: event.clientX, y: event.clientY };
@@ -62,8 +62,6 @@ export function useMarqueeSelection({
     let active = false;
     let animation = 0;
     let hitIds: string[] | undefined;
-    element.setPointerCapture(pointerId);
-    if (!additive) onSelect([]);
 
     const locate = () => {
       active ||= Math.abs(pointer.x - startPointer.x) > 3 || Math.abs(pointer.y - startPointer.y) > 3;
@@ -102,33 +100,19 @@ export function useMarqueeSelection({
       onSelect(filterSelection?.(selected) ?? selected);
     };
     const move = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       pointer = { x: next.clientX, y: next.clientY };
       locate();
     };
     const cleanup = () => {
       cancelAnimationFrame(animation);
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancelPointer);
-      window.removeEventListener("keydown", key, true);
-      window.removeEventListener("blur", abort);
-      element.removeEventListener("lostpointercapture", cancelPointer);
       element.removeEventListener("scroll", locate);
-      if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
       setBox(undefined);
       cleanupGesture.current = undefined;
     };
-    const abort = () => { cleanup(); onSelect(selection); };
-    const cancelPointer = (next: globalThis.PointerEvent) => { if (next.pointerId === pointerId) abort(); };
     const up = (next: globalThis.PointerEvent) => {
-      if (next.pointerId !== pointerId) return;
       move(next);
       cleanup();
       if (!active && !additive) onBlankClick?.(origin);
-    };
-    const key = (next: KeyboardEvent) => {
-      if (next.key === "Escape") { next.preventDefault(); abort(); }
     };
     const scroll = () => {
       if (active) {
@@ -140,15 +124,12 @@ export function useMarqueeSelection({
       }
       animation = requestAnimationFrame(scroll);
     };
-    cleanupGesture.current = cleanup;
+    cleanupGesture.current = trackPointerGesture(element, event.pointerId, { move, release: up, cancel: reason => {
+      cleanup();
+      if (reason !== "scope") onSelect(selection);
+    } });
+    if (!additive) onSelect([]);
     animation = requestAnimationFrame(scroll);
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancelPointer);
-    // Let the active gesture consume Escape before the editor and Source Preview shortcuts.
-    window.addEventListener("keydown", key, true);
-    window.addEventListener("blur", abort);
-    element.addEventListener("lostpointercapture", cancelPointer);
     element.addEventListener("scroll", locate, { passive: true });
     return true;
   };

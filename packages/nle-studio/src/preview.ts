@@ -2,24 +2,25 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HtmlFrameExecutor, HtmlVideoExecutor } from "@hypit/html-video";
+import type { HtmlFrameExecutor, HtmlVideoExecution, HtmlVideoExecutor, HtmlVideoRenderer } from "@hypit/html-video";
 import type { MediaResource } from "@hypit/media";
 import { renderAudioProgramWaveformLocally, type LocalMediaToolchainOptions } from "@hypit/media-local";
 import type { NleProject } from "@hypit/nle";
 import { prepareNleCompilation, type PreparedNleCompilation } from "@hypit/nle-delivery";
-import type { ProjectHost } from "@hypit/project";
+import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { compareExactTemporalValues, type TemporalRate } from "@hypit/temporal/algebra";
 import type { NleStudioActionObservation, NleStudioActionRequest } from "./protocol.js";
 import { studioFrameTime } from "./timeline-time.js";
 import { previewCanvas } from "./programme.js";
 
 type PreviewRequest = Extract<NleStudioActionRequest, { kind: "frame-preview" | "playback-preview" | "programme-waveform" }>;
+type PreviewObservation = Exclude<NleStudioActionObservation, { kind: "delivery" }>;
 type PreviewChannel = "visual" | "waveform";
 type PreviewAction = {
   readonly handle: string;
   readonly kind: PreviewRequest["kind"];
   readonly abort: AbortController;
-  observation: NleStudioActionObservation;
+  observation: PreviewObservation;
   directory?: string;
   resource?: MediaResource;
   task?: Promise<void>;
@@ -35,7 +36,9 @@ export class NleStudioPreview {
   readonly #cleanup = new Set<Promise<void>>();
   #generation = 0;
   readonly #current = new Map<PreviewChannel, PreviewAction>();
-  #prepared: { readonly key: string; readonly abort: AbortController; readonly compilation: Promise<PreparedNleCompilation> } | undefined;
+  readonly #prepared = new Map<HtmlVideoRenderer | "frame", {
+    readonly key: string; readonly abort: AbortController; readonly compilation: Promise<PreparedNleCompilation>; readonly files: ProjectFileReads;
+  }>();
 
   constructor(input: {
     readonly host: ProjectHost;
@@ -72,8 +75,8 @@ export class NleStudioPreview {
 
   invalidate(): void {
     this.#generation += 1;
-    this.#prepared?.abort.abort();
-    this.#prepared = undefined;
+    for (const preparation of this.#prepared.values()) preparation.abort.abort();
+    this.#prepared.clear();
     for (const channel of this.#current.keys()) this.#release(channel);
   }
 
@@ -128,18 +131,23 @@ export class NleStudioPreview {
     return structuredClone(action.observation);
   }
 
-  #prepareCompilation(request: PreviewRequest, project: NleProject): Promise<PreparedNleCompilation> {
+  #prepareCompilation(request: PreviewRequest, project: NleProject, execution?: HtmlVideoExecution): Promise<PreparedNleCompilation> {
     const key = `${request.expectedProjectRevision}:${request.composition}`;
-    if (this.#prepared?.key === key) return this.#prepared.compilation;
-    this.#prepared?.abort.abort();
+    const renderer = execution?.renderer ?? "frame";
+    const current = this.#prepared.get(renderer);
+    if (current?.key === key && current.files.isCurrent()) return current.compilation;
+    current?.abort.abort();
     const abort = new AbortController();
+    const files = new ProjectFileReads(this.#host.files);
+    const measurement = execution ?? this.#frame;
     const compilation = prepareNleCompilation({
-      host: this.#host, document: this.#document, snapshot: project, composition: request.composition, signal: abort.signal,
+      host: this.#host, document: this.#document, snapshot: project, composition: request.composition, signal: abort.signal, fileReads: files,
+      measurePictures: measurement.measurePictures?.bind(measurement),
     }).catch((error: unknown) => {
-      if (this.#prepared?.abort === abort) this.#prepared = undefined;
+      if (this.#prepared.get(renderer)?.abort === abort) this.#prepared.delete(renderer);
       throw error;
     });
-    this.#prepared = { key, abort, compilation };
+    this.#prepared.set(renderer, { key, abort, compilation, files });
     return compilation;
   }
 
@@ -149,7 +157,7 @@ export class NleStudioPreview {
   ) {
     const { handle, kind } = action;
     const signal = AbortSignal.any([action.abort.signal, AbortSignal.timeout(90_000)]);
-    const update = (observation: NleStudioActionObservation) => {
+    const update = (observation: PreviewObservation) => {
       action.observation = observation;
       this.#publish(observation);
     };
@@ -158,7 +166,8 @@ export class NleStudioPreview {
       await previous;
       signal.throwIfAborted();
       progress(0);
-      const compilation = await this.#prepareCompilation(request, project);
+      const execution = request.kind === "playback-preview" ? await this.#video!.prepare(undefined, signal) : undefined;
+      const compilation = await this.#prepareCompilation(request, project, execution);
       signal.throwIfAborted();
       const start = studioFrameTime(request.atFrame, rate);
       const desired = studioFrameTime(request.atFrame + frames, rate);
@@ -190,14 +199,17 @@ export class NleStudioPreview {
         await writeFile(address, bytes, { signal });
         action.resource = { address, mediaType: "image/png", size: bytes.byteLength };
       } else {
-        const plan = compilation.compileVideo({ picture: { ...canvas, frameRate: rate, quality: "draft" } }, range);
+        const plan = compilation.compileVideo({ picture: { ...canvas, frameRate: rate, quality: "draft" } }, range, this.#video?.validateAudio?.bind(this.#video));
         frameCount = plan.visual.program.frameCount;
-        action.resource = await this.#video!.execute(plan, {
-          destination: join(action.directory, "playback.mp4"), renderer: "chromium", signal,
+        const result = await execution!.execute(plan, {
+          destination: join(action.directory, "playback.mp4"), signal,
           onProgress: value => {
-            if (value.phase === "visual" && value.total > 0 && !signal.aborted) progress(0.1 + 0.8 * value.completed / value.total);
+            if (value.phase === "visual" && value.totalFrames > 0 && !signal.aborted) {
+              progress(0.1 + 0.8 * value.completedFrames / value.totalFrames);
+            }
           },
         });
+        action.resource = result.resource;
       }
       signal.throwIfAborted();
       update({ handle, kind, state: "complete", progress: 1, result: {

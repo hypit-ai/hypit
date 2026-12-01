@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
-  applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleItemEnd,
+  applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleCompositionSourceMap,
+  nleItemEnd, nleVisibleCompositionTime,
   type NleCommand, type NleComposition, type NleCompositionItem, type NleItem, type NlePresentItem, type NleProject, type NleTrack,
 } from "@hypit/nle";
 import {
-  addExactTemporalValues, compareExactTemporalValues, evaluateTemporalMap, exactTemporalRational,
-  exactTemporalZero, sealLocalTemporalDomain, subtractExactTemporalValues, type ExactTemporalValue,
+  addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational,
+  exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 
 export function projectCompositionTabs(project: NleProject, active: string) {
@@ -37,7 +38,10 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
     ...structuredClone(source), id,
     tracks: source.tracks.map(track => ({
       ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
-        ...structuredClone(item), id: ids.get(item.id)!,
+        ...structuredClone(item),
+        ...(item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout
+          ? { picture: { ...structuredClone(item.picture), layout: { item: ids.get(item.picture.layout.item)! } } } : {}),
+        id: ids.get(item.id)!,
         ...(definitions !== undefined && item.kind === "present" && item.source === "composition"
           ? { composition: definitions.get(item.composition)! } : {}),
       })),
@@ -83,7 +87,7 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
       if (replaced.has(other.item.id) || !other.item.enabled
         || compare(item.start, nleItemEnd(other.item)) >= 0 || compare(other.item.start, end) >= 0) continue;
       const sharesPicture = picture && other.track.pictureEnabled && (other.item.kind === "adjust"
-        || (other.item.picture !== undefined && !matteSources.has(other.item.id)));
+        || (other.item.kind === "present" && other.item.picture !== undefined && !matteSources.has(other.item.id)));
       const crossesAudioAdjust = track.audioEnabled && item.audio !== undefined && other.track.audioEnabled
         && other.track.kind === "audio" && other.item.kind === "adjust";
       if (!sharesPicture && !crossesAudioAdjust) continue;
@@ -145,6 +149,11 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   };
   for (const relation of parent.transitions) requireAll([relation.outgoing, relation.incoming], "转场关联的");
   for (const relation of parent.mattes) requireAll([relation.content, relation.matte], "遮罩关联的");
+  for (const track of parent.tracks) for (const item of track.items) {
+    if (item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout) {
+      requireAll([item.id, item.picture.layout.item], "布局关联的");
+    }
+  }
   for (const group of parent.groups) requireAll(group.items, "联动组里的");
   const transitions = parent.transitions.filter(relation => selected.has(relation.outgoing));
   const mattes = parent.mattes.filter(relation => selected.has(relation.content));
@@ -162,13 +171,15 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
     mattes: structuredClone(mattes),
     groups: structuredClone(groups),
   };
-  const kind = active.some(item => item.picture !== undefined) ? "picture" : "audio";
-  const preferred = tracks.find(track => track.kind === kind) ?? tracks[0]!;
-  const reuse = tracks.length === 1 && preferred.role === kind
-    && (kind === "audio" || preferred.pictureEnabled)
-    && (preferred.audioEnabled || active.every(item => item.audio === undefined));
+  const preferred = tracks.find(track => track.kind === "picture") ?? tracks[0]!;
+  const end = addExactTemporalValues(start, nleCompositionDuration(project, child));
+  const reuse = tracks.length === 1 && preferred.role === "picture"
+    && preferred.pictureEnabled
+    && (preferred.audioEnabled || active.every(item => item.audio === undefined))
+    && preferred.items.every(item => selected.has(item.id) || compare(nleItemEnd(item), start) <= 0
+      || compare(end, item.start) <= 0);
   const slot = replacementSlot(parent, selected, preferred, reuse);
-  const outerTrack: NleTrack = { id: `track-${randomUUID()}`, name, kind, role: kind, pictureEnabled: kind === "picture", audioEnabled: true, items: [] };
+  const outerTrack: NleTrack = { id: `track-${randomUUID()}`, name, kind: "picture", role: "picture", pictureEnabled: true, audioEnabled: true, items: [] };
   const placement = slot.kind === "item" ? [] : addTrackBlock(parent, [outerTrack], slot.beforeTrack);
   const commands: NleCommand[] = [
     ...placement,
@@ -237,40 +248,36 @@ export function planUniqueComposition(project: NleProject, parent: NleCompositio
 export function compositionEntry(project: NleProject, parent: NleComposition, id: string, at: ExactTemporalValue) {
   const { item } = nestedItem(parent, id);
   const source = project.compositions.find(composition => composition.id === item.composition)!;
-  const duration = nleCompositionDuration(source);
+  const duration = nleCompositionDuration(project, source);
   const zero = exactTemporalZero();
   if (compare(duration, zero) <= 0) return { composition: source.id, frame: 0 };
-  const first = item.sourceTime.pieces[0]?.target.start ?? zero;
+  const first = nleVisibleCompositionTime(item).pieces[0]?.target.start ?? zero;
   const offset = subtractExactTemporalValues(at, item.start);
   const local = compare(offset, zero) >= 0 && compare(offset, item.duration) < 0 ? offset : first;
-  const map = { stages: [{
-    target: sealLocalTemporalDomain({ id: item.id, duration: item.duration }),
-    source: sealLocalTemporalDomain({ id: source.id, duration }),
-    pieces: item.sourceTime.pieces,
-  }] };
-  const sample = evaluateTemporalMap(map, local, "after") ?? evaluateTemporalMap(map, first, "after");
+  const evaluate = createRationalTemporalMapEvaluator(nleCompositionSourceMap(item, { id: source.id, duration }));
+  const sample = evaluate(exactTemporalRational(local), "after") ?? evaluate(exactTemporalRational(first), "after");
   if (sample === undefined) return { composition: source.id, frame: 0 };
-  const position = exactTemporalRational(sample.position);
+  const position = sample.position;
   const frames = position.numerator * BigInt(project.editRate.numerator);
   const unit = position.denominator * BigInt(project.editRate.denominator);
   const frame = frames / unit - (sample.sourceSide === "before" && frames % unit === 0n ? 1n : 0n);
   return { composition: source.id, frame: Math.max(0, Number(frame)) };
 }
 
-function identityPlacement(item: NleCompositionItem, parent: NleComposition, source: NleComposition): boolean {
-  const only = item.sourceTime.pieces[0];
+function identityPlacement(project: NleProject, item: NleCompositionItem, parent: NleComposition, source: NleComposition): boolean {
+  const { pieces } = nleVisibleCompositionTime(item);
+  const only = pieces[0];
   const zero = exactTemporalZero();
   const compare = compareExactTemporalValues;
-  if (item.sourceTime.pieces.length !== 1 || only === undefined || !("rate" in only)
+  if (pieces.length !== 1 || only === undefined || !("rate" in only)
     || only.wrap !== undefined || only.rate.numerator !== only.rate.denominator
     || compare(only.sourceAtStart, zero) !== 0 || compare(only.target.start, zero) !== 0
-    || compare(only.target.end, item.duration) !== 0 || compare(item.duration, nleCompositionDuration(source)) !== 0) {
+    || compare(only.target.end, item.duration) !== 0 || compare(item.duration, nleCompositionDuration(project, source)) !== 0) {
     return false;
   }
-  if (item.picture === undefined) return true;
   const { crop, layout } = item.picture;
   return !Object.values(crop ?? {}).some(inset => (inset ?? 0) > 0)
-    && !("ref" in layout) && layout.x === 0 && layout.y === 0
+    && !("item" in layout) && layout.x === 0 && layout.y === 0 && (layout.rotationDegrees ?? 0) % 360 === 0 && layout.mirrored !== true
     && layout.width === parent.canvas.width && layout.height === parent.canvas.height
     && layout.width === source.canvas.width && layout.height === source.canvas.height;
 }
@@ -285,15 +292,10 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   if (childItems.length === 0) throw new Error("内部时间线没有片段");
   const adjust = childItems.find(member => member.kind === "adjust");
   if (adjust !== undefined) throw new Error(`内部调节「${label(adjust)}」的作用范围需要保留在复合片段内`);
-  const audible = source.tracks.some(childTrack => childTrack.audioEnabled && childTrack.items.some(
-    member => member.enabled && member.kind === "present" && member.audio !== undefined));
-  if (track.audioEnabled && audible && item.audio === undefined) {
-    throw new Error("拆解会改变复合片段当前使用的画面或声音");
-  }
-  if (item.audio?.processes?.some(process => process.enabled) || item.picture?.processes?.some(process => process.enabled)) {
+  if (item.audio.processes?.some(process => process.enabled) || item.picture.processes?.some(process => process.enabled)) {
     throw new Error("请先停用复合片段外层的效果");
   }
-  if (!identityPlacement(item, parent, source)) throw new Error("拆解需要完整源画面、全长、原速和原画布布局");
+  if (!identityPlacement(project, item, parent, source)) throw new Error("拆解需要完整源画面、全长、原速和原画布布局");
   const index = indexNleComposition(parent);
   if (index.transitionParticipants(id).length > 0) throw new Error("请先移除复合片段外层的转场");
   if (index.matteParticipants(id).length > 0) throw new Error("请先移除复合片段外层的遮罩关系");
@@ -301,7 +303,7 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   const tracks = copy.tracks.filter(childTrack => childTrack.items.length > 0).map(childTrack => ({
     ...childTrack,
     pictureEnabled: track.pictureEnabled && childTrack.pictureEnabled,
-    audioEnabled: track.audioEnabled && item.audio !== undefined && childTrack.audioEnabled,
+    audioEnabled: track.audioEnabled && childTrack.audioEnabled,
     items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
   }));
   const items = tracks.flatMap(childTrack => childTrack.items);

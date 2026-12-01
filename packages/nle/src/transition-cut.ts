@@ -1,6 +1,40 @@
-import { compareExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  addExactTemporalValues, compareExactTemporalValues, exactTemporalZero, scaleExactTemporalValue, subtractExactTemporalValues,
+  type ExactTemporalValue,
+} from "@hypit/temporal/algebra";
 import { isNlePicturePresent, nleItemEnd } from "./project.js";
 import type { NleComposition, NleItem, NleTrack } from "./types.js";
+
+/** A Transition owns a centered Picture window on the cut between its Items. */
+export function nleTransitionWindow(cut: ExactTemporalValue, duration: ExactTemporalValue) {
+  const half = scaleExactTemporalValue(duration, { numerator: 1, denominator: 2 });
+  return { start: subtractExactTemporalValues(cut, half), end: addExactTemporalValues(cut, half) };
+}
+
+/** A split may touch a Transition window's boundary while preserving its entire half on the edge fragment. */
+export function nleSplitTransitionBlocker(composition: NleComposition, item: NleItem, at: ExactTemporalValue) {
+  return composition.transitions.find(value => {
+    if (value.outgoing === item.id) {
+      return compareExactTemporalValues(at, nleTransitionWindow(nleItemEnd(item), value.duration).start) > 0;
+    }
+    if (value.incoming === item.id) {
+      return compareExactTemporalValues(at, nleTransitionWindow(item.start, value.duration).end) < 0;
+    }
+    return false;
+  });
+}
+
+/** Available centered window after reserving each endpoint's other Transition. */
+export function nleTransitionMaximumDuration(composition: NleComposition, outgoing: NleItem, incoming: NleItem) {
+  const twice = { numerator: 2, denominator: 1 };
+  const before = composition.transitions.find(value => value.incoming === outgoing.id);
+  const after = composition.transitions.find(value => value.outgoing === incoming.id);
+  const left = scaleExactTemporalValue(outgoing.duration, twice);
+  const right = scaleExactTemporalValue(incoming.duration, twice);
+  const availableLeft = before === undefined ? left : subtractExactTemporalValues(left, before.duration);
+  const availableRight = after === undefined ? right : subtractExactTemporalValues(right, after.duration);
+  return compareExactTemporalValues(availableLeft, availableRight) <= 0 ? availableLeft : availableRight;
+}
 
 /** Cuts available for creating a Transition on the current Track. */
 export function nleDirectTransitionCuts(composition: NleComposition, track: NleTrack): readonly {
@@ -12,30 +46,13 @@ export function nleDirectTransitionCuts(composition: NleComposition, track: NleT
   const matteSources = new Set(composition.mattes.map(relation => relation.matte));
   const outgoingUsed = new Set(composition.transitions.map(relation => relation.outgoing));
   const incomingUsed = new Set(composition.transitions.map(relation => relation.incoming));
-  const edges = track.items.flatMap(item => [
-    { at: item.start, edge: "start" as const, item },
-    { at: nleItemEnd(item), edge: "end" as const, item },
-  ]).sort((left, right) => compareExactTemporalValues(left.at, right.at));
-  const cuts: { at: ExactTemporalValue; outgoing: string; incoming: string }[] = [];
+  const items = track.items.toSorted((left, right) => compareExactTemporalValues(left.start, right.start));
   const eligible = (item: NleItem) => isNlePicturePresent(item) && item.enabled && !matteSources.has(item.id);
-  let active = 0;
-  let index = 0;
-  while (index < edges.length) {
-    const at = edges[index]!.at;
-    const starts: NleItem[] = [];
-    const ends: NleItem[] = [];
-    do {
-      const { edge, item } = edges[index++]!;
-      (edge === "start" ? starts : ends).push(item);
-    } while (index < edges.length && compareExactTemporalValues(edges[index]!.at, at) === 0);
-    active -= ends.length; // Count only Items spanning the cut before the new Items begin.
-    const [outgoing] = ends;
-    const [incoming] = starts;
-    if (active === 0 && ends.length === 1 && starts.length === 1 && outgoing && incoming
-      && eligible(outgoing) && eligible(incoming) && !outgoingUsed.has(outgoing.id) && !incomingUsed.has(incoming.id)) {
-      cuts.push({ at, outgoing: outgoing.id, incoming: incoming.id });
-    }
-    active += starts.length;
-  }
-  return cuts;
+  return items.slice(1).flatMap((incoming, index) => {
+    const outgoing = items[index]!;
+    return eligible(outgoing) && eligible(incoming) && !outgoingUsed.has(outgoing.id) && !incomingUsed.has(incoming.id)
+      && compareExactTemporalValues(nleItemEnd(outgoing), incoming.start) === 0
+      && compareExactTemporalValues(nleTransitionMaximumDuration(composition, outgoing, incoming), exactTemporalZero()) > 0
+      ? [{ at: incoming.start, outgoing: outgoing.id, incoming: incoming.id }] : [];
+  });
 }

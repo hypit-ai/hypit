@@ -2,23 +2,40 @@
 
 `@hypit/text-fine` supplies the `fine` Picture component. Install and select it in the Project, and select its `text`
 catalog offering to add a Fine Text Item from Studio’s Text bin. SVML Items reference `@hypit/text-fine#fine`.
+The default `placement: { kind: "paragraph", align: "center" }` preserves authored line breaks, aligns each line
+within the width of the longest line and takes its height from the laid-out lines. The renderer measures this
+transparent Picture with the resolved fonts before NLE applies the Item’s Picture layout. Moving or scaling the
+Item acts on the measured Picture. A solid backdrop tied to the Composition belongs to a separate Picture Item.
 
 The component parameters contain a rich text tree of stable text runs, groups and explicit line breaks, plus default
-typography and ordered paints. Runs and groups can override styling. Studio exposes the text runs and the authored
-font sources, size, weight, line height, spacing and solid fill. The Item’s Picture layout places the whole component.
+typography and ordered paints. Runs and groups can override styling. The Component's `readText` projects the tree as
+plain text for the Timeline. Its single root inspector form starts with a multiline Body field that edits the tree,
+preserving existing runs and styles outside the edited ranges. Typography and paint controls share that form.
+Studio adds its Spatial section with layout fields and a folding Crop group. Typography exposes local typesetting size,
+integer weight and alignment, plus independent controls for bold, italic, underline and strikethrough. Letter spacing,
+word spacing and line height share an initially collapsed Spacing group.
+Bold updates the weight field to 700 or 400. Appearance exposes color and opacity for a solid fill. Outline, outer glow,
+offset shadow and long shadow controls start collapsed and share the same color and opacity rows. A long shadow
+extends the letter silhouette along a direction set independently of its distance.
+The collapsed Backdrop group edits an optional `backdrop` with a hex background color, horizontal and vertical
+outsets and corner radius. It surrounds the laid-out paragraph or point text. Explicit flow and path placements
+use their authored source rectangle. The backdrop paints outside that reference without changing its measured size.
+Stroke width, glow blur, shadow blur and spread use bounded editor controls. Their visual parameters remain
+available to authored text programs at their original precision and range.
 
 `typography.fonts` lists font sources in fallback order. Use an installed Fontsource package, a project-relative
 font file, or a system family. For example, `["@fontsource-variable/montserrat", "sans-serif"]` selects the project's
-installed Montserrat with a system sans-serif fallback. Edit each existing source in the Inspector’s Font stack.
+installed Montserrat with a system sans-serif fallback. The Font picker selects a primary source and opens Font Order
+to replace, append, reorder or remove sources. Imported font files become choices in the same picker.
 [Font source formats](../nle-delivery/README.md#text-fonts)
 
-- `flow` places content inside the Item rectangle with padding, alignment, wrapping, columns and optional background.
-- `point` places a text block at a local point with horizontal and vertical anchors.
-- `path` lays runs along a local path defined by line and Bézier commands. Its start margin can be animated.
+- `flow` sets its own `size` and supports padding, alignment, wrapping, columns and overflow within that extent.
+- `point` places a text block at a local point with horizontal and vertical anchors in an explicit `size`.
+- `path` lays runs along authored line and Bézier commands in an explicit `size`. Its start margin can be animated.
 
 Static text is constant across the Item window. Authors can add sequences that animate runs, words or graphemes.
 Sequences and path keyframes use the source frame rate declared by `motionRate`, with the Item’s source-time map
 selecting the position to play. Trimming and splitting preserve the visible source positions.
 
-The [Jensen ranking title](../../examples/ranking-jensen/film.svml) shows two centered text runs on a colored panel.
+The [Jensen ranking title](../../examples/ranking-jensen/film.svml) places a two-line paragraph above a separate shape.
 The [parameter types](src/types.ts) define the placement and animation values.

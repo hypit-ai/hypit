@@ -1,3 +1,5 @@
+import { closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from "node:fs";
+import type { ProjectFiles } from "../files.js";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { assertProjectRelativePath } from "../document-registry.js";
@@ -23,6 +25,39 @@ export async function resolveNodeProjectFile(root: string, path: string, label =
   const canonical = within(root, address, label);
   if (!(await stat(address)).isFile()) throw new Error(`${label} ${path} is not a regular file.`);
   return { path: canonical, address };
+}
+
+function projectFileVersion(address: string, info: BigIntStats): string {
+  return JSON.stringify([address, ...[info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String)]);
+}
+
+export function createNodeProjectFiles(root: string): ProjectFiles {
+  const inspect = (path: string) => {
+    assertProjectRelativePath(path);
+    const address = realpathSync(resolve(root, path));
+    const canonical = within(root, address, "Project file");
+    const info = statSync(address, { bigint: true });
+    if (!info.isFile()) throw new Error(`Project file ${path} is not a regular file.`);
+    return { path: canonical, address, size: Number(info.size), version: projectFileVersion(address, info) };
+  };
+  return {
+    resolve: inspect,
+    read(path, maximumBytes) {
+      const file = inspect(path);
+      if (maximumBytes !== undefined && file.size > maximumBytes) throw new Error(`Project file ${path} exceeds ${maximumBytes} bytes.`);
+      const descriptor = openSync(file.address, "r");
+      try {
+        const version = () => projectFileVersion(file.address, fstatSync(descriptor, { bigint: true }));
+        const changed = () => new Error(`Project file ${path} changed while being read.`);
+        if (version() !== file.version) throw changed();
+        const bytes = readFileSync(descriptor);
+        if (version() !== file.version || inspect(path).version !== file.version) throw changed();
+        return { ...file, bytes };
+      } finally {
+        closeSync(descriptor);
+      }
+    },
+  } satisfies ProjectFiles;
 }
 
 /** Resolve an output whose leaf may be new, checking each directory before creating descendants. */

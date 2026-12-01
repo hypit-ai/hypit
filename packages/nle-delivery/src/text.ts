@@ -1,3 +1,4 @@
+import { readProjectFontSource } from "@hypit/project";
 import {
   htmlTextFragment, type HtmlTextFragment, type HtmlTextFragmentSpec, type HtmlTextNode,
   type HtmlTextTypography, type HtmlVisualDependency,
@@ -19,24 +20,7 @@ export type ResolveNleTextFont = (
   readonly dependencies: readonly Extract<HtmlVisualDependency, { kind: "font" }>[];
 };
 
-export type NleTextFontSource =
-  | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "fontsource"; readonly package: string }
-  | { readonly kind: "family"; readonly name: string };
-
-export function readNleTextFontSource(value: unknown): NleTextFontSource {
-  if (typeof value !== "string" || value.length === 0 || value !== value.trim()
-    || /[;<>:"'{}\\\u0000-\u001f\u007f]/u.test(value)) {
-    throw new Error("Font source requires a family name, project-relative font file or Fontsource package.");
-  }
-  if (/^@fontsource(?:-variable)?\/[a-z0-9][a-z0-9-]*$/u.test(value)) return { kind: "fontsource", package: value };
-  if (/^\.\/(?:[^/]+\/)*[^/]+\.(?:woff2?|otf|ttf)$/iu.test(value)
-    && value.slice(2).split("/").every(part => part !== "." && part !== "..")) {
-    return { kind: "file", path: value };
-  }
-  if (/[\/@,]/u.test(value)) throw new Error(`Invalid font source ${value}.`);
-  return { kind: "family", name: value };
-}
+export { readProjectFontSource as readNleTextFontSource } from "@hypit/project";
 
 const typographyKeys = new Set([
   "fonts", "fontSizePx", "fontWeight", "fontStyle", "lineHeight", "letterSpacingPx", "wordSpacingPx",
@@ -72,7 +56,7 @@ export function assertNleTextTypography(value: unknown): asserts value is NleTex
   }
   if (fonts === undefined) return;
   if (!Array.isArray(fonts) || fonts.length === 0) throw new Error("Text fonts requires a nonempty ordered array.");
-  fonts.forEach(readNleTextFontSource);
+  fonts.forEach(readProjectFontSource);
 }
 
 function buildTextFragment(

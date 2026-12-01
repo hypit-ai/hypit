@@ -5,29 +5,50 @@
  * browser layout and traces the exterior; it owns no Caption, NLE or semantic identity.
  */
 export const htmlLineUnionRuntime = String.raw`
-const hypitLineUnionRectangles = (container, elements, paddingX, paddingY, borderWidth) => {
-  const origin = container.getBoundingClientRect();
+const hypitMeasureLineUnion = (container, svg, elements) => {
+  const screen = svg.getScreenCTM();
+  if (screen === null) throw new Error('HTML text geometry requires an attached SVG plane.');
+  const { a, b, c, d } = screen;
+  const inverse = new DOMMatrix([a, b, c, d, 0, 0]).inverse();
+  if (!Number.isFinite(inverse.a)) throw new Error('HTML text geometry requires an invertible SVG plane.');
+  const original = container.style.transform;
+  const composed = getComputedStyle(container).transform;
+  const measurements = new Map();
+  // Range rectangles are viewport bounding boxes. Cancel the visual plane's linear
+  // transform before measuring so rotation and scale cannot distort local glyph bounds.
+  container.style.transform = (composed === 'none' ? '' : composed + ' ') + inverse;
+  try {
+    const origin = svg.getBoundingClientRect();
+    for (const element of elements) {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      measurements.set(element, Array.from(range.getClientRects())
+        .filter(rect => rect.width > 0 && rect.height > 0)
+        .map(rect => ({
+          left: rect.left - origin.left,
+          right: rect.right - origin.left,
+          top: rect.top - origin.top,
+          bottom: rect.bottom - origin.top,
+        })));
+    }
+  } finally {
+    container.style.transform = original;
+  }
+  return measurements;
+};
+
+const hypitLineUnionRectangles = (measurements, elements, paddingX, paddingY, borderWidth) => {
   const lines = new Map();
   for (const element of elements) {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    for (const rect of range.getClientRects()) {
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      const top = rect.top - origin.top;
-      const key = Math.round(top * 100) / 100;
+    for (const rect of measurements.get(element) ?? []) {
+      const key = Math.round(rect.top * 100) / 100;
       const current = lines.get(key);
-      const measured = {
-        left: rect.left - origin.left,
-        right: rect.right - origin.left,
-        top,
-        bottom: rect.bottom - origin.top,
-      };
-      if (current === undefined) lines.set(key, measured);
+      if (current === undefined) lines.set(key, { ...rect });
       else {
-        current.left = Math.min(current.left, measured.left);
-        current.right = Math.max(current.right, measured.right);
-        current.top = Math.min(current.top, measured.top);
-        current.bottom = Math.max(current.bottom, measured.bottom);
+        current.left = Math.min(current.left, rect.left);
+        current.right = Math.max(current.right, rect.right);
+        current.top = Math.min(current.top, rect.top);
+        current.bottom = Math.max(current.bottom, rect.bottom);
       }
     }
   }
@@ -112,12 +133,14 @@ const hypitLineUnionOutline = (rectangles, authoredRadius) => {
 };
 
 const hypitPaintLineUnion = (path, container, elements, treatment) => {
+  const runs = Array.from(elements);
+  const measurements = hypitMeasureLineUnion(container, path.ownerSVGElement, runs);
   path.setAttribute('fill', treatment.background);
   path.setAttribute('stroke', treatment.borderColor);
   path.setAttribute('stroke-width', String(treatment.borderWidth));
   path.setAttribute('d', hypitLineUnionOutline(hypitLineUnionRectangles(
-    container,
-    elements,
+    measurements,
+    runs,
     treatment.paddingX,
     treatment.paddingY,
     treatment.borderWidth,

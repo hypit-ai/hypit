@@ -14,6 +14,7 @@ import type {
   ProjectOwnerProvider,
 } from "@hypit/project";
 import { resolveNodeProjectFile } from "@hypit/project/node";
+import { resolveNleComponentDefinitions } from "../surface/component-definition.js";
 
 async function projectFile(context: ProjectHostContext, path: string): Promise<string> {
   const file = await resolveNodeProjectFile(context.boundary.root, path, "NLE document").catch(error => {
@@ -109,7 +110,8 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   owner: "nle.project",
   async open(context, path) {
     const file = await readDocumentFile(context, path);
-    const service = openNleProjectService(readNleProject(file.contents));
+    const definitions = resolveNleComponentDefinitions(context.packages);
+    const service = openNleProjectService(readNleProject(file.contents), definitions.assertProject);
     savedFiles.set(service, file);
     return service;
   },

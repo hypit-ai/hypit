@@ -50,7 +50,6 @@ export type CanvasTimelinePlacement = {
   readonly atFrame: number;
   readonly durationFrames?: number;
   readonly insert?: boolean;
-  readonly includeAudio?: boolean;
 };
 
 export type CanvasTimelineRequest =

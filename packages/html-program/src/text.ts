@@ -89,8 +89,13 @@ export type HtmlTextTypography = {
   readonly kerning?: "auto" | "normal" | "none";
 };
 
+export const htmlTextDecorationLines = [
+  "underline", "overline", "line-through", "underline overline", "underline line-through",
+  "overline line-through", "underline overline line-through",
+] as const;
+
 export type HtmlTextDecoration = {
-  readonly line: "underline" | "overline" | "line-through";
+  readonly line: typeof htmlTextDecorationLines[number];
   readonly color: string;
   readonly thicknessPx: number;
   /** Only underlines consume this value; it remains explicit for stable authoring. */
@@ -260,6 +265,20 @@ function boxCss(paints: readonly HtmlTextPaintLayer[], label: string): string[] 
   return css;
 }
 
+/** Paint an expanded box around its containing block without participating in layout. */
+export function htmlTextBackdropCss(decoration: HtmlTextBoxDecoration): string {
+  const { paddingPx, fill, ...paint } = decoration;
+  const border = paint.border?.widthPx ?? 0;
+  const inset = [paddingPx?.top ?? 0, paddingPx?.right ?? 0, paddingPx?.bottom ?? 0, paddingPx?.left ?? 0]
+    .map(padding => {
+      assert(Number.isFinite(padding) && padding >= 0, "HTML Text backdrop padding is invalid.");
+      return `${number(-(padding + border), "HTML Text backdrop inset")}px`;
+    });
+  return ["position:absolute", `inset:${inset.join(" ")}`, "pointer-events:none",
+    ...(fill === undefined ? [] : [`background:${colorPaintCss(fill, "HTML Text backdrop")}`]),
+    ...boxCss([{ kind: "box", decoration: paint }], "HTML Text backdrop")].join(";");
+}
+
 function glyphFilterDefinition(
   paint: Extract<HtmlTextPaintLayer, { kind: "shadow" | "glow" }>,
   id: string,
@@ -330,10 +349,10 @@ function paintCss(
   if (paint.kind === "stroke") {
     assert(paint.widthPx >= 0, `${label} stroke width is invalid.`);
     const selected = solidPaint(paint.paint, `${label} stroke`);
+    if (paint.widthPx === 0) return [...common, "color:transparent", "-webkit-text-fill-color:transparent"];
     const width = paint.placement === "outside" ? paint.widthPx * 2 : paint.widthPx;
-    return [...common, `color:${selected}`, `-webkit-text-fill-color:${selected}`,
-      `-webkit-text-stroke:${number(width, `${label} stroke width`)}px ${selected}`,
-      "paint-order:stroke fill"];
+    return [...common, "color:transparent", "-webkit-text-fill-color:transparent",
+      `-webkit-text-stroke:${number(width, `${label} stroke width`)}px ${selected}`];
   }
   if (paint.kind === "shadow") {
     assert(filterId !== undefined, `${label} shadow filter identity is missing.`);
@@ -365,9 +384,10 @@ function mergeTypography(parent: HtmlTextTypography, child: HtmlTextTypography |
 
 function decorationCss(value: HtmlTextDecoration | undefined, label: string): string[] {
   if (value === undefined) return [];
+  assert(htmlTextDecorationLines.includes(value.line), `${label} line is invalid.`);
   assert(value.thicknessPx >= 0 && Number.isFinite(value.thicknessPx), `${label} thickness is invalid.`);
   if (value.offsetPx !== undefined) {
-    assert(value.line === "underline" && Number.isFinite(value.offsetPx),
+    assert(value.line.startsWith("underline") && Number.isFinite(value.offsetPx),
       `${label} offset belongs only to an underline.`);
   }
   return [

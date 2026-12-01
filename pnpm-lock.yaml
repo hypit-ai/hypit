@@ -191,6 +191,15 @@ importers:
 
   packages/execution: {}
 
+  packages/feedback:
+    dependencies:
+      '@hypit/project':
+        specifier: workspace:^0.1.0
+        version: link:../project
+      '@hypit/temporal':
+        specifier: workspace:^0.1.0
+        version: link:../temporal
+
   packages/fishaudio-speech:
     dependencies:
       '@hypit/execution':
@@ -389,6 +398,9 @@ importers:
       '@hypit/application':
         specifier: workspace:^0.1.0
         version: link:../application
+      '@hypit/feedback':
+        specifier: workspace:^0.1.0
+        version: link:../feedback
       '@hypit/html-program':
         specifier: workspace:^0.1.0
         version: link:../html-program
@@ -447,6 +459,33 @@ importers:
       vite:
         specifier: ^7.1.0
         version: 7.3.8(@types/node@24.10.1)
+
+  packages/picture-adjustments:
+    dependencies:
+      '@hypit/html-program':
+        specifier: workspace:^0.1.0
+        version: link:../html-program
+      '@hypit/nle':
+        specifier: workspace:^0.1.0
+        version: link:../nle
+      '@hypit/nle-delivery':
+        specifier: workspace:^0.1.0
+        version: link:../nle-delivery
+      '@hypit/project':
+        specifier: workspace:^0.1.0
+        version: link:../project
+
+  packages/picture-elements:
+    dependencies:
+      '@hypit/nle':
+        specifier: workspace:^0.1.0
+        version: link:../nle
+      '@hypit/nle-delivery':
+        specifier: workspace:^0.1.0
+        version: link:../nle-delivery
+      '@hypit/project':
+        specifier: workspace:^0.1.0
+        version: link:../project
 
   packages/pixverse:
     dependencies:
