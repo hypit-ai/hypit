@@ -11,8 +11,14 @@ import "./library.css";
 import "./nle.css";
 import "./studio.css";
 
-const selectedTheme = localStorage.getItem("hypit:theme");
-if (selectedTheme === "dark") document.documentElement.dataset.theme = "dark";
+const scheme = matchMedia("(prefers-color-scheme: dark)");
+const syncTheme = () => {
+  const override = localStorage.getItem("hypit:theme");
+  document.documentElement.dataset.theme =
+    override === "dark" || override === "light" ? override : scheme.matches ? "dark" : "light";
+};
+syncTheme();
+scheme.addEventListener("change", syncTheme);
 const requestedLanguage = new URLSearchParams(location.search).get("lang");
 if (requestedLanguage !== null) {
   try { document.documentElement.lang = new Intl.Locale(requestedLanguage).baseName; }
