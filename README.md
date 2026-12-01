@@ -76,7 +76,8 @@ The working core covers Media, NLE editing, video delivery and recoverable local
 Media Asset documents use the unversioned `hypit.media-asset` format kind. npm semver and the project lockfile
 version implementations; the Media Asset Reader accepts the current owner shape.
 
-Run `pnpm build`, then `pnpm studio` to open the included NLE project through the shared ApplicationHost.
+Run `pnpm build`, then `pnpm studio` to open the [Jensen example](examples/ranking-jensen/README.md) through the
+shared ApplicationHost.
 Use `pnpm application` to run the same Host in the foreground. An npm installation exposes `hypit` for
 the same operations. See `hypit --help` for its command surface.
 

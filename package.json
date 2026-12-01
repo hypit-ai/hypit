@@ -139,7 +139,7 @@
     "build:root": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "application": "node dist/cli.js host start",
-    "studio": "node dist/cli.js nle open project.svml --project examples/nle-studio",
+    "studio": "node dist/cli.js nle open film.svml --project examples/ranking-jensen",
     "prepack": "pnpm build"
   },
   "dependencies": {
