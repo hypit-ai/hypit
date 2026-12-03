@@ -66,6 +66,9 @@ placing it on `audio:Track`.
 | `<noiz:Music/>` | Original vocal songs/themes (YuE2; requires lyrics, no instrumental-only mode) | `prompt` (Text), one of `lyrics` or `lyrics-prompt`, optional `abc`, `cot`, `vocal-gender` |
 | `<noiz:MusicCover/>` | Re-arranging or re-singing an existing audio track with new lyrics/style | `source-audio` (audio Blob ≤100 MB), `lyrics`, `melody-adherence` (`high`\|`main_melody`), `music-description` or `style` |
 
+Choose a built-in `voice-id` from the [Noiz model package catalogue](https://github.com/hypit-ai/hypit/blob/main/packages/noiz-audio/README.md#tts-noiz-tts).
+For a designed voice, pass the Voice Design `.audio` output to Voice Clone as `voice-reference`.
+
 ```svml
 <import as="noiz" from="@hypit/noiz-audio@1"/>
 <noiz:SoundEffect id="hit" prompt={hitPrompt} duration="2" output-format="wav"/>

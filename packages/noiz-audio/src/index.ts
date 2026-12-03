@@ -30,6 +30,26 @@ export type NoizAudioModel = typeof noizAudioModels[number];
 
 export const NOIZ_SOUND_OUTPUT_FORMATS = ["wav", "mp3"] as const;
 export const NOIZ_TTS_MODELS = ["v1", "v2", "v3"] as const;
+
+/** Built-in voices published in Noiz’s guest TTS documentation. */
+export const noizBuiltinVoices = [
+  { id: "95814add", language: "en", displayName: "Educational Science Narration Male", description: "Neutral adult male science narration" },
+  { id: "5a68d66b", language: "en", displayName: "The Healer (Serena)", description: "Calm, empathetic young female voice" },
+  { id: "a845c7de", language: "en", displayName: "The Naturalist (Soren)", description: "Calm, empathetic middle-aged male voice" },
+  { id: "883b6b7c", language: "en", displayName: "The Mentor (Kai)", description: "Upbeat, excited young male voice" },
+  { id: "0e4ab6ec", language: "en", displayName: "The Mentor (Maya)", description: "Calm, empathetic young female voice" },
+  { id: "3b9f1e27", language: "zh", displayName: "科技达人（小明）", description: "Upbeat young male voice for technology and social video" },
+  { id: "b4775100", language: "zh", displayName: "悦悦｜社交分享", description: "Cheerful young female voice for social video" },
+  { id: "ac09aeb4", language: "zh", displayName: "阿豪｜磁性主持", description: "Calm young male host voice" },
+  { id: "87cb2405", language: "zh", displayName: "建国｜知识科普", description: "Calm middle-aged male voice for educational narration" },
+  { id: "77e15f2c", language: "zh", displayName: "情绪抚慰者（婉青）", description: "Calm, empathetic young female voice" },
+  { id: "063a4491", language: "ja", displayName: "販売員（なおみ）", description: "Female sales associate voice" },
+  { id: "4252b9c8", language: "ja", displayName: "落ち着いた女性 (おちついたじょせい)", description: "Calm young female voice" },
+  { id: "578b4be2", language: "ja", displayName: "熱血漢（たける）", description: "Intense young male voice for games and social video" },
+  { id: "f00e45a1", language: "ja", displayName: "旅人（かいと）", description: "Calm young male narrator" },
+  { id: "a9249ce7", language: "ja", displayName: "安らぎ（みなと）", description: "Calm young male voice for podcasts and education" },
+] as const;
+
 export const NOIZ_MUSIC_COT_MODES = ["full", "melody", "off"] as const;
 export const NOIZ_VOCAL_GENDERS = ["Male", "Female"] as const;
 export const NOIZ_COVER_MELODY_ADHERENCE = ["high", "main_melody"] as const;
@@ -76,7 +96,7 @@ export const noizTtsPorts: GenerationPortTable = sealGenerationPortTable({
 });
 
 /**
- * Exact model inputs for Noiz Voice Clone (`POST /v1/voices` -> `POST /v1/text-to-speech`).
+ * Exact model inputs for Noiz one-shot Voice Clone (`POST /v1/text-to-speech`).
  */
 export const noizVoiceClonePorts: GenerationPortTable = sealGenerationPortTable({
   model: "noiz-voice-clone",
@@ -312,6 +332,8 @@ export const noizAudioMarkupSurfaces = [
     example: '<noiz:Tts id="line" text={lineText} voice-id="95814add" model-id="v3" output-format="wav"/>',
     notes: [
       "The text must contain 1 to 5,000 characters, including non-whitespace text.",
+      ...noizBuiltinVoices.map(({ id, language, displayName, description }) =>
+        `${id} (${language}) ${displayName}. ${description}.`),
       "The element is empty.",
     ],
   }),
