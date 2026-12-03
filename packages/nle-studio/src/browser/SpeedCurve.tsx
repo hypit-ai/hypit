@@ -7,7 +7,7 @@ import {
 } from "@hypit/temporal/algebra";
 import type { NleStudioSpeedAvailability, NleStudioSpeedCurve, NleStudioSpeedEdit, NleStudioSpeedPoint } from "../protocol.js";
 import { equalSpeed, materializeSpeedCurve, speedPointAt } from "../speed-curve.js";
-import { studioFrameTime } from "../timeline-time.js";
+import { studioPositionTime } from "../timeline-time.js";
 import { readTimelineSpeed } from "./api.js";
 import { IconButton } from "./common.js";
 import { NumberField, RangeField, Row, Section, Toggle } from "./controls.js";
@@ -205,7 +205,7 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
         : { ...curve, points: points.map((point, index) => ({
           ...point, itemTime: index === 0 ? exactTemporalZero() : draftTime.time.pieces[index - 1]!.target.end,
         })) };
-      const point = speedPointAt(projection, subtractExactTemporalValues(studioFrameTime(frame, editRate), curve.start));
+      const point = speedPointAt(projection, subtractExactTemporalValues(studioPositionTime(frame, editRate), curve.start));
       return point === undefined || points.some(({ source }) => compareExactTemporalValues(source, point.source) === 0)
         ? undefined : point;
     } catch {

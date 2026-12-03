@@ -23,7 +23,6 @@ import {
 } from "@hypit/html-video-local";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
-import { openCanvasTimeline } from "./canvas-timeline.js";
 import { assertProjectMediaUnused } from "./project-media.js";
 import { LocalMediaSourcePreviews, renderLocalMediaView } from "@hypit/media-local";
 
@@ -71,7 +70,10 @@ export function openNodeHypitApplication(
       frameExecutor: video,
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
-    }), createCanvasStudioProductProvider({ ...options.localHtmlVideo, openTimeline: openCanvasTimeline }), ...(options.products ?? [])],
+    }), createCanvasStudioProductProvider({
+      ...(options.localHtmlVideo === undefined ? {} : options.localHtmlVideo),
+      assertMediaUnused: assertProjectMediaUnused,
+    }), ...(options.products ?? [])],
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
   });

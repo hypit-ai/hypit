@@ -51,12 +51,6 @@ function nudge(target: Rect, area: Rect, viewport: Viewport, zoom: number): View
   if (box.bottom > area.y + area.height) y -= box.bottom - (area.y + area.height);
   return { x, y, zoom };
 }
-/** Moves only the axes on which `target` sticks out of `area` while not spanning it (0.5px tolerance). */
-function contain(target: Rect, area: Rect, viewport: Viewport): Viewport {
-  const box = screenRect(target, viewport);
-  const axis = (start: number, end: number, from: number, to: number) => start <= from + .5 && end >= to - .5 ? 0 : start < from - .5 ? from - start : end > to + .5 ? to - end : 0;
-  return { x: viewport.x + axis(box.left, box.right, area.x, area.x + area.width), y: viewport.y + axis(box.top, box.bottom, area.y, area.y + area.height), zoom: viewport.zoom };
-}
 /** Like `nudge`, but a target larger than `area` is centred on that axis instead. */
 function nudgeOrCentre(target: Rect, area: Rect, viewport: Viewport): Viewport {
   const box = screenRect(target, viewport);
@@ -86,13 +80,12 @@ export function incrementalFit(target: Rect, origin: Rect, area: Rect, viewport:
   return result(next, viewport);
 }
 
-/** The first node on an empty canvas sits 100px above the middle of the inner 90% of the safe area, with
- *  `guard` (the node with its toolbar) kept inside the safe area. */
-export function firstContent(target: Rect, guard: Rect, area: Rect, viewport: Viewport) {
+/** Place the first node 100px above the centre when the safe area has room. */
+function firstContent(target: Rect, area: Rect, viewport: Viewport) {
   const inner = { x: area.x + area.width * .05, y: area.y + area.height * .05, width: area.width * .9, height: area.height * .9 };
-  const zoom = Math.min(viewport.zoom, clampZoom(Math.min(area.width / guard.width, area.height / guard.height)));
+  const zoom = Math.min(viewport.zoom, fitZoom(area, target));
   const placed = centre(target, inner, zoom);
-  return result(nudge(guard, area, { ...placed, y: placed.y - 100 }, zoom), viewport);
+  return result(nudge(target, area, { ...placed, y: placed.y - 100 }, zoom), viewport);
 }
 
 /** Locating content: centre it at the current zoom, raised to 50% at least, unless it needs less to fit. */
@@ -101,14 +94,6 @@ export function locateContent(target: Rect, area: Rect, viewport: Viewport) {
   return result(centre(target, area, zoom), viewport);
 }
 
-/** Activating a node: pan the least distance that shows it, shrinking to 40% at most when it cannot fit. */
-export function minimalContain(target: Rect, area: Rect, viewport: Viewport) {
-  if (inside(target, area, viewport)) return undefined;
-  if (target.width * viewport.zoom <= area.width + .5 && target.height * viewport.zoom <= area.height + .5) return result(contain(target, area, viewport), viewport);
-  const zoom = Math.min(viewport.zoom, Math.max(.4, fitZoom(area, target, viewport.zoom)));
-  const point = { x: (target.x + target.width / 2) * viewport.zoom + viewport.x, y: (target.y + target.height / 2) * viewport.zoom + viewport.y };
-  return result(contain(target, area, zoomAround(viewport, point, zoom)), viewport);
-}
 
 /** Zooms so that the canvas point under `point` (screen coordinates in the canvas) stays put. */
 export function zoomAround(viewport: Viewport, point: { x: number; y: number }, zoom: number): Viewport {
@@ -169,27 +154,15 @@ export function viewportCommands(flow: () => Flow | null, element: () => HTMLEle
       return current && safe && target ? move(locateContent(target, safe, current)) : false;
     },
     /** New content: widen the view from `origin` just enough to include it. */
-    /** `firstOnCanvas` when nothing else was on the canvas; `above` is the toolbar's height in screen pixels. */
-    reveal(ids: readonly string[], origin?: Rect, firstOnCanvas = false, above = 0) {
+    reveal(ids: readonly string[], origin?: Rect, firstOnCanvas = false) {
       const current = view(), safe = area(), target = rect(ids);
       if (!current || !safe || !target) return false;
-      if (firstOnCanvas) {
-        const lift = above / current.zoom;
-        return move(firstContent(target, { ...target, y: target.y - lift, height: target.height + lift }, safe, current), true);
-      }
+      if (firstOnCanvas) return move(firstContent(target, safe, current), true);
       return move(incrementalFit(target, origin ?? visibleCanvas(current, safe), safe, current), true);
     },
     locate(ids: readonly string[]) {
       const current = view(), safe = area(), target = rect(ids);
       return current && safe && target ? move(locateContent(target, safe, current)) : false;
-    },
-    /** An activated node keeps its toolbar, `above` screen pixels over its card, in view. */
-    activate(id: string, above = 0) {
-      const current = view(), safe = area(), target = rect([id]);
-      if (!current || !safe || !target) return false;
-      // Activation keeps the target within the middle 90% of the safe area.
-      const lift = above / current.zoom, inner = { x: safe.x + safe.width * .05, y: safe.y + safe.height * .05, width: safe.width * .9, height: safe.height * .9 };
-      return move(minimalContain({ ...target, y: target.y - lift, height: target.height + lift }, inner, current));
     },
   };
 }

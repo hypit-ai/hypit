@@ -197,14 +197,14 @@ export class HypiHubClient {
       authenticatedFetch: scopedFetch(this.#authenticatedFetch),
     });
     return {
-      url: async (ref: ModelReference): Promise<string> => {
-        const key = JSON.stringify([ref.resource, ref.personReference ?? null]);
+      url: async (ref: ModelReference, reviewVisual?: true): Promise<string> => {
+        const key = JSON.stringify([ref.resource, reviewVisual ?? null]);
         let work = uploaded.get(key);
         if (work === undefined) {
           const source = context.openInput(ref.resource);
           work = readBytes(source, 200 * 1024 * 1024, context.signal).then(bytes => uploader.upload({
             bytes, mediaType: source.mediaType,
-            ...(ref.personReference === undefined ? {} : { isPersonReference: ref.personReference }),
+            ...(reviewVisual === undefined ? {} : { isPersonReference: reviewVisual }),
           }));
           uploaded.set(key, work);
         }

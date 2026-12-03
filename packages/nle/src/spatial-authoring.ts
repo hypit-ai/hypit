@@ -1,10 +1,8 @@
-import { compareExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { indexNleProject } from "./indexing.js";
-import { findNleLayoutItem, nleLayoutItemSourceMap, resolveNlePictureLayoutAt, type NleLayoutSource } from "./layout-source.js";
 import { assertNlePictureCrop, assertNlePictureLayout, assertNleProject, isNlePicturePresent,
-  nleItemCovers, nleItemEnd, resolveNlePictureLayout } from "./project.js";
+  resolveNlePictureLayout } from "./project.js";
 import type { NleTransaction } from "./transaction.js";
-import type { NleItem, NlePictureCrop, NlePictureLayout, NlePictureLayoutBinding, NlePresentItem, NleProject } from "./types.js";
+import type { NleItem, NlePictureCrop, NlePictureLayout, NlePresentItem, NleProject } from "./types.js";
 import { nlePicturePlacement, normalizeNlePictureLayout, normalizeNleRotation } from "./picture.js";
 
 export type NlePictureFrame = Pick<NlePictureLayout, "x" | "y" | "width" | "height">;
@@ -27,9 +25,7 @@ export type NleSpatialEdit =
   | { readonly kind: "frame.rotate"; readonly rotationDegrees: number }
   | { readonly kind: "fit.set"; readonly fit: NlePictureLayout["fit"] }
   | { readonly kind: "focus.set"; readonly contentX: number; readonly contentY: number }
-  | { readonly kind: "crop.set"; readonly crop: NlePictureCrop | null }
-  | { readonly kind: "layout.follow"; readonly source: string }
-  | { readonly kind: "layout.unfollow"; readonly at: ExactTemporalValue };
+  | { readonly kind: "crop.set"; readonly crop: NlePictureCrop | null };
 
 function assertFinite(value: number, label: string): void {
   if (!Number.isFinite(value)) throw new Error(`${label} must be finite.`);
@@ -84,19 +80,15 @@ export function transformNlePictureFrame(
   return { ...next, x: original.x + (after.x - before.x) - moved.x, y: original.y + (after.y - before.y) - moved.y };
 }
 
-export function hasOwnNlePictureLayout(item: NleItem): boolean {
-  return isNlePicturePresent(item) && !("item" in item.picture.layout);
-}
-
 function replaceLayout(
   item: NlePresentItem & { readonly picture: NonNullable<NlePresentItem["picture"]> },
-  layout: NlePictureLayoutBinding,
+  layout: NlePictureLayout,
 ) {
   return {
     kind: "item.replace",
     item: {
       ...structuredClone(item),
-      picture: { ...structuredClone(item.picture), layout: "item" in layout ? { ...layout } : normalizeNlePictureLayout(layout) },
+      picture: { ...structuredClone(item.picture), layout: normalizeNlePictureLayout(layout) },
     },
   } as const;
 }
@@ -106,31 +98,14 @@ export function planNleSpatialEdit(
   project: NleProject,
   itemId: string,
   edit: NleSpatialEdit,
-  readLayoutSource?: (path: string) => NleLayoutSource,
   layoutScope: "item" | "track" = "item",
 ): NleTransaction {
   assertNleProject(project);
   const located = indexNleProject(project).item(itemId);
   if (located === undefined) throw new Error(`Unknown NLE Item: ${itemId}.`);
-  const { item, composition, track } = located;
+  const { item, track } = located;
   if (!isNlePicturePresent(item)) throw new Error(`NLE Item ${itemId} has no Picture layout.`);
   const binding = item.picture.layout;
-  if (edit.kind === "layout.follow") {
-    if ("item" in binding) throw new Error(`NLE Item ${itemId} already follows Layout Item ${binding.item}.`);
-    const provider = findNleLayoutItem(composition, edit.source);
-    if (!nleItemCovers(provider, item)) throw new Error(`NLE Layout Item ${provider.id} does not cover Item ${itemId}.`);
-    if (readLayoutSource !== undefined) nleLayoutItemSourceMap(provider, readLayoutSource(provider.path));
-    return { commands: [replaceLayout(item, { item: provider.id })] };
-  }
-  if (edit.kind === "layout.unfollow") {
-    if (!("item" in binding)) throw new Error(`NLE Item ${itemId} does not follow a Layout Item.`);
-    if (readLayoutSource === undefined) throw new Error("Stopping layout follow requires a Layout Source reader.");
-    const end = nleItemEnd(item);
-    const afterEnd = compareExactTemporalValues(edit.at, end) >= 0;
-    const at = afterEnd ? end : compareExactTemporalValues(edit.at, item.start) < 0 ? item.start : edit.at;
-    const layout = resolveNlePictureLayoutAt(composition, binding, at, readLayoutSource, afterEnd ? "before" : "after");
-    return { commands: [replaceLayout(item, layout)] };
-  }
   if (edit.kind === "crop.set") {
     if (edit.crop !== null) assertNlePictureCrop(edit.crop);
     const copy = structuredClone(item);
@@ -143,7 +118,7 @@ export function planNleSpatialEdit(
   const current = resolveNlePictureLayout(binding);
   const update = (change: (layout: NlePictureLayout) => NlePictureLayout): NleTransaction => {
     const commands = (layoutScope === "track" ? track.items : [item]).flatMap(target => {
-      if (!isNlePicturePresent(target) || "item" in target.picture.layout) return [];
+      if (!isNlePicturePresent(target)) return [];
       const layout = change(target.id === item.id ? current : resolveNlePictureLayout(target.picture.layout));
       assertNlePictureLayout(layout);
       return [replaceLayout(target, layout)];

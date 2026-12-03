@@ -51,7 +51,7 @@ export function Composition({ children, id, name = id, width, height }:
   return { kind: "composition", value: { id, name, canvas: { width, height }, tracks, transitions, mattes, groups } };
 }
 
-export function Track({ children, id, kind, role, name = id, pictureEnabled = kind === "picture", audioEnabled = kind !== "layout" }:
+export function Track({ children, id, kind, role, name = id, pictureEnabled = kind === "picture", audioEnabled = true }:
   ElementProps & Pick<NleTrack, "id" | "kind" | "role">
   & Partial<Pick<NleTrack, "name" | "pictureEnabled" | "audioEnabled">>): Declaration {
   const items = collect(children).map(entry => {

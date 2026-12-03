@@ -1,10 +1,11 @@
+import { modelId } from "@hypit/canvas";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
 import { fieldLabel } from "./presentation.js";
 import { commit } from "./session.js";
 import { Dialog, Picker, t } from "./ui.js";
-import { inputCommand, nodeTitle, outputsFor, supplies, values, wires, type Catalog, type Wire } from "./wiring.js";
+import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type Catalog, type Wire } from "./wiring.js";
 
 const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
 
@@ -27,18 +28,12 @@ function replaceInputs(board: CanvasDocument, affected: readonly Wire[], choices
   const updated = new Map<string, { node: string; input: string; binding: CanvasBinding }>();
   for (const link of affected) {
     const node = nodes.get(link.target);
-    if (!node || !("capability" in node)) continue;
+    if (!node || !("recipe" in node)) continue;
     const key = JSON.stringify([node.id, link.input]);
-    const old = updated.get(key)?.binding ?? node.inputs[link.input];
+    const old = updated.get(key)?.binding ?? node.recipe.inputs[link.input];
     const replacement = choices.get(portKey(link.source));
     if (!old || !replacement) continue;
-    const sourceNode = nodes.get(link.source.node), replacementNode = nodes.get(replacement.node);
-    const sameMedia = sourceNode && "media" in sourceNode && replacementNode && "media" in replacementNode
-      && sourceNode.media.path === replacementNode.media.path;
-    const next = values(old).map((value, index) => index !== link.index ? value : {
-      from: replacement,
-      ...(sameMedia && "from" in value && value.personReference !== undefined ? { personReference: value.personReference } : {}),
-    });
+    const next = values(old).map((value, index) => index === link.index ? { from: replacement } : value);
     updated.set(key, { node: node.id, input: link.input, binding: "items" in old ? { items: next } : next[0]! });
   }
   return [...updated.values()].map(({ node, input, binding }) => inputCommand(node, input, binding));
@@ -61,10 +56,12 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
   }
   const rows = [...groups].map(([key, links]) => {
     const source = links[0]!.source;
-    const choices = board.nodes.flatMap(node => removing.has(node.id) ? [] : outputsFor(node, catalog).flatMap(output =>
+    const choices = board.nodes.flatMap(node => removing.has(node.id) ? [] : outputsFor(node).flatMap(output =>
       links.every(link => {
         const target = nodes.get(link.target);
-        const field = target && "capability" in target && catalog.models.find(model => model.id === target.capability)?.fields.find(field => field.name === link.input);
+        if (!target || !("recipe" in target)) return false;
+        const model = catalog.models.find(model => model.id === modelId(target.recipe.model));
+        const field = model && activeFields(target, model).find(field => field.name === link.input);
         return field && supplies(node, output, field, catalog) && !dependsOn(kept, node.id, link.target);
       }) ? [{ source: { node: node.id, output }, value: portKey({ node: node.id, output }),
         label: nodeTitle(node, catalog.models) + " / " + fieldLabel(output) }] : []));

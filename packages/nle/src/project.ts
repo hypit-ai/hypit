@@ -1,3 +1,4 @@
+import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
 import { assertProjectRelativePath } from "@hypit/project";
 import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
@@ -30,7 +31,6 @@ import {
   type NleProcess,
   type NlePictureCrop,
   type NlePictureLayout,
-  type NlePictureLayoutBinding,
   type NlePresentItem,
   type NleProject,
   type NleTimeMapping,
@@ -225,11 +225,7 @@ function assertPictureAppearance(
   record(value, label);
   onlyKeys(value, media ? ["crop", "layout", "reconstruction", "processes"] : ["crop", "layout", "processes"], label);
   if (value.crop !== undefined) assertNlePictureCrop(value.crop, `${label}.crop`);
-  record(value.layout, `${label}.layout`);
-  if (Object.hasOwn(value.layout, "item")) {
-    onlyKeys(value.layout, ["item"], `${label}.layout`);
-    identity(value.layout.item, `${label}.layout.item`);
-  } else assertNlePictureLayout(value.layout, `${label}.layout`);
+  assertNlePictureLayout(value.layout, `${label}.layout`);
   if (value.reconstruction !== undefined) {
     record(value.reconstruction, `${label}.reconstruction`);
     onlyKeys(value.reconstruction, ["using", "parameters"], `${label}.reconstruction`);
@@ -250,14 +246,8 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   record(value, `NLE Item on Track ${track.id}`);
   const label = `NLE Item ${String(value.id)}`;
   const common = ["id", "name", "kind", "start", "duration", "enabled"];
-  assert(value.kind === "present" || value.kind === "adjust" || value.kind === "layout", `${label}.kind is invalid.`);
-  assert((track.kind === "layout") === (value.kind === "layout"), `${label} and Track ${track.id} must agree on Layout kind.`);
-  if (value.kind === "layout") {
-    onlyKeys(value, [...common, "path", "sourceTime"], label);
-    text(value.path, `${label}.path`);
-    assertProjectRelativePath(value.path, `${label}.path`);
-    assert((value.path as string).endsWith(".layout.json"), `${label} requires a .layout.json source.`);
-  } else if (value.kind === "adjust") {
+  assert(value.kind === "present" || value.kind === "adjust", `${label}.kind is invalid.`);
+  if (value.kind === "adjust") {
     onlyKeys(value, [...common, "operator", "parameters", "controlTime"], label);
   } else {
     assert(value.source === "media" || value.source === "media-frame" || value.source === "component" || value.source === "composition",
@@ -319,15 +309,6 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
         previous = at;
       }
     }
-  }
-  if (value.kind === "layout") {
-    let end = exactTemporalZero();
-    for (const piece of (value.sourceTime as NleTimeMapping).pieces) {
-      assert(compareExactTemporalValues(piece.target.start, end) === 0, `${label} Layout source time has a gap.`);
-      end = piece.target.end;
-    }
-    assert(compareExactTemporalValues(end, value.duration as ExactTemporalValue) === 0, `${label} Layout source time must cover the Item.`);
-    return;
   }
   if (value.picture !== undefined) {
     assertPictureAppearance(value.picture, "asset" in value, value.duration as ExactTemporalValue, `${label}.picture`);
@@ -391,14 +372,13 @@ function assertTrack(value: unknown, trackIds: Set<string>, itemIds: Set<string>
   assert(!trackIds.has(value.id), `NLE Composition repeats Track ${value.id}.`);
   trackIds.add(value.id);
   text(value.name, `NLE Track ${value.id}.name`);
-  assert(value.kind === "picture" || value.kind === "audio" || value.kind === "layout", `NLE Track ${value.id}.kind is invalid.`);
-  assert(value.kind === "layout" ? value.role === "layout" : acceptsNleAdjustTrackRole(value.role, value.kind)
+  assert(value.kind === "picture" || value.kind === "audio", `NLE Track ${value.id}.kind is invalid.`);
+  assert(acceptsNleAdjustTrackRole(value.role, value.kind)
     || (value.kind === "audio" ? value.role === "audio" : isNleComponentTrackRole(value.role)),
     `NLE Track ${value.id}.role is invalid for its Track kind.`);
   assert(typeof value.pictureEnabled === "boolean", `NLE Track ${value.id}.pictureEnabled must be boolean.`);
   assert(value.kind === "picture" || !value.pictureEnabled, `NLE Track ${value.id} of kind ${value.kind} cannot enable Picture.`);
   assert(typeof value.audioEnabled === "boolean", `NLE Track ${value.id}.audioEnabled must be boolean.`);
-  assert(value.kind !== "layout" || !value.audioEnabled, `NLE Layout Track ${value.id} cannot enable Audio.`);
   assert(Array.isArray(value.items), `NLE Track ${value.id}.items must be an array.`);
   for (const item of value.items) assertItem(item, value as unknown as NleTrack, itemIds);
   const ordered = (value.items as NleItem[]).toSorted((left, right) => compareExactTemporalValues(left.start, right.start));
@@ -429,13 +409,6 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
   const located = new Map<string, { readonly track: NleTrack; readonly item: NleItem }>();
   for (const track of composition.tracks) {
     for (const item of track.items) located.set(item.id, { track, item });
-  }
-  for (const { item } of located.values()) {
-    if (item.kind !== "present" || item.picture === undefined || !("item" in item.picture.layout)) continue;
-    const provider = located.get(item.picture.layout.item)?.item;
-    assert(provider?.kind === "layout" && provider.enabled,
-      `NLE Item ${item.id} requires enabled Layout Item ${item.picture.layout.item} in Composition ${composition.id}.`);
-    assert(nleItemCovers(provider, item), `NLE Layout Item ${provider.id} does not cover Item ${item.id}.`);
   }
   const identities = new Set(itemIds);
   const addIdentity: (id: unknown, label: string) => asserts id is string = (id, label) => {
@@ -615,7 +588,7 @@ export function assertNleProject(value: unknown): asserts value is NleProject {
 
 export function sealNleProject(value: NleProject): NleProject {
   assertNleProject(value);
-  return structuredClone(value);
+  return snapshotNleProject(value);
 }
 
 export function createNleProject(value: {
@@ -647,7 +620,7 @@ export function createNleProject(value: {
 export function readNleProject(source: string): NleProject {
   const value = parseSvml(source);
   assertNleProject(value);
-  return structuredClone(value);
+  return snapshotNleProject(value);
 }
 
 export function serializeNleProject(value: NleProject): string {
@@ -660,7 +633,7 @@ export function nleItemEnd(value: NleItem): ExactTemporalValue {
 }
 
 export function acceptsNleAdjustTrackRole(role: unknown, medium: NleTrack["kind"]): role is NleAdjustTrackRole {
-  return medium !== "layout" && (role === "effect" || (medium === "picture" && (role === "filter" || role === "adjustment")));
+  return role === "effect" || (medium === "picture" && (role === "filter" || role === "adjustment"));
 }
 
 export function isNlePicturePresent(item: NleItem): item is NlePresentItem & { readonly picture: NonNullable<NlePresentItem["picture"]> } {
@@ -709,9 +682,8 @@ export function nleLinkedItems(composition: {
 }
 
 export function resolveNlePictureLayout(
-  layout: NlePictureLayoutBinding,
+  layout: NlePictureLayout,
 ): NlePictureLayout {
-  if ("item" in layout) throw new Error(`NLE Layout Item ${layout.item} requires evaluation at a Composition time.`);
   return normalizeNlePictureLayout(layout);
 }
 

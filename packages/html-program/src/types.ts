@@ -78,11 +78,21 @@ export type HtmlVisualDependency =
     };
 
 export type HtmlVisual = {
+  /** Processing only. A render spatial result is applied and measured by the same executor. */
+  readonly spatial?: import("./picture-space.js").HtmlPictureSpatialEffect;
   /** Fragment placed inside one compiler-owned root. Named Picture inputs use `{{input:name}}`. */
   readonly html: string;
   /** Rules scoped to the compiler-owned root. `:scope` addresses that root. */
   readonly css?: string;
-  /** Function body receiving `(root, data, context)` and returning synchronous `render(localFrame, outputFrame)`. */
+  /** Function body receiving `(root, data, context)` and returning a synchronous render function.
+   * Source elements return render(sourceTime: ExactTemporalValue); processing elements return render(outputFrame: number).
+   * Source setup context exposes resource(id), signal and onDispose(callback). Processing context also exposes
+   * a frozen reference rectangle, output frameRate and declared controlPosition(name, outputFrame).
+   * A processing visual with spatial="render" returns HtmlPictureSpatialState; the executor applies its
+   * matrix and derives support from that same value. Source callbacks never receive this processing context.
+   * context.signal ends the instance lifetime; context.onDispose(callback) registers owned-resource cleanup.
+   * Data, code or enclosing style changes may recreate the instance. Render must not depend on frame request order.
+   */
   readonly setup?: string;
   readonly data?: unknown;
   /** Package-owned bytes and stills. Timed media arrives only through named Picture inputs. */
@@ -96,8 +106,8 @@ export type HtmlProgram = {
   readonly canvas: HtmlCanvas;
   readonly artifacts: readonly HtmlArtifact[];
   readonly videoSources: readonly HtmlVideoSource[];
-  /** Resource URLs remain `hypit-artifact://` placeholders until local execution stages them. */
-  readonly html: string;
+  /** Structured execution nodes. Resource URLs remain placeholders until execution. */
+  readonly document: import("./picture-program.js").HtmlPictureDocument;
 };
 
 export type HtmlPictureOutput = {

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import type {
   ApplicationHost,
   ApplicationProductSession,
+  ApplicationProjectLease,
   ApplicationProductSessionHandle,
 } from "../index.js";
 import type { ProjectHost } from "@hypit/project";
@@ -37,6 +38,7 @@ export type NodeApplicationHomeAdapter = {
 
 export type NodeApplicationProjectRequest = {
   readonly project: ProjectHost;
+  retainProject(): ApplicationProjectLease;
   readonly operation: string;
   readonly input: unknown;
   readonly signal: AbortSignal;
@@ -206,9 +208,10 @@ export class NodeApplicationServer {
           const disconnected = new AbortController();
           response.once("close", () => disconnected.abort());
           const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
-          const project = this.application.project(pathPart(lease, "Project lease handle"));
-          const result = await adapter.operate({ project, operation: pathPart(operation, "Project operation"),
-            input: await jsonBody(request), signal });
+          const handle = pathPart(lease, "Project lease handle");
+          const project = this.application.project(handle);
+          const result = await adapter.operate({ project, retainProject: () => this.application.retainProject(handle),
+            operation: pathPart(operation, "Project operation"), input: await jsonBody(request), signal });
           if (!response.destroyed) sendJson(response, 200, result);
           return true;
         }

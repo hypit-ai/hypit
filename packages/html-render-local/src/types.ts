@@ -17,16 +17,21 @@ export type LocalHtmlRenderOptions = {
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
   readonly maxDecodedSourceBytes?: number;
+  readonly maxPreviewFrameBytes?: number;
+  readonly previewOperationTimeoutMs?: number;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;
 };
 
 export type StagedHtmlFiles = {
+  readonly state: import("@hypit/html-program").HtmlProgramState;
   readonly directory: string;
   readonly document: string;
   /** Absolute staged path keyed by the closed invocation-local resource address. */
   readonly artifactPaths: ReadonlyMap<string, string>;
+  /** Explicit Programme URL paths served from live local resources by reusable capture pages. */
+  readonly referencedArtifacts?: ReadonlyMap<string, string>;
   readonly videoVersions?: ReadonlyMap<string, string>;
 };
 
@@ -35,7 +40,9 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
 };
 
 export type HtmlFrameCaptureWorker = {
-  readonly capture: (frame: number, transparent: boolean) => Promise<Uint8Array>;
+  /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
+  readonly update: (update: import("@hypit/html-program").HtmlProgramUpdate) => Promise<void>;
+  readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
   readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;
 };

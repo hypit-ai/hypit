@@ -140,7 +140,7 @@ try {
     capability: "@hypit/seedance/seedance-2.5-flash",
     input: {
       mode: "frames", prompt: "Glide slowly across the water", duration: 4,
-      firstFrame: { resource: "opening-frame", personReference: false },
+      firstFrame: { resource: "opening-frame" },
     },
   }, { inputs: { "opening-frame": firstFrame } });
 

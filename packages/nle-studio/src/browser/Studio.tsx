@@ -1,3 +1,5 @@
+import { createTimelineTimeIndex } from "./timeline-time.js";
+import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { Dialog } from "@base-ui/react/dialog";
 import { LayoutPanelLeft, MessageSquareText } from "lucide-react";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media-asset/service";
@@ -5,7 +7,7 @@ import { transformNlePictureFrame, type NleCommand } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
@@ -35,7 +37,6 @@ import {
   refreshOpen,
   reloadSession,
   saveSession,
-  sendCommand,
 } from "./api.js";
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
 import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
@@ -49,8 +50,10 @@ import { StudioBinTabs, type BinTab } from "./StudioBinTabs.js";
 import { Timeline } from "./Timeline.js";
 import { SpeedInspector } from "./SpeedCurve.js";
 import { useProgrammePreview } from "./useProgrammePreview.js";
-import type { ProgrammePlacementDraft } from "../programme-transport.js";
-import { studioFramePosition, studioFrameTime } from "../timeline-time.js";
+import { NleDraftClient } from "./draft-client.js";
+import { InspectorDraftContext } from "./draft-context.js";
+type CanvasInputPlacement = { readonly items: readonly string[]; readonly layout: import("@hypit/nle").NlePictureLayout };
+import { studioFramePosition, studioFrameTime, studioPositionTime, studioGridPosition } from "../timeline-time.js";
 import { ReviewPanel, useReviewComments } from "./ReviewPanel.js";
 
 import { PreviewMonitor } from "./PreviewMonitor.js";
@@ -98,16 +101,15 @@ const inspectorRoleLabels = {
   picture: ["画面", "Picture"], audio: ["音频", "Audio"], text: ["文本", "Text"],
   subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
   filter: ["滤镜", "Filter"], adjustment: ["调节", "Adjustment"], effect: ["特效", "Effect"],
-  layout: ["布局轨迹", "Layout path"],
 } as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], readonly [string, string]>;
-type EditPosition = { readonly frame: number; readonly selection: readonly string[]; readonly transition: string | undefined };
+type EditPosition = { readonly at: ExactTemporalValue; readonly selection: readonly string[]; readonly transition: string | undefined };
 type EditHistoryEntry = {
   readonly steps: number;
   readonly before: EditPosition;
   readonly after: EditPosition;
 };
 type CanvasSubmission = {
-  readonly placements: readonly ProgrammePlacementDraft[];
+  readonly placements: readonly CanvasInputPlacement[];
   readonly composition: string;
   readonly editVersion: number;
   readonly revision?: number;
@@ -119,7 +121,7 @@ function mediaDropScope(drop: NleStudioMediaDrop, mediaGeneration: number): stri
 
 function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasDraft,
   linkedTracks: ReadonlySet<string>, pending: ReadonlyMap<string, CanvasFrame>,
-): readonly ProgrammePlacementDraft[] {
+): readonly CanvasInputPlacement[] {
   const layer = layers.find(entry => entry.id === draft.id);
   if (layer?.layout === undefined) return [];
   const targets = linkedTracks.has(layer.track) ? layers.filter(entry => entry.track === layer.track) : [layer];
@@ -160,10 +162,18 @@ export function Studio() {
   }, []);
   const [inspector, setInspector] = useState<Awaited<ReturnType<typeof readInspector>> & { readonly revision: number }>();
   const [frame, updateFrame] = useState(0);
+  const [frameGrid, setFrameGrid] = useState(() => { try { return localStorage.getItem("hypit.nle.frame-grid") !== "false"; } catch { return true; } });
+  const changeFrameGrid = (value: boolean) => {
+    setFrameGrid(value);
+    try { localStorage.setItem("hypit.nle.frame-grid", String(value)); } catch { /* Preference can remain session-local. */ }
+  };
   const [timelineReveal, setTimelineReveal] = useState<{ frame: number }>();
   const frameRef = useRef(0);
-  const setFrame = useCallback((value: number | ((previous: number) => number)) => {
+  const playheadTime = useRef<ExactTemporalValue>(exactTemporalZero());
+  const resolveEditTime = useRef<(position: number) => ExactTemporalValue>(() => exactTemporalZero());
+  const setFrame = useCallback((value: number | ((previous: number) => number), exact?: ExactTemporalValue) => {
     const next = typeof value === "function" ? value(frameRef.current) : value;
+    playheadTime.current = exact ?? resolveEditTime.current(next);
     frameRef.current = next;
     updateFrame(next);
   }, []);
@@ -172,22 +182,28 @@ export function Studio() {
   const [sourceId, setSourceId] = useState<string>();
   const source = sourceId === undefined ? undefined : session?.media.entries.find(entry => entry.id === sourceId && entry.state === "available");
   const showProgramme = () => setSourceId(undefined);
-  const liveCanvasDraft = useRef<CanvasDraft>(undefined);
   const [canvasDragging, setCanvasDragging] = useState(false);
   const [canvasSubmissions, setCanvasSubmissions] = useState<ReadonlyMap<CanvasDraft, CanvasSubmission>>(() => new Map());
   const timelineRoot = useRef<HTMLDivElement>(null);
   const timelineRegionId = useId();
   const [fileDragOverTimeline, setFileDragOverTimeline] = useState(false);
-  const [filePlacement, setFilePlacement] = useState<{ composition: string; atFrame: number }>();
+  const [filePlacement, setFilePlacement] = useState<MediaPlacementAt>();
   const dropAsset = useRef<(drop: MediaDrop) => void>(() => {});
   const moveDraggedMedia = useRef<(asset: string, folder: string | null) => void>(() => {});
-  const assetDrag = useAssetDrag(session?.timeline.scene, timelineRoot, frame, busy, editVersion,
+  const assetDrag = useAssetDrag(session?.timeline.scene, timelineRoot, frame, playheadTime.current, busy, editVersion,
     drop => dropAsset.current(drop), (asset, folder) => moveDraggedMedia.current(asset, folder));
   const mediaDrag = assetDrag.drag?.kind === "media" ? assetDrag.drag : undefined;
   const candidate = mediaDrag?.drop;
+  const indexedTime = useMemo(() => session === undefined ? (_position: number): import("@hypit/temporal/algebra").ExactTemporalValue => { throw new Error("Timeline is not open."); }
+    : createTimelineTimeIndex(session.timeline.scene, [
+      ...Object.values(session.timeline.trimRanges).flatMap(range => Object.values(range).flatMap(value => [value.minimum, value.maximum])),
+      ...Object.values(session.timeline.rollRanges).flatMap(value => [value.minimum, value.maximum]),
+    ]), [session?.timeline]);
+  const editTime = (position: number): ExactTemporalValue => position === frameRef.current ? playheadTime.current : indexedTime(position);
+  resolveEditTime.current = editTime;
   const mediaDropRequest: NleStudioMediaDrop | undefined = session === undefined || candidate?.target === undefined
     ? undefined : { kind: "media.drop", composition: session.timeline.scene.composition,
-      expectedProjectRevision: session.status.projectRevision, media: candidate.id, atFrame: candidate.frame, target: candidate.target };
+      expectedProjectRevision: session.status.projectRevision, media: candidate.id, at: candidate.at ?? editTime(candidate.frame), target: candidate.target };
   const mediaKey = mediaDropRequest === undefined ? undefined : JSON.stringify(mediaDropRequest);
   const mediaScope = session === undefined || mediaDropRequest === undefined
     ? undefined : mediaDropScope(mediaDropRequest, session.media.generation);
@@ -262,17 +278,13 @@ export function Studio() {
   const picture = session?.preview.state === "available" ? session.preview.programme : undefined;
   const composition = session?.canvas.composition;
   const playbackEnd = session?.timeline.scene.programmeEndFrame ?? 0;
-  const previewFrame = Math.min(frame, Math.max(0, playbackEnd - 1));
+  const previewFrame = Math.min(Math.floor(frame), Math.max(0, playbackEnd - 1));
   const editRate = session?.timeline.scene.editRate;
   const canPreview = source === undefined && session !== undefined;
   const canPlayProgramme = canPreview && !busy && playbackEnd > 0 && picture !== undefined;
   const requested = playing && !busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
-  // Keep the painted iframe and its live placements while a gesture or its committed programme is in flight.
-  const holdHandoff = canvasDragging || [...canvasSubmissions.values()].some(entry =>
-    entry.composition === composition && entry.editVersion === editVersion
-    && (entry.revision === undefined || (picture?.projectRevision ?? -1) < entry.revision));
   const programme = useProgrammePreview(
-    picture, previewFrame, canPreview, holdHandoff,
+    picture, previewFrame, canPreview,
     {
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
       muted, onFrame: setFrame,
@@ -287,29 +299,36 @@ export function Studio() {
   const linkedLayoutTracks = useMemo(() => new Set(tracks?.filter(track => track.layoutLinked).map(track => track.id)), [tracks]);
   const pendingCanvas = useMemo(() => {
     const byItem = new Map<string, CanvasFrame>();
-    const placements = new Map<string, ProgrammePlacementDraft>();
     for (const { placements: submitted, composition: owner, editVersion: version, revision } of canvasSubmissions.values()) {
       if (owner !== composition || version !== editVersion || (revision !== undefined && revision <= visibleRevision)) continue;
       for (const place of submitted) {
-        placements.set(place.items[0]!, place);
         for (const item of place.items) byItem.set(item, place.layout);
       }
     }
-    return { byItem, placements };
+    return { byItem };
   }, [canvasSubmissions, composition, editVersion, visibleRevision]);
-  const paintCanvas = useCallback(() => {
-    const drafts = new Map(pendingCanvas.placements);
-    if (canvasLayers !== undefined && liveCanvasDraft.current !== undefined) {
-      for (const place of canvasPlacements(canvasLayers, liveCanvasDraft.current, linkedLayoutTracks, pendingCanvas.byItem)) {
-        drafts.set(place.items[0]!, place);
-      }
-    }
-    programme.drawPlacement([...drafts.values()]);
-  }, [canvasLayers, linkedLayoutTracks, pendingCanvas, programme.drawPlacement]);
-  useLayoutEffect(paintCanvas, [paintCanvas, visibleGeneration]);
+  const draftClient = useRef<NleDraftClient>(undefined);
+  draftClient.current ??= new NleDraftClient(
+    () => sessionRef.current?.status.projectRevision ?? 0,
+    preview => {
+      const current = sessionRef.current;
+      if (current === undefined) return;
+      if (current.preview.state === "available" && preview.state === "available"
+        && (current.preview.programme?.contentRevision ?? -1) > (preview.programme?.contentRevision ?? Infinity)) return;
+      const next = { ...current, preview };
+      sessionRef.current = next;
+      setSession(next);
+    }, error => setFailure(error instanceof Error ? error.message : String(error)),
+  );
+  const drafts = draftClient.current;
+  const sendCommand = (command: NleEditingSurfaceCommand) => drafts.commit(command);
+  useEffect(() => () => drafts.cancel(), [drafts]);
+  const draftScope = JSON.stringify([composition, selection, transition, editVersion]);
+  useEffect(() => { drafts.cancel(); }, [drafts, draftScope]);
   const drawCanvasDraft = (draft: CanvasDraft | undefined) => {
-    liveCanvasDraft.current = draft;
-    paintCanvas();
+    if (draft === undefined) drafts.cancel();
+    else drafts.preview({ kind: "spatial.edit", item: draft.id,
+      edit: { kind: "frame.transform", from: draft.from, to: draft.frame, anchor: draft.anchor } });
   };
   useEffect(() => {
     setCanvasSubmissions(current => {
@@ -327,17 +346,25 @@ export function Studio() {
     if (requested === undefined || programme.failure !== undefined) setPlaying(false);
   }, [playing, requested, programme.failure]);
   const storeSession = useCallback((next: NleStudioOpenProjection) => {
+    const visible = sessionRef.current?.preview;
+    if (visible?.state === "available" && next.preview.state === "available"
+      && (visible.programme?.contentRevision ?? -1) > (next.preview.programme?.contentRevision ?? Infinity))
+      next = { ...next, preview: visible };
     const previous = sessionRef.current?.timeline.scene;
     const timeline = next.timeline.scene;
     if (previous?.composition === timeline.composition) {
       const previousRate = previous.editRate.numerator / previous.editRate.denominator;
       const nextRate = timeline.editRate.numerator / timeline.editRate.denominator;
-      const position = previousRate === nextRate ? frameRef.current : Math.round(frameRef.current * nextRate / previousRate);
+      const position = previousRate === nextRate ? frameRef.current : frameRef.current * nextRate / previousRate;
       const clamped = Math.min(timeline.programmeEndFrame, position);
-      if (clamped !== frameRef.current) setFrame(clamped);
+      if (clamped !== frameRef.current) setFrame(clamped, clamped === position ? playheadTime.current : studioPositionTime(clamped, timeline.editRate));
     }
     sessionRef.current = next;
     setSession(next);
+    if (next.status.persistence.state === "error") {
+      if (next.status.persistence.conflict) { setSaveConflict(true); setConflictOpen(true); }
+      else setFailure(next.status.persistence.message);
+    }
     if (!next.status.projectDirty) {
       setSaveConflict(false);
     }
@@ -406,8 +433,8 @@ export function Studio() {
   };
 
   const perform = useCallback(async (operation: () => Promise<void>, {
-    autosave = true, gesture, afterGestures = false,
-  }: { readonly autosave?: boolean; readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean } = {}) => {
+    gesture, afterGestures = false,
+  }: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean } = {}) => {
     if (timelineBlockedRef.current || (gesture === undefined && !afterGestures && editsInFlight.current > 0)) {
       setFailure("当前操作还在提交，请完成后再继续编辑。");
       return;
@@ -421,9 +448,8 @@ export function Studio() {
     setFailure(undefined); setPlaying(false);
     try {
       await enqueue(async () => {
-        const position = (): EditPosition => ({ frame: frameRef.current, selection: selectionRef.current, transition: transitionRef.current });
+        const position = (): EditPosition => ({ at: playheadTime.current, selection: selectionRef.current, transition: transitionRef.current });
         const before = position();
-        const startingRevision = sessionRef.current?.status.projectRevision;
         editSteps.current = 0;
         try {
           await operation();
@@ -433,10 +459,6 @@ export function Studio() {
           if (steps > 0) {
             history.current.undo.push({ steps, before, after: position() });
             history.current.redo = [];
-          }
-          const current = sessionRef.current;
-          if (autosave && current?.status.projectDirty && current.status.projectRevision !== startingRevision) {
-            storeSession(await refreshOpen(current, await saveSession()));
           }
         }
       });
@@ -466,7 +488,11 @@ export function Studio() {
         const previous = sessionRef.current;
         const reread = open || previous === undefined;
         open = false;
-        const projection = reread ? await readOpen() : await refreshOpen(previous!, { invalidated });
+        let projection = reread ? await readOpen() : await refreshOpen(previous!, { invalidated });
+        if (previous === undefined && projection.status.draft !== undefined) {
+          await drafts.discardUnclaimed(projection.status.draft.id);
+          projection = await readOpen();
+        }
         if (!active) return;
         if (previous !== undefined && projection.status.projectRevision !== previous.status.projectRevision) {
           externalEdit.current += 1;
@@ -486,7 +512,7 @@ export function Studio() {
       invalid: error => setFailure(error.message),
     });
     return () => { active = false; disconnect(); };
-  }, [enqueue, refreshInspector, storeSession]);
+  }, [drafts, enqueue, refreshInspector, storeSession]);
 
   useEffect(() => {
     if (observedLocale.current === locale) return;
@@ -508,8 +534,8 @@ export function Studio() {
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   }, [refreshInspector, selectItems]);
 
-  useEditorPosition(session, { frame, selection, previewExpanded }, navigationFrame, value => {
-    setFrame(value.frame); select(value.selection); setPreviewExpanded(value.previewExpanded);
+  useEditorPosition(session, { at: playheadTime.current, selection, previewExpanded }, navigationFrame, value => {
+    setFrame(studioFramePosition(value.at, sessionRef.current!.timeline.scene.editRate), value.at); select(value.selection); setPreviewExpanded(value.previewExpanded);
   });
 
   const acceptReceipt = useCallback(async (receipt: NleStudioOperationReceipt, item?: string, {
@@ -561,7 +587,7 @@ export function Studio() {
     };
     void perform(async () => {
       if (kind === "clipboard.paste") {
-        const receipt = await operate({ ...target, kind, atFrame: frame });
+        const receipt = await operate({ ...target, kind, at: editTime(frame) });
         const item = receipt.result?.item;
         await acceptReceipt(receipt, typeof item === "string" ? item : undefined);
       } else {
@@ -651,7 +677,7 @@ export function Studio() {
   const commitTimelineGesture = (operation: NleStudioOperation) => commitTimelineEdit(current =>
     operate({ ...operation, expectedProjectRevision: current.status.projectRevision }));
   const resizeTransition = (transition: string, durationFrames: number) => commitTimelineGesture({
-    ...operationContext, kind: "transition.resize", transition, durationFrames,
+    ...operationContext, kind: "transition.resize", transition, duration: studioPositionTime(durationFrames, scene.editRate),
   });
   const place = (operation: NleStudioOperation, afterGestures = false) => void perform(async () => {
     const receipt = await operate(afterGestures
@@ -679,12 +705,12 @@ export function Studio() {
     selectItems([]);
     setFrame(0);
   };
-  const placement = (drop?: MediaDrop) => ({ ...operationContext, atFrame: drop?.frame ?? frame,
+  const placement = (drop?: MediaDrop) => ({ ...operationContext, at: drop?.at ?? editTime(drop?.frame ?? frame),
     ...(drop?.target === undefined ? {} : { target: drop.target }) });
   const materialize = (entry: NleStudioComponentCatalogEntry, drop?: MediaDrop) => place({
     ...placement(drop), kind: "component.materialize", package: entry.package, offering: entry.offering,
   }, drop !== undefined);
-  const mediaPlacementAtPlayhead = (): MediaPlacementAt => ({ ...operationContext, atFrame: Math.max(0, Math.round(frameRef.current)) });
+  const mediaPlacementAtPlayhead = (): MediaPlacementAt => ({ ...operationContext, at: editTime(Math.max(0, frameRef.current)) });
   const placeMediaOnNewTracks = (media: readonly string[], at: MediaPlacementAt) => operate({
     kind: "media.place-on-new-tracks", ...at, media,
   });
@@ -701,7 +727,7 @@ export function Studio() {
     if (drop.target === undefined || drop.position === undefined) return;
     if (timelineBlockedRef.current) { setFailure("当前操作还在提交，请完成后再继续编辑。"); return; }
     const request: NleStudioMediaDrop = { kind: "media.drop", ...operationContext, media: entry.id,
-      atFrame: drop.frame, target: drop.target };
+      at: drop.at ?? editTime(drop.frame), target: drop.target };
     const key = JSON.stringify(request);
     const previewForTarget = resolvedMediaDrop?.scope === mediaDropScope(request, session.media.generation)
       ? resolvedMediaDrop : undefined;
@@ -764,7 +790,7 @@ export function Studio() {
     } finally {
       setFilePlacement(undefined);
     }
-  }, { autosave: placement !== undefined, afterGestures: true });
+  }, { afterGestures: true });
   const changeMediaLibrary = (change: ProjectMediaLibraryChange) => {
     const library = sessionRef.current?.mediaLibrary;
     if (library?.state !== "available") return;
@@ -817,7 +843,7 @@ export function Studio() {
   };
   const materializeSelectedTransition = (entry: NleStudioTransitionCatalogEntry, drop?: MediaDrop) => {
     const cuts = transitionCuts(scene);
-    const atPlayhead = cuts.filter(cut => cut.transition === undefined && Math.round(cut.frame) === frame
+    const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
       && (selection.length === 0 || selection.includes(cut.outgoing) || selection.includes(cut.incoming)));
     const cut = drop !== undefined ? drop.transitionCut : selection.length === 2
       ? cuts.find(value => selection.includes(value.outgoing) && selection.includes(value.incoming))
@@ -877,11 +903,10 @@ export function Studio() {
   const speedCurve = selection.length === 1 && selectedProjectItem !== undefined ? session.timeline.speedCurves[selectedProjectItem.id] : undefined;
   const commitCanvasDraft = (draft: CanvasDraft) => {
     const placements = canvasPlacements(session.canvas.layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
-    liveCanvasDraft.current = undefined;
-    if (placements.length === 0) { paintCanvas(); return; }
+    if (placements.length === 0) { drafts.cancel(); return; }
     if (timelineBlockedRef.current) {
       setFailure("当前操作还在提交，请完成后再继续编辑。");
-      paintCanvas();
+      drafts.cancel();
       return;
     }
     const submission: CanvasSubmission = { placements, composition: scene.composition, editVersion };
@@ -918,7 +943,7 @@ export function Studio() {
     setConflictOpen(false);
     select([]);
     await acceptReceipt(receipt, undefined, { recordHistory: false });
-  }, { autosave: false });
+  });
 
   const canReplay = (direction: "undo" | "redo") =>
     session.status.projectHistory[direction === "undo" ? "canUndo" : "canRedo"];
@@ -937,7 +962,8 @@ export function Studio() {
         history.current[direction === "undo" ? "redo" : "undo"].push(entry);
         const position = direction === "undo" ? entry.before : entry.after;
         const current = sessionRef.current!.timeline.scene;
-        setFrame(Math.min(position.frame, current.programmeEndFrame));
+        const target = Math.min(studioFramePosition(position.at, current.editRate), current.programmeEndFrame);
+        setFrame(target, target === current.programmeEndFrame ? studioFrameTime(target, current.editRate) : position.at);
         select(editableSelection(current, position.selection));
         if (position.transition && current.transitions.some(value => value.id === position.transition)) selectTransition(position.transition);
       }
@@ -954,7 +980,7 @@ export function Studio() {
       ? { kind: "group.unlink", composition: scene.composition, id: action.id, items }
       : { kind: "group.link", composition: scene.composition, group: { id: `group-${crypto.randomUUID()}`, items } }]);
   };
-  const split = (items: readonly string[], atFrame: number) => place({ ...operationContext, kind: "timeline.split", items, atFrame });
+  const split = (items: readonly string[], position: number) => place({ ...operationContext, kind: "timeline.split", items, at: editTime(position) });
   keyboard.current = event => {
     if (event.defaultPrevented
       || (event.target as Element | null)?.closest("input:not([type=range]),textarea,select,[contenteditable=true],[role=combobox]")
@@ -1011,11 +1037,11 @@ export function Studio() {
           return;
         }
         const edges = scene.tracks.flatMap(track => track.items.flatMap(item => [item.startFrame, item.startFrame + item.durationFrames]))
-          .map(value => Math.round(value)).sort((left, right) => left - right);
+          .sort((left, right) => left - right);
         revealProgrammeFrame(event.key === "ArrowUp" ? edges.findLast(value => value < current) ?? 0 : edges.find(value => value > current) ?? maximum);
       } else {
         revealProgrammeFrame(event.key === "Home" ? 0 : event.key === "End" ? maximum
-          : Math.max(0, Math.min(maximum, current + (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 10 : 1))));
+          : Math.max(0, Math.min(maximum, (event.key === "ArrowRight" ? Math.floor(current) : Math.ceil(current)) + (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 10 : 1))));
       }
     }
     if (!reviewing && !editingDisabled && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition)) {
@@ -1067,6 +1093,8 @@ export function Studio() {
       gestures: {
         revision: itemInspector?.revision ?? -1, projectRevision: session.status.projectRevision,
         editVersion, disabled: editingDisabled || timelineBlocked,
+        previewCurve: (item, section, curve, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.curve", item, section, curve, edit }),
+        previewWheel: (item, section, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.wheel", item, section, edit }),
         submitCurve: (item, section, curve, edit) => commitGestureEdit("inspector", current => sendCommand({
           kind: "inspector.curve", item, section, curve, edit, expectedProjectRevision: current.status.projectRevision,
         })),
@@ -1105,7 +1133,7 @@ export function Studio() {
       }) };
     const timelineCaptions: InspectorPage | undefined = selectedTrack.role === "subtitle" ? { id: "timeline-captions", label: localize("列表", "List"), content:
       <TimelineCaptionList scene={scene} selection={selection}
-        onSelect={item => { seekProgramme(Math.round(item.startFrame)); select([item.id]); }}/> } : undefined;
+        onSelect={item => { seekProgramme(item.startFrame); select([item.id]); }}/> } : undefined;
     const [roleChinese, roleEnglish] = inspectorRoleLabels[selectedTrack.role];
     inspectorPages = [{ id: selectedTrack.role, label: localize(roleChinese, roleEnglish), content:
       itemInspector === undefined ? <p className="nle-empty" role="status">{localize("正在读取片段属性", "Loading clip properties")}</p>
@@ -1113,7 +1141,7 @@ export function Studio() {
             parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia} timelineCaptions={timelineCaptions}
             details={<><PictureInspector key={inspectorTarget} item={inspectorTarget}
               sections={itemInspector.scene.sections} alignment={alignment} layout={selectionLayer?.layout} pictureExtent={pictureExtent}
-              linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.ownLayoutCount : undefined}
+              linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.layoutCount : undefined}
               {...writes}/>{speed}</>} {...writes}/> }];
     if (itemInspector !== undefined && itemInspector.scene.processes.length > 0) {
       inspectorPages.push({ id: "process", label: localize("处理", "Processing"), content:
@@ -1121,7 +1149,15 @@ export function Studio() {
     }
   }
 
-  return <div className="nle-workspace nle-active" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
+  const previewInspector = (section: string, field: string, value: NleInspectorEditValue | undefined) => {
+    if (value === undefined) { drafts.cancel(); return; }
+    if (transition !== undefined) {
+      if (value === null || typeof value !== "object" || Array.isArray(value) || "ticks" in value || "start" in value)
+        drafts.preview({ kind: "transition-inspector.edit", transition, section, field, value });
+    }
+    else if (selection[0] !== undefined) drafts.preview({ kind: "inspector.edit", item: selection[0], section, field, value });
+  };
+  return <InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
     if (!event.dataTransfer.types.includes("Files")) return;
     const intoTimeline = !editingDisabled && isTimelineFileTarget(event.target);
     const intoLibrary = !editingDisabled && event.defaultPrevented;
@@ -1152,6 +1188,11 @@ export function Studio() {
         </div>
         <button type="button" className="nle-titlebar-name" disabled={editingDisabled} onClick={() => setRenameProject(true)} title={localize("重命名项目", "Rename project")}>{projectName}</button>
         <div className="nle-titlebar-side end">
+          <span className="nle-save-status" role="status" title={localize("上次保存：", "Last saved: ") + new Date(session.status.savedAt).toLocaleString()}>
+            {session.status.persistence.state === "error" ? localize("保存失败", "Save failed")
+              : session.status.persistence.state === "saving" ? localize("正在保存…", "Saving…")
+              : dirty ? localize("尚未保存", "Unsaved") : localize("已保存", "Saved")}
+          </span>
           <div className="nle-mode-switch" role="group" aria-label={localize("工作模式", "Workspace mode")}>
             <button type="button" className="nle-mode-option" aria-label={editModeLabel} title={editModeLabel}
               aria-pressed={!reviewing} onClick={() => changeReviewMode(false)}>
@@ -1177,6 +1218,8 @@ export function Studio() {
         onSubmit={name => { if (name !== projectName) transact([{ kind: "project.update", name }]); }}/>}
       <ErrorNotice message={showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
+        {session.status.persistence.state === "error" && !session.status.persistence.conflict && <button type="button" className="button"
+          onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{localize("重试保存", "Retry save")}</button>}
         {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{localize("处理冲突", "Resolve conflict")}</button>}
       </ErrorNotice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
@@ -1198,13 +1241,13 @@ export function Studio() {
             previous: reviewPrevious === undefined ? undefined : () => seekProgramme(reviewPrevious),
             next: reviewNext === undefined ? undefined : () => seekProgramme(reviewNext),
           } } : {})}
-          programme={{ frame, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
-            toggle: togglePlayback, seek: seekProgramme,
-            step: delta => seekProgramme(frameRef.current + delta) }}>
+          programme={{ frame, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
+            toggle: togglePlayback, seek: value => seekProgramme(studioGridPosition(value, scene.editRate, frameGrid)),
+            step: delta => seekProgramme(delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta) }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
-            {programme.documents.map(entry => <iframe key={entry.generation} title={localize("节目预览", "Programme preview")} sandbox="allow-scripts" tabIndex={-1}
+            {programme.documents.map(entry => <iframe key={`${entry.generation}:${programme.mountRevision}`} title={localize("节目预览", "Programme preview")} sandbox="allow-scripts" tabIndex={-1}
               className="studio-programme-preview" src={entry.document}
-              data-active={entry.generation === visibleGeneration}
+              data-active={visibleGeneration !== undefined}
               onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
             {!reviewing && visibleGeneration === undefined
               && session.canvas.layers.filter(layer => layer.enabled && layer.trackPictureEnabled && activeItems.has(layer.id) && layer.layout !== undefined)
@@ -1239,13 +1282,13 @@ export function Studio() {
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
-        fileDrop={filePlacement?.composition === scene.composition ? { frame: filePlacement.atFrame, pending: true }
+        fileDrop={filePlacement?.composition === scene.composition ? { frame: studioFramePosition(filePlacement.at, scene.editRate), pending: true }
           : fileDragOverTimeline && !editingDisabled ? { frame, pending: false } : undefined}
         isSampledMedia={item => mediaForItem(item)?.pictureKind === "signal"}
-        onFreeze={(item, atFrame) => place({ ...operationContext, kind: "media.freeze", item, atFrame })}
+        onFreeze={(item, position) => place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) })}
         onMove={(intent, continuation) => commitTimelineEdit(current => {
           const operation = { ...operationContext, kind: "timeline.drop" as const, ...intent,
             expectedProjectRevision: current.status.projectRevision };
@@ -1253,16 +1296,16 @@ export function Studio() {
           const track = current.timeline.scene.tracks.find(row => row.items.some(item => item.id === intent.anchor));
           const anchor = track?.items.find(item => item.id === intent.anchor);
           if (track === undefined || anchor === undefined) throw new Error("正在移动的片段已不在当前时间线。");
-          return operate({ ...operation, deltaFrames: Math.round(continuation.startFrame - anchor.startFrame),
+          return operate({ ...operation, delta: subtractExactTemporalValues(continuation.start, anchor.start),
             target: continuation.followAnchorTrack ? { kind: "track", track: track.id } : intent.target });
         })}
-        onTrimGesture={(item, edge, atFrame) => commitTimelineGesture({
-          ...operationContext, kind: "timeline.trim", items: [item], edge, atFrame,
+        onTrimGesture={(item, edge, position) => commitTimelineGesture({
+          ...operationContext, kind: "timeline.trim", items: [item], edge, at: editTime(position),
         })}
-        onRoll={(left, right, atFrame) => commitTimelineGesture({
-          ...operationContext, kind: "timeline.roll", left, right, atFrame,
+        onRoll={(left, right, position) => commitTimelineGesture({
+          ...operationContext, kind: "timeline.roll", left, right, at: editTime(position),
         })}
-        onTrim={(items, edge, atFrame) => place({ ...operationContext, kind: "timeline.trim", items, edge, atFrame })}
+        onTrim={(items, edge, position) => place({ ...operationContext, kind: "timeline.trim", items, edge, at: editTime(position) })}
         onSplit={split}
         onRemove={removeSelection}
         onItemEnabled={(id, enabled) => transact([{ kind: "item.update", id, enabled }])}
@@ -1281,7 +1324,7 @@ export function Studio() {
           kind: "project.transact", expectedProjectRevision: current.status.projectRevision,
           commands: [{ kind: "composition.move", id, ...(before === undefined ? {} : { before }) }],
         }))}
-        onCompositionInsert={source => place({ ...operationContext, kind: "composition.materialize", source, atFrame: frame })}
+        onCompositionInsert={source => place({ ...operationContext, kind: "composition.materialize", source, at: editTime(frame) })}
         onCompositionCopy={source => void perform(async () => {
           const result = await operate({ ...operationContext, kind: "composition.duplicate", source });
           const copy = result.result?.composition;
@@ -1309,10 +1352,10 @@ export function Studio() {
             items: items.map(item => item.id), tracks: [...new Set(items.map(item => item.track))] }));
           selectItems([]);
         })}
-        onCloseGap={(track, atFrames) => void perform(async () => {
-          for (const atFrame of atFrames) {
+        onCloseGap={(track, positions) => void perform(async () => {
+          for (const position of positions) {
             const status = sessionRef.current!.status;
-            await acceptReceipt(await operate({ ...operationContext, kind: "timeline.close-gap", tracks: [track], atFrame,
+            await acceptReceipt(await operate({ ...operationContext, kind: "timeline.close-gap", tracks: [track], at: editTime(position),
               expectedProjectRevision: status.projectRevision }));
           }
         })}
@@ -1320,19 +1363,11 @@ export function Studio() {
         onCompoundExplode={item => place({ ...operationContext, kind: "composition.explode", item })}
         onTrackMove={(track, before) => commitTimelineGesture({ ...operationContext, kind: "timeline.track-reorder", track, ...(before === undefined ? {} : { before }) })}
         onComposition={target => navigate({ ...operationContext, kind: "composition.select", target })}
-        onEnterComposition={item => navigate({ ...operationContext, kind: "composition.enter", item, atFrame: frame })}
+        onEnterComposition={item => navigate({ ...operationContext, kind: "composition.enter", item, at: editTime(frame) })}
         onReturnComposition={() => navigate({ ...operationContext, kind: "composition.return" })}
         onCompound={items => place({ ...operationContext, kind: "composition.compound", items, name: "复合片段" })}
         onBindMatte={(content, source) => place({ ...operationContext, kind: "matte.bind", content, source })}
         onRemoveMatte={matte => place({ ...operationContext, kind: "matte.remove", matte })}
-        onFollowLayout={(item, source) => void command({
-          kind: "spatial.edit", expectedProjectRevision: session.status.projectRevision, item,
-          edit: { kind: "layout.follow", source },
-        })}
-        onStopFollowingLayout={item => void command({
-          kind: "spatial.edit", expectedProjectRevision: session.status.projectRevision, item,
-          edit: { kind: "layout.unfollow", at: studioFrameTime(Math.round(frameRef.current), scene.editRate) },
-        })}
         onEditGroup={editGroup}
         onDetachAudio={item => place({ ...operationContext, kind: "audio.detach", item })}
         onUndo={() => replay("undo")}
@@ -1346,5 +1381,5 @@ export function Studio() {
           : FloatingIcon && <span className="nle-drag-card-icon"><FloatingIcon size={16}/></span>}
         <span className="nle-drag-card-name">{floatingDrag.kind === "media" ? mediaFileLabel(floatingDrag.entry) : floatingDrag.entry.title}</span>
       </div>}
-    </div></div>;
+    </div></div></InspectorDraftContext.Provider>;
 }

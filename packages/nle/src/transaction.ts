@@ -1,3 +1,4 @@
+import { recordNleProjectTransaction } from "./project-changes.js";
 import {
   addExactTemporalValues,
   assertExactTemporalValue,
@@ -302,11 +303,11 @@ function sliceItemTime(
 }
 
 function trimItem(item: MutableItem, edge: "start" | "end", at: ExactTemporalValue): void {
-  const oldDuration = structuredClone(item.duration);
+  const oldDuration = { ...item.duration };
   if (edge === "start") {
     const offset = subtractExactTemporalValues(at, item.start);
     sliceItemTime(item, oldDuration, { start: offset, end: oldDuration });
-    item.start = structuredClone(at);
+    item.start = { ...at };
     item.duration = subtractExactTemporalValues(oldDuration, offset);
     return;
   }
@@ -576,13 +577,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           end: offset,
         }, "start");
         track.items.splice(track.items.indexOf(item) + 1, 0, right);
-        if (item.kind === "layout") {
-          for (const track of composition.tracks) for (const target of track.items) {
-            if (target.kind !== "present" || target.picture === undefined || !("item" in target.picture.layout)
-              || target.picture.layout.item !== item.id || compareExactTemporalValues(target.start, command.at) < 0) continue;
-            (target as { picture: NlePresentItem["picture"] }).picture = { ...target.picture, layout: { item: right.id } };
-          }
-        }
+
         composition.transitions = composition.transitions.map(value =>
           value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
         if (matte !== undefined && command.rightMatteId !== undefined) {
@@ -752,8 +747,9 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
     }
   }
   for (const composition of next.compositions) {
-    composition.tracks = composition.tracks.filter(track => track.items.length > 0 || !occupiedTracks.has(track));
+    const retained = composition.tracks.filter(track => track.items.length > 0 || !occupiedTracks.has(track));
+    if (retained.length !== composition.tracks.length) composition.tracks = retained;
   }
   assertNleProject(next);
-  return structuredClone(next);
+  return recordNleProjectTransaction(project, structuredClone(next), transaction.commands);
 }

@@ -52,6 +52,10 @@ function editGain(operation, { parameters }) {
 
 export const hypitPackage = {
   package: packageName,
+  localization: { defaultLocale: "zh-CN", messages: {
+    "zh-CN": { "catalog.mix-gain.title": "整体增益" },
+    en: { "catalog.mix-gain.title": "Mix Gain" },
+  } },
   contributions: [
     { kind: "hypit.nle-authoring", value: {
       kind: "hypit.nle-authoring", package: packageName, components: [],
@@ -69,7 +73,13 @@ export const hypitPackage = {
       }),
     }] } },
   ],
-  catalog: [{ id: "gain", kind: "hypit.nle-process", title: "Gain", value: {
-    medium: "audio", category: "effect", operator: gainSymbol, parameters: { kind: "constant", gain: 1 },
-  } }],
+  catalog: [
+    { id: "gain", kind: "hypit.nle-process", title: "Gain", value: {
+      medium: "audio", category: "effect", operator: gainSymbol, parameters: { kind: "constant", gain: 1 },
+    } },
+    { id: "mix-gain", kind: "hypit.nle-adjust", title: "整体增益", titleMessage: "catalog.mix-gain.title", value: {
+      medium: "audio", role: "effect", operator: gainSymbol, parameters: { kind: "constant", gain: 0.5 },
+      duration: { ticks: "2", timeBase: { numerator: 1, denominator: 1 } },
+    } },
+  ],
 };

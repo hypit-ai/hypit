@@ -14,7 +14,7 @@ Desktop tab · browser · Agent view
 ApplicationHost
         │ Product Session lease
 NLE Studio Product Session
-  selection · playhead · zoom · pointer drafts
+  selection · playhead · zoom · pointer input
         │ finite product projection
 NLE Studio backend
   ├─ ProjectHost context
@@ -52,7 +52,8 @@ starts at the Project's root Composition and owns its navigation, Track locks an
 removed, the session returns to the root. Studio assigns fixed row heights from Track roles. The edit frame grid
 comes from SVML.
 
-Selection, playhead, viewport and pending pointer gestures live only in the browser client. Refreshing the page may
+Selection, playhead, viewport and raw pointer input live only in the browser client. Validated candidate drafts
+belong to the backend Editing Surface. Refreshing the page may
 discard them without touching author facts. Timeline, Canvas and Inspector scenes are rebuildable finite projections.
 Timeline zoom applies the new scale and scroll offset together. The ruler and media previews use the same viewport
 as the clips and playhead. Wheel zoom holds the time under the pointer. The zoom buttons and slider hold the visible
@@ -76,7 +77,7 @@ outer footprint.
 Enabling layout linking changes only the session. Subsequent layout gestures replay on each applicable frame,
 and explicit layout field values assign that field across the Track.
 An edit writes one transaction and can be undone together. The Inspector shows the affected count. Each Item keeps
-its own source crop and trajectory binding.
+its own source crop.
 
 The Studio browser remembers the workspace split between the upper panels and the Timeline. Dragging the separator
 changes both heights, with limits based on the space below the title bar. Studio follows that pointer across both
@@ -101,13 +102,14 @@ position. Author edits and selection drafts require a release.
 | Track and Composition tab reordering | Submit the new order. The visible order includes released edits awaiting a receipt. |
 | Move, resize and rotate in the preview | Submit the final spatial edit. Keep the displayed frame through Programme handoff. |
 | Asset and offering drags | Resolve the release target and queue the appropriate Media or Timeline edit. Operating system drops use the browser's file drop event. |
-| Speed curve point | Keep the new draft for the Inspector's Apply action. |
+| Speed curve point | Keep the proposed input for the Inspector's Apply action. |
 | Colour curve point | Queue one edit on release. Keep submitted points visible until their revision appears in the Inspector projection. A point can be dragged again while the preceding edit is in flight. |
 | Colour wheel and its sliders | Queue one edit on release. The disc moves both chromatic coordinates together. Submitted offsets remain visible through the Inspector handoff. |
 
 The monitor and zoom range inputs apply changes as the browser produces them. Wheel scrolling and zooming
 likewise update continuously. Gesture geometry, snapping and the edit each gesture proposes stay with the
-surface that displays them. A receipt for a separate edit preserves drafts with the same editing target.
+surface that displays them. Backend candidate drafts pin the accepted revision and editing context; concurrent
+owner edits invalidate that base. Released edits awaiting their receipt retain their local input display.
 The NLE Service validates author edits against the accepted document.
 
 Media catalog entries come from the ProjectHost's one Project Media Service. NLE Media references resolve through
@@ -119,17 +121,16 @@ Clicking a comment row or its time seeks to that time on the current edit grid.
 The ProjectHost leases the [Feedback Service](feedback.md) for comment reads and edits.
 
 The Studio Session publishes a reusable Picture Programme for the active Composition, accepted Project revision,
-edit frame rate, Media Catalog generation and files observed during compilation. A change in an observed file
-invalidates the Programme. A layout query addressed to a Programme generation uses that generation's prepared
-layout samples. The browser mounts the Programme in a sandboxed iframe. Paused seeks and frame
-steps send the target edit frame to that document. It loads the sources required at that frame and acknowledges
+edit frame rate, Media Catalog generation and files observed during compilation. Picture preparation is requested in bounded two-second windows; approaching a playback boundary prefetches the next window. At most four windows retain their sampling plans and source readers. Window-local array indices are explicitly mapped to the programme frame clock, and the programme duration remains unchanged. A change in an observed file
+invalidates the Programme. The browser mounts the Programme in a sandboxed iframe. Paused seeks and frame
+steps send the target edit frame to that document. The page installs missing windows using its actual installed generation, window and revision before rendering the target. It loads the sources required at that frame and acknowledges
 after the Component runtimes, media and fonts are ready and the frame has painted. During a scrub it can supersede
 an outstanding seek with the latest target.
 
 Timeline projection gives the programme's exclusive end on the edit frame grid and the latest authored edit
 boundary. Playback, preview timecode, seek and editor-position restore use the programme end. At that end the
 monitor presents the last readable frame. Timeline viewport and trimming retain the authored range of controls,
-including a Matte source, an Adjust, or a Layout Item extending past the programme.
+including a Matte source or an Adjust extending past the programme.
 
 Continuous playback drives the same Programme from the browser transport. Eligible forward video runs use the
 native decoder and preload the next cut. Other runs ask for the closed source samples. The Studio Session provides
@@ -137,13 +138,17 @@ short PCM buffers from the compiled Audio Programme. The browser queues adjacent
 uses that clock to position Picture and the playhead. A silent Programme uses the browser's monotonic clock. Pause
 stops the queue and presents the selected frame through the paused seek path.
 The preview keeps a bounded pool of recently used, paused native decoders for return seeks across cuts.
+Timeline source previews also follow current viewport demand. When no visible consumer needs a running thumbnail
+or waveform request, the browser cancels its Action and resource downloads. A request shared by another visible
+occurrence remains active; cancelled sample positions can be requested again if the viewport returns.
 
 Within the same Composition the mounted Programme keeps its painted frame while a replacement prepares the current
 playhead. The browser confirms the handoff so the Session can release the retired document and its resources.
 Track-lock changes reuse the Programme. The monitor selects the topmost active Item under the pointer using
 its projected frame, including its rotation. The browser queues one guarded frame edit per release. A new gesture
-can start from a submitted frame while earlier edits commit. The visible Programme carries those edits until a
-replacement containing them has painted. A live drawable repaint keeps its previous pixels if drawing fails.
+can start from a submitted frame while earlier edits commit. Pointer geometry stays responsive locally; picture
+changes use backend candidate snapshots and the same compiler and renderer as committed preview. The monitor keeps
+its last painted frame until the newest requested candidate is ready.
 
 Moving can align either axis. A side handle changes one dimension along the frame's local axis and keeps
 the opposite edge fixed. Crossing that edge reflects the frame along the dragged axis. The preview collapses
@@ -153,10 +158,10 @@ Side handles snap to the fitted source window's aspect ratio and mark the frame 
 turns around the frame centre and draws a red guide through it at quarter turns. The Inspector edits the same angle.
 The Composition and other active frames supply edge and centre guides. The current guide stays attached within
 a wider release distance, and Alt temporarily disables snapping.
-Live Programme layout uses the compiler's cropped source extent and NLE's layout fit function. Placement,
-fitted content and frame clipping update together, with the authored crop and focal alignment preserved.
-On a rasterized frame or inside a matte input, the outline tracks the draft and the affected picture updates
-at handoff. Raster fallback is selected per frame so an inactive matte leaves other frames available for live layout.
+The backend spatial planner preserves authored crop, focal alignment, layout linking and matte semantics.
+The outline follows pointer input immediately; the picture updates asynchronously from the candidate Programme.
+Each Programme identifies its content revision and optional draft identity, base revision and sequence. Browser
+responses cannot replace a newer content revision with an older one.
 
 Video export is a Project-local `NleDeliveryService` Action. The Product Session starts it with the current
 accepted Project revision. The selected Executor owns its FFmpeg/browser process tree. An active delivery retains a
@@ -260,7 +265,7 @@ their visible windows, with a start inset and a narrow trailing inset. Badges, n
 start and clip at the trailing edge. A Transition's endpoints exclude the same window from their labels, including
 during Roll and duration previews. Clicking the band selects
 the Transition and opens its Inspector at the current playhead position. Its paired edge handles resize the
-duration symmetrically about the existing cut, using the admissible frame range from the Timeline projection.
+duration symmetrically about the existing cut, using the admissible time range from the Timeline projection.
 The Inspector shows effect parameters declared by the Transition's package.
 Rejected edits report their error in a
 non-modal notice and keep the selection available for inspection. Clicking empty Timeline space or pressing Escape
@@ -280,8 +285,7 @@ field and cards with one visible title each. Grid cards retain their width as th
 into the available columns. The Media tab also shows the import action, view controls and folder breadcrumbs.
 
 Studio uses warm sand for text and gray lavender for subtitles. The named processing clips use quieter fills:
-sage for filters, steel blue for adjustments and muted plum for effects. Layout Items use muted teal and show
-the layout source icon in the Track header. Their names sit on the compact clip label row.
+sage for filters, steel blue for adjustments and muted plum for effects.
 Each theme pairs the fills with a
 readable label color. A rounded outline and short trapezoid grips centered on
 the edges identify the selection. The grips use a dark outline and light fill in both themes. Each grip's hit area fits
@@ -305,15 +309,6 @@ Picture Track and contributes a transparent picture.
 
 Media, Composition and Component Picture Items share the same background and overlaid label row. Fixed-size
 badges show nested Composition, Matte content and source, Layout consumer and source, then Group membership.
-A Picture that refers to a Layout Item displays the consumer badge. The Layout Item displays the source badge.
-The Picture clip's context menu offers Layout source selection, or stops follow while bound. The same source
-selection flow serves Matte and Layout. The menu uses receiver capabilities from the timeline projection.
-Invoking the action asks the Host for candidates for that Item at the current Project revision. Layout candidates
-are enabled Layout Items in the same Composition with valid source mappings and exact ranges covering the receiver.
-Stopping follow captures the playhead's effective
-layout, using the Picture Item's first or last layout when the playhead lies outside its range.
-The Layout icons share four corner brackets. The source has a crosshair, the consumer has a solid square and the
-stop-follow action has a minus.
 Drag previews use the same badge strip. Matte content uses a half-filled circle, and the Matte source uses a dashed
 circle. Selecting either Matte endpoint outlines the directly related Items.
 On one eligible unmasked Item, the clip context menu offers Matte source selection.
@@ -361,11 +356,16 @@ Unavailable preview files produce catalog diagnostics. An unavailable poster use
 unavailable motion preview keeps the poster. Catalog resources use the Session's resource route and are released
 when the Session closes.
 
-A library tab also lists available offerings from the [Distribution Index](distribution.md#distribution-index).
-These are index entries in that tab's category that the Project manifest has not selected. An available card shows
-the indexed title and poster with an acquire control. [Acquiring](distribution.md#acquiring-an-offering) it adds
-the offering to the Project, and the card becomes an ordinary offering card with the normal add and drag
-operations.
+The [library layout](distribution.md#library-layout) orders each tab. The sidebar and the content list the
+Project section first, then the sections the [Distribution Index](distribution.md#distribution-index) defines
+for that tab, and selecting a sidebar entry brings its section into view. A card in an index section shows the
+indexed title and poster and whether the Project has selected the offering. Adding or dragging a card the Project
+has not selected first [acquires](distribution.md#acquiring-an-offering) the offering, which then joins the
+Project section and takes the normal add and drag operations.
+
+Studio holds no library state. Sections, cards and their acquired state are projections of the ApplicationHost
+index Observation and the Project's Package Environment. Every card action is a
+[Host operation](distribution.md#host-operations-and-callers) that CLI and Agent callers start the same way.
 
 Sticker and shape Items use the standard label layout. A shape used as a Matte source retains its Track role and gains the
 usual Matte badge. Each Component definition assigns its symbol one Track role, states its readable
@@ -401,7 +401,7 @@ relations as part of the Item edit.
 
 ## Local protocol and persistence
 
-Timeline dragging supplies selected Items, an anchor Item, a frame delta and a Track or gap. Nearby opposing edges
+Timeline dragging supplies selected Items, an anchor Item, an exact time delta and a Track or gap. Nearby opposing edges
 on the destination Track take priority when snapping. Studio sends the two Item identities for this alignment and
 resolves the displacement from their exact NLE times, including boundaries between edit frames. While the pointer is
 down, `observe({ kind: "timeline-drop", drop })` runs the same planner against the current revisions and returns the
@@ -491,7 +491,10 @@ at the parent playhead. A frame outside its window or an uncovered interval ente
 The Studio Session records the parent's playhead and restores it on return.
 
 The loopback server serves the client build opened with its Studio adapter and same-origin JSON operations for
-finite observation, guarded Surface commands, save and reload. `POST /api/observe` accepts the Product Session's
+finite observation, guarded Surface commands, drafts, save and reload.
+`POST /api/draft` exposes begin, replace, commit and cancel. Text fields, numeric controls, color controls,
+curves and spatial gestures submit semantic candidates; release or blur submits the final payload. Browser reload
+discards an unclaimed draft whose raw input no longer exists. `POST /api/observe` accepts the Product Session's
 finite observation union. Initial `open` contains
 status, Timeline, Canvas, Composition navigation, Item-to-Media projection, Media, Catalog, Preview and delivery
 availability without embedding either complete owner document. Inspector observations are keyed by Item or
@@ -510,10 +513,23 @@ A completed Action exposes a Session resource URL. Frame preview captures an exa
 single image. The playback preview Action produces an exact MP4 review interval with programme audio.
 
 The Preview observation includes the active Composition's Picture Programme URL. The session adapter serves
-`api/programme/:generation/index.html` and scoped media, source frames, and `audio/:frame.wav` buffers under the
-same generation. The browser sends paused seeks and continuous play frames through the document's message channel.
+`api/programme/:generation/index.html?frame=...`, window-scoped `windows/:window/source/:id/:frame.png` samples and programme-clock `audio/:frame.wav` buffers. The page requests missing windows through `update.json`, carrying its installed generation, window and revision.
+Versioned resources use session-scoped `api/programme-assets/:key` URLs, retained by installed and installing programmes. The browser sends paused seeks and continuous play frames through the document's message channel.
 After a paused seek paints, the browser receives an acknowledgement and
 uses `POST api/programme/:generation/activate` to confirm the visible generation.
+When browser Picture rendering needs a Host frame, the Studio monitor owns one `HtmlPreviewSession` across
+Programme generations. It accepts explicit content revisions and submits monotonically sequenced frame demands.
+Only the latest demand may publish. Retiring a document closes its document resources, while the monitor keeps
+the renderer process and versioned source-pixel cache. Clearing or closing the monitor closes the execution session.
+Picture preparation requests only Picture lowering. Audio lowering and executable validation begin on the first
+explicit audio-buffer request for that generation. Both paths use the same immutable candidate or accepted NLE snapshot selected for that Programme.
+Explicit frame review Actions and export continue to read accepted owner snapshots.
+
+The [incremental preview protocol](html-video-delivery.md#增量预览协议) keeps one sandboxed iframe per Composition.
+Studio requests a delta against its last installed programme and runtime revision, awaits installation, then requests
+a frame before scheduling the next desired content update. Installation and presentation are separate acknowledgements.
+It does not own Component dependency analysis or apply effect-specific DOM patches. Inspector edits
+remain operations on backend candidate or accepted NLE parameters, with persistence independent from preview.
 
 The same endpoint starts `media.source-preview`, `media.thumbnail`, `media.storyboard`, `media.waveform` and `media.audio-preview` against
 one accepted Asset identity and Catalog generation. These operations sample the Asset's Media clock. Project Media retains
@@ -530,17 +546,24 @@ removes the temporary file. Multiple selected files are separate sequential requ
 Media identity in its receipt and invalidates the Media projection. Media identity remains the resulting
 project-relative Media Asset manifest path. This transport does not place the accepted Media into the NLE document.
 
-The browser requests a save after accepting an edit to a durable document. Studio serializes saves and reloads for
-the shared Project document. A save compares the file with the bytes last accepted by its Owner Provider, atomically
-replaces that file and marks the exact Service revision saved after the write succeeds. If another program modifies
-the file, Studio retains the open edit and reports the save conflict. The notice offers to use the file version
-and asks for confirmation before discarding unsaved edits and clearing undo history.
+Studio acquires an explicit backend autosave lease. All Sessions sharing a document share one coalescing writer.
+The default scheduling delay is 200 ms, configurable through the Product open options; direct callers may select
+manual saving. Pending edits are merged, and edits arriving during a write trigger another snapshot write without
+blocking the edit queue. Draft replacements never schedule a save. The Node adapter serializes writes and reloads,
+compares the file with the last accepted bytes, syncs a temporary file, then atomically replaces the document.
+Only the captured history state is acknowledged. A newer edit remains dirty after an older save completes.
+
+Saving, pending and failed persistence are explicit status projections. A failed writer stops automatic retries;
+the workspace offers retry for I/O errors and explicit reload for external-file conflicts. A conflict retains the
+open edit; accepting the file version discards unsaved edits and clears undo history. Closing an autosaving Session
+flushes its accepted edits before releasing the owner lease; failure keeps the Session open. This is asynchronous
+SVML saving, not a crash-recovery journal: a process crash can lose edits since the last successful save.
 The title bar shows the latest write time of the accepted SVML file. The Node
 document adapter tracks the timestamp alongside the accepted bytes. Studio projects it on open and updates it
 after saves and reloads. A save conflict has a separate notice with an action to reopen the conflict dialog.
 
 The `operate` union also accepts Media, Component, Adjust, Transition and nested Composition materialization and
-audio detachment. A placement carries an active Composition, expected revisions, a frame and an optional explicit
+audio detachment. A placement carries an active Composition, expected revisions, an exact time and an optional explicit
 Track. Studio resolves the Media reference or selected package offering, computes exact time, generates identities
 and submits Track creation and materialization in one guarded Project transaction. Media follows the selected
 interpretation's timed duration unless the caller chooses a duration. Constant assets default to five seconds on the
@@ -555,12 +578,12 @@ scope. The playhead must fall at a boundary or in empty space on each selected T
 starting at or after the playhead by the inserted duration, checks their Group, Transition and Matte members,
 and places the new Present in the same transaction.
 
-The Timeline observation publishes each eligible trim handle's admissible edit-frame range. The Studio planner
+The Timeline observation publishes each eligible trim handle's admissible exact time range. The Studio planner
 uses the resolved Media Catalog, Composition duration or package source-time declaration, together with the current
 source and Process mappings. An ordinary trim can extend as far as the first occupied time on the same Track.
 Items reserve disjoint windows within a Track. Selecting an Item exposes a Roll handle on each edge shared with
 a Transition. Roll trims both endpoints and carries the Transition window along with the cut. The Host projects
-the legal edit-frame range using both source bounds,
+the legal exact time range using both source bounds,
 remaining Item durations, neighbouring Transition windows and Matte coverage. Trim and roll handles clamp to
 their projected ranges while dragging. Transition duration handles use the same drag lifecycle and clamp to the
 window available around the fixed cut. The `timeline-cuts` observation takes the selection and playhead at an
@@ -579,11 +602,11 @@ Roll and ripple trim check the affected edge windows together with the transacti
 
 `timeline.retime` sets a rational source rate on a timed Media or Composition Present with a single affine source
 window. It keeps the source interval and the Item's left edge, then derives the new exact duration from the source
-span and speed. Studio requires the resulting duration to cover at least one edit frame. A Present carrying Audio
+span and speed. Studio requires a positive resulting duration. A Present carrying Audio
 supports positive rates. A Picture-only Present also supports reverse, which selects the other edge of the same
 source interval. Explicit Process timing remains authored in local time and evaluation follows the new visible
 window. Edge-aligned Processes resolve against the edited edges. Group membership and neighbouring Item positions
-are preserved. The completed edit must satisfy Track windows, Transitions, and Matte and Layout coverage.
+are preserved. The completed edit must satisfy Track windows, Transitions, and Matte coverage.
 
 `timeline.speed-curve` accepts ordered Source positions and positive rational speeds for a timed Media or Composition Present.
 The first and last points retain the current Source edges. Each segment interpolates
@@ -606,13 +629,13 @@ column's mapped Source interval. Programme playback and delivery evaluate Audio 
 role Track. The selected Item must be enabled, outside a Group and free of active Picture Processes. An Item that
 supplies a Matte stays intact.
 It uses the original Media and layout with a zero-rate source mapping. Its default length is three seconds rounded to
-the edit-frame grid. At an interior frame, the edit splits the source and keeps the left piece fixed. At the first
-frame, the whole Item follows the hold. The right piece and the same-Track suffix move later by the hold length.
+the edit-frame grid. At an interior time, the edit splits the source and keeps the left piece fixed. At the Item start,
+the whole Item follows the hold. The right piece and the same-Track suffix move later by the hold length.
 The planner resolves the moving set in the state after the planned split. It expands the same-Track suffix
 through Group, Transition and Matte links. When the selected Item is Matte content, its fragments and Media Frame
 reference the original stationary Matte source. The insertion requires coverage for all resulting Items and rejects
 a suffix that would also move that source. The edit preserves the fixed same-Track prefix and respects Track locks,
-disjoint windows, and Layout coverage. For a single selected Media Picture, Studio projects availability for the
+disjoint windows. For a single selected Media Picture, Studio projects availability for the
 default hold length through `timeline-cuts`. A blocked insertion returns the planner's diagnostic for the menu.
 The Inspector shows the referenced asset and source sample time. A Media Frame uses ordinary Picture move, trim and
 split, holding the same sample throughout. Split, displacement and insertion of a new hold commit together
@@ -661,3 +684,24 @@ All supplied seeds are validated against accepted Project Media before the singl
 distinct from headless `@hypit/nle`. It depends on public ProjectHost, NLE owner and Surface contracts. The Project
 Media Service comes from the ProjectHost; preview and delivery remain explicit Executor dependencies whose platform
 implementations are selected by the application distribution.
+
+
+## Timeline positioning policy
+
+The browser owns two independent preferences: magnetic snapping and the frame grid. The frame grid defaults
+on and is remembered in local browser storage. Neither preference changes SVML or output sampling. With the
+grid on, pointer positions (or move deltas) are quantized to the edit rate. With it off, ordinary pointer
+positions use microsecond precision; existing exact frame positions and authored snap targets retain their
+rational values. A magnetic target takes precedence over the grid. Alt temporarily bypasses magnetic snapping.
+Move applies one exact delta to the whole selection, preserving its internal spacing and source maps.
+Trim, roll, split, placement and paste carry exact positions to the Product backend; transition resize carries
+an exact duration. Commands do not quantize again. Positive durations may be shorter than one edit frame.
+The backend projects connected legal trim ranges independently of the frame grid, preserving exact authored
+limits and searching source-limited bounds to pointer precision. It validates every final edit normally.
+The playhead, undo positions and per-Composition browser position memory retain exact time. The playhead can occupy a fractional frame. Paused picture preview samples the containing edit frame, with
+the exclusive programme end displaying the last frame. Preview acknowledgements do not reposition the playhead.
+Explicit frame-step commands move to the next or previous frame boundary. Playback uses the discrete programme
+frame clock. Filmstrip and waveform trim previews use the same exact candidate positions as the edit.
+
+Known preview pipeline bottlenecks, draft/programme lifecycle races, hardcoded UI/role assumptions and Studio
+authoring gaps are tracked in [NLE and SVML architecture review](nle-architecture-review.md).

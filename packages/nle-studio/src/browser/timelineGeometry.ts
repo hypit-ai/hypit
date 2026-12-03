@@ -59,7 +59,7 @@ export function timelineItemLabel(item: NleTimelineSceneItem, role: NleTimelineS
 export function timelineSnapBoundaries(scene: NleTimelineScene, excluding?: ReadonlySet<string>): number[] {
   return scene.tracks.flatMap(track => track.items
     .filter(item => !excluding?.has(item.id))
-    .flatMap(item => [Math.round(item.startFrame), Math.round(item.startFrame + item.durationFrames)]))
+    .flatMap(item => [item.startFrame, item.startFrame + item.durationFrames]))
     .filter(frame => frame > 0);
 }
 

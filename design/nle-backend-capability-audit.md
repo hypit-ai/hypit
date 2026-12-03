@@ -87,7 +87,7 @@ NLE Studio 在 ApplicationHost 打开的 ProjectHost 上建立 Product Session�
 | 素材与 Item 缩略图 | Media / Studio source-preview Action | 素材与媒体 Item 共用源采样，Item 通过 source-time 定位每格画面。子时间线与组件使用编译采样，缓存可复用并按需细化 | **已具备** |
 | 波形 | Media / Studio source-preview Action | Studio 以数值峰值块绘制素材与 Item 波形。子时间线使用自己的混音峰值，节目波形读取当前 Composition 的混音图 | **已具备**，包络的映射限制见下文 |
 | 包卡片预览 | Project Resource Gateway + Studio Catalog | 选中的包条目可发布静态和悬停预览，使用会话资源 URL。Jensen 的「淡入」「淡出」各有封面和动效 | **已具备** |
-| 项目外卡片的浏览与获取 | Application 索引 Observation；Project 包安装 Action；清单 Command | [分发设计](distribution.md#acquiring-an-offering)定义了索引、安装步骤和 Package Environment 换代。当前 Package Environment 在打开项目时载入一次，Studio 只投影清单选中的卡片 | **执行缺口**。缺索引读取、包管理器执行端口、清单命令和安装后的目录失效 |
+| 官方库的浏览与获取 | Application 索引 Observation、刷新与备货 Action；Project 获取 Action；清单 Command | [分发设计](distribution.md#host-operations-and-callers)把这些定义为 Host 操作，Studio、CLI 和 Agent 是平等的调用方。各 tab 先列本项目分区，再列索引分区。当前 Package Environment 在打开项目时载入一次，Studio 只投影清单选中的卡片，侧栏小类来自 Studio 源码 | **执行缺口**。缺索引读取与刷新、发行存储与备货、包管理器执行端口、清单命令、安装后的目录失效，以及对应的终端命令 |
 | 音频试听 | Media/NLE playback Action | 素材可输出指定 Media 区间的 WAV；NLE 播放区间可包含混合音频 | **已具备**素材与节目试听；独立 occurrence 试听范围待定 |
 
 ## 2. 轨道和拖放
@@ -202,7 +202,7 @@ Operator 包定义，产品通过该包的 authoring contribution 显示并编�
 | 参数显示和编辑 | package Inspector + authoring contribution | Host 投影有限标量、稳定 row collection 和可用行操作，提交时重新解析地址并调用 reducer | **已具备**有限结构化路径 |
 | 时间线标题与正文 | Track 角色、源标题、Component 正文读取 | 文字和字幕轨优先显示组件读取的正文。滤镜、调节和特效显示包符号的投影标题。画面和音频轨消费对应预览 | **已具备** |
 | Component Media inputs | Component occurrence + package declaration | Package 声明当前 slot 与信号要求，Studio 投影 Inspector、验证物化 seeds 并接受 bind/unbind；`ranking` 使用逐条目静态图片 slot | **已具备** |
-| 字幕逐段和内部时间 | caption Component parameters、NLE source time | `caption-fine` 保存字面内容和按段 ID 寻址的精确时刻。逐段高亮读组件源时间，整句出入场通过公开的 Item 本地时钟及可见时长求值 | **已具备** Jensen 编辑路径 |
+| 字幕逐段和内部时间 | caption Component parameters、NLE source time | `caption-fine` 保存字面内容和按段 ID 寻址的精确时刻。逐段高亮和动画只读组件源时间；样式显式声明动画帧率，NLE 独立负责取样及使用窗口 | **已具备** Jensen 编辑路径 |
 | SRT 导入和多轨分配 | Studio Operation | 批量物化已有 Jensen Script 路径。由 Studio 接收 SRT 并把重叠字幕分轨的入口待定 | **产品缺口**，并依赖导入文件的寿命决策 |
 | 字幕样式 | Component parameters、SVML parameter record | 包声明样式参数组。当前样式写向本地参数或所引用的具名记录，正文与逐段时刻保留在选中字幕。列表页可按当前时间线片段起点跳转 | **已具备** |
 | 预览和导出一致性 | NLE 交付编译 | Frame Preview、Playback Preview 与导出共用 NLE 编译入口和 `HtmlProgram` 帧接口 | **已具备** |
@@ -369,6 +369,8 @@ POST       /api/reload
 
 - 需要精确源帧的媒体映射逐帧取样，复杂素材的连续预览吞吐仍取决于本机解码能力。
 - Delivery Action 保持打开进程内的状态。进程重启后的恢复需要持久计划、结果提交与清理协议。
+- 针对增量缓存、空间 Process、预览管线、SVML 表达能力与核心硬编码的系统性问题与演进建议，见
+  [NLE 与 SVML 架构全量审计](nle-architecture-review.md)。
 
 ## 闭合标准
 

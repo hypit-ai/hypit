@@ -39,8 +39,6 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
     tracks: source.tracks.map(track => ({
       ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
         ...structuredClone(item),
-        ...(item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout
-          ? { picture: { ...structuredClone(item.picture), layout: { item: ids.get(item.picture.layout.item)! } } } : {}),
         id: ids.get(item.id)!,
         ...(definitions !== undefined && item.kind === "present" && item.source === "composition"
           ? { composition: definitions.get(item.composition)! } : {}),
@@ -149,11 +147,6 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   };
   for (const relation of parent.transitions) requireAll([relation.outgoing, relation.incoming], "转场关联的");
   for (const relation of parent.mattes) requireAll([relation.content, relation.matte], "遮罩关联的");
-  for (const track of parent.tracks) for (const item of track.items) {
-    if (item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout) {
-      requireAll([item.id, item.picture.layout.item], "布局关联的");
-    }
-  }
   for (const group of parent.groups) requireAll(group.items, "联动组里的");
   const transitions = parent.transitions.filter(relation => selected.has(relation.outgoing));
   const mattes = parent.mattes.filter(relation => selected.has(relation.content));
@@ -277,7 +270,7 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
   }
   const { crop, layout } = item.picture;
   return !Object.values(crop ?? {}).some(inset => (inset ?? 0) > 0)
-    && !("item" in layout) && layout.x === 0 && layout.y === 0 && (layout.rotationDegrees ?? 0) % 360 === 0 && layout.mirrored !== true
+    && layout.x === 0 && layout.y === 0 && (layout.rotationDegrees ?? 0) % 360 === 0 && layout.mirrored !== true
     && layout.width === parent.canvas.width && layout.height === parent.canvas.height
     && layout.width === source.canvas.width && layout.height === source.canvas.height;
 }

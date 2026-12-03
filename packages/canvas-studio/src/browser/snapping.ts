@@ -49,20 +49,12 @@ function resolveAxis(subjects: SnapBox[], targets: SnapBox[], axis: SnapAxis, zo
   return best;
 }
 
-/** Each guide runs along the aligned coordinate across both nodes: between centres, across the gap, or over their union. */
+/** A guide spans both participating cards, so the aligned edge or centre remains visible through each card. */
 function guideFor(relation: SnapRelation, subject: SnapBox, target: SnapBox): SnapGuide {
   const across: SnapAxis = relation.axis === 'x' ? 'y' : 'x';
   const coordinate = anchorValue(target, relation.axis, relation.targetAnchor);
-  let start: number, end: number;
-  if (relation.subjectAnchor === 'center' && relation.targetAnchor === 'center') {
-    const a = anchorValue(subject, across, 'center'), b = anchorValue(target, across, 'center');
-    start = Math.min(a, b); end = Math.max(a, b);
-  } else {
-    const subjectStart = anchorValue(subject, across, 'start'), subjectEnd = anchorValue(subject, across, 'end');
-    const targetStart = anchorValue(target, across, 'start'), targetEnd = anchorValue(target, across, 'end');
-    [start, end] = subjectStart > targetEnd ? [targetEnd, subjectStart] : targetStart > subjectEnd ? [subjectEnd, targetStart]
-      : [Math.min(subjectStart, targetStart), Math.max(subjectEnd, targetEnd)];
-  }
+  const start = Math.min(anchorValue(subject, across, 'start'), anchorValue(target, across, 'start'));
+  const end = Math.max(anchorValue(subject, across, 'end'), anchorValue(target, across, 'end'));
   return { id: `${relation.axis}:${coordinate}:${start}:${end}`, axis: relation.axis, coordinate, start, end };
 }
 
@@ -71,13 +63,21 @@ export function resolveSnap(subjects: SnapBox[], targets: SnapBox[], zoom: numbe
   const offset = { x: x?.offset ?? 0, y: y?.offset ?? 0 };
   const moved = subjects.map(box => ({ ...box, x: box.x + offset.x, y: box.y + offset.y }));
   const guides = new Map<string, SnapGuide>();
-  for (const relation of [...(x ? relationsAt(subjects, targets, 'x', offset.x) : []), ...(y ? relationsAt(subjects, targets, 'y', offset.y) : [])]) {
-    const subject = moved.find(box => box.id === relation.subjectId), target = targets.find(box => box.id === relation.targetId);
-    if (!subject || !target) continue;
-    const guide = guideFor(relation, subject, target);
-    const same = [...guides.values()].find(item => item.axis === guide.axis && item.coordinate === guide.coordinate && item.start <= guide.end && guide.start <= item.end);
-    if (same) { guides.delete(same.id); const merged = { ...same, start: Math.min(same.start, guide.start), end: Math.max(same.end, guide.end) }; guides.set(merged.id, merged); }
-    else guides.set(guide.id, guide);
+  for (const active of [x, y]) {
+    if (!active) continue;
+    const activeTarget = targets.find(box => box.id === active.targetId);
+    if (!activeTarget) continue;
+    const coordinate = anchorValue(activeTarget, active.axis, active.targetAnchor);
+    // Show the axis that actually holds the drag; equal-sized cards need no parallel duplicate guides.
+    for (const relation of relationsAt(subjects, targets, active.axis, active.offset)) {
+      const subject = moved.find(box => box.id === relation.subjectId), target = targets.find(box => box.id === relation.targetId);
+      if (!subject || !target) continue;
+      const guide = guideFor(relation, subject, target);
+      if (Math.abs(guide.coordinate - coordinate) > 1e-6) continue;
+      const key = `${guide.axis}:${coordinate.toFixed(6)}`;
+      const same = guides.get(key);
+      guides.set(key, { ...guide, coordinate, id: key, start: Math.min(same?.start ?? guide.start, guide.start), end: Math.max(same?.end ?? guide.end, guide.end) });
+    }
   }
   return { offset, guides: [...guides.values()], state: { x, y } as SnapState };
 }

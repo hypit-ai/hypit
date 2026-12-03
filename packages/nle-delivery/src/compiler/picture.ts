@@ -31,7 +31,7 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
 export function pictureInputs(node: PictureNode): readonly string[] {
   switch (node.kind) {
     case "transparent": case "use": case "composition": return [];
-    case "restrict": case "crop": case "remap": case "layout-fit": case "layout-place": case "rgb-transfer": return [node.input];
+    case "restrict": case "crop": case "remap": case "rgb-transfer": return [node.input];
     case "over": return node.inputs;
     case "alpha-mask": return [node.content, node.matte];
     case "alpha-mix": return [node.input, node.effect, node.matte];
@@ -53,7 +53,6 @@ function assertNode(id: string, node: PictureNode, program: CompilationGraph): v
     case "alpha-mix": node.ranges.forEach(range => assertRange(range, program.domain, `Picture alpha mix ${id}`)); return;
     case "crop": assertSpatialRegion(node.region, `Picture crop ${id}`); return;
     case "remap": assertSpatialMap(node.mapping); return;
-    case "layout-fit": case "layout-place": assertSpatialRegion(node.target.region, `Picture ${id} domain`); return;
 
     case "over": assert(node.inputs.length > 0, `Picture over ${id} has no inputs.`); return;
     case "alpha-mask": case "rgb-transfer": return;
@@ -96,7 +95,6 @@ export function pictureNodeSpatialDomains(
         domain = domainOf(node.input);
         assert(regionInside(node.region, domain), `Picture crop ${id} lies outside spatial domain ${domain.id}.`);
         break;
-      case "layout-fit": case "layout-place": domainOf(node.input); domain = node.target; break;
       case "remap":
         assert(sameSpatialDomain(domainOf(node.input), node.mapping.source), `Picture remap ${id} reads the wrong source domain.`);
         domain = node.mapping.target;

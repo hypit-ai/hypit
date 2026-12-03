@@ -1,49 +1,36 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlComponentFrameSize, HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
+import type { HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type {
-  NleAdjustItem, NleComponentItem, NleComposition, NleMediaReference,
-  NlePictureRect, NlePresentItem, NleProcess, NleProject, NlePictureReconstruction, NleTrack, NleTransition,
+  NleMediaReference, NlePictureRect, NlePictureReconstruction,
 } from "@hypit/nle";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { ResolveNleTextFont } from "./text.js";
 
-export type NleRenderContext = {
-  readonly project: NleProject;
-  readonly composition: NleComposition;
-  readonly track: NleTrack;
-};
-
-export type NleComponentRenderContext = NleRenderContext & {
-  readonly item: NleComponentItem;
-  /** Finite Source extent requested for this compilation of the occurrence. */
-  readonly requestedSourceDuration: ExactTemporalValue;
-  /** Item frame at the authored start, in Composition pixels before placement. */
-  readonly space: { readonly frame: HtmlComponentFrameSize };
-  /** Invocation-local resources resolved by the Host from the Item's persistent Media references. */
-  readonly media: Readonly<Record<string, ResolvedMedia>>;
-  /** Resolve one authored font source within this Project compilation. */
-  readonly resolveTextFont: ResolveNleTextFont;
-};
-
-export type NlePictureReconstructionContext = NleRenderContext & {
-  readonly item: NlePresentItem;
-};
-
-export type NleProcessRenderContext = NleRenderContext & {
-  readonly process: NleProcess;
-  /** Closed value resolved from the process's inline or Project-owned binding. */
+/** Closed package input. Timeline objects stay inside the NLE compiler. */
+export type NleRenderValue = {
+  readonly id: string;
   readonly parameters: Readonly<Record<string, unknown>>;
-  readonly scope:
-    | { readonly kind: "occurrence"; readonly item: NlePresentItem }
-    | { readonly kind: "adjust"; readonly item: NleAdjustItem };
-  /** Stable package Control extent required by the persisted control-time relation. */
+};
+
+/** Immutable preparation inputs plus tracked resource resolution ports. Placement belongs to NLE. */
+export type NleComponentPreparation = {
+  readonly id: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly resources: {
+    readonly media: Readonly<Record<string, ResolvedMedia>>;
+    readonly resolveTextFont: ResolveNleTextFont;
+  };
+};
+
+export type NlePictureReconstructionContext = Record<string, never>;
+
+export type NleProcessRenderContext = {
+  readonly parameters: Readonly<Record<string, unknown>>;
   readonly controlDuration: ExactTemporalValue;
 };
 
-export type NleTransitionRenderContext = NleRenderContext & {
-  readonly outgoing: NlePresentItem;
-  readonly incoming: NlePresentItem;
+export type NleTransitionRenderContext = {
   readonly domain: import("@hypit/temporal/algebra").LocalTemporalDomain;
 };
 
@@ -77,10 +64,13 @@ type RenderImplementation<Value, Context, Output> = {
 export const nleRenderContributionKind = "hypit.nle-render";
 
 export type NleRenderContribution = {
-  readonly components?: readonly RenderImplementation<NleComponentItem, NleComponentRenderContext, NleComponentPicture>[];
-  readonly pictureProcesses?: readonly RenderImplementation<NleProcess, NleProcessRenderContext, NlePictureProcessEffect>[];
-  readonly audioProcesses?: readonly RenderImplementation<NleProcess, NleProcessRenderContext, NleAudioEffect>[];
-  readonly transitions?: readonly RenderImplementation<NleTransition, NleTransitionRenderContext, NlePictureEffect>[];
+  readonly components?: readonly {
+    readonly symbol: string;
+    prepare(input: NleComponentPreparation): NleComponentPicture;
+  }[];
+  readonly pictureProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect>[];
+  readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
+  readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureEffect>[];
   readonly pictureReconstructions?: readonly RenderImplementation<
     NlePictureReconstruction, NlePictureReconstructionContext, HtmlPictureReconstruction
   >[];

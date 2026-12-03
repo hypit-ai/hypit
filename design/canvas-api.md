@@ -17,10 +17,10 @@ CLI 通过 ApplicationHost 的项目 lease 调用文档操作，Studio 通过 Pr
 | 操作 | 输入与结果 |
 | --- | --- |
 | `create` | 项目内目标路径和名称。创建一份 Canvas 文档，返回地址和修订。 |
-| `observe` | 按画布、节点、模型目录或节点历史读取有限投影。节点投影给出字段、端口、缺项和当前选择。历史仅读该节点附着的地址，以及从 Environment 读出的状态和可选输出。 |
+| `observe` | 按画布、节点、模型目录或节点历史读取有限投影。节点投影给出字段、端口、缺项和当前选择。历史返回平铺的文件 `files` 和运行状态 `runs`。连接目录与模型切换预览也通过观察接口读取。 |
 | `transact` | 传入预期修订和一组类型化命令。校验后一次原子保存，返回新修订和命令涉及的节点。 |
-| `quote` | 节点、Environment，可选预期修订与 Endpoint。解析当前输入并返回实际使用的修订、输入来源和 Execution 的报价。 |
-| `invoke` | 节点、Environment、预期修订，可选 Endpoint 和 Invocation ID。提交一个请求，返回 Invocation 地址和接受状态。 |
+| `quote` | 节点、Environment，可选预期修订与 Endpoint。解析当前输入并返回修订、输入来源、生成依据 `basis` 及 Execution 报价。 |
+| `invoke` | 节点、Environment、预期修订，可选 Endpoint、报价依据和 Invocation ID。提交一个请求，返回 Invocation 地址和接受状态。 |
 | `adopt` | 某个已附着的具名媒体资源及其目标。返回 Project Media 的 `.media.json` 引用。 |
 
 会话的 `subscribe` 提示现有投影失效；调用者可重新读取。预览用会话期限内的资源地址，媒体字节直接由
@@ -41,9 +41,9 @@ Canvas Studio 会话提供相同的核心操作，以及事件流和短期预览
 | `node.add`、`node.remove` | 增删一张卡片，以节点 ID 寻址。 |
 | `node.rename`、`node.move`、`node.resize` | 修改一张卡片的名称、位置或尺寸。一次多选拖动用同一事务提交多条 `node.move`。 |
 | `node.set-media` | 更换素材卡引用的 Project Media。 |
-| `node.set-recipe` | 更换一个节点的模型和配方，保留其位置和已附着的历史。当前选择按新的输出端口校验，可在同一事务中清空不再匹配的选择。 |
+| `node.set-model`、`node.set-recipe` | 在固定媒体类型内切换模型或显式替换整份配方。模型切换按目标约束保留兼容输入，当前文件和历史继续使用。 |
 | `input.set`、`input.clear` | 按节点 ID 和输入名修改一个输入。写入 literal、素材引用或上游节点及输出名；清空该输入就断开它的连线。 |
-| `result.attach`、`result.detach`、`result.select`、`result.clear` | 修改一张卡的任务附着或结果选择。选择精确到 `environment + invocation + output + resource`，结构化输出使用它的具名输出。 |
+| `result.attach`、`result.detach`、`result.follow`、`result.select`、`result.clear` | 管理任务关联和唯一的当前引用。选用文件精确到 `address + output + resource`，可在同一事务关联其所属 Invocation。 |
 
 单条命令和批量编辑使用同一个 `transact`。例如移动卡片和接首帧线可以分别提交，也可以合成一次修改。
 
@@ -56,7 +56,7 @@ Canvas Studio 会话提供相同的核心操作，以及事件流和短期预览
       "kind": "input.set",
       "node": "motion",
       "input": "firstFrame",
-      "binding": { "from": { "node": "still", "output": "image" }, "personReference": false }
+      "binding": { "from": { "node": "still", "output": "image" } }
     }
   ]
 }
@@ -64,6 +64,9 @@ Canvas Studio 会话提供相同的核心操作，以及事件流和短期预览
 
 首期参考列表以单个输入为修改范围，提交该端口的新列表。Model 的端口描述校验各项是否匹配。
 缺少必要输入的草稿可以保存，准备请求时给出节点和端口级诊断。
+
+模型端口可以声明整数范围和按模式变化的选项。切换模式时，Canvas 在同一事务清除失效的继承输入，并验证显式新写入的输入。
+报价和提交解析所有输入后应用实际请求模式的默认值。
 
 撤卡事务同时移除其布局、附着引用和相关连线。其已接受的 Invocation 仍按 Environment 的生命周期
 保存。后续的撤消和重做只恢复文档内容，已执行的任务和已采用的 Media 由各自 owner 管理。
@@ -84,15 +87,15 @@ Execution 在选定 Environment 内校验并保证同一 ID 只接受一次。�
 Environment 分配 ID。Canvas 按以下顺序提交。
 
 1. 按预期修订准备单节点请求，并为选定 Environment 分配唯一的 Invocation 地址。
-2. 在写入保护内复查 Canvas 修订，把地址附着到节点并原子保存。附着失败时返回错误，由调用者决定是否重试。
+2. 保存前复查并发写入，把地址加入节点历史，同时设为当前 Invocation。提供报价依据时，仍按最新文档重算有效输入和执行目标，允许同配方连续提交。
 3. 用该地址调用 `ExecutionClient.start`。返回值包含已保存的修订、地址和接受证据。明确的拒绝与
    尚未确认的提交分开报告。
 
 重开或重试同一个 ID 时，使用现有 `get(address)` 查询同一次调用。已附着到同一节点的地址在检查
 编辑修订前走查询分支，首次附着导致的修订变化不会让重试变成新提交。已有 Execution 记录的地址
-不能再次入队。外部已有任务走明确的附着操作，校验其 Capability 和当前项目的访问范围。
+不能再次入队。外部已有任务走明确的附着操作，校验其媒体类型和当前项目的访问范围。
 暂查不到调用时，画布显示这个地址尚未确认。要再生成一次，由调用者显式发起新 Invocation。
-结果完成后更新历史投影，选为后续输入需要显式选择。
+后端在打开和周期观察时核对当前 Invocation，完成即保存其首个可用文件。只有保存后下游才可读取该文件。先前的运行完成后，文件进入历史。
 
 采用动作使用明确的 Publication 地址和资源选择。采用成功后的 Media 引用可直接交给 NLE，
 也可以在 Canvas 另加一张素材卡。若后续 Canvas 编辑冲突，Media 引用已经有效，调用者可拿回并重做放置。
@@ -127,4 +130,4 @@ Product Session 启动方式。
 
 `canvas adopt` 的输入是 `{ selection, target }`。Media 的 `target` 为 `{ "kind": "media" }`，
 可选 `path` 指定新 `.media.json` 文件。
-`selection` 使用 `address`、`output`，媒体资源额外指定 `resource`。
+`selection` 必须包含 `address`、`output` 和 `resource`。提供 `--quote-basis` 可沿用相同输入和目标的报价，包括连续生成。

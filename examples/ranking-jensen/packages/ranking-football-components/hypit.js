@@ -34,7 +34,7 @@ function exact(value, label) {
   return structuredClone(value);
 }
 
-function renderComponent(item, context, render) {
+function renderComponent(item, render) {
   const width = 720;
   const height = 1280;
   return {
@@ -44,7 +44,7 @@ function renderComponent(item, context, render) {
       parameters: {
         value: item.parameters,
         layout: { width, height },
-        media: context.media,
+        media: item.resources.media,
       },
     }),
   };
@@ -98,8 +98,8 @@ function flashVisual(source) {
 const flash = root.querySelector('[data-reveal-flash]');
 root.querySelector('[data-reveal-flash-exposure]').style.background = data.flash.glowColor;
 root.querySelector('[data-reveal-flash-color]').style.background = data.flash.color;
-return (_localFrame, _output, {time}) => {
-  flash.style.opacity = String(flashAmount(data.flash, seconds(time.source)));
+return sourceTime => {
+  flash.style.opacity = String(flashAmount(data.flash, seconds(sourceTime)));
 };`,
   };
 }
@@ -184,8 +184,8 @@ export const hypitPackage = {
     {
       kind: "hypit.nle-render",
       value: { components: [
-        { symbol: "tier-board", render: (item, context) => renderComponent(item, context, tierBoardVisual) },
-        { symbol: "reveal-flash", render: (item, context) => renderComponent(item, context, flashVisual) },
+        { symbol: "tier-board", prepare: item => renderComponent(item, tierBoardVisual) },
+        { symbol: "reveal-flash", prepare: item => renderComponent(item, flashVisual) },
       ] },
     },
   ],

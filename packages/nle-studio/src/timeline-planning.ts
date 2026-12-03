@@ -188,7 +188,6 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     }
     return found;
   };
-  const time = (frame: number) => studioFrameTime(frame, project.editRate);
   const compare = compareExactTemporalValues;
   const commands: NleCommand[] = [];
   let count = 0;
@@ -211,7 +210,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
   };
   switch (edit.kind) {
     case "timeline.trim": {
-      const at = time(edit.atFrame);
+      const at = edit.at;
       for (const { item } of selection(edit.items)) {
         const edge = edit.edge === "start" ? item.start : nleItemEnd(item);
         if (compare(edge, at) !== 0) {
@@ -226,8 +225,8 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       if (item.kind !== "present" || (item.source !== "media" && item.source !== "composition")) {
         throw new Error(`NLE Item ${item.id} requires Media or a Composition for slip.`);
       }
-      if (edit.deltaFrames !== 0) {
-        commands.push({ kind: "item.slip", id: item.id, delta: time(edit.deltaFrames) });
+      if (compare(edit.delta, exactTemporalZero()) !== 0) {
+        commands.push({ kind: "item.slip", id: item.id, delta: edit.delta });
         count = 1;
       }
       break;
@@ -249,8 +248,8 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       const duration = scaleExactTemporalValue(sourceLength, {
         numerator: edit.rate.denominator, denominator: Math.abs(edit.rate.numerator),
       });
-      if (compare(duration, time(1)) < 0) {
-        throw new Error(`NLE Item ${item.id} speed must keep at least one edit frame.`);
+      if (compare(duration, exactTemporalZero()) <= 0) {
+        throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
       }
       const anchor = Math.sign(piece.rate.numerator) === Math.sign(edit.rate.numerator)
         ? piece.sourceAtStart : extrapolateTemporalAffineMapPiece(piece, item.duration);
@@ -272,7 +271,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
         return compare(point.source, current.source) === 0 && equalSpeed(point.rate, current.rate);
       })) break;
       const resized = materializeSpeedCurve(edit.points);
-      if (compare(resized.duration, time(1)) < 0) throw new Error(`NLE Item ${item.id} speed must keep at least one edit frame.`);
+      if (compare(resized.duration, exactTemporalZero()) <= 0) throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
       commands.push({ kind: "item.retime", id: item.id, ...resized });
       count = 1;
       break;
@@ -285,7 +284,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
           || compare(nleItemEnd(left.item), right.item.start) !== 0) {
         throw new Error("NLE Studio roll requires two Items at a direct cut on one Track.");
       }
-      const at = time(edit.atFrame);
+      const at = edit.at;
       if (compare(at, right.item.start) !== 0) {
         commands.push({ kind: "item.roll", left: edit.left, right: edit.right, at });
         count = 2;
@@ -296,7 +295,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       const { track, item } = selection([edit.item])[0]!;
       const tracks = timelineScope(composition, edit.tracks);
       if (!tracks.includes(track)) throw new Error("NLE Studio ripple trim scope must include its Item's Track.");
-      const at = time(edit.atFrame);
+      const at = edit.at;
       const end = nleItemEnd(item);
       if (compare(at, end) === 0) break;
       const next = scopedTail(context, tracks, compare(at, end) < 0 ? at : end, end, new Set([item.id]));
@@ -305,7 +304,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       break;
     }
     case "timeline.split": {
-      commands.push(...planTimelineSplits(context, selection(edit.items).map(({ item }) => item.id), time(edit.atFrame)));
+      commands.push(...planTimelineSplits(context, selection(edit.items).map(({ item }) => item.id), edit.at));
       count = commands.length;
       break;
     }
@@ -331,7 +330,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     }
     case "timeline.close-gap": {
       const tracks = timelineScope(composition, edit.tracks);
-      const at = time(edit.atFrame);
+      const at = edit.at;
       let start = exactTemporalZero();
       let end: ExactTemporalValue | undefined;
       for (const { track, item } of entries) {
@@ -395,7 +394,7 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: {
 }
 
 function makeTrack(kind: NleTrack["kind"], role: NleTrack["role"]): NleTrack {
-  const names = { picture: "画面轨道", layout: "布局轨道", audio: "音频轨道", text: "文字轨道", subtitle: "字幕轨道",
+  const names = { picture: "画面轨道", audio: "音频轨道", text: "文字轨道", subtitle: "字幕轨道",
     sticker: "贴纸轨道", shape: "形状轨道", filter: "滤镜轨道", adjustment: "调节轨道", effect: "特效轨道" };
   return { id: `track-${randomUUID()}`, name: names[role], kind, role, pictureEnabled: kind === "picture", audioEnabled: true, items: [] };
 }
@@ -524,7 +523,7 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
   const targetTrack = drop.target.kind === "track" ? drop.target.track : drop.target.before;
   const target = targetTrack === undefined ? rows.length : rows.findIndex(track => track.id === targetTrack);
   if (target < 0) throw new Error(`NLE Studio drop targets unknown Track ${targetTrack}.`);
-  let delta = studioFrameTime(drop.deltaFrames, project.editRate);
+  let delta = drop.delta;
   if (drop.alignment !== undefined) {
     const { item, edge, neighbor } = drop.alignment;
     const moving = anchorTrack.items.find(candidate => candidate.id === item && ids.has(candidate.id));

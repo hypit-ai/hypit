@@ -45,7 +45,7 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
   };
   const inspectCanvas = async (document: CanvasDocument, path: string) => {
     for (const node of document.nodes) {
-      const references = "media" in node ? [node.media] : Object.values(node.inputs)
+      const references = !("recipe" in node) ? [node.media] : Object.values(node.recipe.inputs)
         .flatMap(bindingValues).flatMap(value => "media" in value ? [value.media] : []);
       for (const reference of references) {
         if (await matches(resolve(root, reference.path))) uses.add(`${path} · ${node.id}`);

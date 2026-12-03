@@ -40,10 +40,11 @@ function clamp(value: number) {
   return Math.min(1, Math.max(0, value));
 }
 
-export function ColorPicker({ label, value, disabled, onCommit, screenSampling = true }: {
+export function ColorPicker({ label, value, disabled, onPreview, onCommit, screenSampling = true }: {
   readonly label: string;
   readonly value: string;
   readonly disabled: boolean;
+  readonly onPreview?: ((color: string | undefined) => void) | undefined;
   readonly onCommit: (color: string) => void | Promise<void>;
   readonly screenSampling?: boolean;
 }) {
@@ -60,6 +61,7 @@ export function ColorPicker({ label, value, disabled, onCommit, screenSampling =
   const color = draft === undefined ? local?.color ?? hex : toHex(draft);
   useLayoutEffect(() => () => cancel.current?.(), [open, disabled, hex]);
 
+  const preview = (next: Hsv | undefined) => { setDraft(next); onPreview?.(next === undefined ? undefined : toHex(next)); };
   const commit = (next: Hsv, nextHex = toHex(next)) => {
     setDraft(undefined);
     if (disabled) return;
@@ -67,6 +69,7 @@ export function ColorPicker({ label, value, disabled, onCommit, screenSampling =
     const result = { color: nextHex, point: next };
     if (nextHex === hex) {
       setLast(result);
+      onPreview?.(undefined);
       return;
     }
     const pending = { ...result, base: hex };
@@ -93,17 +96,17 @@ export function ColorPicker({ label, value, disabled, onCommit, screenSampling =
     event.stopPropagation();
     blurPointerEditFocus(plane);
     cancel.current = trackPointerGesture(plane, event.pointerId, {
-      move: next => setDraft(pointAt(next)),
+      move: next => preview(pointAt(next)),
       release: next => {
         cancel.current = undefined;
         commit(pointAt(next));
       },
       cancel: () => {
         cancel.current = undefined;
-        setDraft(undefined);
+        preview(undefined);
       },
     });
-    setDraft(pointAt(event));
+    preview(pointAt(event));
   };
 
   return <Popover.Root open={open} onOpenChange={next => {
@@ -137,7 +140,7 @@ export function ColorPicker({ label, value, disabled, onCommit, screenSampling =
           </div>
           <div className="nle-color-hue" dir="ltr">
             <SliderField label="色相" value={point.hue} min={0} max={360} step={1} unit="°" origin={0} rail={undefined}
-              disabled={disabled} onPreview={hue => setDraft(hue === undefined ? undefined : { ...committed, hue })}
+              disabled={disabled} onPreview={hue => preview(hue === undefined ? undefined : { ...committed, hue })}
               onCommit={hue => commit({ ...committed, hue })}/>
           </div>
           <div className="nle-row-content nle-color-entry" dir="ltr">

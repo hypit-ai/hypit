@@ -163,7 +163,7 @@ provide localized messages for offerings and other presentation contributions. T
 message in the requested locale, then its parent locales, then the package's default locale, then the caller's
 literal fallback. Labels vary by locale while offering IDs, symbols and authored values use the same identities.
 An offering can also name a poster and optional motion preview using paths relative to the installed package root.
-The files ship with the package and belong to the offering's presentation.
+The files are [release files](distribution.md#release-files) of the package and belong to the offering's presentation.
 The package author declares each offering in `hypitPackage.catalog`. The Project selects offering IDs in
 `hypit.project.json`. Several offerings may choose the same Component or Operator symbol with different
 initial parameters, timing, titles or previews. Editing a placed occurrence updates its NLE document values.

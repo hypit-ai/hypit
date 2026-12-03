@@ -109,5 +109,7 @@ The delivery profile carries the output settings. The export result reports the 
 Canvas operations use a Project lease. `canvas open` launches the visual Product Session. See [Canvas operations and CLI](canvas-api.md#cli-投影).
 
 Project creation, Media import and single-frame review use the relevant Project, Media and NLE owner operations.
+Library browsing, index refresh, release preparation and offering acquisition use the
+[distribution operations](distribution.md#host-operations-and-callers) that creation surfaces call.
 Publication resource export uses the Environment's typed resource access. Acceptance of an output into Media
 remains a separate Project Action.

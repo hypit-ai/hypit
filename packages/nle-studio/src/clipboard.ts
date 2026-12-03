@@ -57,9 +57,7 @@ export function planStudioPaste(clipboard: StudioClipboard, project: NleProject,
         const parameters = { ...occurrence.parameters, ...Object.fromEntries(values) };
         copy = { ...occurrence, parameters, ...(refs.length === 0 ? {} : { parameterRefs: refs }) };
       }
-      if (copy.kind !== "present" || copy.picture === undefined || !("item" in copy.picture.layout)) return copy;
-      const provider = ids.get(copy.picture.layout.item);
-      return provider === undefined ? copy : { ...copy, picture: { ...copy.picture, layout: { item: provider } } };
+      return copy;
     }),
   }));
   const original = new Map(destination.tracks.map((track, index) => [track.id, { track, index }] as const));

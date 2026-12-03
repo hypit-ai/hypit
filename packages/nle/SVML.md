@@ -51,12 +51,12 @@ name current Project objects directly. There are no query, expression or fallbac
 | `svml` | `id`, `name`, `root` | `edit-rate` | `composition`, `parameter-record` |
 | `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | none | one `parameters` |
 | `composition` | `id`, `name`, `width`, `height` | none | `track`, `transition`, `matte`, `group` |
-| `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust`, `layout-item` |
+| `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust` |
 
 `root` references one Project-owned Composition. Sibling `composition` elements are listed in authored order.
 Root selection and nested Composition references resolve by ID. `edit-rate` is a positive rational frame grid such as
 `24000/1001`, defaulting to `30/1`. It is shared by all Compositions. Item times stay exact and delivery has its own rate. `width` and `height` define its positive, unit-neutral Picture
-canvas. `track.kind` is `picture`, `audio` or `layout`. The independent `picture-enabled` and `audio-enabled` booleans
+canvas. `track.kind` is `picture` or `audio`. The independent `picture-enabled` and `audio-enabled` booleans
 gate the Track's contributions in each signal. Audio Tracks set `picture-enabled="false"`. A Picture Track can
 carry Audio from its Presents. Tracks are authored bottom-to-top in one list.
 Each Item reserves its half-open time window within its Track. Windows on one Track are disjoint, including
@@ -66,7 +66,7 @@ commits, all commands in the transaction can still refer to the Track.
 
 The programme ends at the latest Present's directly placed Picture or Audio edge. A Picture used as a Matte source
 supplies only the alpha input to its relation. Audio on that Present can still extend the mix. Adjust windows apply
-inside the programme. Layout Items supply layout values to their consumers. The edit range reaches the end of the
+inside the programme. The edit range reaches the end of the
 last authored Item. Item enablement and Track signal switches gate evaluation while preserving those boundaries.
 
 Picture Tracks declare a `picture`, `text`, `subtitle`, `sticker`, `shape`, `filter`, `adjustment` or `effect` role. Audio Tracks
@@ -74,45 +74,6 @@ declare an `audio` or `effect` role. Text, subtitle and shape Tracks contain Com
 or Media Presents with a Picture appearance. Filter and adjustment
 Tracks contain Adjust Items. Adjust Items use a filter, adjustment or effect Track. Items on those roles carry a name.
 The authored Track order determines Picture paint order and the signal available to each Adjust.
-
-## Layout Items
-
-```xml
-<track id="layout" name="Layout" kind="layout" role="layout"
-       picture-enabled="false" audio-enabled="false">
-  <layout-item id="follow-speaker" path="layouts/interview.layout.json"
-               start="3/1" duration="1/1" enabled="true">
-    <source-time>
-      <linear target-start="0/1" target-end="1/1" source-start="0/1" rate="1/1" />
-    </source-time>
-  </layout-item>
-</track>
-```
-
-A Layout Item accepts `id`, `path`, `start`, `duration`, `enabled` and an optional `name`. Its `source-time`
-covers the Item's whole duration. The file path is relative to the Project root. A Picture's `<layout item="…" />`
-references an enabled Layout Item in the same Composition that covers its full interval. Several Picture Items can
-use the same Layout Item. A Layout track accepts only Layout Items and contributes no Picture, Audio or delivery
-duration.
-
-The UTF-8 `.layout.json` file has exactly these top-level keys.
-
-```json
-{
-  "format": "hypit.layout-source",
-  "sampleRate": { "numerator": 2, "denominator": 1 },
-  "samples": [
-    { "x": 120, "y": 80, "width": 1680, "height": 920, "fit": "cover" },
-    { "x": 160, "y": 96, "width": 1400, "height": 920, "fit": "cover", "contentX": 0.6 }
-  ]
-}
-```
-
-Each sample has the exact shape of an inline layout in the NLE API. Optional values use the ordinary layout
-defaults on every sample. The ordered samples occupy half-open intervals at the stated rational samples per
-second. Source duration equals the sample count divided by the sample rate. The Layout Item's own mapping selects
-samples in that finite range. Transition edge extension holds the consumer's first or last layout according to the
-side being extended.
 
 ## Present Items
 
@@ -227,20 +188,15 @@ pieces and their outward continuations. These joins keep each read's audio proce
 </picture>
 ```
 
-`layout` accepts a frame with explicit dimensions or a Composition-local Layout Item:
-
-```xml
-<layout item="follow-speaker" />
-```
+`layout` stores one static frame with explicit dimensions.
 
 An optional `crop` selects a rectangle from the original displayed Source before `layout` fits it to the frame.
 The `left`, `top`, `right` and `bottom` insets are fractions of the Source width or height. Each defaults to zero,
 and opposing insets must sum to less than one. For Media the Source uses its display interpretation. For a
 Component or a nested Composition it uses the extent of the published Picture. The crop belongs to the Item
-and remains independent of a linked layout.
+and remains independent of frame placement.
 
 `fit` is `fill`, `contain` or `cover`. `content-x` and `content-y` are optional normalized focal coordinates.
-A Layout Item reference supplies the complete layout from its sample, including fit and focal alignment.
 `cover` clips its fitted Picture at the frame edges before local Processes. Optional `mirrored="true"`
 reverses the frame's local X axis. Optional `rotation-degrees` then turns the frame clockwise about its centre
 in the parent Composition. Zero rotation and unmirrored orientation are the defaults. The writer normalizes

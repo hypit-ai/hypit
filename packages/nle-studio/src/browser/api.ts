@@ -219,9 +219,15 @@ export async function readAction(handle: string): Promise<NleStudioActionObserva
   return request(`api/actions/${encodeURIComponent(handle)}`);
 }
 
-export async function runAction(request: NleStudioActionRequest): Promise<NleStudioActionObservation> {
+export async function runAction(request: NleStudioActionRequest, signal?: AbortSignal): Promise<NleStudioActionObservation> {
+  signal?.throwIfAborted();
   const connection = actionEventConnection;
+  // Receive the handle even if the caller leaves while POST is in flight, so the Action can be cancelled.
   const initial = await startAction(request);
+  if (signal?.aborted) {
+    if (initial.state === "queued" || initial.state === "running") await cancelAction(initial.handle).catch(() => undefined);
+    signal.throwIfAborted();
+  }
   if (initial.state !== "queued" && initial.state !== "running") return initial;
   const { handle } = initial;
   return new Promise((resolve, reject) => {
@@ -230,6 +236,12 @@ export async function runAction(request: NleStudioActionRequest): Promise<NleStu
       settled = true;
       clearTimeout(deadline);
       actionWaiters.delete(handle);
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      if (settled) return;
+      clean();
+      void cancelAction(handle).catch(() => undefined).finally(() => reject(signal?.reason));
     };
     const check = (expired = false) => {
       void readAction(handle).then(action => {
@@ -250,6 +262,8 @@ export async function runAction(request: NleStudioActionRequest): Promise<NleStu
     };
     const deadline = setTimeout(() => check(true), 75_000);
     actionWaiters.set(handle, check);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) { abort(); return; }
     // A warm Action can finish before its POST response reaches the browser.
     if (recentActionCompletions.has(handle) || connection !== actionEventConnection) check();
   });

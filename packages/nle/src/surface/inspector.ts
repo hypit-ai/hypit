@@ -7,7 +7,6 @@ import type { PackageSymbol } from "../implementation.js";
 import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem } from "../managed-parameters.js";
 import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalRational,
   type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import type { NleLayoutSource } from "../layout-source.js";
 import { nleProcessControlDuration } from "../process-time.js";
 import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { indexNleProject } from "../indexing.js";
@@ -611,7 +610,6 @@ function processContexts(
   track: NleTrack,
   item: NleItem,
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
-  if (item.kind === "layout") return [];
   if (item.kind === "adjust") return [{
     context: {
       project, composition, track, item, process: item,
@@ -750,7 +748,6 @@ function sceneSection(
 export function createNleInspectorPresentationHost(
   contributions: readonly NleInspectorPresentationContribution[],
   authoring?: NleAuthoringHost,
-  readLayoutSource?: (path: string) => NleLayoutSource,
   componentDefinitions?: NleComponentDefinitions,
   packageMessage?: NleInspectorPackageMessage,
 ): NleInspectorPresentationHost {
@@ -893,28 +890,6 @@ export function createNleInspectorPresentationHost(
       const writable = !editing.lockedTracks.has(track.id);
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
       const displayedTitle = resolveNleItemTitle(project, item, observedTitle);
-      if (item.kind === "layout") {
-        const followers = composition.tracks.flatMap(track => track.items.filter(candidate =>
-          candidate.kind === "present" && candidate.picture !== undefined
-          && "item" in candidate.picture.layout && candidate.picture.layout.item === id));
-        const fields: NleInspectorSection["fields"][number][] = [
-          { id: "source", label: "源文件", control: "readout", value: item.path },
-          { id: "followers", label: "跟随片段", control: "readout",
-            value: followers.length === 0 ? "暂无" : followers.map(follower =>
-              resolveNleItemTitle(project, follower, observations.find(observation => observation.item === follower.id)?.title)).join("、") },
-        ];
-        if (readLayoutSource !== undefined) {
-          try {
-            readLayoutSource(item.path);
-          } catch (error) {
-            fields.push({ id: "source-status", label: "读取状态", control: "readout",
-              value: error instanceof Error ? error.message : "轨迹源读取失败" });
-          }
-        }
-        return { item: id, title: displayedTitle, processes: [], sections: [{
-          id: "nle-layout-track-source", domain: "where", owner: { kind: "nle" }, fields,
-        }] };
-      }
       const sections: NleInspectorSection[] = [];
       if (item.kind === "present" && item.source === "media-frame") {
         const { numerator, denominator } = exactTemporalRational(item.sourceTime.pieces[0]!.sourceAtStart);
@@ -927,12 +902,7 @@ export function createNleInspectorPresentationHost(
           ],
         });
       }
-      const layoutBinding = item.kind === "present" ? item.picture?.layout : undefined;
-      if (layoutBinding !== undefined && "item" in layoutBinding) {
-        const sourceItem = indexNleProject(project).item(layoutBinding.item)!.item;
-        sections.push({ id: nlePictureInspectorSections.trajectory, label: "布局来源", domain: "where", owner: { kind: "nle" },
-          fields: [{ id: "source", label: "轨迹", control: "readout", value: resolveNleItemTitle(project, sourceItem) }] });
-      } else if (item.kind === "present" && item.picture !== undefined) {
+      if (item.kind === "present" && item.picture !== undefined) {
         const layout = resolveNlePictureLayout(item.picture.layout);
         sections.push({
           id: nlePictureInspectorSections.placement,
@@ -1021,12 +991,12 @@ export function createNleInspectorPresentationHost(
             `NLE Inspector layout ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
             kind: "layout.update", fields: { [fieldId]: value },
-          }, undefined, scope);
+          }, scope);
         }
         if (fieldId === "fit") {
           assert(value === "fill" || value === "contain" || value === "cover",
             "NLE Inspector fit is invalid.");
-          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, undefined, scope);
+          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, scope);
         }
         throw new Error(`Unknown NLE Inspector Picture field: ${fieldId}.`);
       }

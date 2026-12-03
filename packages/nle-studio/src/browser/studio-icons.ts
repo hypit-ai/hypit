@@ -1,22 +1,11 @@
 import type { NleTrackRole } from "@hypit/nle";
 import { AudioLines, Blend, Blocks, Captions, Clapperboard, createLucideIcon, Film, Group, Layers, Link, Paintbrush, Palette, Pipette, Spline, Type, type LucideIcon } from "lucide-react";
 
-const layoutFrame = { d: "M3.5 8.5v-5h5m7 0h5v5m0 7v5h-5m-7 0h-5v-5", key: "frame" };
-
-export const stopFollowingLayoutIcon = createLucideIcon("LayoutUnfollow", [
-  ["path", layoutFrame],
-  ["path", { d: "M8.5 12h7", key: "minus" }],
-]);
-
 export const studioIcons = {
   assets: Clapperboard,
   component: Blocks,
   picture: Film,
   audio: AudioLines,
-  layout: createLucideIcon("LayoutSource", [
-    ["path", layoutFrame],
-    ["path", { d: "M8.5 12h7m-3.5-3.5v7", key: "anchor" }],
-  ]),
   text: Type,
   subtitle: Captions,
   sticker: createLucideIcon("StickerStack", [
@@ -73,10 +62,5 @@ export const timelineBadgeIcons = {
   matteSource: { Icon: createLucideIcon("MatteSource", [
     ["circle", { ...matteOutline, strokeDasharray: "3 4" }],
   ]), label: "遮罩源" },
-  layoutContent: { Icon: createLucideIcon("LayoutContent", [
-    ["path", layoutFrame],
-    ["rect", { x: "8.5", y: "8.5", width: "7", height: "7", rx: "1", fill: "currentColor", stroke: "none", key: "picture" }],
-  ]), label: "跟随布局" },
-  layoutSource: { Icon: studioIcons.layout, label: "布局源" },
   group: { Icon: Group, label: "组内联动" },
 } as const;

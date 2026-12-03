@@ -200,6 +200,10 @@ such as `@hypit/provider-hypihub` owns the mapping to its service, request suppo
 Provider-side submission, polling and collection protocol. It declares compatible ranges for the Model contracts
 it implements and for the Provider API.
 
+Model authoring fields describe the same available choices, defaults and integer ranges enforced by the request
+contract. For a field whose options vary with request mode, the Model declares the override alongside its base
+options. The Canvas Service and Studio resolve that description for the active mode.
+
 A Model package follows the model family. Separately selectable model variants retain separate Capability IDs,
 and input modes stay inside the Capability request. A Provider maps each supported mode to the service route it uses.
 For example, Seedance 2.5 and Seedance 2.5 Flash share one npm package, and each accepts text, frame and reference modes.

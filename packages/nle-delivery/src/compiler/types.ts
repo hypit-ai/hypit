@@ -1,7 +1,7 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlComponentFrameSize, HtmlPictureReconstruction, HtmlRgbTransfer, HtmlVisual } from "@hypit/html-program";
+import type { HtmlPictureReconstruction, HtmlRgbTransfer, HtmlVisual } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
-import type { NleLayoutSource, NlePictureRect } from "@hypit/nle";
+import type { NlePictureRect } from "@hypit/nle";
 import type {
   ExactTemporalValue,
   LocalTemporalDomain,
@@ -25,12 +25,6 @@ export type ResolvedSource = {
 
 export type PictureRead = {
   readonly spatialDomain: LocalSpatialDomain;
-  readonly component?: {
-    readonly itemDuration: ExactTemporalValue;
-    readonly clock?: TemporalMap;
-    readonly frame: HtmlComponentFrameSize;
-    readonly layout?: PictureLayoutRead;
-  };
 } & (
   | { readonly kind: "constant" }
   | { readonly kind: "signal"; readonly mapping: TemporalMap; readonly reconstruction?: HtmlPictureReconstruction }
@@ -51,7 +45,6 @@ export type Occurrence = {
   readonly audio?: TemporalMap;
 };
 
-export type PictureLayoutRead = { readonly source: NleLayoutSource; readonly mapping: TemporalMap };
 export type CompositionRead = {
   readonly child: CompilationGraph;
   readonly start: ExactTemporalValue;
@@ -64,8 +57,6 @@ export type PictureNode =
   | ({ readonly kind: "composition" } & CompositionRead)
   | { readonly kind: "restrict"; readonly input: PictureNodeId; readonly range: TemporalRange }
   | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion }
-  | ({ readonly input: PictureNodeId; readonly target: LocalSpatialDomain; readonly read: PictureLayoutRead }
-      & ({ readonly kind: "layout-fit"; readonly sample: NlePictureRect } | { readonly kind: "layout-place" }))
   | { readonly kind: "remap"; readonly input: PictureNodeId; readonly mapping: SpatialMap }
   | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[] }
   | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId }

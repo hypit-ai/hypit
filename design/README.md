@@ -34,6 +34,7 @@ Read the current system from authority toward implementation.
 - [Script and speech timing](script.md) — authored dialogue, caption correspondences, named source time and the
   explicit binding to a prepared transcript.
 - [Canvas 后端和项目文件](canvas.md) — Canvas 的项目文档、npm 边界、生成操作和 Studio。
+- [Canvas 生成后端](canvas-generation.md) — 模型装配、受控配方、报价、生成结果回填和文件历史。
 - [Canvas 操作与终端接口](canvas-api.md) — 修订事务、报价、提交恢复、卡片历史和采用。
 - [HTML 视听执行与导出 API](html-video-delivery.md) — NLE 编译、HTML/Audio Program、视频
   Delivery Action 与 npm 执行边界。
@@ -46,6 +47,7 @@ Read the current system from authority toward implementation.
 
 - [Application Home](application-home.md) — the application-level browser Surface, product launcher and shared local
   endpoint discovery.
+- [Canvas Studio 前端建设与验收](canvas-studio.md) — 输入与素材、节点反馈、画布手势和积分显示的分批补齐清单及验收状态。
 - [NLE Editing Surface](nle-surface.md) — guarded Project edits and caller-supplied editing context,
   finite observations and projection invalidation.
 - [NLE Studio](nle-studio.md) — NLE Product Provider, browser-session boundary, persistence and Media/preview ports.
@@ -53,6 +55,8 @@ Read the current system from authority toward implementation.
 - [NLE Studio 后端 API](nle-studio-api.md) — 现有接口总览，从左上角素材区开始逐项联调。
 - [NLE 后端能力审计](nle-backend-capability-audit.md) — 把产品验收能力映射到当前 Owner 事实、Product Operation、
   Executor Action 与实现缺口。
+- [NLE 与 SVML 架构全量审计](nle-architecture-review.md) — 对缓存优化、增量编译、`PictureSpace` 空间执行、
+  预览管线、SVML 表达能力与边界硬编码的顶层问题清单与演进建议。
 
 ### 5. Distribution and implementation growth
 
@@ -69,7 +73,7 @@ Read the current system from authority toward implementation.
 | How does a package reach the editor? | [Project package environment](project-host.md#package-environment) defines activation and offering selection. [Studio catalog](nle-studio.md#catalog-and-property-panel) defines cards and their placement. [Distribution](distribution.md#acquiring-an-offering) defines how an offering outside the Project is browsed and installed. |
 | What can the right panel edit? | [Inspector design](nle-studio-inspector.md) maps selected objects to fields. [Editing Surface](nle-surface.md#presentation-and-authoring-facets) defines the package contract and writeback. |
 | How do preview and export evaluate the edit? | [NLE compilation](nle.md#delivery-compilation) and [HTML delivery](html-video-delivery.md) define the evaluation and execution boundaries. |
-| What works today and what still needs a decision? | [Studio API](nle-studio-api.md) and the [capability audit](nle-backend-capability-audit.md) record current entry points and gaps. [Jensen](../examples/ranking-jensen/README.md#studio-observation-project) supplies an integrated walkthrough. |
+| What works today and what still needs a decision? | [Studio API](nle-studio-api.md), the [capability audit](nle-backend-capability-audit.md) and the [architecture review](nle-architecture-review.md) record current entry points, structural issues and gaps. [Jensen](../examples/ranking-jensen/README.md#studio-observation-project) supplies an integrated walkthrough. |
 
 The constitution precedes package layout. The other pages project it into engineering decisions. Exact
 schemas, operations and adapters live beside their owner code.

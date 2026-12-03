@@ -1,3 +1,6 @@
+import { addExactTemporalValues, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { studioGridPosition, studioPositionTime, studioFramePosition } from "../timeline-time.js";
+import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
@@ -7,10 +10,11 @@ import type { NleStudioTimelineDrop } from "../protocol.js";
 import { labelWidth, locateTimelineDrop, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
 
-export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "deltaFrames" | "alignment" | "target">;
-export type ItemDropContinuation = { readonly startFrame: number; readonly followAnchorTrack: boolean };
+export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "delta" | "alignment" | "target">;
+export type ItemDropContinuation = { readonly start: ExactTemporalValue; readonly followAnchorTrack: boolean };
 
 type FloatingItem = {
+  readonly start: ExactTemporalValue;
   readonly id: string;
   readonly title: string;
   readonly role: NleTimelineSceneTrack["role"];
@@ -70,12 +74,14 @@ function snapNeighbor(moving: readonly NleTimelineSceneItem[], stationary: reado
 }
 
 /** Session-local pointer feedback. The operation resolves destinations after release. */
-export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, editVersion, selection, onSelect, onMove }: {
+export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
   readonly scene: NleTimelineScene;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly pixels: number;
   readonly frame: number;
+  readonly playheadTime: ExactTemporalValue;
   readonly snap: boolean;
+  readonly frameGrid: boolean;
   readonly busy: boolean;
   readonly editVersion: number;
   readonly selection: readonly string[];
@@ -123,6 +129,17 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
       const id = element.dataset.pendingClipId!;
       if (ids.has(id)) origins.set(id, { element, bounds: element.getBoundingClientRect() });
     }
+    const authoredTime = createTimelineTimeIndex(scene, [playheadTime]);
+    const pendingTimes = new Map<number, ExactTemporalValue>();
+    for (const { item: member } of members) {
+      const pending = pendingItems.get(member.id);
+      if (pending) {
+        pendingTimes.set(pending.startFrame, pending.start);
+        pendingTimes.set(pending.startFrame + member.durationFrames,
+          addExactTemporalValues(pending.start, subtractExactTemporalValues(member.end, member.start)));
+      }
+    }
+    const editTime = (position: number) => pendingTimes.get(position) ?? authoredTime(position);
     const startOf = (candidate: NleTimelineSceneItem) => pendingItems.get(candidate.id)?.startFrame ?? candidate.startFrame;
     const boundaries = timelineSnapBoundaries(scene, ids);
     const movingEdges = members.flatMap(({ item }) => [startOf(item), startOf(item) + item.durationFrames]);
@@ -154,7 +171,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
         || lane?.kind === track.kind && lane.role === track.role && !lane.locked);
       const frameWidth = scale.current;
       const pointerDelta = timelineFrameAt(viewport, location.bounds, pointer.x, frameWidth) - pointerStart;
-      const raw = Math.max(Math.ceil(minimum), Math.round(pointerDelta));
+      const raw = Math.max(minimum, studioGridPosition(pointerDelta, scene.editRate, frameGrid));
       const destination = snap && !pointer.alt && valid && (raw !== 0 || target.kind !== "gap")
         ? (target.kind === "track" ? `track:${target.track}` : `gap:${target.before ?? ""}`) : undefined;
       if (destination !== snapDestination) {
@@ -166,11 +183,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
       if (destination !== undefined) {
         const generalSnap = () => snapTimelineEdges(movingEdges.map(value => value + pointerDelta), frame, boundaries, frameWidth, {
           held: heldSnap,
-          allows: value => {
-            const offset = snapDelta(value);
-            const frames = Math.round(offset);
-            return frames >= Math.ceil(minimum) && Math.abs(offset - frames) < 1e-6;
-          },
+          allows: value => snapDelta(value) >= minimum,
         });
         const general = heldSnap === undefined ? undefined : generalSnap();
         const retained = general !== undefined && general.frame === heldSnap?.frame && general.movingEdge === heldSnap.movingEdge;
@@ -179,8 +192,17 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
           : undefined;
         heldSnap = heldNeighbor === undefined ? (general ?? generalSnap()) : undefined;
       }
-      displacement = heldNeighbor?.delta ?? (heldSnap === undefined ? raw : Math.round(snapDelta(heldSnap)));
+      displacement = heldNeighbor?.delta ?? (heldSnap === undefined ? raw : snapDelta(heldSnap));
       const snapFrame = heldNeighbor?.frame ?? heldSnap?.frame;
+      const delta = heldNeighbor !== undefined
+        ? subtractExactTemporalValues(editTime(heldNeighbor.frame), (() => {
+          const moving = anchorLaneItems.find(value => value.id === heldNeighbor!.alignment.item)!;
+          return heldNeighbor.alignment.edge === "start" ? moving.start : moving.end;
+        })())
+        : heldSnap !== undefined ? subtractExactTemporalValues(editTime(heldSnap.frame), editTime(movingEdges[heldSnap.movingEdge]!))
+        : displacement === minimum ? subtractExactTemporalValues(editTime(0), editTime(-minimum))
+        : studioPositionTime(displacement, scene.editRate);
+      displacement = studioFramePosition(delta, scene.editRate);
       preview = members.flatMap((member): FloatingItem[] => {
         const { id } = member.item;
         const origin = origins.get(id);
@@ -189,14 +211,15 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
         const picture = pictures.get(id);
         return [{ id, title: timelineItemLabel(member.item, member.track.role), role: member.track.role,
           left: location.bounds.left + timelineOrigin
-            + (startOf(member.item) + (snapFrame === undefined ? pointerDelta : displacement)) * frameWidth - viewport.scrollLeft,
+            + (startOf(member.item) + displacement) * frameWidth - viewport.scrollLeft,
           top: origin.bounds.top + (movedVertically ? pointer.y - startY : 0),
           width: Math.max(8, member.item.durationFrames * frameWidth), height: origin.bounds.height,
+          start: addExactTemporalValues(editTime(startOf(member.item)), delta),
           startFrame: startOf(member.item) + displacement,
           durationFrames: member.item.durationFrames,
           ...(picture === undefined ? {} : { picture }) }];
       });
-      proposed = valid ? { anchor: item.id, items: seeds, deltaFrames: Math.round(displacement), target,
+      proposed = valid ? { anchor: item.id, items: seeds, delta, target,
         ...(heldNeighbor === undefined ? {} : { alignment: heldNeighbor.alignment }) } : undefined;
       setGesture({ ids: [...ids], floating: preview, ...(proposed === undefined ? {} : { intent: proposed }),
         ...(snapFrame === undefined ? {} : { snapFrame }) });
@@ -230,7 +253,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, snap, busy, edi
       const pending: SubmittedMove = { floating: preview, pixels: scale.current, scrollTop: viewport.scrollTop };
       flushSync(() => setSubmitted(previous => [...previous, pending]));
       const done = () => setSubmitted(previous => previous.filter(move => move !== pending));
-      const continuation = fromPending ? { startFrame: startOf(item) + displacement, followAnchorTrack } : undefined;
+      const continuation = fromPending ? { start: addExactTemporalValues(editTime(startOf(item)), accepted.delta), followAnchorTrack } : undefined;
       void onMove(accepted, continuation).then(done, done);
     };
     cancel.current = trackPointerGesture(capture, event.pointerId, { move, release: up, cancel: cleanup });

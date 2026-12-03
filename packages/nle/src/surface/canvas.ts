@@ -20,7 +20,7 @@ export const allNleCanvasAffordances: NleCanvasAffordancePolicy = {
   rotateFrame: true,
 };
 
-function source(item: Exclude<NleItem, { kind: "layout" }>): NleCanvasSceneLayer["source"] {
+function source(item: NleItem): NleCanvasSceneLayer["source"] {
   return item.kind === "adjust" ? "adjust" : item.source;
 }
 
@@ -31,20 +31,16 @@ export function resolveNleSpatialItemCapabilities(
   const composition = findNleComposition(project, editing.activeComposition);
   return composition.tracks.flatMap((track) => track.items.flatMap((item) => {
     if (item.kind !== "present" || item.picture === undefined) return [];
-    const timed = "item" in item.picture.layout;
     const writable = !editing.lockedTracks.has(track.id);
-    const editsLayout = writable && !timed;
     return [{
       item: item.id,
-      replaceLayout: editsLayout,
-      translateFrame: editsLayout,
-      resizeFrame: editsLayout,
-      rotateFrame: editsLayout,
-      setFit: editsLayout,
-      setFocus: editsLayout,
+      replaceLayout: writable,
+      translateFrame: writable,
+      resizeFrame: writable,
+      rotateFrame: writable,
+      setFit: writable,
+      setFocus: writable,
       setCrop: writable,
-      followLayout: writable && !timed,
-      unfollowLayout: writable && timed,
     }];
   }));
 }
@@ -60,7 +56,6 @@ export function assertNleSpatialEditAllowed(
     "layout.replace": "replaceLayout", "layout.update": "replaceLayout", "frame.transform": "replaceLayout",
     "frame.translate": "translateFrame", "frame.resize": "resizeFrame",
     "frame.rotate": "rotateFrame", "fit.set": "setFit", "focus.set": "setFocus", "crop.set": "setCrop",
-    "layout.follow": "followLayout", "layout.unfollow": "unfollowLayout",
   } as const;
   const allowed = capability[field[edit.kind]];
   if (!allowed) throw new Error(`NLE Item ${item} does not allow spatial edit ${edit.kind}.`);
@@ -101,7 +96,6 @@ export function projectNleCanvas(
   for (const track of composition.tracks) {
     if (track.kind !== "picture") continue;
     for (const item of track.items) {
-      if (item.kind === "layout") continue;
       const observation = byItem.get(item.id);
       const common = {
         id: item.id,
@@ -120,12 +114,6 @@ export function projectNleCanvas(
         continue;
       }
       if (item.picture === undefined) continue;
-      if ("item" in item.picture.layout) {
-        layers.push({ ...common, layoutItem: item.picture.layout.item,
-          ...(item.picture.crop === undefined ? {} : { crop: item.picture.crop }),
-          affordances: { select: true, translate: false, resize: false, rotate: false } });
-        continue;
-      }
       const layout = resolveNlePictureLayout(item.picture.layout);
       const crop = item.picture.crop;
       const extent = observation?.picture?.sourceExtent;

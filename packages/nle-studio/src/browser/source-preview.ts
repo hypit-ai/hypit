@@ -32,7 +32,7 @@ const empty: readonly SourcePreviewBlock[] = [];
 const cache = new Map<string, readonly SourcePreviewBlock[]>();
 const listeners = new Map<string, Set<() => void>>();
 const demandsByJob = new Map<string, Map<symbol, Demand>>();
-const running = new Map<string, Job>();
+const running = new Map<string, Job & { readonly controller: AbortController }>();
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
 const retainedBlocks = 192;
 let pumpScheduled = false;
@@ -53,8 +53,8 @@ function trim(): void {
   }
 }
 
-async function loadResource(resource: string, waveform: boolean): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
-  const response = await fetch(resource);
+async function loadResource(resource: string, waveform: boolean, signal: AbortSignal): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
+  const response = await fetch(resource, { signal });
   if (!response.ok) throw new Error("Source preview resource is unavailable.");
   if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
   const url = URL.createObjectURL(await response.blob());
@@ -89,7 +89,7 @@ function missing(selection: Selection, current: readonly SourcePreviewBlock[]): 
   return blocks.length === 0 ? undefined : { ...selection, blocks };
 }
 
-async function load({ key, media, generation, target, version, selection }: Request): Promise<void> {
+async function load({ key, media, generation, target, version, selection }: Request, signal: AbortSignal): Promise<void> {
   const needed = missing(selection, cache.get(key) ?? empty);
   if (needed === undefined) return;
   let request: NleStudioActionRequest;
@@ -106,21 +106,22 @@ async function load({ key, media, generation, target, version, selection }: Requ
     if (media === undefined || generation === undefined) return;
     request = { kind: "media.source-preview", media, expectedMediaGeneration: generation, ...needed };
   }
-  const action = await runAction(request);
+  const action = await runAction(request, signal);
+  signal.throwIfAborted();
   if (action.state === "failed") throw new Error(action.diagnostic);
   if (action.state !== "complete" || !("blocks" in action.result) || !action.result.blocks?.length) return;
   const waveform = needed.preset === "waveform";
   const decoded: SourcePreviewBlock[] = [];
-  const publish = () => publishPreviewBlocks(key, decoded.splice(0));
+  const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
   await Promise.all(action.result.blocks.map(async ({ resource, ...block }) => {
     try {
       decoded.push({ ...block,
         start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
         end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
-        ...(resource === undefined ? {} : await loadResource(resource, waveform)),
+        ...(resource === undefined ? {} : await loadResource(resource, waveform, signal)),
       });
       if (decoded.length === 1) queueMicrotask(publish);
-    } catch (error) { console.warn("Source preview resource could not be read.", error); }
+    } catch (error) { if (!signal.aborted) console.warn("Source preview resource could not be read.", error); }
   }));
   publish();
 }
@@ -188,6 +189,12 @@ function planJob(demands: ReadonlyMap<symbol, Demand>): Job | undefined {
 }
 
 function pump(): void {
+  for (const [id, job] of running) {
+    const positions = new Set(requested(job.request.selection));
+    const wanted = [...(demandsByJob.get(id)?.values() ?? [])].some(demand => listeners.has(demand.key)
+      && requested(demand.selection).some(position => positions.has(position)));
+    if (!wanted) job.controller.abort();
+  }
   const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
   for (const [id, demands] of demandsByJob) {
     if (running.has(id)) continue;
@@ -205,10 +212,18 @@ function pump(): void {
     if (counts[job.lane] >= laneLimits[job.lane] || (job.priority === refinementPriority && refining)) continue;
     const positions = requested(job.request.selection);
     for (const demand of demands.values()) for (const position of positions) demand.attempted.add(position);
-    running.set(id, job);
+    const controller = new AbortController();
+    running.set(id, { ...job, controller });
     counts[job.lane] += 1;
     if (job.priority === refinementPriority) refining = true;
-    void load(job.request).catch(error => console.warn("Source preview request failed.", error)).finally(() => {
+    void load(job.request, controller.signal).catch(error => {
+      if (!controller.signal.aborted) console.warn("Source preview request failed.", error);
+    }).finally(() => {
+      if (controller.signal.aborted) {
+        for (const demand of demandsByJob.get(id)?.values() ?? []) {
+          for (const position of positions) demand.attempted.delete(position);
+        }
+      }
       running.delete(id);
       schedulePump();
     });
@@ -255,6 +270,7 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
       if (owners.size > 0) return;
       listeners.delete(key);
       trim();
+      schedulePump();
     };
   }, [active, key]);
   const snapshot = useCallback(() => key === undefined ? empty : cache.get(key) ?? empty, [key]);
@@ -272,6 +288,7 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
     return () => {
       demands.delete(owner);
       if (demands.size === 0) demandsByJob.delete(job);
+      schedulePump();
     };
   }, [active, target, generation, key, media, priority, selection, version]);
   return blocks;

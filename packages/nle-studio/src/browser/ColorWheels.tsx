@@ -61,8 +61,9 @@ function offsetAt(x: number, y: number, maximum: number, step: number): Offset {
   return { a: within(x * scale), b: within(y * scale) };
 }
 
-export function ColorWheels({ value, onEdit, ...view }: InspectorGestureView & {
+export function ColorWheels({ value, onEdit, onPreview, ...view }: InspectorGestureView & {
   readonly value: NleInspectorColorWheels;
+  readonly onPreview: (edit: NleInspectorColorWheelEdit | undefined) => void;
   readonly onEdit: (edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
 }) {
   const [amountPreview, setAmountPreview] = useState<number>();
@@ -72,20 +73,22 @@ export function ColorWheels({ value, onEdit, ...view }: InspectorGestureView & {
   const display = pending.reduce(applyWheelEdit, value);
   return <div className="nle-color-wheels">
     <RangeField label="强度" value={amountPreview ?? display.amount * 100} range={{ minimum: 0, maximum: 100 }}
-      unit="%" disabled={!editable} onPreview={setAmountPreview} onCommit={amount => {
+      unit="%" disabled={!editable} onPreview={amount => { setAmountPreview(amount); onPreview(amount === undefined ? undefined : { kind: "amount", value: amount / 100 }); }} onCommit={amount => {
         setAmountPreview(undefined);
         if (amount / 100 !== display.amount) submit({ kind: "amount", value: amount / 100 });
+        else onPreview(undefined);
       }}/>
     <div className="nle-inspector-control-stack">
       {display.wheels.map(wheel =>
-        <WheelControl key={wheel.id} wheel={wheel} value={value} editable={editable} editVersion={view.editVersion} submit={submit}/>)}
+        <WheelControl key={wheel.id} wheel={wheel} value={value} editable={editable} editVersion={view.editVersion} submit={submit} onPreview={onPreview}/>)}
     </div>
   </div>;
 }
 
-function WheelControl({ wheel, value, editable, editVersion, submit }: {
+function WheelControl({ wheel, value, editable, editVersion, submit, onPreview }: {
   readonly wheel: NleInspectorColorWheel;
   readonly value: NleInspectorColorWheels;
+  readonly onPreview: (edit: NleInspectorColorWheelEdit | undefined) => void;
   readonly editable: boolean;
   readonly editVersion: number;
   readonly submit: (edit: NleInspectorColorWheelEdit) => void;
@@ -96,8 +99,10 @@ function WheelControl({ wheel, value, editable, editVersion, submit }: {
   const offset = draft ?? wheel;
   const maximum = value.offsetMaximum;
   const position = wheelPosition(offset, maximum);
+  const preview = (next: Offset | undefined) => { setDraft(next); onPreview(next === undefined ? undefined : { kind: "offset", wheel: wheel.id, ...next }); };
   const save = (next: Offset) => {
     if (next.a !== wheel.a || next.b !== wheel.b) submit({ kind: "offset", wheel: wheel.id, ...next });
+    else onPreview(undefined);
   };
   const start = (event: PointerEvent<HTMLButtonElement>) => {
     if (!editable || event.button !== 0 || !event.isPrimary || cancelGesture.current !== undefined) return;
@@ -114,15 +119,16 @@ function WheelControl({ wheel, value, editable, editVersion, submit }: {
     const locate = (point: { clientX: number; clientY: number }) => offsetAt(
       (point.clientX - centerX - grabX) / radius, (centerY + grabY - point.clientY) / radius, maximum, value.offsetStep,
     );
-    if (!grab) setDraft(locate(event));
+    if (!grab) preview(locate(event));
     cancelGesture.current = trackPointerGesture(disc, event.pointerId, {
-      move: next => setDraft(locate(next)),
+      move: next => preview(locate(next)),
       release: next => {
         cancelGesture.current = undefined;
         setDraft(undefined);
         if (!grab || next.clientX !== event.clientX || next.clientY !== event.clientY) save(locate(next));
+        else onPreview(undefined);
       },
-      cancel: () => { cancelGesture.current = undefined; setDraft(undefined); },
+      cancel: () => { cancelGesture.current = undefined; preview(undefined); },
     });
   };
   return <section className="nle-inspector-control-block" aria-label={wheel.label}>
@@ -150,19 +156,21 @@ function WheelControl({ wheel, value, editable, editVersion, submit }: {
         </button>
         <WheelLightness label={wheel.label} lightness={wheel.lightness} maximum={value.lightnessMaximum}
           step={value.lightnessStep} editable={editable} editVersion={editVersion}
+          onPreview={value => onPreview(value === undefined ? undefined : { kind: "lightness", wheel: wheel.id, value })}
           onCommit={value => submit({ kind: "lightness", wheel: wheel.id, value })}/>
       </div>
     </div>
   </section>;
 }
 
-function WheelLightness({ label, lightness, maximum, step, editable, editVersion, onCommit }: {
+function WheelLightness({ label, lightness, maximum, step, editable, editVersion, onPreview, onCommit }: {
   readonly label: string;
   readonly lightness: number;
   readonly maximum: number;
   readonly step: number;
   readonly editable: boolean;
   readonly editVersion: number;
+  readonly onPreview: (value: number | undefined) => void;
   readonly onCommit: (value: number) => void;
 }) {
   const [draft, setDraft] = useState<number>();
@@ -174,7 +182,8 @@ function WheelLightness({ label, lightness, maximum, step, editable, editVersion
   const thumb = lightnessPosition(fraction, lightnessRadius);
   const thumbAngle = -Math.asin(fraction * lightnessTravel / lightnessRadius) * 180 / Math.PI;
   const clamp = (value: number) => Math.max(-maximum, Math.min(maximum, value));
-  const save = (value: number) => { if (value !== lightness) onCommit(value); };
+  const preview = (value: number | undefined) => { setDraft(value); onPreview(value); };
+  const save = (value: number) => { if (value !== lightness) onCommit(value); else onPreview(undefined); };
   const start = (event: PointerEvent<SVGSVGElement>) => {
     if (!editable || event.button !== 0 || !event.isPrimary || cancelGesture.current !== undefined) return;
     const rail = event.currentTarget;
@@ -193,15 +202,16 @@ function WheelLightness({ label, lightness, maximum, step, editable, editVersion
       const next = vertical / lightnessTravel * maximum;
       return clamp(stepDecimal(0, step, Math.round(next / step)));
     };
-    if (!grab) setDraft(locate(event));
+    if (!grab) preview(locate(event));
     cancelGesture.current = trackPointerGesture(rail, event.pointerId, {
-      move: next => setDraft(locate(next)),
+      move: next => preview(locate(next)),
       release: next => {
         cancelGesture.current = undefined;
         setDraft(undefined);
         if (!grab || next.clientY !== event.clientY) save(locate(next));
+        else onPreview(undefined);
       },
-      cancel: () => { cancelGesture.current = undefined; setDraft(undefined); },
+      cancel: () => { cancelGesture.current = undefined; preview(undefined); },
     });
   };
   const reading = Number((current * 100).toFixed(4));

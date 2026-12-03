@@ -35,7 +35,7 @@ export function Row({ label, children }: {
   </div>;
 }
 
-export function TextField({ label, value, size = "long", disabled, title, invalid, describedBy, unit, commitEqualInput = false, onCancel, onCommit }: {
+export function TextField({ label, value, size = "long", disabled, title, invalid, describedBy, unit, commitEqualInput = false, onCancel, onPreview, onCommit }: {
   readonly label: string;
   readonly value: string;
   readonly size?: "short" | "long" | undefined;
@@ -46,21 +46,23 @@ export function TextField({ label, value, size = "long", disabled, title, invali
   readonly unit?: string;
   readonly commitEqualInput?: boolean;
   readonly onCancel?: () => void;
+  readonly onPreview?: ((value: string | undefined) => void) | undefined;
   readonly onCommit: (value: string) => void;
 }) {
   const [draft, setDraft] = useState<string>();
   const cancelled = useRef(false);
   const input = <input className="nle-text-field" data-field-size={size} aria-label={label} disabled={disabled} value={draft ?? value}
     title={title} aria-invalid={invalid} aria-describedby={describedBy}
-    onFocus={() => { cancelled.current = false; }} onChange={event => setDraft(event.target.value)}
+    onFocus={() => { cancelled.current = false; }} onChange={event => { setDraft(event.target.value); onPreview?.(event.target.value); }}
     onBlur={event => {
       const next = event.target.value;
       setDraft(undefined);
       if (!disabled && !cancelled.current && (next !== value || commitEqualInput && draft !== undefined)) onCommit(next);
+      else onPreview?.(undefined);
     }}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing) return;
-      if (event.key === "Escape") { cancelled.current = true; setDraft(undefined); onCancel?.(); }
+      if (event.key === "Escape") { cancelled.current = true; setDraft(undefined); onCancel?.(); onPreview?.(undefined); }
       else if (event.key !== "Enter") return;
       event.currentTarget.blur();
     }}/>;
@@ -97,11 +99,12 @@ function textReplacement(previous: string, next: string, selection: TextSelectio
   return { start, end: start + before.slice(prefix, end).join("").length, text: after.slice(prefix, nextEnd).join("") };
 }
 
-export function MultilineField({ label, value, disabled, compact, onCommit }: {
+export function MultilineField({ label, value, disabled, compact, onPreview, onCommit }: {
   readonly label: string;
   readonly value: string;
   readonly disabled: boolean;
   readonly compact?: boolean;
+  readonly onPreview?: ((edit: NleInspectorTextEdit | undefined) => void) | undefined;
   readonly onCommit?: ((edit: NleInspectorTextEdit) => void) | undefined;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -130,17 +133,19 @@ export function MultilineField({ label, value, disabled, compact, onCommit }: {
         state.current = next;
         selection.current = undefined;
         setDraft(next);
+        onPreview?.({ before: state.before, replacements: [...state.replacements] });
       }} onBlur={() => {
         const state = edit.current;
         reset();
         if (!disabled && state !== undefined && state.current !== state.before) {
           onCommit?.({ before: state.before, replacements: state.replacements });
-        }
+        } else onPreview?.(undefined);
       }} onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Escape") {
           event.stopPropagation();
           reset();
+          onPreview?.(undefined);
           event.currentTarget.blur();
         } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
           event.preventDefault();
@@ -189,11 +194,12 @@ type NumberFieldProps = {
   readonly prefix?: string;
   readonly label: string;
   readonly commitEqualInput?: boolean | undefined;
+  readonly onPreview?: ((value: number | undefined) => void) | undefined;
   readonly onCommit?: ((value: number, source: "input" | "step") => void) | undefined;
 };
 
 export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, whole = false, disabled, unit, prefix, label,
-  commitEqualInput = false, onCommit }: NumberFieldProps) {
+  commitEqualInput = false, onPreview, onCommit }: NumberFieldProps) {
   const [draft, setDraft] = useState<string>();
   const [focused, setFocused] = useState(false);
   const pointerFocus = useRef(false);
@@ -209,6 +215,7 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
       || (whole && !Number.isSafeInteger(parsed))) return;
     const next = clamp(parsed);
     if (next !== value || (source === "input" && commitEqualInput)) onCommit(next, source);
+    else onPreview?.(undefined);
   };
   const base = (draft === undefined ? undefined : format.parse(draft)) ?? value;
   const nudge = (direction: -1 | 1) => {
@@ -239,7 +246,11 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
           pointerFocus.current = event.button === 0 && document.activeElement !== event.currentTarget;
         }}
         onPointerCancel={() => { pointerFocus.current = false; }}
-        onChange={event => setDraft(event.target.value)}
+        onChange={event => {
+          setDraft(event.target.value);
+          const parsed = format.parse(event.target.value);
+          onPreview?.(parsed !== undefined && Number.isFinite(parsed) && (!whole || Number.isSafeInteger(parsed)) ? clamp(parsed) : undefined);
+        }}
         onBlur={() => {
           pointerFocus.current = false;
           setFocused(false);
@@ -252,7 +263,7 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
             nudge(event.key === "ArrowUp" ? 1 : -1);
           } else if (event.key === "Escape" || event.key === "Enter") {
             event.preventDefault();
-            if (event.key === "Escape") setDraft(undefined);
+            if (event.key === "Escape") { setDraft(undefined); onPreview?.(undefined); }
             else commit(draft === undefined ? undefined : format.parse(draft));
           }
         }}/>
@@ -285,16 +296,13 @@ export function RangeField({ label, valueLabel = label, value, range, step = 1, 
 }) {
   const [draft, setDraft] = useState<{ readonly base: number; readonly value: number }>();
   const display = draft?.base === value ? draft.value : value;
-  const preview = onPreview ?? ((next: number | undefined) => {
+  const preview = (next: number | undefined) => {
     setDraft(next === undefined ? undefined : { base: value, value: next });
-  });
+    onPreview?.(next);
+  };
   const commit = range === undefined || onCommit === undefined ? undefined : (next: number, source?: "input" | "step") => {
-    if (onPreview !== undefined) {
-      void onCommit(next);
-      return;
-    }
     if (next === value && !(source === "input" && commitEqualInput)) {
-      setDraft(undefined);
+      preview(undefined);
       return;
     }
     const pending = { base: value, value: next };
@@ -309,7 +317,7 @@ export function RangeField({ label, valueLabel = label, value, range, step = 1, 
           step={step} unit={unit} origin={slider?.origin ?? range.minimum} rail={slider?.rail}
           logarithmic={logarithmic} disabled={disabled || commit === undefined} onPreview={preview} onCommit={commit}/>}
       <NumberField label={valueLabel} value={display} whole={whole} step={step} unit={unit} disabled={disabled}
-        commitEqualInput={commitEqualInput}
+        commitEqualInput={commitEqualInput} onPreview={onPreview}
         {...(range === undefined ? {} : { min: range.minimum, max: range.maximum, onCommit: commit })}/>
     </div>
   </Row>;

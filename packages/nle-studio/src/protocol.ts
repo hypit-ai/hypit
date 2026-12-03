@@ -107,6 +107,8 @@ export type NleStudioPreviewProjection =
       readonly programme?: NleStudioProgrammeProjection };
 
 export type NleStudioProgrammeProjection = {
+  readonly contentRevision: number;
+  readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
   readonly generation: string;
   readonly composition: string;
   readonly projectRevision: number;
@@ -136,7 +138,7 @@ export type NleStudioDropDestination =
   | { readonly track: string }
   | { readonly gap: true; readonly before?: string };
 
-export type NleStudioTrimRange = { readonly minimum: number; readonly maximum: number };
+export type NleStudioTimeRange = { readonly minimum: ExactTemporalValue; readonly maximum: ExactTemporalValue };
 
 /** A speed in source seconds per Item second, anchored to a source position. */
 export type NleStudioSpeedPoint = { readonly source: ExactTemporalValue; readonly rate: TemporalRate };
@@ -159,9 +161,9 @@ export type NleStudioTimelineProjection = {
   readonly itemMedia: readonly { readonly item: string; readonly media: string }[];
   readonly previewSources: Readonly<Record<string, NleStudioTimelinePreview>>;
   readonly transitionTitles: Readonly<Record<string, string>>;
-  readonly trimRanges: Readonly<Record<string, Partial<Record<"start" | "end", NleStudioTrimRange>>>>;
-  readonly rollRanges: Readonly<Record<string, NleStudioTrimRange>>;
-  readonly transitionDurationRanges: Readonly<Record<string, NleStudioTrimRange>>;
+  readonly trimRanges: Readonly<Record<string, Partial<Record<"start" | "end", NleStudioTimeRange>>>>;
+  readonly rollRanges: Readonly<Record<string, NleStudioTimeRange>>;
+  readonly transitionDurationRanges: Readonly<Record<string, NleStudioTimeRange>>;
 };
 
 type TimelineSourceClock = { readonly sourceTime: TemporalMap; readonly duration: ExactTemporalValue };
@@ -204,8 +206,10 @@ export type NleStudioTimelinePreview = {
 };
 
 export type NleStudioStatus = NleEditingSurfaceStatus & {
+  readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
   /** Last write time of the accepted SVML document. */
   readonly savedAt: string;
+  readonly persistence: import("@hypit/nle").NleSaveStatus | { readonly state: "manual" };
 };
 
 /** Complete finite projection used to open one NLE Studio Product Session. */
@@ -239,7 +243,6 @@ export type NleStudioObservationRequest =
   | { readonly kind: "timeline-speed"; readonly edit: NleStudioSpeedEdit }
   | { readonly kind: "composition-actions"; readonly selection: NleStudioCompositionSelection }
   | { readonly kind: "canvas" }
-  | { readonly kind: "layout-at"; readonly item: string; readonly at: ExactTemporalValue; readonly generation?: string }
   | { readonly kind: "inspector"; readonly item: string }
   | { readonly kind: "transition-inspector"; readonly transition: string }
   | ({ readonly kind: "relation-sources" } & NleStudioRelationSourceSelection)
@@ -263,10 +266,6 @@ export type NleStudioObservation =
   | { readonly kind: "timeline-speed"; readonly value: NleStudioSpeedAvailability }
   | { readonly kind: "composition-actions"; readonly value: NleStudioCompositionActionsProjection }
   | { readonly kind: "canvas"; readonly value: NleCanvasScene }
-  | { readonly kind: "layout-at"; readonly value: {
-      readonly projectRevision: number; readonly composition: string; readonly item: string;
-      readonly layout: NlePictureLayout; readonly layoutItem?: string; readonly generation?: string;
-    } }
   | { readonly kind: "inspector"; readonly value: NleInspectorScene }
   | { readonly kind: "transition-inspector"; readonly value: NleTransitionInspectorScene }
   | { readonly kind: "relation-sources"; readonly value: NleStudioRelationSourcesProjection }
@@ -307,6 +306,12 @@ export type NleStudioProjectionEvent = {
   readonly generation?: number;
 };
 
+export type NleStudioDraftResponse = {
+  readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
+  readonly preview: NleStudioPreviewProjection;
+  readonly receipt?: NleStudioOperationReceipt;
+};
+
 export type NleStudioCommandRequest = {
   readonly command: NleEditingSurfaceCommand;
 };
@@ -317,7 +322,7 @@ export type NleStudioTimelineDrop = {
   readonly composition: string;
   readonly anchor: string;
   readonly items: readonly string[];
-  readonly deltaFrames: number;
+  readonly delta: ExactTemporalValue;
   readonly alignment?: { readonly item: string; readonly edge: "start" | "end"; readonly neighbor: string };
   readonly target:
     | { readonly kind: "track"; readonly track: string }
@@ -336,7 +341,7 @@ export type NleStudioCompositionSelection = NleStudioCompositionOperation & {
 export type NleStudioMediaDrop = NleStudioCompositionOperation & {
   readonly kind: "media.drop";
   readonly media: string;
-  readonly atFrame: number;
+  readonly at: ExactTemporalValue;
   readonly target: NleStudioDropDestination;
 };
 
@@ -363,7 +368,7 @@ export type NleStudioCompositionActionsProjection = {
 
 export type NleStudioTimelineCut = NleStudioCompositionOperation & {
   readonly items: readonly string[];
-  readonly atFrame: number;
+  readonly at: ExactTemporalValue;
 };
 
 export type NleStudioTimelineCutsProjection = {
@@ -378,7 +383,7 @@ export type NleStudioTimelineCutsProjection = {
 
 type NleStudioTimedPlacement = NleStudioCompositionOperation & {
   readonly track?: string;
-  readonly atFrame: number;
+  readonly at: ExactTemporalValue;
   readonly durationFrames?: number;
 };
 
@@ -392,26 +397,26 @@ type NleStudioPresentPlacement = NleStudioTimedPlacement & (
 );
 
 export type NleStudioRelationSourceSelection = NleStudioCompositionOperation & {
-  readonly relation: "matte" | "layout";
+  readonly relation: "matte";
   readonly item: string;
 };
 
 export type NleStudioRelationSourcesProjection = {
   readonly sources: readonly string[];
-  readonly unavailable?: "no-source" | "outside-range" | "locked" | "ineligible" | "invalid-source";
+  readonly unavailable?: "no-source" | "outside-range" | "locked" | "ineligible";
 };
 
 export type NleStudioTimelineEdit = NleStudioCompositionOperation & (
-  | { readonly kind: "timeline.trim"; readonly items: readonly string[]; readonly edge: "start" | "end"; readonly atFrame: number }
-  | { readonly kind: "timeline.slip"; readonly item: string; readonly deltaFrames: number }
+  | { readonly kind: "timeline.trim"; readonly items: readonly string[]; readonly edge: "start" | "end"; readonly at: ExactTemporalValue }
+  | { readonly kind: "timeline.slip"; readonly item: string; readonly delta: ExactTemporalValue }
   | { readonly kind: "timeline.retime"; readonly item: string; readonly rate: TemporalRate }
   | { readonly kind: "timeline.speed-curve"; readonly item: string; readonly points: readonly NleStudioSpeedPoint[] }
-  | { readonly kind: "timeline.roll"; readonly left: string; readonly right: string; readonly atFrame: number }
-  | { readonly kind: "timeline.ripple-trim"; readonly item: string; readonly tracks: readonly string[]; readonly atFrame: number }
-  | { readonly kind: "timeline.split"; readonly items: readonly string[]; readonly atFrame: number }
+  | { readonly kind: "timeline.roll"; readonly left: string; readonly right: string; readonly at: ExactTemporalValue }
+  | { readonly kind: "timeline.ripple-trim"; readonly item: string; readonly tracks: readonly string[]; readonly at: ExactTemporalValue }
+  | { readonly kind: "timeline.split"; readonly items: readonly string[]; readonly at: ExactTemporalValue }
   | { readonly kind: "timeline.remove"; readonly items: readonly string[] }
   | { readonly kind: "timeline.ripple-remove"; readonly items: readonly string[]; readonly tracks: readonly string[] }
-  | { readonly kind: "timeline.close-gap"; readonly tracks: readonly string[]; readonly atFrame: number }
+  | { readonly kind: "timeline.close-gap"; readonly tracks: readonly string[]; readonly at: ExactTemporalValue }
 );
 
 export type NleStudioSpeedEdit = Extract<NleStudioTimelineEdit, { kind: "timeline.retime" | "timeline.speed-curve" }>;
@@ -426,13 +431,13 @@ export type NleStudioOperation =
   | (NleStudioCompositionOperation & {
       readonly kind: "media.place-on-new-tracks";
       readonly media: readonly string[];
-      readonly atFrame: number;
+      readonly at: ExactTemporalValue;
     })
   | (NleStudioCompositionOperation & { readonly kind: "track-lock.set"; readonly track: string; readonly locked: boolean })
   | (NleStudioCompositionOperation & { readonly kind: "track-layout-link.set"; readonly track: string; readonly linked: boolean })
   | (NleStudioCompositionOperation & { readonly kind: "timeline.track-reorder"; readonly track: string; readonly before?: string })
   | (NleStudioCompositionOperation & { readonly kind: "clipboard.copy" | "clipboard.cut"; readonly items: readonly string[] })
-  | (NleStudioCompositionOperation & { readonly kind: "clipboard.paste"; readonly atFrame: number })
+  | (NleStudioCompositionOperation & { readonly kind: "clipboard.paste"; readonly at: ExactTemporalValue })
   | (NleStudioPresentPlacement & {
       readonly kind: "media.materialize";
       readonly media: string;
@@ -441,7 +446,7 @@ export type NleStudioOperation =
   | (NleStudioCompositionOperation & {
       readonly kind: "media.freeze";
       readonly item: string;
-      readonly atFrame: number;
+      readonly at: ExactTemporalValue;
       readonly durationFrames?: number;
     })
   | (NleStudioOfferingPlacement & NleStudioOfferingReference & {
@@ -461,13 +466,13 @@ export type NleStudioOperation =
       readonly durationFrames?: number;
     } & (
       | { readonly items: readonly [string, string] }
-      | { readonly track: string; readonly atFrame: number }
+      | { readonly track: string; readonly at: ExactTemporalValue }
     ))
   | (NleStudioCompositionOperation & NleStudioOfferingReference & {
       readonly kind: "transition.replace"; readonly transition: string; readonly durationFrames?: number;
     })
   | (NleStudioCompositionOperation & {
-      readonly kind: "transition.resize"; readonly transition: string; readonly durationFrames: number;
+      readonly kind: "transition.resize"; readonly transition: string; readonly duration: ExactTemporalValue;
     })
   | (NleStudioCompositionOperation & { readonly kind: "transition.remove"; readonly transition: string })
   | (NleStudioCompositionOperation & {
@@ -482,7 +487,7 @@ export type NleStudioOperation =
   | (NleStudioCompositionOperation & { readonly kind: "composition.compound"; readonly items: readonly string[]; readonly name: string })
   | (NleStudioCompositionOperation & { readonly kind: "composition.duplicate"; readonly source: string })
   | (NleStudioCompositionOperation & { readonly kind: "composition.make-unique" | "composition.explode"; readonly item: string })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.enter"; readonly item: string; readonly atFrame: number })
+  | (NleStudioCompositionOperation & { readonly kind: "composition.enter"; readonly item: string; readonly at: ExactTemporalValue })
   | (NleStudioCompositionOperation & { readonly kind: "composition.select"; readonly target: string })
   | (NleStudioCompositionOperation & { readonly kind: "composition.return" })
   | (NleStudioCompositionOperation & { readonly kind: "audio.detach"; readonly item: string; readonly track?: string })

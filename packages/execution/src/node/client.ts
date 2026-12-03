@@ -2,8 +2,8 @@ import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  InvocationIdentityConflict, type ExecutionCapabilityProjection, type ExecutionClient, type ExecutionEnvironment,
-  type ExecutionFinding, type InvocationAddress, type InvocationObservation, type Publication,
+  InvocationIdentityConflict, InvocationRejected, type ExecutionCapabilityProjection, type ExecutionClient, type ExecutionEnvironment,
+  type ExecutionFinding, type InvocationAddress, type InvocationObservation,
 } from "../index.js";
 import { encodeInvocation, invocationContentType } from "./transport.js";
 
@@ -113,6 +113,7 @@ export class NodeExecutionHostClient {
               if (error instanceof ExecutionHostError && error.code === "invocation-conflict" && options?.invocation !== undefined) {
                 throw new InvocationIdentityConflict({ environment: id, invocation: options.invocation });
               }
+              if (error instanceof ExecutionHostError && error.code === "invocation-rejected") throw new InvocationRejected(error.message, { cause: error });
               throw error;
             }
           },
@@ -129,14 +130,14 @@ export class NodeExecutionHostClient {
           cancel: address => this.request(path(address) + "/cancel", { method: "POST", signal: lifetime }),
           publication: address => read(path(address) + "/publication"),
           openResource: async (address, output, resource) => {
-            const publication = await read<Publication>(path(address) + "/publication");
-            const outputs = publication?.outputs;
-            const resources = outputs && Object.hasOwn(outputs, output) ? outputs[output]!.resources : undefined;
-            const metadata = resources && Object.hasOwn(resources, resource) ? resources[resource] : undefined;
-            if (metadata === undefined) throw new Error(`Unknown Publication resource ${output}/${resource}.`);
             const url = path(address) + `/resources/${encodeURIComponent(output)}/${encodeURIComponent(resource)}`;
+            const { headers } = await this.#send(url, { method: "HEAD", signal: lifetime });
+            const mediaType = headers.get("content-type");
+            if (mediaType === null) throw new Error("Execution Host returned no resource media type.");
+            const length = headers.get("content-length");
+            const size = length === null ? undefined : Number(length);
             const send = this.#send.bind(this);
-            return { mediaType: metadata.mediaType, size: metadata.size, bytes: (async function* () {
+            return { mediaType, ...(size === undefined ? {} : { size }), bytes: (async function* () {
               const response = await send(url, { signal: lifetime });
               if (response.body === null) throw new Error("Execution Host returned an empty response stream.");
               yield* Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);

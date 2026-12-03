@@ -2,6 +2,9 @@
 
 > 一张 Canvas 对应一份项目文档。具体 Reader、类型和命令契约位于 owner 包内。
 
+生成流程见 [Canvas 生成后端设计](canvas-generation.md)。
+前端交互的分批建设与验收见 [Canvas Studio 前端建设与验收](canvas-studio.md)。
+
 ## Canvas 拥有的事实
 
 Canvas 面向制作图片、视频或音频素材。执行能力是否可用由所选 Environment 决定；模型是否作为卡片出现，
@@ -27,7 +30,7 @@ Execution Environment。Environment 管理账号、并发、运行状态、回�
 | `@hypit/canvas` | Canvas Reader、序列化、事务和打开期 Service。 |
 | `@hypit/canvas/node` | 同一发行单元下的文件适配和 Project Owner Provider。通过 ProjectHost 打开共享 Service，使用 Media 读取和项目的 Execution client 实现单节点准备、历史和采用。 |
 | `@hypit/canvas-studio` | Canvas Product Provider、会话协议、本地 HTTP 适配和浏览器界面。 |
-| Model 包，如 `@hypit/gpt-image` 和 `@hypit/seedance` | 确切 Capability、请求验证和输出定义。需要用于 Canvas 时，通过独立的 `./hypit` 入口发布创作目录项和端口描述，沿用现有模型配置中的选项、默认值、媒体角色和限制。 |
+| Model 包，如 `@hypit/gpt-image` 和 `@hypit/seedance` | 确切 Capability、请求验证和输出定义。需要用于 Canvas 时，通过独立的 `./hypit` 入口发布创作目录项、端口和面板描述。端口描述包含各模式的选项、默认值和限制。面板描述声明主文本、表层字段及折叠组。 |
 | `@hypit/execution` 和选定的 Provider | 报价、提交、观察、取消、Publication 和资源流。Provider 实现由应用或 worker 部署选择。 |
 | `@hypit/hypit` | 在发行版里组装 Canvas Product Session 所需后端，并给 CLI 和 API 接同一组类型化操作。 |
 
@@ -124,38 +127,82 @@ project/
   "nodes": [
     {
       "id": "still",
-      "capability": "@hypit/gpt-image/gpt-image-2",
-      "inputs": { "mode": { "value": "text" }, "prompt": { "value": "A glass city at dusk" } }
+      "media": "image",
+      "recipe": {
+        "model": {
+          "package": "@hypit/gpt-image",
+          "symbol": "gpt-image-2"
+        },
+        "inputs": {
+          "mode": {
+            "value": "text"
+          },
+          "prompt": {
+            "value": "A glass city at dusk"
+          }
+        }
+      }
     },
     {
       "id": "motion",
-      "capability": "@hypit/seedance/seedance-2.5-flash",
-      "inputs": {
-        "mode": { "value": "frames" },
-        "prompt": { "value": "Slow dolly forward" },
-        "firstFrame": { "from": { "node": "still", "output": "image" }, "personReference": false }
+      "media": "video",
+      "recipe": {
+        "model": {
+          "package": "@hypit/seedance",
+          "symbol": "seedance-2.5-flash"
+        },
+        "inputs": {
+          "mode": {
+            "value": "frames"
+          },
+          "prompt": {
+            "value": "Slow dolly forward"
+          },
+          "firstFrame": {
+            "from": {
+              "node": "still",
+              "output": "image"
+            }
+          }
+        }
       }
     }
   ],
-  "layout": { "still": { "x": 50, "y": 100 }, "motion": { "x": 460, "y": 100 } },
+  "layout": {
+    "still": {
+      "x": 50,
+      "y": 100
+    },
+    "motion": {
+      "x": 460,
+      "y": 100
+    }
+  },
   "results": {
     "still": {
-      "invocations": [{ "environment": "env.22222222-2222-4222-8222-222222222222", "invocation": "11111111-1111-4111-8111-111111111111" }],
-      "selected": {
-        "image": {
-          "address": { "environment": "env.22222222-2222-4222-8222-222222222222", "invocation": "11111111-1111-4111-8111-111111111111" },
-          "output": "image",
-          "resource": "image-1"
+      "invocations": [
+        {
+          "environment": "env.22222222-2222-4222-8222-222222222222",
+          "invocation": "11111111-1111-4111-8111-111111111111"
         }
+      ],
+      "current": {
+        "kind": "resource",
+        "address": {
+          "environment": "env.22222222-2222-4222-8222-222222222222",
+          "invocation": "11111111-1111-4111-8111-111111111111"
+        },
+        "output": "image",
+        "resource": "image-1"
       }
     }
   }
 }
 ```
 
-选中项包含确切的输出和资源名。同一个 Invocation 可以产生多张图或多个音频资源，每次选择有明确
-对象。结构化结果按具名输出读取，并通过其类型和目标 owner 的契约接收。正在执行的 Invocation
-显示在卡片记录里。会话重新观察进度和结果时读取 Environment，选择动作由调用者显式发出。
+生成节点保存固定的媒体类型和明确的模型配方。每个节点提供一个该类型的输出口。运行地址列记录节点历史，
+当前引用指向等待中的 Invocation 或该运行发布的一个确切文件。生成成功时 Canvas 选用该运行首个匹配文件，
+其他发布文件也进入历史。待确认、失败或零产物时保留当前 Invocation 地址，诊断由运行观察返回。
 
 ## 后端调用
 
@@ -166,9 +213,10 @@ project/
    需求，详细校验在准备报价或提交时由 Model 契约执行。
 2. **准备、报价和提交。** 捕获 Canvas 修订和输入选择，将 literal、Media 引用与确切 Publication
    资源解析为一份 Model 请求和具名资源。报价与提交共用这份准备逻辑。报价调用 `ExecutionClient.quote`；
-   提交先保存附着地址，再调用 `start`。用户改选素材或移动卡片时，已接受的 Invocation 使用提交时的输入。
+   提交先原子保存附着地址和当前 Invocation 引用，再调用 `start`。用户改选素材或移动卡片时，已接受的 Invocation 使用提交时的输入。
 3. **观察和选择。** 通过 `get`、`publication` 和 `openResource` 读取 Environment 的事实。
-   Canvas 提供有限投影和会话可用的预览能力。选择结果单独提交一条 Canvas 事务。
+   Canvas 开始时核对当前引用，随后周期观察。发布文件可读取时，单写入事务比对当前地址并保存选用。
+   历史文件按发布时间平铺，显式改选具体文件后立即供下游读取。
 4. **采用。** 图片、视频和音频交给 Project Media 的接收动作。Node 端从 Publication 流到临时文件，
    调用现有 `adoptFile`。Media Executor 负责探测生成文件。完成后可以显式在 Canvas 新增 Media 卡片，
    或在 NLE 放置一个 Media occurrence。现有 Media 卡片可以直接用于生成请求。
@@ -179,9 +227,15 @@ Execution 对同一地址只接受一次。重开时使用 [同地址查询](can
 ## 在 Studio 工作
 
 在 Application Home 选择 Canvas，输入项目中的画布路径，或运行 `hypit canvas open <path>`。通过工具栏
-添加模型、导入素材，选中卡片后编辑配方和输入。拖动或调整尺寸后保存卡片位置。生成历史可以预览、选择和
-采用。选择一个输出后，连到该输出的下游配方会在下一次报价或提交时读取这一选择。
+按类别浏览项目模型和导入素材。选中卡片即可编辑横排参考素材、提示词和生成参数，镜头保留原位。
+报价和生成记录更新时，编辑区保持可见和可输入。
+展开编辑区会保留正在编辑的提示词。模型选择由 Canvas 提供。Studio 按模型包的声明排列当前模式的表层字段和「更多设置」，
+并把离散数值渲染为下拉选项。拖动或调整尺寸后保存卡片位置。
+卡片按当前修订和执行端点报价，配方缺项或上游未选结果时在编辑区给出诊断，提交沿用报价的修订和端点。
+卡片可观察当前任务、发起新一轮生成或请求取消。生成后首个匹配文件自动选用，其他文件可在平铺历史中
+预览、选用和采用。当前生成完成并保存文件前，下游配方无法报价或提交。
 
-「加入剪辑」可以将 Project Media 放入明确选择的 NLE 文档、Composition 和位置。对于生成结果，操作先采用
-所选产物，再把得到的 Media 引用交给 NLE 的放置操作。放置会话默认打开 SVML 的根 Composition，
-切换 Composition 只更新本次放置的视图。放置回执给出 Item 和 Track。
+拖动和调整尺寸使用 Studio 的本地预览。松手后，画布保留最终位置与尺寸，直到该修订化编辑被确认，
+失败时恢复当前文档的位置与尺寸。操作期间卡片悬停提示暂停，选中卡片的面板在原地淡出并立即停止接收输入。
+
+生成结果通过「加入项目素材」显式采用为 Project Media。Canvas 与 NLE 仅通过共享的 Project Media 目录联动，不直接读写或放置到 NLE 时间线文档。

@@ -53,8 +53,9 @@ function applyCurveEdit(curve: NleInspectorCurve, edit: NleInspectorCurveEdit): 
   return [...points.slice(0, right), { id: edit.point, x: edit.x, y: edit.y }, ...points.slice(right)];
 }
 
-export function CurvePlot({ plot, onEdit, ...view }: InspectorGestureView & {
+export function CurvePlot({ plot, onEdit, onPreview, ...view }: InspectorGestureView & {
   readonly plot: NleInspectorCurvePlot;
+  readonly onPreview: (curve: string, edit: NleInspectorCurveEdit | undefined) => void;
   readonly onEdit: (curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
 }) {
   const [channel, setChannel] = useState(plot.curves[0]!.id);
@@ -68,7 +69,7 @@ export function CurvePlot({ plot, onEdit, ...view }: InspectorGestureView & {
   if (plot.display === "stacked") return <div className="nle-inspector-control-stack">
     {curves.map(curve => <section key={curve.id} className="nle-inspector-control-block nle-curve-plot" aria-label={curve.label}>
       <CurveGraph active={curve} overlays={[]} minimumSpacing={plot.minimumSpacing} maximumPoints={plot.maximumPoints}
-        editable={editable} editVersion={view.editVersion} onEdit={edit => submit({ curve: curve.id, edit })}/>
+        editable={editable} editVersion={view.editVersion} onPreview={edit => onPreview(curve.id, edit)} onEdit={edit => submit({ curve: curve.id, edit })}/>
     </section>)}
   </div>;
   return <div className="nle-inspector-control-block nle-curve-plot" data-curve-channel={active.input}>
@@ -79,17 +80,18 @@ export function CurvePlot({ plot, onEdit, ...view }: InspectorGestureView & {
     </div>
     <CurveGraph key={active.id} active={active} overlays={curves.filter(curve => curve.id !== active.id)}
       minimumSpacing={plot.minimumSpacing} maximumPoints={plot.maximumPoints}
-      editable={editable} editVersion={view.editVersion} onEdit={edit => submit({ curve: active.id, edit })}/>
+      editable={editable} editVersion={view.editVersion} onPreview={edit => onPreview(active.id, edit)} onEdit={edit => submit({ curve: active.id, edit })}/>
   </div>;
 }
 
-function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable, editVersion, onEdit }: {
+function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable, editVersion, onPreview, onEdit }: {
   readonly active: NleInspectorCurve;
   readonly overlays: readonly NleInspectorCurve[];
   readonly minimumSpacing: number;
   readonly maximumPoints: number;
   readonly editable: boolean;
   readonly editVersion: number;
+  readonly onPreview: (edit: NleInspectorCurveEdit | undefined) => void;
   readonly onEdit: (edit: NleInspectorCurveEdit) => void;
 }) {
   const [selection, setSelection] = useState<string>();
@@ -103,6 +105,7 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
   const highY = active.offset?.maximum ?? 1;
   useLayoutEffect(() => () => cancelGesture.current?.(), [editVersion, editable]);
 
+  const preview = (edit: PointEdit | undefined) => { setDraft(edit); onPreview(edit); };
   const displayed = draft === undefined ? points : applyCurveEdit(active, draft);
   const selected = points.find(point => point.id === selection);
   const canRemove = editable && selected !== undefined && selected.x > 0 && selected.x < 1;
@@ -148,20 +151,20 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
     };
     const changedPosition = (next: globalThis.PointerEvent) => Math.hypot(next.clientX - originX, next.clientY - originY) >= 2;
     const creating = point === undefined && location === undefined;
-    if (creating) setDraft(makeEdit(event.nativeEvent));
+    if (creating) preview(makeEdit(event.nativeEvent));
     cancelGesture.current = trackPointerGesture(surface, event.pointerId, {
       move: next => {
-        setDraft(creating || changedPosition(next) ? makeEdit(next) : undefined);
+        preview(creating || changedPosition(next) ? makeEdit(next) : undefined);
       },
       release: next => {
         cancelGesture.current = undefined;
         if (!creating && !changedPosition(next)) {
-          setDraft(undefined);
+          preview(undefined);
           return;
         }
         const edit = makeEdit(next);
         if (point !== undefined && edit.x === point.x && edit.y === point.y) {
-          setDraft(undefined);
+          preview(undefined);
           return;
         }
         setDraft(undefined);
@@ -169,7 +172,7 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
         setSample(undefined);
         onEdit(edit);
       },
-      cancel: () => { cancelGesture.current = undefined; setDraft(undefined); },
+      cancel: () => { cancelGesture.current = undefined; preview(undefined); },
     });
   };
 

@@ -107,11 +107,11 @@ A Component Present stores:
 - explicit package-defined Media input references;
 
 The selected package supplies the local Picture extent and `HtmlVisual` through `hypit.nle-render`.
-Delivery supplies every Component visual callback with read-only Source time, Item-local time, Item duration and
-the resolved Item frame dimensions. These are runtime observations of NLE facts. The package chooses their
-meaning. Caption Fine uses Source time for word timing and the Item window for its configured whole-cue entrance
-and exit. The Studio example Flag uses Source time for the wave, the Item window to unfurl and fold, and the
-frame dimensions to choose its arrangement.
+Delivery supplies each Component visual callback with only the selected exact Source time. Component parameters
+own content dimensions, internal events and any animation rate. The same parameters, resources and Source time
+produce the same source picture independently of occurrence placement, trimming, retiming and output sampling.
+NLE owns the occurrence window, source-time mapping, crop, fit, Processes and placement. Caption word timing and
+ranking entrance/exit events are authored in component Source coordinates.
 [Component render contract](../packages/nle-delivery/README.md#project-package-render-contributions)
 
 For a Component with editable Media inputs, its authoring contribution declares each current slot's identity,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { applyNleTransaction, indexNleComposition, isNleMatteTarget, isNlePicturePresent, nleItemCovers, nleLayoutItemSourceMap,
-  type NleCommand, type NleComposition, type NleLayoutSource, type NleProject } from "@hypit/nle";
+import { applyNleTransaction, indexNleComposition, isNleMatteTarget, isNlePicturePresent, nleItemCovers,
+  type NleCommand, type NleComposition, type NleProject } from "@hypit/nle";
 import type { NleStudioRelationSourcesProjection, NleStudioRelationSourceSelection } from "./protocol.js";
 
 type RelationTimeline = {
@@ -14,33 +14,8 @@ export function planMatteBinding(composition: NleComposition, content: string, s
   return { kind: "matte.add", composition: composition.id, matte };
 }
 
-export function projectRelationSources(context: RelationTimeline, request: NleStudioRelationSourceSelection,
-  readLayoutSource: (path: string) => NleLayoutSource): NleStudioRelationSourcesProjection {
-  return request.relation === "matte" ? projectMatteSources(context, request.item)
-    : projectLayoutSources(context, request.item, readLayoutSource);
-}
-
-function projectLayoutSources(context: RelationTimeline, content: string,
-  readLayoutSource: (path: string) => NleLayoutSource): NleStudioRelationSourcesProjection {
-  const target = indexNleComposition(context.composition).item(content);
-  if (target === undefined || !isNlePicturePresent(target.item) || "item" in target.item.picture.layout) {
-    return { sources: [], unavailable: "ineligible" };
-  }
-  if (context.lockedTracks.has(target.track.id)) return { sources: [], unavailable: "locked" };
-  const enabled = context.composition.tracks.flatMap(track => track.kind === "layout"
-    ? track.items.flatMap(item => item.kind === "layout" && item.enabled ? [item] : []) : []);
-  if (enabled.length === 0) return { sources: [], unavailable: "no-source" };
-  const covering = enabled.filter(item => nleItemCovers(item, target.item));
-  if (covering.length === 0) return { sources: [], unavailable: "outside-range" };
-  const sources = covering.flatMap(item => {
-    try {
-      nleLayoutItemSourceMap(item, readLayoutSource(item.path));
-      return [item.id];
-    } catch {
-      return [];
-    }
-  });
-  return sources.length > 0 ? { sources } : { sources, unavailable: "invalid-source" };
+export function projectRelationSources(context: RelationTimeline, request: NleStudioRelationSourceSelection): NleStudioRelationSourcesProjection {
+  return projectMatteSources(context, request.item);
 }
 
 function projectMatteSources(context: RelationTimeline, content: string): NleStudioRelationSourcesProjection {

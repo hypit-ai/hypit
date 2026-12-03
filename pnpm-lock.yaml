@@ -261,6 +261,9 @@ importers:
       '@hypit/html-program':
         specifier: workspace:^0.1.0
         version: link:../html-program
+      '@hypit/html-video':
+        specifier: workspace:^0.1.0
+        version: link:../html-video
       '@hypit/media-local':
         specifier: workspace:^0.1.0
         version: link:../media-local

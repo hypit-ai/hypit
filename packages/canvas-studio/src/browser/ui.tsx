@@ -15,26 +15,33 @@ export function IconButton({ label, className, ...props }: ButtonHTMLAttributes<
 export function Notice({ message, problem, close }: { message: string; problem: boolean; close: () => void }) {
   const reduced = useReducedMotion();
   return <AnimatePresence>{message && <motion.div {...enterMotion(reduced)} className={`canvas-notice${problem ? " problem" : ""}`} role={problem ? "alert" : "status"}>
-    {problem && <AlertCircle size={18}/>}<span>{message}</span><IconButton label={t("Dismiss", "关闭提示")} onClick={close}><X size={15}/></IconButton>
+    {problem && <AlertCircle size={17}/>}<span>{message}</span><IconButton label={t("Dismiss", "关闭提示")} onClick={close}><X size={15}/></IconButton>
   </motion.div>}</AnimatePresence>;
 }
 
-export function Dialog({ title, children, close, wide = false }: { title: string; children: ReactNode; close: () => void; wide?: boolean }) {
+export function Dialog({ title, children, close, wide = false, lightbox = false, headerExtra }: {
+  title: string; children: ReactNode; close: () => void; wide?: boolean; lightbox?: boolean; headerExtra?: ReactNode;
+}) {
   const reduced = useReducedMotion();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
-  return createPortal(<motion.dialog ref={dialog} aria-label={title} className={`canvas-dialog${wide ? " wide" : ""}`}
+  return createPortal(<motion.dialog ref={dialog} aria-label={title}
+    className={`canvas-dialog${wide ? " wide" : ""}${lightbox ? " lightbox" : ""}`}
     onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => { if (event.target === event.currentTarget) close(); }} {...popupMotion(reduced, .8)}>
+    onClick={event => { if (event.target === event.currentTarget) close(); }} {...popupMotion(reduced, .94)}>
     <div className="canvas-dialog-inner">
-      <header><strong>{title}</strong><IconButton label={t("Close", "关闭")} onClick={close}><X size={16}/></IconButton></header>
+      <header>
+        <strong>{title}</strong>
+        {headerExtra}
+        <IconButton label={t("Close", "关闭")} onClick={close}><X size={15}/></IconButton>
+      </header>
       {children}
     </div>
   </motion.dialog>, document.body);
 }
 
-export function DraftField({ value, revision, label, placeholder, multiline, numeric, onSave }: {
-  value: string; revision: string; label?: string; placeholder?: string | undefined; multiline?: boolean; numeric?: boolean;
+export function DraftField({ value, revision, label, placeholder, multiline, numeric, disabled = false, onSave }: {
+  value: string; revision: string; label?: string; placeholder?: string | undefined; multiline?: boolean; numeric?: boolean; disabled?: boolean;
   onSave(value: string, revision: string): Promise<void>;
 }) {
   const [draft, setDraft] = useState(value);
@@ -48,7 +55,7 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
     }
   }, [draft, value, revision]);
   async function save(expected = base.current.revision) {
-    if (pending.current !== undefined || draft === base.current.value) return;
+    if (disabled || pending.current !== undefined || draft === base.current.value) return;
     pending.current = draft;
     try {
       await onSave(draft, expected);
@@ -58,7 +65,7 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
     finally { pending.current = undefined; }
   }
   const props = {
-    "aria-label": label, placeholder, value: draft,
+    "aria-label": label, placeholder, value: draft, disabled,
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.currentTarget.value),
     onBlur: () => void save(),
   };
@@ -74,14 +81,14 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
 
 type Option = { value: string; label: string };
 
-export function Picker({ label, value, options, onChange, disabled = false }: {
-  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean;
+export function Picker({ label, value, options, onChange, disabled = false, className = "select-trigger", displayValue }: {
+  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string; displayValue?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [portal, setPortal] = useState<HTMLElement>();
   return <Menu.Root modal={false} onOpenChange={open => { if (open) setPortal(trigger.current?.closest("dialog") ?? undefined); }}>
-    <Menu.Trigger ref={trigger} disabled={disabled} className="select-trigger" aria-label={label}>
-      <span>{options.find(option => option.value === value)?.label ?? value}</span><ChevronDown size={13}/>
+    <Menu.Trigger ref={trigger} disabled={disabled} className={className} aria-label={label}>
+      <span>{displayValue ?? options.find(option => option.value === value)?.label ?? value}</span><ChevronDown size={13}/>
     </Menu.Trigger>
     <Menu.Portal {...(portal ? { container: portal } : {})}><Menu.Positioner className="dropdown-positioner" sideOffset={5} collisionPadding={12}>
       <Menu.Popup className="dropdown-content dropdown-menu">

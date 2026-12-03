@@ -6,8 +6,8 @@
 
 ## 面板按选中对象切换
 
-先确定编辑目标，再组装可用区块。轨道的 `role` 提供产品类别，`kind` 决定轨道承载画面、音频或布局。
-Item 的 `kind` 区分 `Present`、`Adjust` 和 `Layout`，Present 的 `source` 决定从哪里读信号。
+先确定编辑目标，再组装可用区块。轨道的 `role` 提供产品类别，`kind` 决定轨道承载画面或音频。
+Item 的 `kind` 区分 `Present` 和 `Adjust`，Present 的 `source` 决定从哪里读信号。
 实际有哪些画面、声音和处理区块，由对象的字段与编辑能力决定。组件、算子和转场的精确
 `(package, symbol)` 决定包参数的表单。Studio 统一安排标题、区块、控件和选中态。
 
@@ -16,7 +16,6 @@ Item 的 `kind` 区分 `Present`、`Adjust` 和 `Layout`，Present 的 `source` 
 | 未选中 | 时间线 | 当前时间线与剪辑文档 |
 | 单个 Present | 按角色和能力组装 | 内容、可用的信号操作、布局、裁剪和处理链 |
 | 单个 Adjust | 按轨道角色显示滤镜、调节或特效 | 算子参数 |
-| 单个 Layout | 布局轨迹 | 轨迹源与跟随片段 |
 | 单个 Transition | 转场 | 包开放的效果参数 |
 | 多选 Item | 选区 | 已选片段数量 |
 
@@ -45,7 +44,7 @@ Studio 以组件或算子的名称为标题，将根表单放入一个分区。�
 右栏根据选中对象的编辑能力组装页面。包提供正文、样式或效果等自己负责的字段。有挂载的 Process 时提供「处理」。
 有画面的 Present 在组件参数后显示「空间」。位置、对齐画布、尺寸、旋转和适配直接平铺。等比适配可用时，
 根据裁剪后的源画面尺寸显示有效方向的框内对齐。开启轨头的「空间联动」后，空间区显示整轨编辑及受影响的片段数。
-预览手势按各自的画框应用相对变化，属性栏输入将当前字段写入整轨的自有布局。轨迹绑定显示轨迹来源。
+预览手势按各自的画框应用相对变化，属性栏输入将当前字段写入整轨的自有布局。
 「裁剪」是「空间」内默认收起的折叠组，展开后可调整源画面四边的裁剪百分比。裁剪写回当前片段，沿用片段的编辑权限。
 有合适源映射的定时媒体或子时间线显示「变速」，有「空间」时排在它之后。可用时显示「倍率」及 `×` 单位，
 倍率沿用调节的滑杆和数值框，滑杆按倍率比例分配位置，`1×` 居中。允许倒放时显示单独的开关。
@@ -54,7 +53,7 @@ Studio 以组件或算子的名称为标题，将根表单放入一个分区。�
 倍率和曲线共用一份草稿。底部显示带 `s` 的时长读数和确认、取消图标，拖动时更新预估时长，松手后由 NLE 校验草稿。
 应用通过校验的草稿才写回项目，取消恢复当前片段时长。同一片段应用后保留曲线的展开状态。
 Item 的放置和时间裁剪由时间线操作表达。右键菜单根据轨道锁和相关关系提供「停用片段」或「启用片段」。
-字幕词时刻、转场时长和 Process 的定位仍分别属于各自的编辑对象。布局轨迹页展示源文件和当前跟随者。
+字幕词时刻、转场时长和 Process 的定位仍分别属于各自的编辑对象。
 
 ### 包的交换方式
 
@@ -76,7 +75,7 @@ NLE 先读取当前值和引用，再调用拥有该参数结构的包。Studio 
 
 ### 标题跟随对象的来源
 
-媒体与定格采用 Media 素材库的显示文件名，子时间线采用所引用的 Composition 名称，布局轨迹采用源文件名。
+媒体与定格采用 Media 素材库的显示文件名，子时间线采用所引用的 Composition 名称。
 组件和算子的标题由安装包按精确符号提供。文字和字幕同时有标题与正文，时间线卡片有正文时优先显示正文。
 `Item.name` 保留为 SVML 的作者标注。NLE Editing Surface 统一产出显示值，供时间线、预览选框、拖拽和属性面板消费。
 
@@ -93,50 +92,76 @@ Studio 根据选中对象使用这个标题组装分区。
 
 ## SVML 键值树
 
-下列路径按 NLE 的内存类型书写。磁盘编码由 [SVML 格式](../packages/nle/SVML.md) 定义。
+下列路径用 [NLE 内存类型](../packages/nle/src/types.ts) 的字段名表示 SVML 持久事实。磁盘编码由
+[SVML 格式](../packages/nle/SVML.md) 定义。`?` 表示可省略，`[]` 表示有序列表。
 
 ```text
 NleProject
-├─ format、id、name
-├─ rootComposition
-├─ editRate { numerator, denominator }
-├─ parameterRecords[]? { id, name, component { package, symbol }, group, parameters }
+├─ format: hypit.nle-project
+├─ id, name
+├─ rootComposition → Composition ID
+├─ editRate { numerator, denominator } → 编辑帧格
+├─ parameterRecords[]?
+│  ├─ id, name, group
+│  ├─ component { package, symbol }
+│  └─ parameters { 参数名 → 值 }
 └─ compositions[]
    ├─ id, name, canvas { width, height }
    ├─ tracks[]
-   │  ├─ id, name, kind, pictureEnabled, audioEnabled
-   │  ├─ role
-   │  │  ├─ kind: picture → picture | text | subtitle | sticker | shape | filter | adjustment | effect
-   │  │  ├─ kind: audio   → audio | effect
-   │  │  └─ kind: layout  → layout
+   │  ├─ id, name, pictureEnabled, audioEnabled
+   │  ├─ kind 与 role
+   │  │  ├─ picture → picture | text | subtitle | sticker | shape | filter | adjustment | effect
+   │  │  └─ audio   → audio | effect
    │  └─ items[]
    │     ├─ 共用字段 { id, name?, enabled, start, duration }
    │     ├─ kind: present
-   │     │  ├─ sourceTime { pieces[] }
-   │     │  ├─ source: media        → asset { path }
-   │     │  ├─ source: media-frame  → asset { path }，取样点在唯一零速段的 sourceAtStart
-   │     │  ├─ source: component    → component, parameters, parameterRefs?, media?
-   │     │  ├─ source: composition  → composition, sourceWindow? { start, duration, boundaries? }
-   │     │  ├─ picture { layout, crop?, processes?, reconstruction? }，按来源取用
-   │     │  │  └─ layout → 内联画框 | { item: Layout Item ID }
-   │     │  └─ audio   { processes? }，按来源取用
-   │     ├─ kind: adjust
-   │     │  └─ operator, parameters, controlTime
-   │     └─ kind: layout
-   │        ├─ path → 项目根目录相对的 .layout.json 文件
-   │        └─ sourceTime { pieces[] } → 从 Layout Item 局部时间读布局源时间
-   ├─ transitions[] { id, name?, outgoing, incoming, duration, operator, parameters }
-   ├─ mattes[]      { id, content, matte }
-   └─ groups[]      { id, items[] }
+   │     │  ├─ sourceTime → 时间映射
+   │     │  └─ 按 source 取用以下同层字段
+   │     │     ├─ media        → asset { path }, picture?, audio?
+   │     │     ├─ media-frame  → asset { path }, picture
+   │     │     ├─ component    → component { package, symbol }, picture
+   │     │     │                 parameters, parameterRefs[]?, media? { 输入名 → { path } }
+   │     │     └─ composition  → composition: Composition ID, picture, audio
+   │     │                       sourceWindow? { start, duration, boundaries[]? }
+   │     └─ kind: adjust
+   │        ├─ operator { package, symbol }, parameters
+   │        └─ controlTime → 时间映射
+   ├─ transitions[]
+   │  ├─ id, name?, outgoing: Item ID, incoming: Item ID, duration
+   │  └─ operator { package, symbol }, parameters
+   ├─ mattes[] { id, content: Item ID, matte: Item ID }
+   └─ groups[] { id, items[]: Item IDs }
 ```
 
-布局轨迹由同一构图内的画面引用。布局源文件包含 `format: "hypit.layout-source"`、`sampleRate` 和
-`samples[]`，每个样本是一份完整的画框。每个画面按同一构图时刻分别读取自己的源内容和轨迹布局。
-轨迹必须启用并覆盖引用者的完整区间。`layout-at` 提供指定时刻的完整布局。
+```text
+时间映射
+└─ pieces[]
+   ├─ 共用字段 { target { start, end }, sourceAtStart }
+   ├─ linear → rate { numerator, denominator }, wrap? { start, end }
+   └─ cubic  → sourceControl1, sourceControl2, sourceAtEnd
 
-`picture.reconstruction` 是 `media` 和 `media-frame` 的可选采样方式，
-裁剪记录在本次使用的源画面坐标中。Picture 或 Audio 的 `processes[]` 元素有
-`id / operator / enabled / parameters / controlTime`。源时间、处理控制时间和 Item 在父时间线的位置各有自己的坐标。
+picture
+├─ layout → 内联静态画框
+│  └─ 画框 { x, y, width, height, fit, rotationDegrees?, mirrored?, contentX?, contentY? }
+├─ crop? { left?, top?, right?, bottom? }
+├─ processes[]? → Process
+└─ reconstruction? { using { package, symbol }, parameters } → 仅媒体与定格
+
+audio
+└─ processes[]? → Process
+
+Process
+├─ id, enabled
+├─ operator { package, symbol }, parameters
+└─ controlTime
+   ├─ 时间映射加 controlDuration?
+   └─ 贴边 { edge: start | end, duration, controlDuration }
+```
+
+`start`、`duration` 等时间用精确值 `{ ticks, timeBase { numerator, denominator } }`。定格的 `sourceTime` 只有一个
+零速直线段，其 `sourceAtStart` 是固定取样点。缩放、播放头和选中对象由 Studio 会话维护。
+
+裁剪记录在本次使用的源画面坐标中。源时间、处理控制时间和 Item 在父时间线的位置各有自己的坐标。
 字幕词头词尾、组件内部时间和动画关键点留在所属包的参数内，由包选择开放哪些字段。
 
 贴纸和形状的目录条目均物化为 `present / component`。首批分别使用
@@ -151,7 +176,7 @@ NLE 通过 `picture.layout` 摆放该源画面，并在「空间」中提供布�
 
 ## Item 分类
 
-时间线上的 Item 有 `present`、`adjust` 和 `layout` 三种 `kind`。Present 再按 `source` 细分为四种。
+时间线上的 Item 有 `present` 和 `adjust` 两种 `kind`。Present 再按 `source` 细分为四种。
 同一种来源可在不同轨道角色下出现，例如文字和字幕都是 Component Present。转场由两端片段在
 `transitions[]` 中建立关系，有独立的选中和属性投影。
 
@@ -179,7 +204,6 @@ Adjust 由算子、参数及其生效区间定义，有滤镜、调节或特效�
 | 音频 · 媒体 | `audio` 轨，`present / media` | 可用的变速与音频处理。音频文件和视频分离出的声音共用此结构 |
 | 文字 | `text` 轨，`present / component` | 正文、文字外观和对齐，随后是空间。普通段落保留作者换行，用字体实测得到自然尺寸 |
 | 字幕 | `subtitle` 轨，`present / component` | 字幕段表和样式。正文由包读取，供时间线卡片与字幕列表显示 |
-| 布局轨迹 | `layout` 轨，`layout` Item | 源文件和跟随片段 |
 | 转场 | `transitions[]` 中的关系 | 包开放的效果参数。时长由时间线的转场把手编辑 |
 | 滤镜 | `filter` 轨，`adjust` | 滤镜作者开放的字段，例如淡暖胶片的强度 |
 | 调节 | `adjustment` 轨，`adjust` | 标准色彩、明暗、HSL、曲线、色轮、细节与 LUT。新建和从预设添加共用表单 |
@@ -354,15 +378,15 @@ Fine Caption 在同一份根表单内编辑字幕。组件参数的 `caption.par
 连续空白只形成一个词边界，显式换行重置行内计数。达到上限后在下一词前换行。
 组件按正文、字体和换行规则排版，使用 HTML 固有尺寸测量得到整句的源尺寸。逐段时刻沿用各段自身的时间。
 「空间」使用测得的源尺寸进行适配和放置。
-折叠组先排列「间距」和共用外观，随后是「高亮」「词盒」「逐段动画」「整句动画」。
+折叠组先排列「间距」和共用外观，随后是「高亮」「词盒」「逐段动画」。
 「底框」随字幕样式共享，覆盖整句。「词盒」使用词段几何。两者都在排版之外绘制，可以同时显示。
 「高亮」分别设置当前段或已读段的变色和下划线。「词盒」沿各段文字独立绘制底框，可选当前段或已读段。
 开启效果后才显示其参数。已读词盒可以分段绘制或连成一片。
 「逐段动画」先选整句、逐段或逐字显现，再依次调入场、强调和出场，沿用段表的源时间。
 段入场仅在逐段或逐字显现时可调，强调作用于当前读到的段。
-选整句显现会关掉段入场。「整句动画」读取公开的 `time.item` 和 `time.itemDuration`，按当前 Item 首尾对整条
-字幕做入场和出场。分割后，两段沿用各自的读取窗口和原字幕的段时刻，整句动画则按各段的新边缘求值。
-两组都在选定效果后显示相应时长。[组件渲染时空契约](../packages/nle-delivery/README.md#project-package-render-contributions)
+选整句显现会关掉段入场。动画帧率由字幕样式的 `motionRate` 显式声明，帧数在这个源时间尺度上解释，
+与节目输出帧率独立。已读词盒的结束时刻来自字幕段表的最后源时刻。分割、裁剪和变速保留原字幕内部时刻；
+NLE 只决定如何取用这段源画面。[组件渲染契约](../packages/nle-delivery/README.md#project-package-render-contributions)
 
 Fine Caption 在字幕段表下声明「样式」选择器，属于同一份根表单。控件声明的 `style` 参数组以组件定义为准，
 用顶层键指定整批值。选「无」时这批值写入当前 Item，选具名样式时写入 SVML 的对应 Project 记录。
@@ -395,13 +419,6 @@ Studio 按当前帧率取样预览，改变帧率不改写已有时间值。
 写回按包的语义编辑提交 `transition-inspector.edit`。例如 Jensen 的「叠化」分区显示「缓动」一行。
 时间线的转场把手在公共切点两侧同步伸缩，
 以 `transition.resize` 提交有理时长。转场目录和放置操作决定使用的效果和初值。
-
-### 布局轨迹
-
-Layout 单选时，在「布局轨迹」页直接显示源文件与跟随片段。跟随片段由当前 Composition 的绑定推导。
-NLE 的 Layout Source 读取器通过 Project Files 校验源文件。读取失败时，面板在路径与绑定信息下显示诊断。
-轨迹的起点和裁剪末端由时间线操作编辑，沿用源时限和绑定覆盖校验。轨迹的样本由引用的项目文件保存。
-选中跟随片段时，「空间」显示当前轨迹。适配方式和框内对齐来自轨迹样本。源裁剪在「空间」中独立编辑。
 
 ## 滤镜、调节和特效的表单
 

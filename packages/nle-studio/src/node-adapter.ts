@@ -1,3 +1,4 @@
+import type { NleDraftRequest, NleDraftEdit } from "@hypit/nle/surface";
 import { createReadStream, createWriteStream, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -56,17 +57,6 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     return { kind: "action", handle: action.handle };
   }
   const keys = Object.keys(value);
-  if (request.kind === "layout-at") {
-    if (keys.some(key => !["kind", "item", "at", "generation"].includes(key)) || !identity(request.item)
-      || (request.generation !== undefined && !identity(request.generation))) {
-      throw new Error("Layout observation requires one Item, exact Composition time and an optional Programme generation.");
-    }
-    const raw = record(request.at, "Layout observation time");
-    record(raw.timeBase, "Layout observation time base");
-    const at = raw as Parameters<typeof assertExactTemporalValue>[0];
-    assertExactTemporalValue(at, "Layout observation time");
-    return { kind: "layout-at", item: request.item, at, ...(request.generation === undefined ? {} : { generation: request.generation }) };
-  }
   if (request.kind === "timeline-drop") {
     const drop = operationRequest(request.drop);
     if (keys.length !== 2 || drop.kind !== "timeline.drop") throw new Error("NLE Studio Timeline drop observation is invalid.");
@@ -83,8 +73,8 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     if (keys.length !== 2 || "kind" in input || operation.kind !== "timeline.split") {
       throw new Error("NLE Studio Timeline cuts observation is invalid.");
     }
-    const { composition, expectedProjectRevision, items, atFrame } = operation;
-    return { kind: "timeline-cuts", cut: { composition, expectedProjectRevision, items, atFrame } };
+    const { composition, expectedProjectRevision, items, at } = operation;
+    return { kind: "timeline-cuts", cut: { composition, expectedProjectRevision, items, at } };
   }
   if (request.kind === "timeline-speed") {
     const edit = operationRequest(request.edit);
@@ -104,7 +94,7 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
   }
   if (request.kind === "relation-sources") {
     const { relation, item, composition, expectedProjectRevision } = request;
-    if (keys.length !== 5 || (relation !== "matte" && relation !== "layout")
+    if (keys.length !== 5 || relation !== "matte"
       || !identity(item) || !identity(composition) || typeof expectedProjectRevision !== "number"
       || !Number.isSafeInteger(expectedProjectRevision) || expectedProjectRevision < 0) {
       throw new Error("NLE Studio source selection requires an Item, relation, Composition and Project revision.");
@@ -129,7 +119,7 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     throw new Error("NLE Studio observation kind is invalid.");
   }
   return { kind: request.kind as Exclude<NleStudioObservationRequest["kind"],
-    "inspector" | "component-inputs" | "relation-sources" | "layout-at" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
+    "inspector" | "component-inputs" | "relation-sources" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
     | "timeline-speed" | "composition-actions" | "transition-inspector"> };
 }
 
@@ -174,6 +164,29 @@ function commandRequest(value: unknown): NleEditingSurfaceCommand {
   return request as NleEditingSurfaceCommand;
 }
 
+function draftRequest(value: unknown): NleDraftRequest {
+  const input = record(value, "NLE draft request");
+  if (!identity(input.id)) throw new Error("NLE draft requires an identity.");
+  if (input.kind === "begin" && Object.keys(input).length === 3 && Number.isSafeInteger(input.expectedProjectRevision)
+    && Number(input.expectedProjectRevision) >= 0) return input as NleDraftRequest;
+  if (input.kind === "cancel" && Object.keys(input).length === 2) return input as NleDraftRequest;
+  if ((input.kind !== "replace" && input.kind !== "commit") || !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= 0
+    || !Array.isArray(input.edits) || input.edits.length === 0 || input.edits.length > 256
+    || Object.keys(input).length !== (input.kind === "commit" ? 5 : 4)
+    || input.kind === "commit" && !identity(input.operationId)) throw new Error("NLE draft request is invalid.");
+  const edits = input.edits.map(value => {
+    const edit = record(value, "NLE draft edit");
+    if ("expectedProjectRevision" in edit) throw new Error("NLE draft edits use their pinned base revision.");
+    const command = commandRequest({ command: { ...edit, expectedProjectRevision: 0 } });
+    if (command.kind === "project.undo" || command.kind === "project.redo") throw new Error("NLE history operations require a document command.");
+    const { expectedProjectRevision: _revision, ...intent } = command;
+    return intent as NleDraftEdit;
+  });
+  return input.kind === "commit"
+    ? { kind: "commit", id: input.id, sequence: Number(input.sequence), edits, operationId: String(input.operationId) }
+    : { kind: "replace", id: input.id, sequence: Number(input.sequence), edits };
+}
+
 function validPictureLayout(value: unknown): boolean {
   try {
     assertNlePictureLayout(value);
@@ -198,20 +211,26 @@ function operationRequest(value: unknown): NleStudioOperation {
     || !identity(request.composition)) {
     throw new Error("NLE Studio Operation requires revisions and a Composition.");
   }
+  const exact = (entry: unknown, nonnegative = false) => {
+    try {
+      assertExactTemporalValue(entry as import("@hypit/temporal/algebra").ExactTemporalValue);
+      return !nonnegative || BigInt((entry as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) >= 0n;
+    } catch { return false; }
+  };
   const currentFields = (...fields: readonly string[]) => Object.keys(request).every(key =>
     ["kind", "expectedProjectRevision", "composition", ...fields].includes(key));
   const items = Array.isArray(request.items) && request.items.every(identity) ? request.items : undefined;
   const tracks = Array.isArray(request.tracks) && request.tracks.every(identity) ? request.tracks : undefined;
   const track = request.track === undefined || identity(request.track);
-  const placement = track && integer(request.atFrame, 0);
+  const placement = track && exact(request.at, true);
   const hasInsertTracks = Array.isArray(request.insertTracks) && request.insertTracks.length > 0 && request.insertTracks.every(identity);
   const insertion = request.insertTracks === undefined || (identity(request.track) && hasInsertTracks);
   const duration = request.durationFrames === undefined || integer(request.durationFrames, 1);
   const offering = identity(request.package) && identity(request.offering);
   const before = request.before === undefined || identity(request.before);
   const process = identity(request.item) && identity(request.process) && (request.medium === "picture" || request.medium === "audio");
-  const timedFields = ["atFrame", "durationFrames", "track"];
-  const offeringPlacement = integer(request.atFrame, 0) && duration && offering
+  const timedFields = ["at", "durationFrames", "track"];
+  const offeringPlacement = exact(request.at, true) && duration && offering
     && (request.target === undefined || validDropDestination(request.target));
   let valid: boolean;
   switch (request.kind) {
@@ -222,9 +241,9 @@ function operationRequest(value: unknown): NleStudioOperation {
         : target.kind === "gap" && (target.before === undefined || identity(target.before))
           && Object.keys(target).every(key => key === "kind" || key === "before");
       const alignment = request.alignment === undefined ? undefined : record(request.alignment, "NLE Studio Timeline edge alignment");
-      valid = currentFields("anchor", "items", "deltaFrames", "target", "alignment")
+      valid = currentFields("anchor", "items", "delta", "target", "alignment")
         && identity(request.anchor) && items?.includes(request.anchor) === true
-        && Number.isSafeInteger(request.deltaFrames) && location
+        && exact(request.delta) && location
         && (alignment === undefined || target.kind === "track" && Object.keys(alignment).length === 3
           && identity(alignment.item) && identity(alignment.neighbor) && (alignment.edge === "start" || alignment.edge === "end"));
       break;
@@ -239,11 +258,11 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("track", "before") && identity(request.track) && before;
       break;
     case "timeline.trim":
-      valid = currentFields("items", "edge", "atFrame") && items !== undefined && items.length > 0 && integer(request.atFrame, 0)
+      valid = currentFields("items", "edge", "at") && items !== undefined && items.length > 0 && exact(request.at, true)
         && (request.edge === "start" || request.edge === "end");
       break;
     case "timeline.slip":
-      valid = currentFields("item", "deltaFrames") && identity(request.item) && Number.isSafeInteger(request.deltaFrames);
+      valid = currentFields("item", "delta") && identity(request.item) && exact(request.delta);
       break;
     case "timeline.retime": {
       const rate = record(request.rate, "NLE Studio source rate");
@@ -262,15 +281,15 @@ function operationRequest(value: unknown): NleStudioOperation {
         });
       break;
     case "timeline.roll":
-      valid = currentFields("left", "right", "atFrame") && identity(request.left) && identity(request.right)
-        && request.left !== request.right && integer(request.atFrame, 0);
+      valid = currentFields("left", "right", "at") && identity(request.left) && identity(request.right)
+        && request.left !== request.right && exact(request.at, true);
       break;
     case "timeline.ripple-trim":
-      valid = currentFields("item", "tracks", "atFrame") && identity(request.item)
-        && tracks !== undefined && tracks.length > 0 && integer(request.atFrame, 0);
+      valid = currentFields("item", "tracks", "at") && identity(request.item)
+        && tracks !== undefined && tracks.length > 0 && exact(request.at, true);
       break;
     case "timeline.split":
-      valid = currentFields("items", "atFrame") && items !== undefined && items.length > 0 && integer(request.atFrame, 0);
+      valid = currentFields("items", "at") && items !== undefined && items.length > 0 && exact(request.at, true);
       break;
     case "timeline.remove":
     case "clipboard.copy":
@@ -282,17 +301,17 @@ function operationRequest(value: unknown): NleStudioOperation {
         && tracks !== undefined && tracks.length > 0;
       break;
     case "timeline.close-gap":
-      valid = currentFields("tracks", "atFrame") && tracks !== undefined && tracks.length > 0 && integer(request.atFrame, 0);
+      valid = currentFields("tracks", "at") && tracks !== undefined && tracks.length > 0 && exact(request.at, true);
       break;
     case "clipboard.paste":
-      valid = currentFields("atFrame") && integer(request.atFrame, 0);
+      valid = currentFields("at") && exact(request.at, true);
       break;
     case "media.drop":
-      valid = currentFields("media", "atFrame", "target") && identity(request.media)
-        && integer(request.atFrame, 0) && validDropDestination(request.target);
+      valid = currentFields("media", "at", "target") && identity(request.media)
+        && exact(request.at, true) && validDropDestination(request.target);
       break;
     case "media.place-on-new-tracks":
-      valid = currentFields("media", "atFrame") && integer(request.atFrame, 0)
+      valid = currentFields("media", "at") && exact(request.at, true)
         && Array.isArray(request.media) && request.media.length > 0 && request.media.every(identity);
       break;
     case "media.materialize":
@@ -301,19 +320,19 @@ function operationRequest(value: unknown): NleStudioOperation {
         && (request.layout === undefined || validPictureLayout(request.layout));
       break;
     case "media.freeze":
-      valid = currentFields("item", "atFrame", "durationFrames") && identity(request.item)
-        && integer(request.atFrame, 0) && duration;
+      valid = currentFields("item", "at", "durationFrames") && identity(request.item)
+        && exact(request.at, true) && duration;
       break;
     case "component.materialize": {
       const media = request.media === undefined ? {} : record(request.media, "Component Media seeds");
-      valid = currentFields("package", "offering", "media", "insertTracks", "atFrame", "durationFrames", "target")
+      valid = currentFields("package", "offering", "media", "insertTracks", "at", "durationFrames", "target")
         && offeringPlacement && Object.values(media).every(identity)
         && (request.insertTracks === undefined || (hasInsertTracks && request.target !== undefined
           && identity(record(request.target, "NLE Studio Component target").track)));
       break;
     }
     case "adjust.materialize":
-      valid = currentFields("package", "offering", "atFrame", "durationFrames", "target") && offeringPlacement;
+      valid = currentFields("package", "offering", "at", "durationFrames", "target") && offeringPlacement;
       break;
     case "process.materialize":
       valid = currentFields("package", "offering", "items", "before") && offering && before
@@ -338,14 +357,15 @@ function operationRequest(value: unknown): NleStudioOperation {
     case "transition.materialize":
       valid = duration && offering && (
         currentFields("package", "offering", "items", "durationFrames") && items?.length === 2 && items[0] !== items[1]
-        || currentFields("package", "offering", "track", "atFrame", "durationFrames") && identity(request.track) && placement
+        || currentFields("package", "offering", "track", "at", "durationFrames") && identity(request.track) && placement
       );
       break;
     case "transition.replace":
       valid = currentFields("package", "offering", "transition", "durationFrames") && offering && duration && identity(request.transition);
       break;
     case "transition.resize":
-      valid = currentFields("transition", "durationFrames") && identity(request.transition) && integer(request.durationFrames, 1);
+      valid = currentFields("transition", "duration") && identity(request.transition) && exact(request.duration, true)
+        && BigInt((request.duration as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) > 0n;
       break;
     case "transition.remove":
       valid = currentFields("transition") && identity(request.transition);
@@ -357,7 +377,7 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("matte") && identity(request.matte);
       break;
     case "composition.materialize":
-      valid = currentFields("source", "atFrame", "track", "insertTracks") && placement && insertion && identity(request.source);
+      valid = currentFields("source", "at", "track", "insertTracks") && placement && insertion && identity(request.source);
       break;
     case "composition.compound":
       valid = currentFields("items", "name") && items !== undefined && items.length > 0
@@ -374,7 +394,7 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("target") && identity(request.target);
       break;
     case "composition.enter":
-      valid = currentFields("item", "atFrame") && identity(request.item) && integer(request.atFrame, 0);
+      valid = currentFields("item", "at") && identity(request.item) && exact(request.at, true);
       break;
     case "composition.return":
       valid = currentFields();
@@ -643,10 +663,32 @@ async function sendProgramme(
   studio: NleStudioProductSession, request: IncomingMessage, response: ServerResponse, url: URL, pathname: string,
 ): Promise<boolean> {
   const programme = studio.programme;
+  const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
+  if (programme !== undefined && resourceKey !== undefined && (request.method === "GET" || request.method === "HEAD")) {
+    await sendResource(programme.resourceByKey(resourceKey), request, response, true);
+    return true;
+  }
   const match = /^\/api\/programme\/([0-9a-f-]{36})\/(.+)$/u.exec(pathname);
   if (programme === undefined || match === null) return false;
   const generation = match[1]!;
   const route = match[2]!;
+  if (request.method === "GET" && route === "update.json") {
+    response.setHeader("access-control-allow-origin", "*");
+    sendJson(response, 200, await programme.update(generation, url.searchParams.get("base") ?? "", Number(url.searchParams.get("revision")), url.searchParams.get("window") ?? "", Number(url.searchParams.get("frame"))));
+    return true;
+  }
+  if (request.method === "GET" && route === "prepare-window") {
+    response.setHeader("access-control-allow-origin", "*");
+    await programme.prepareWindow(generation, Number(url.searchParams.get("frame")));
+    response.writeHead(204, { "cache-control": "no-store" }).end();
+    return true;
+  }
+  if (request.method === "POST" && route === "installed") {
+    response.setHeader("access-control-allow-origin", "*");
+    programme.installed(generation, url.searchParams.get("window") ?? "");
+    response.writeHead(204).end();
+    return true;
+  }
   if (request.method === "GET" && route === "transition-pictures.json") {
     sendJson(response, 200, await programme.transitionPictures(generation));
     return true;
@@ -657,11 +699,10 @@ async function sendProgramme(
     return true;
   }
   if (request.method === "GET" && route === "index.html") {
-    const assets = new URL("./assets/", url).href;
-    const sources = new URL("./source/", url).href;
-    const frames = new URL("./frame/", url).href;
+    const assets = new URL("../../programme-assets/", url).href;
+    const programmeRoot = new URL("../", url).href;
     let html: string;
-    try { html = await programme.document(generation); }
+    try { html = await programme.document(generation, Number(url.searchParams.get("frame"))); }
     catch (error) {
       const message = JSON.stringify(error instanceof Error ? error.message : String(error)).replaceAll("<", "\\u003c");
       html = `<!doctype html><script>addEventListener('message',event=>{
@@ -674,13 +715,8 @@ async function sendProgramme(
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${sources} ${frames}`,
+      "content-security-policy": `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${programmeRoot}`,
     }).end(html);
-    return true;
-  }
-  const artifact = /^assets\/([a-zA-Z0-9._:-]+)$/u.exec(route)?.[1];
-  if (artifact !== undefined && (request.method === "GET" || request.method === "HEAD")) {
-    await sendResource(await programme.resource(generation, artifact), request, response, true);
     return true;
   }
   const audio = /^audio\/([0-9]+)\.wav$/u.exec(route);
@@ -702,17 +738,18 @@ async function sendProgramme(
     }
     return true;
   }
-  const picture = /^(?:source\/([a-zA-Z0-9._:-]+)\/|frame\/)([0-9]+)\.png$/u.exec(route);
+  const picture = /^windows\/([0-9]+-[0-9]+)\/(?:source\/([a-zA-Z0-9._:-]+)\/|frame\/)([0-9]+)\.png$/u.exec(route);
   if (request.method === "GET" && picture !== null) {
-    const frame = Number(picture[2]);
+    response.setHeader("access-control-allow-origin", "*");
+    const frame = Number(picture[3]);
     if (!Number.isSafeInteger(frame)) throw new Error("Invalid Programme Picture frame.");
     const controller = new AbortController();
     const abort = () => controller.abort();
     response.once("close", abort);
     try {
-      const bytes = picture[1] === undefined
-        ? await programme.renderedFrame(generation, frame, controller.signal)
-        : await programme.sourceFrame(generation, picture[1], frame, controller.signal);
+      const bytes = picture[2] === undefined
+        ? await programme.renderedFrame(generation, picture[1]!, frame, controller.signal)
+        : await programme.sourceFrame(generation, picture[1]!, picture[2], frame, controller.signal);
       response.writeHead(200, {
         "content-type": "image/png", "content-length": bytes.byteLength,
         "cache-control": "no-store", "access-control-allow-origin": "*",
@@ -762,6 +799,10 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         const requestedLocale = url.searchParams.get("locale");
         const locale = requestedLocale === null ? undefined : new Intl.Locale(requestedLocale).baseName;
         sendJson(response, 200, await studio.observe(observationRequest(await jsonBody(request)), locale));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/draft") {
+        sendJson(response, 200, studio.draft(draftRequest(await jsonBody(request))));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/command") {
@@ -830,7 +871,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         await sendResource(studio.resource(token), request, response);
         return true;
       }
-      if (pathname.startsWith("/api/programme/") && await sendProgramme(studio, request, response, url, pathname)) return true;
+      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/")) && await sendProgramme(studio, request, response, url, pathname)) return true;
       return request.method === "GET" && sendStatic(response, pathname);
     } catch (error) {
       const documentConflict = error instanceof NleDocumentConflict;

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
-import { InvocationIdentityConflict, type ExecutionEnvironment, type InvocationRequest, type QuoteInputs } from "../index.js";
+import { InvocationIdentityConflict, InvocationRejected, type ExecutionEnvironment, type InvocationRequest, type QuoteInputs } from "../index.js";
 import type { ExecutionAuthorization } from "./authorization.js";
 import { invocationContentType, readExecutionJson, readInvocationUpload } from "./transport.js";
 import { identity, object } from "./values.js";
@@ -159,6 +159,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
       if (response.destroyed) return;
       if (response.headersSent) response.destroy();
       else if (error instanceof InvocationIdentityConflict) send(response, 409, { error: error.message, code: "invocation-conflict" });
+      else if (error instanceof InvocationRejected) send(response, 400, { error: error.message, code: "invocation-rejected" });
       else send(response, 400, { error: error instanceof Error ? error.message : String(error) });
     } finally {
       request.resume();

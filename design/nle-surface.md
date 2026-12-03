@@ -30,6 +30,30 @@ Receipts report the current Project revision, dirty and history state, whether t
 invalidated projections. The Surface forwards Project Service changes and releases its subscription when closed.
 File writes, transports, Media catalogs and audiovisual Executors belong to the caller's composition.
 
+## Session drafts
+
+Each Editing Surface owns at most one candidate draft over its shared Project Service. The browser keeps raw
+input, pointer geometry and a transport handle; it does not own a second editable Project. The candidate has an
+open-Surface lifetime and is never serialized to SVML. Closing or cancelling it discards the candidate.
+
+`begin` pins the accepted Project revision and editing context. `replace` carries a monotonically sequenced,
+complete list of semantic edits relative to that base, rather than deltas relative to a previous request.
+The Surface uses the same authoring planners, Track guards and component validation as accepted commands.
+An invalid newest replacement removes the preceding candidate from preview. Stale sequence numbers, reuse of a
+sequence for different edits and changes to the base revision or editing context reject without committing.
+The caller must cancel and begin again after a conflict; there is no implicit rebase.
+
+`commit` carries the final edit payload and an operation identity. It validates and submits one owner transaction,
+creating one undo step, independently of preview completion or file I/O. The most recent 64 commit receipts can be
+retried by the same operation identity and payload. Closed draft identities remain closed throughout the Surface
+lifetime, including after receipt eviction. A cancelled draft cannot be resurrected by delayed traffic.
+
+`draftSnapshot()` exposes a valid candidate to the preview caller, preserving the owner transaction change lineage
+through immutable snapshot observations. Replacing a draft compares through its pinned base; cancellation can return to that base
+without pretending the last candidate was committed. Ordinary owner observations and export continue
+to read the accepted Service snapshot. Candidate changes do not advance the accepted revision, dirty state, history
+or savepoint. The protocol types live in `packages/nle/src/surface/draft-types.ts`; transport is a Studio adapter.
+
 ## Presentation and authoring facets
 
 Explicitly selected installed component packages may contribute bounded presentation and authoring facets. Timeline
@@ -105,8 +129,7 @@ Operator values, the selected package binds its field and row ids to the explici
 when edited. The Host applies the write to the addressed occurrence through a revisioned Project transaction.
 
 An Item or Transition name in SVML is an authored label. The Editing Surface projects display titles from the source.
-Media and frozen frames use the Media display filename, a Composition reference uses the referenced Composition's name,
-and a Layout Item uses its source filename. Component, Adjust, attached Process and Transition titles come from the exact
+Media and frozen frames use the Media display filename, and a Composition reference uses the referenced Composition's name. Component, Adjust, attached Process and Transition titles come from the exact
 installed symbol's presentation. A presentation declares a nonempty default title, can provide a `titleMessage`
 key and can localize form labels with the package message resolver supplied to `project(context, text)`.
 The same field and option identities and writeback operations apply across locales.
@@ -125,11 +148,11 @@ The Canvas projection exposes only Item-level Picture frames owned by NLE. It do
 render tree merely because the renderer can expose pixels or DOM. Source extent is an invocation-local observation;
 the authored crop, frame, orientation, fit and focus stay Project facts. The projected fitted content uses the selected Source
 extent. Session track locks constrain the spatial capabilities offered through that editing surface. Editing a crop
-checks the selected Item's Track, including when the Item follows a Layout Item.
-The Timeline reports the count of Items with their own layouts and the Track's session linking state.
+checks the selected Item's Track.
+The Timeline reports the count of Items with Picture layouts and the Track's session linking state.
 A linked spatial edit plans one transaction over those Items. Canvas gestures replay movement, rotation, scale and
 handedness about each Item's corresponding anchor. Inspector input replaces the addressed field on each target.
-Crop and trajectory binding address the selected Item.
+Crop addresses the selected Item.
 
 ## Package
 

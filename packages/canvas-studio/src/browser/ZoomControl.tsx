@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import { useViewport } from '@xyflow/react';
+import { Check } from 'lucide-react';
 import { maxZoom, minZoom } from './viewport.js';
 
 export type ZoomCommand = { id: string; label: string; shortcut?: string; disabled?: boolean; separatorBefore?: boolean; run(): void };
@@ -8,7 +9,12 @@ export type ZoomCommand = { id: string; label: string; shortcut?: string; disabl
 const minPercent = Math.round(minZoom * 100), maxPercent = Math.round(maxZoom * 100);
 
 /** The zoom percentage. Opening it turns the percentage into a field that takes 8–800 and shows the zoom commands above. */
-export function ZoomControl({ label, commands, onZoomTo }: { label: string; commands: ZoomCommand[]; onZoomTo(percent: number): void }) {
+export function ZoomControl({ label, commands, onZoomTo, snap }: {
+  label: string;
+  commands: ZoomCommand[];
+  onZoomTo(percent: number): void;
+  snap: { label: string; checked: boolean; onCheckedChange(checked: boolean): void };
+}) {
   const { zoom } = useViewport(), percent = Math.round(zoom * 100);
   const [open, setOpen] = useState(false), [draft, setDraft] = useState(''), edited = useRef(false);
   const input = useRef<HTMLInputElement>(null), trigger = useRef<HTMLButtonElement>(null);
@@ -50,7 +56,7 @@ export function ZoomControl({ label, commands, onZoomTo }: { label: string; comm
         onKeyDown={event => {
           if (['ArrowDown', 'Home', 'ArrowUp', 'End'].includes(event.key)) {
             event.preventDefault(); event.stopPropagation();
-            const items = document.querySelectorAll<HTMLElement>('.graph-zoom-menu [role="menuitem"]');
+            const items = document.querySelectorAll<HTMLElement>('.graph-zoom-menu :is([role="menuitem"], [role="menuitemcheckbox"]):not([aria-disabled="true"])');
             items.item(event.key === 'ArrowUp' || event.key === 'End' ? items.length - 1 : 0)?.focus();
           } else if (event.key === 'Enter' || event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation();
@@ -67,6 +73,11 @@ export function ZoomControl({ label, commands, onZoomTo }: { label: string; comm
             <span>{command.label}</span><span aria-hidden="true" className="graph-zoom-shortcut">{command.shortcut ?? ''}</span>
           </Menu.Item>
         </div>)}
+        <Menu.Separator className="dropdown-separator"/>
+        <Menu.CheckboxItem className="dropdown-item graph-zoom-item" checked={snap.checked}
+          onCheckedChange={snap.onCheckedChange} closeOnClick={false}>
+          <span>{snap.label}</span><Menu.CheckboxItemIndicator><Check size={14}/></Menu.CheckboxItemIndicator>
+        </Menu.CheckboxItem>
       </Menu.Popup>
     </Menu.Positioner></Menu.Portal>
   </Menu.Root>;

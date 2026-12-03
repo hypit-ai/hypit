@@ -78,7 +78,7 @@ Process 时必须选定 `style`、`animation` 或 `effect` 分类。同一包可
 Adjust offering 可用 `onItem` 声明同一条目拖到片段时采用的 Process recipe，
 其信号、算子、参数与时间均由配方给出。
 组件和 Adjust 卡片拖入时间线时，`component.materialize` 与 `adjust.materialize` 接收
-`atFrame` 和与素材放置相同的 `target`。`{ "track": "…" }` 指定兼容轨道的空位，
+`at` 和与素材放置相同的 `target`。`{ "track": "…" }` 指定兼容轨道的空位，
 `{ "gap": true, "before": "…" }` 指定显示顺序中紧邻该轨上方的轨间空位。省略 `before` 指向最下方。
 轨间放置在同一笔编辑中创建轨道和片段。点卡片或加号时省略整个 `target`，使用播放头和各自的自动选轨规则。
 `process.materialize` 接受非空且无重复的 `items` 数组。拖放传入松手时命中的单个兼容片段，
@@ -97,7 +97,6 @@ Adjust offering 可用 `onItem` 声明同一条目拖到片段时采用的 Proce
 | `POST /api/application/projects`、`POST /api/application/sessions` | ApplicationHost 生命周期 | 用项目目录打开 ProjectHost，再用项目句柄、产品 ID `hypit.nle-studio` 和文档路径启动 Studio。 |
 | `POST api/observe` | Session、文档和界面投影 | `open`、`project`、`status`、`timeline`、`canvas`、`clipboard`。这里的 `canvas` 是 NLE 监视器的空间布局投影。 |
 | `POST api/observe` | 时间线范围 | `timeline.scene.programmeEndFrame` 是播放结束边界，最后一帧索引比它小一。 `timeline.scene.editEndFrame` 是最晚的作者片段末端，可以是分数帧。 |
-| `POST api/observe` | 读取当前构图时刻的布局 | `layout-at` 接收 `item` 和有理时间 `at`，可传 `generation` 查询指定 Programme 实际使用的布局。返回 `layout`、构图 ID、工程修订号及适用的 `layoutItem`、`generation`。Item 的区间采用左闭右开。 |
 | `POST api/observe` | Inspector | `inspector` 和 `component-inputs` 以 Item 寻址，`transition-inspector` 以 Transition 寻址。 |
 | `POST api/observe` | 策略、目录与能力 | `timeline-drop`、`media-drop`、`timeline-cuts`、`timeline-speed`、`composition-actions`、`relation-sources`、`media`、`catalog`、`preview`、`delivery`、`action`。 |
 | `GET api/events` | SSE | 发送 Project、Studio 会话、Project Media 的投影失效及 Action 进度。调用方按 `invalidated` 重读对应投影。 |
@@ -132,7 +131,7 @@ Adjust offering 可用 `onItem` 声明同一条目拖到片段时采用的 Proce
 `group.unlink` 接受 Composition、组 ID 和要退出的成员。组内剩余成员不足两个时，这笔事务删除该组。
 
 `spatial.edit` 的 `frame.transform` 接收 `from`、`to` 画框和归一化的 `anchor`。启用轨道空间联动时，
-预览手势将相对变换写入同轨拥有自有布局的片段。属性栏编辑为片段赋予指定字段值。裁剪、跟随和停止跟随仍按片段操作。
+预览手势将相对变换写入同轨拥有画面布局的片段。属性栏编辑为片段赋予指定字段值。裁剪仍按片段操作。
 
 `inspector.list` 以 `item`、`section` 和 `collection` 寻址可重复折叠组。它接收 `append`、`remove` 或
 `move`。删除和换序提供稳定行 ID，换序的 `before` 指向放置后的下一项，传 `null` 移到末尾。
@@ -147,17 +146,13 @@ Adjust offering 可用 `onItem` 声明同一条目拖到片段时采用的 Proce
 `spatial.edit` 的 `frame.resize` 接收正宽高的 `frame`。跨过固定边时，Studio 同时提交
 `orientation: { rotationDegrees, mirrored }`。尺寸和手性由同一个 Layout 所有者在一笔事务写入。
 
-时间线通过 `followLayout` 提供画面片段的接收能力，向已跟随画面投影 `layoutItem`。
-`spatial.edit` 的 `layout.follow` 接收轨迹 Item ID `source`。`layout.unfollow` 接收有理时间 `at`，
-写回片段范围内最接近的生效布局，末端使用片段结束前的取样。
-
-`media.freeze` 接收 `item`、`atFrame` 和可选的 `durationFrames`。`atFrame` 同时是采样与插入位置。
+`media.freeze` 接收 `item`、`at` 和可选的 `durationFrames`。`at` 同时是采样与插入位置。
 目标须为画面轨上已启用、可正向采样的视频素材，且未参加联动、未充当遮罩源、没有启用的画面 Process。
 操作在原轨插入仅画面的 `media-frame`。
 若目标是被遮罩者，其分割片段和定格段继续引用原位的遮罩源。同轨后续片段沿联动、转场和各自的遮罩关系一起移动。
 最终状态须满足轨道、布局和遮罩覆盖约束，分割、位移和插入同一笔提交。
 
-`timeline.trim` 接收 `items`、`edge` 和 `atFrame`。同一事务校验并裁剪这些 Item 的指定边，向外裁剪的上限由素材和同轨邻居共同决定。
+`timeline.trim` 接收 `items`、`edge` 和 `at`。同一事务校验并裁剪这些 Item 的指定边，向外裁剪的上限由素材和同轨邻居共同决定。
 
 `timeline.retime` 接收 `item` 和有理 `rate`。保留源区间与片段左边缘，新时长为源跨度除以倍率绝对值。
 片段的时长和映射一次提交，最终状态须满足轨道窗口、转场、遮罩和布局关系。
@@ -169,24 +164,23 @@ Adjust offering 可用 `onItem` 声明同一条目拖到片段时采用的 Proce
 `timeline-speed` Observation 接受 `edit`，其值是完整的恒定变速或曲线变速操作。它使用同一规划器校验当前
 修订、轨道锁、素材可读范围和片段关系，返回操作后的精确时长或具体的冲突信息。
 
-`timeline.roll` 接收 `left`、`right` 和 `atFrame`，同一事务改动两个 Item 的公共切点，保留外侧边界和转场时长。`timeline.rollRanges` 投影视图按转场 ID 给出合法的整数编辑帧上下限。
+`timeline.roll` 接收 `left`、`right` 和 `at`，同一事务改动两个 Item 的公共切点，保留外侧边界和转场时长。`timeline.rollRanges` 投影视图按转场 ID 给出合法的精确时间上下限。
 
 `composition-actions` 接收 `selection: { composition, expectedProjectRevision, items }`，按当前选区报告创建复合片段、独立化和拆解的可用性。创建和拆解共用父时间线的放置规则，保留画面顺序和音频调节范围。`composition.make-unique` 原地重绑指定 Item。`composition.enter` 用外层 Item 的源时间映射定位内部播放头，返回时恢复父播放头。
 
-`timeline-cuts` 观察接受 `cut: { composition, expectedProjectRevision, items, atFrame }`，返回播放头实际穿过的 `items` 和整批的 `split`、`trimStart`、`trimEnd` 可用性。单选媒体画面时，还返回默认时长的 `freeze` 可用性和阻挡原因。普通裁剪保留联动组，分割把左右两段留在原组，并把转场保留给拥有切点的那一段。批量裁剪按最终状态校验关系。
+`timeline-cuts` 观察接受 `cut: { composition, expectedProjectRevision, items, at }`，返回播放头实际穿过的 `items` 和整批的 `split`、`trimStart`、`trimEnd` 可用性。单选媒体画面时，还返回默认时长的 `freeze` 可用性和阻挡原因。普通裁剪保留联动组，分割把左右两段留在原组，并把转场保留给拥有切点的那一段。批量裁剪按最终状态校验关系。
 
-`transition.materialize` 接收相接的两个 Item，或接收 `track` 和 `atFrame`。默认时长服从切点两侧和相邻转场的可用范围。
-`transition.resize` 写入转场时长，`transition.replace` 选择效果，`transition.remove` 删除关系。合成窗口以两个 Item 的公共切点为中心。
-时间线的 `transitionDurationRanges` 按转场 ID 投影时长的编辑帧上下限，两侧把手提交 `transition.resize`。
+`transition.materialize` 接收相接的两个 Item，或接收 `track` 和 `at`。默认时长服从切点两侧和相邻转场的可用范围。
+`transition.resize` 通过精确时间 `duration` 写入转场时长，`transition.replace` 选择效果，`transition.remove` 删除关系。合成窗口以两个 Item 的公共切点为中心。
+时间线的 `transitionDurationRanges` 按转场 ID 投影时长的精确时间上下限，两侧把手提交 `transition.resize`。
 右栏通过 `transition-inspector` 读取转场的参数表单，通过 `transition-inspector.edit` 提交字段编辑。
 
 `GET api/programme/{generation}/transition-pictures.json` 按转场返回两端的 `movingFrames` 和可选的
 `roll` 区间，单位为编辑帧。前者表示切点外可继续读取运动画面的长度，后者表示当前源映射可实时计算补帧的切点偏移范围。
 读数来自该 Programme 的同一份画面编译。
 
-`relation-sources` 接收 `item`、`relation`（`matte` 或 `layout`）、`composition` 和 `expectedProjectRevision`。
+`relation-sources` 接收 `item`、`relation`（`matte`）、`composition` 和 `expectedProjectRevision`。
 客户端发起选源时读取候选 ID，结果为空时读取原因。遮罩候选是通过关系及轨锁校验的画面 Present。
-轨迹候选是已启用、覆盖目标且源数据和映射有效的 Layout Item。
 `matte.bind` 接收 `content` 和 `source`，建立该内容的遮罩关系。`matte.remove` 接收 `matte` 关系 ID。
 两种操作都保留两端的轨道和时间窗口。
 
@@ -218,8 +212,12 @@ Studio 的 MP4 导出将用户选择的项目相对路径写入 `delivery.destin
 
 | 入口 | 现有能力 |
 | --- | --- |
-| `GET api/programme/:generation/index.html` | 取得可复用的节目预览页。浏览器发送暂停定位或连续播放帧。页面在暂停定位绘制后回报。资源从同 generation 的 `assets/:id` 和 `source/:id/:frame.png` 读取。 |
-| `GET api/programme/:generation/frame/:frame.png` | 读取本机执行器按当前 Programme 合成的精确画面。预览页在浏览器无法完成 Alpha 合成时使用。每个 generation 复用捕获页面与有界帧缓存，generation 回收时释放。 |
+| `GET api/programme/:generation/index.html?frame=...` | 取得目标帧所在窗口的可复用预览页。浏览器仍发送节目帧号，页面在暂停定位绘制后回报。资源从会话的 `api/programme-assets/:key` 和同 generation 的 `windows/:window/source/:id/:frame.png` 读取；源请求中的帧号为窗口局部下标。 |
+| `GET api/programme/:generation/update.json?base=...&revision=...&window=...&frame=...` | 基于页面实际已安装的 generation、窗口和运行时 revision，为目标节目帧生成结构化更新。内容修订与窗口切换共用此入口。节点、样式和 RGB 处理阶段发送差量。 |
+| `GET api/programme/:generation/prepare-window?frame=...` | 有界预取指定节目帧所在窗口；不改变已安装状态。 |
+| `POST api/programme/:generation/installed?window=:key` | 运行页确认已安装的具体采样窗口并转移资源 lease；画面呈现仍独立确认。 |
+| `GET api/programme-assets/:key` | 读取当前仍被节目持有的版本化资源。 |
+| `GET api/programme/:generation/windows/:window/frame/:frame.png` | 按窗口局部帧下标读取本机执行器合成的精确画面。预览页在浏览器无法完成 Alpha 合成时使用。监视器跨 generation 和窗口复用捕获页面及有界源帧缓存；关闭监视器时释放。 |
 | `GET api/programme/:generation/audio/:frame.wav` | 读取从指定编辑帧开始的短 PCM 混音缓冲，无音轨时返回 `204`。Studio 按音频时钟连续排程并更新节目播放位置。 |
 | `POST api/programme/:generation/activate` | 确认显示新一代画面，Session 据此回收旧版本。 |
 | `POST api/actions` | 开始 `frame-preview`、`playback-preview`、`programme-waveform`、`picture.source-preview`、`audio.source-preview`、`delivery` 或上文的 Media 派生 Action。画面截帧使用时间线投影中的 `target`、`version` 和 1–24 个时间点，可选 `samplesPerSecond`（2、4、8、16、32、64，默认 2），返回固定采样区间、代表帧和源画幅。子 Composition 使用自己的时间轴，组件使用其所在 Composition 的时间轴。子 Composition 的音频预览使用 `target`、`version`、`samplesPerPeak` 和 1–64 个 `blocks` 索引，返回子 Composition 时钟上的混音峰值块资源。 |
@@ -230,3 +228,33 @@ Studio 的 MP4 导出将用户选择的项目相对路径写入 `delivery.destin
 ```sh
 curl -sS -H 'Content-Type: application/json' -d '{"kind":"media"}' "${NLE_SESSION_URL%/}/api/observe"
 ```
+
+## 会话草稿与保存
+
+`POST api/draft` 使用 [NLE 草稿类型](../packages/nle/src/surface/draft-types.ts)：
+
+| kind | 请求 | 行为 |
+| --- | --- | --- |
+| `begin` | `id`, `expectedProjectRevision` | 固定当前修订与编辑上下文，创建后端候选会话。 |
+| `replace` | `id`, `sequence`, `edits` | 从固定基线重新规划完整编辑意图，只影响候选预览。 |
+| `commit` | `id`, `sequence`, `edits`, `operationId` | 接受最终意图，提交一个事务与一个撤销步骤。 |
+| `cancel` | `id` | 丢弃候选，恢复已接受文档的预览。 |
+
+`edits` 复用 Editing Surface 的语义编辑类型，不携带逐项 revision；撤销与重做仍是文档命令。
+乱序、同一序号不同内容、基线冲突和编辑上下文变化都会拒绝。最近 64 个提交回执支持同一
+`operationId` 与原始内容重试。回执过期后仍不能重新提交已关闭的草稿。
+响应携带候选标识、当前 `preview`，提交响应另带 `receipt`。Programme 的 `contentRevision` 单调递增，
+`draft` 标明候选来源；普通文档观察、导出与显式成片预览 Action 始终读取已接受状态。
+
+后端按共享文档合并自动保存；提交回执不等待文件写入。`status.persistence` 表示
+`pending`、`saving`、`idle`、`error` 或手动保存策略 `manual`。错误包含消息及是否为外部文件冲突。
+`POST api/save` 刷新待保存内容，也用于显式重试；`POST api/reload` 接受磁盘版本并清空撤销历史。
+保存只确认实际写入的快照，写入期间新增的编辑继续保持 dirty。草稿不写入 SVML；当前没有进程崩溃恢复日志。
+
+
+时间线编辑以 `ExactTemporalValue` 传递绝对位置 `at` 和移动量 `delta`。它们由 `ticks` 与
+`timeBase` 表示，不受编辑帧网格限制。`timeline.drop`、`timeline.slip` 接收 `delta`；
+trim、split、roll、素材放置和粘贴接收 `at`。Timeline Item 投影包含原始 `start`、`end`，
+供吸附直接使用。trim/roll 范围的 `minimum`、`maximum` 同样是精确时间。
+预览 Action 的 `atFrame`、`durationFrames` 仍然寻址离散输出帧。默认素材长度与参数面板中的
+帧数输入是显式帧数，不决定拖动的编辑精度。

@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svml id="process-showcase" name="Process spatial showcase" root="main">
+  <composition id="main" name="Motion and perspective" width="1280" height="720">
+    <track id="background-track" name="background" kind="picture" role="shape" picture-enabled="true" audio-enabled="false">
+      <present id="background" name="background" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/picture-elements" symbol="shape" />
+        <parameters>{"kind":"rectangle","fill":{"color":"#101827","opacity":1}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="0" y="0" width="1280" height="720" fit="fill" />
+        </picture>
+      </present>
+    </track>
+    <track id="heading-track" name="heading" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="heading" name="heading" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":48,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#f2f4fa"}}],"children":[{"id":"heading-text","kind":"text","text":"PICTURE / IN MOTION"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="70" y="58" width="1140" height="64" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="path-label-track" name="path-label" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="path-label" name="path-label" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":26,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#65dcc6"}}],"children":[{"id":"path-label-text","kind":"text","text":"01  CUBIC MOTION"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="65" y="164" width="530" height="44" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="flight-label-track" name="flight-label" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="flight-label" name="flight-label" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":26,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#96bafa"}}],"children":[{"id":"flight-label-text","kind":"text","text":"02  PERSPECTIVE TYPE"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="690" y="164" width="530" height="44" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="path-caption-track" name="path-caption" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="path-caption" name="path-caption" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":18,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#8d9cb3"}}],"children":[{"id":"path-caption-text","kind":"text","text":"ROUNDING + BORDER + SHADOW"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="65" y="495" width="530" height="36" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="flight-caption-track" name="flight-caption" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="flight-caption" name="flight-caption" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":18,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#8d9cb3"}}],"children":[{"id":"flight-caption-text","kind":"text","text":"SHADOW + FLIGHT + COLOR"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="690" y="495" width="530" height="36" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="footer-track" name="footer" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="footer" name="footer" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":18,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#8d9cb3"}}],"children":[{"id":"footer-text","kind":"text","text":"ONE CONTROL CLOCK / ORDERED PICTURE PROCESSES"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="70" y="630" width="1140" height="30" fit="contain" />
+        </picture>
+      </present>
+    </track>
+    <track id="motion-card-track" name="motion-card" kind="picture" role="shape" picture-enabled="true" audio-enabled="false">
+      <present id="motion-card" name="motion-card" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/picture-elements" symbol="shape" />
+        <parameters>{"kind":"rectangle","fill":{"color":"#65dcc6","opacity":1}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="350" y="270" width="230" height="135" fit="fill" />
+          <process id="card-border" package="@hypit/picture-effects" symbol="border" enabled="true">
+            <parameters>{"color":"#ffffff","width":5}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="card-rounding" package="@hypit/picture-effects" symbol="rounding" enabled="true">
+            <parameters>{"radius":22}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="card-shadow" package="@hypit/picture-effects" symbol="shadow" enabled="true">
+            <parameters>{"color":"#000000","opacity":80,"x":12,"y":20,"blur":10}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="card-motion" package="@hypit/picture-effects" symbol="motion-path" enabled="true">
+            <parameters>{"from":{"x":-190,"y":20},"segments":[{"end":0.5,"c1":{"x":-150,"y":-60},"c2":{"x":-40,"y":-50},"to":{"x":40,"y":-10},"easing":"linear"},{"end":1,"c1":{"x":65,"y":35},"c2":{"x":10,"y":45},"to":{"x":0,"y":0},"easing":"ease-out"}],"orientToPath":false}</parameters>
+            <control-time edge="start" duration="3/1" control-duration="3/1" />
+          </process>
+          <process id="card-grade" package="@hypit/picture-adjustments" symbol="grade" enabled="true">
+            <parameters>{"light":{"exposure":0.15,"contrast":0.05},"color":{"temperature":0.05,"tint":0,"saturation":0}}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+        </picture>
+      </present>
+    </track>
+    <track id="perspective-type-track" name="perspective-type" kind="picture" role="text" picture-enabled="true" audio-enabled="false">
+      <present id="perspective-type" name="perspective-type" source="component" start="0/1" duration="5/1" enabled="true">
+        <component package="@hypit/text-fine" symbol="fine" />
+        <parameters>{"typography":{"fontWeight":800,"lineHeight":1.02,"fontSizePx":52,"letterSpacingPx":0,"wordSpacingPx":1,"fonts":["@fontsource-variable/montserrat","Arial","sans-serif"],"fontStyle":"normal"},"paints":[{"kind":"fill","paint":{"kind":"solid","color":"#f2f4fa"}}],"children":[{"id":"perspective-type-text","kind":"text","text":"FLY INTO FRAME"}],"placement":{"kind":"paragraph","align":"center"}}</parameters>
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="730" y="285" width="430" height="100" fit="contain" />
+          <process id="flight-shadow" package="@hypit/picture-effects" symbol="shadow" enabled="true">
+            <parameters>{"color":"#163b79","opacity":80,"x":6,"y":10,"blur":8}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="flight-motion" package="@hypit/picture-effects" symbol="perspective-flight" enabled="true">
+            <parameters>{"from":{"x":-160,"y":60,"z":-900,"rotateX":-15,"rotateY":65,"rotateZ":-12,"scale":1},"to":{"x":0,"y":0,"z":0,"rotateX":0,"rotateY":0,"rotateZ":0,"scale":1},"perspective":1200,"originX":0.5,"originY":0.5,"easing":"ease-out"}</parameters>
+            <control-time edge="start" duration="3/1" control-duration="3/1" />
+          </process>
+          <process id="flight-grade" package="@hypit/picture-adjustments" symbol="grade" enabled="true">
+            <parameters>{"light":{"exposure":0.15,"contrast":0.05},"color":{"temperature":0.05,"tint":0,"saturation":0}}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+        </picture>
+      </present>
+    </track>
+  </composition>
+</svml>

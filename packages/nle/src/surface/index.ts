@@ -1,4 +1,5 @@
 export type * from "./types.js";
+export type * from "./draft-types.js";
 export { evaluateShapePreservingCurve } from "./curve.js";
 export {
   NleEditingSurface,

@@ -36,7 +36,7 @@ export async function quoteHypiHub(
   if (variant?.images) units.input_images = variant.images;
   if (selection.operation === "images" || selection.operation === "image_edits") units.images = variant?.n ?? 1;
   const duration = variant?.duration ?? usage.duration;
-  if (duration !== undefined) units.seconds = duration;
+  if (duration !== undefined && duration > 0) units.seconds = duration;
   if (usage.text !== undefined) {
     units.characters = Array.from(usage.text).length;
     units.text_bytes = Buffer.byteLength(usage.text);

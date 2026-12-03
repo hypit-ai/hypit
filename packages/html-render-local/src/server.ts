@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
+import type { Readable } from "node:stream";
 
 const mediaTypes: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -16,22 +17,37 @@ function stagedPath(root: string, pathname: string): string | undefined {
   return path === root || path.startsWith(boundary) ? path : undefined;
 }
 
-/** Serve one request-local staged Programme with byte ranges for browser media. */
+/** Serve one request-local Programme and its explicitly selected resources with byte ranges. */
 export async function serveHtmlProgram(root: string, sourceFrames?: {
-  readonly read: (source: string, outputFrame: number) => Promise<{
-    readonly stream: ReturnType<typeof createReadStream>;
+  readonly read: (source: string, outputFrame: number, signal?: AbortSignal) => Promise<{
+    readonly stream: Readable;
     readonly size: number;
     readonly release: () => Promise<void>;
   }>;
   readonly close: () => Promise<void>;
-}): Promise<{ readonly url: string; close(): Promise<void> }> {
+}, referencedArtifacts?: ReadonlyMap<string, string>): Promise<{ readonly url: string; close(): Promise<void> }> {
   const server = createServer(async (request, response) => {
     try {
       const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
       const preparedSource = /^\/__hypit_source\/([^/]+)\/([0-9]+)\.png$/u.exec(pathname);
       if (preparedSource !== null) {
         if (sourceFrames === undefined) { response.writeHead(404).end(); return; }
-        const frame = await sourceFrames.read(preparedSource[1]!, Number(preparedSource[2]));
+        const controller = new AbortController();
+        const abort = () => controller.abort(new Error("Source frame request closed."));
+        response.once("close", abort);
+        let frame;
+        try {
+          frame = await sourceFrames.read(preparedSource[1]!, Number(preparedSource[2]), controller.signal);
+        } catch (error) {
+          response.off("close", abort);
+          if (controller.signal.aborted) return;
+          throw error;
+        }
+        if (controller.signal.aborted || response.destroyed) {
+          frame.stream.destroy();
+          await frame.release();
+          return;
+        }
         response.writeHead(200, { "Content-Type": "image/png", "Content-Length": frame.size, "Cache-Control": "no-store" });
         let complete = false;
         response.once("finish", () => { complete = true; void frame.release(); });
@@ -42,7 +58,7 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
         frame.stream.on("error", () => response.destroy()).pipe(response);
         return;
       }
-      const path = stagedPath(root, pathname === "/" ? "index.html" : `.${pathname}`);
+      const path = referencedArtifacts?.get(pathname) ?? stagedPath(root, pathname === "/" ? "index.html" : `.${pathname}`);
       if (path === undefined) { response.writeHead(403).end(); return; }
       const information = await stat(path);
       if (!information.isFile()) { response.writeHead(404).end(); return; }
@@ -69,6 +85,7 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
       response.once("close", () => stream.destroy());
       stream.on("error", () => response.destroy()).pipe(response);
     } catch (error) {
+      if (response.destroyed) return;
       response.writeHead((error as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 500).end();
     }
   });

@@ -7,7 +7,7 @@ import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { chromiumHtmlBackend, inspectChromiumExecutable } from "@hypit/html-chromium-local";
 import { ElectronAccelerationError, electronHtmlBackend, electronHtmlFrameBackend, inspectElectronExecutable } from "@hypit/html-electron-local";
-import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, measureHtmlPicturesLocally, openHtmlFrameCaptureLocally,
+import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally, openHtmlPreviewLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend } from "@hypit/html-render-local";
 import type {
   HtmlVideoCapabilities,
@@ -21,8 +21,10 @@ import type {
   HtmlVideoRendererAvailability,
   HtmlFrameExecutor,
   HtmlFrameCapture,
+  HtmlPreviewSession,
   HtmlSourceFrames,
   MeasureHtmlPictures,
+  HtmlPictureMeasurements,
 } from "@hypit/html-video";
 import {
   assertLocalAudioProgramExecutable,
@@ -47,7 +49,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
   readonly #electron: HtmlCaptureBackend | undefined;
   readonly #electronFrame: HtmlCaptureBackend | undefined;
   readonly #indexVideoFrames = createHtmlSourceFrameIndexReader();
-  readonly #pictureMeasurements = new Map<string, Awaited<ReturnType<MeasureHtmlPictures>>>();
+  readonly #pictureMeasurements = new Map<string, { readonly width: number; readonly height: number }>();
 
   constructor(tools: LocalHtmlVideoTools) {
     this.#tools = { ...tools };
@@ -61,24 +63,55 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     return this.#chromium ?? this.#electronFrame ?? chromiumHtmlBackend();
   }
 
-  measurePictures: MeasureHtmlPictures = (program, elements, signal) =>
-    this.#measure(this.#frameBackend(), program, elements, signal);
+  measurePictures: MeasureHtmlPictures = async (pictures, signal) => {
+    const session = await this.openMeasurements();
+    try { return await session.measure(pictures, signal); } finally { await session.close(); }
+  };
 
-  async #measure(backend: HtmlCaptureBackend, program: Parameters<MeasureHtmlPictures>[0],
-    elements: readonly string[], signal?: AbortSignal): ReturnType<MeasureHtmlPictures> {
+  async openMeasurements(): Promise<HtmlPictureMeasurements> {
+    const backend = this.#frameBackend(), session = openHtmlPictureMeasurementsLocally(backend);
+    let closed = false;
+    return {
+      measure: (pictures, signal) => {
+        if (closed) return Promise.reject(new Error("HTML picture measurement session is closed."));
+        return this.#measure(backend, pictures, signal, session);
+      },
+      async close() { closed = true; await session.close(); },
+    };
+  }
+
+  async #measure(backend: HtmlCaptureBackend, pictures: Parameters<MeasureHtmlPictures>[0],
+    signal: AbortSignal | undefined, session: ReturnType<typeof openHtmlPictureMeasurementsLocally>): ReturnType<MeasureHtmlPictures> {
     signal?.throwIfAborted();
-    const versions = await Promise.all(program.artifacts.map(async ({ resource }) => {
-      const file = await stat(resource.address, { bigint: true });
-      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
-    }));
+    const versions = new Map(await Promise.all([...new Set(pictures.flatMap(picture =>
+      (picture.dependencies ?? []).map(dependency => dependency.resource.address)))].map(async address => {
+      const file = await stat(address, { bigint: true });
+      return [address, [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":")] as const;
+    })));
+    const keys = pictures.map(({ setup: _setup, ...picture }) => createHash("sha256")
+      .update(JSON.stringify([backend.id, picture, (picture.dependencies ?? []).map(dependency =>
+        versions.get(dependency.resource.address))])).digest("hex"));
+    const missing = new Map<string, Parameters<MeasureHtmlPictures>[0][number]>();
+    const completed = new Map<string, { readonly width: number; readonly height: number }>();
+    keys.forEach((key, index) => {
+      const cached = this.#pictureMeasurements.get(key);
+      if (cached === undefined) missing.set(key, pictures[index]!);
+      else {
+        completed.set(key, cached);
+        this.#pictureMeasurements.delete(key); this.#pictureMeasurements.set(key, cached);
+      }
+    });
     signal?.throwIfAborted();
-    const key = createHash("sha256").update(JSON.stringify([backend.id, program.html, elements, versions])).digest("hex");
-    const cached = this.#pictureMeasurements.get(key);
-    if (cached !== undefined) return cached;
-    const extents = await measureHtmlPicturesLocally(backend, program, elements, signal);
-    this.#pictureMeasurements.set(key, extents);
-    if (this.#pictureMeasurements.size > 64) this.#pictureMeasurements.delete(this.#pictureMeasurements.keys().next().value!);
-    return extents;
+    if (missing.size > 0) {
+      const extents = await session.measure([...missing.values()], signal);
+      [...missing.keys()].forEach((key, index) => {
+        const extent = extents[index]!;
+        completed.set(key, extent);
+        this.#pictureMeasurements.set(key, extent);
+        if (this.#pictureMeasurements.size > 2048) this.#pictureMeasurements.delete(this.#pictureMeasurements.keys().next().value!);
+      });
+    }
+    return keys.map(key => ({ ...completed.get(key)! }));
   }
 
   observeCapabilities(): Promise<HtmlVideoCapabilities> {
@@ -121,7 +154,11 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     const backend = selected === "electron" ? this.#electronFrame! : this.#chromium ?? chromiumHtmlBackend();
     return {
       renderer: selected,
-      measurePictures: (program, elements, measureSignal) => this.#measure(backend, program, elements, measureSignal),
+      measurePictures: async (pictures, measureSignal) => {
+        const session = openHtmlPictureMeasurementsLocally(backend);
+        try { return await this.#measure(backend, pictures, measureSignal, session); }
+        finally { await session.close(); }
+      },
       execute: (plan, options) => this.#execute(selected, backend, plan, options),
     };
   }
@@ -158,6 +195,14 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath, indexVideoFrames: this.#indexVideoFrames,
       maxDecodedSourceBytes: 64 * 1024 * 1024, ...(signal === undefined ? {} : { signal }),
     } });
+  }
+
+  async openPreview(signal?: AbortSignal): Promise<HtmlPreviewSession> {
+    signal?.throwIfAborted();
+    return openHtmlPreviewLocally(this.#frameBackend(), {
+      ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath, indexVideoFrames: this.#indexVideoFrames,
+      maxDecodedSourceBytes: 64 * 1024 * 1024, ...(signal === undefined ? {} : { signal }),
+    });
   }
 
   async openSourceFrames(program: Parameters<NonNullable<HtmlFrameExecutor["openSourceFrames"]>>[0],

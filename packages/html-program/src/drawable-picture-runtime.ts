@@ -1,21 +1,24 @@
 /** Capture composed HTML Picture inputs after their descendants have painted. */
 export const drawablePictureRuntime = String.raw`
-const drawableCanvases = [...document.querySelectorAll('canvas[data-hypit-drawable]')];
-const drawableInputs = new Map(drawableCanvases.map(canvas => [canvas, []]));
-const drawableSnapshots = new Map();
-for (const canvas of drawableCanvases) {
-  const parent = canvas.parentElement.closest('canvas[data-hypit-drawable]');
-  if (parent) drawableInputs.get(parent).push(canvas);
-  if (canvas.dataset.hypitSnapshot) {
-    const snapshot = document.getElementById(canvas.dataset.hypitSnapshot);
-    drawableSnapshots.set(canvas, snapshot);
-    drawableInputs.get(canvas).push(snapshot);
+let drawableCanvases,drawableInputs,drawableSnapshots,drawableVisuals=[];
+function refreshDrawableIndex(){
+  const previous=new Map(drawableVisuals.map(visual=>[visual.root,visual]));
+  drawableCanvases=[...document.querySelectorAll('canvas[data-hypit-drawable]')];
+  drawableInputs=new Map(drawableCanvases.map(canvas=>[canvas,[]]));
+  drawableSnapshots=new Map();
+  for(const canvas of drawableCanvases){
+    const parent=canvas.parentElement.closest('canvas[data-hypit-drawable]');
+    if(parent)drawableInputs.get(parent).push(canvas);
+    if(canvas.dataset.hypitSnapshot){const snapshot=document.getElementById(canvas.dataset.hypitSnapshot);drawableSnapshots.set(canvas,snapshot);drawableInputs.get(canvas).push(snapshot);}
   }
+  drawableVisuals=drawableVisualAssets.map(({id,urls})=>{
+    const root=document.getElementById(id),old=previous.get(root);
+    return old&&JSON.stringify(old.urls)===JSON.stringify(urls)?old:{root,urls};
+  });
 }
-const drawableVisuals = drawableVisualAssets.map(({id, urls}) => ({ root: document.getElementById(id), urls }));
+refreshDrawableIndex();
 const drawableImageURLs = new Map();
 const drawableImageLoads = new Map();
-let drawablePaintBackup;
 let drawableMixLayer;
 
 function loadDrawableImage(url) {
@@ -61,9 +64,10 @@ async function prepareDrawableVisuals(active) {
 
 function paintAlphaMix(canvas, context, frame) {
   const [base, effect, matte] = canvas.children;
-  const snapshot = base.firstElementChild;
+  const snapshot = base.querySelector('canvas[data-hypit-drawable="snapshot"]');
   const {width, height} = canvas;
-  if (!inFrame(spans(effect.firstElementChild), frame)) {
+  const effectRoot = effect.querySelector(':scope > [data-hypit-raster-origin] > [data-hypit-spans]');
+  if (!inFrame(spans(effectRoot), frame)) {
     context.drawImage(snapshot, 0, 0, width, height);
     return;
   }
@@ -87,13 +91,16 @@ function paintAlphaMix(canvas, context, frame) {
   context.drawImage(drawableMixLayer, 0, 0);
 }
 
-function paintDrawablePicture(canvas, frame, signal, preservePrevious) {
+function paintDrawablePicture(canvas, frame, signal) {
   const context = canvas.getContext('2d');
   signal?.throwIfAborted();
   const snapshot = drawableSnapshots.get(canvas);
   if (snapshot) {
+    context.clearRect(0,0,canvas.width,canvas.height);
     context.globalCompositeOperation = 'copy';
-    context.drawImage(snapshot, 0, 0, canvas.width, canvas.height);
+    const source=snapshot.hypitRasterRegion,target=canvas.hypitRasterRegion;
+    if(source&&target)context.drawImage(snapshot,(source.x-target.x)*canvas.width/target.width,(source.y-target.y)*canvas.height/target.height,source.width*canvas.width/target.width,source.height*canvas.height/target.height);
+    else context.drawImage(snapshot, 0, 0, canvas.width, canvas.height);
     return;
   }
   if (typeof canvas.requestPaint !== 'function' || typeof context?.drawElementImage !== 'function') {
@@ -108,18 +115,7 @@ function paintDrawablePicture(canvas, frame, signal, preservePrevious) {
     };
     const paint = () => {
       signal?.removeEventListener('abort', abort);
-      let previous;
       try {
-        if (preservePrevious) {
-          // A visible preview can keep its backing pixels if a live draft cannot be drawn.
-          drawablePaintBackup ??= new OffscreenCanvas(width, height);
-          if (drawablePaintBackup.width !== width) drawablePaintBackup.width = width;
-          if (drawablePaintBackup.height !== height) drawablePaintBackup.height = height;
-          const backup = drawablePaintBackup.getContext('2d');
-          backup.globalCompositeOperation = 'copy';
-          backup.drawImage(canvas, 0, 0);
-          previous = drawablePaintBackup;
-        }
         context.clearRect(0, 0, width, height);
         const kind = canvas.dataset.hypitDrawable;
         if (kind === 'alpha-mix') paintAlphaMix(canvas, context, frame);
@@ -132,10 +128,6 @@ function paintDrawablePicture(canvas, frame, signal, preservePrevious) {
         }
         resolve();
       } catch (error) {
-        if (previous) {
-          context.globalCompositeOperation = 'copy';
-          context.drawImage(previous, 0, 0);
-        }
         reject(error);
       } finally {
         context.globalCompositeOperation = 'source-over';
@@ -147,8 +139,9 @@ function paintDrawablePicture(canvas, frame, signal, preservePrevious) {
   });
 }
 
-async function paintDrawablePictures(frame, signal, preservePrevious = false) {
+async function paintDrawablePictures(frame, signal) {
   const active = drawableCanvases.filter((_, index) => drawableCoverage[index].every(coverage => inFrame(coverage, frame)));
+  preparePictureGeometry(frame,active);
   const selected = new Set(active);
   const tasks = new Map();
   const paint = canvas => {
@@ -156,7 +149,7 @@ async function paintDrawablePictures(frame, signal, preservePrevious = false) {
     const pending = tasks.get(canvas);
     if (pending) return pending;
     const ready = Promise.all(drawableInputs.get(canvas).map(paint))
-      .then(() => paintDrawablePicture(canvas, frame, signal, preservePrevious));
+      .then(() => paintDrawablePicture(canvas, frame, signal));
     tasks.set(canvas, ready);
     return ready;
   };

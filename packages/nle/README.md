@@ -13,7 +13,7 @@ policy live in the host and product layers. The document stores portable Media r
 
 Components, Processes, Adjusts and Transitions use closed parameters. Component Items can store a declared parameter
 group inline or reference a named Project record. The Editing Surface resolves the group and plans an edit to its authored source.
-Picture layout is a local frame or a reference to a Layout Item in the same Composition.
+Picture layout is a static occurrence-local frame. Package Processes provide timed content transforms through explicit Control time.
 
 Component Items may bind package-defined input names to portable Media Asset references. The Host resolves those
 references before rendering the Component Picture. A timed Media Picture can select a package sampling
@@ -22,6 +22,10 @@ implementation for its exact source read.
 `NleProjectService` owns the process-local revision, undo/redo, dirty/savepoint state and observation for one open
 Project. The Project file contains none of those session facts. Saving and reload remain explicit Host operations;
 the Service does not hash or monitor files in the background.
+
+Readers and Service snapshots return immutable Project values. Owner transactions attach process-local change
+lineage to those snapshots so preview consumers can locate changed inputs without comparing every Item. The
+lineage is not serialized into SVML; an unrelated snapshot requires fresh preparation.
 
 `@hypit/nle/node` opens SVML in a Node ProjectHost through `openNodeNleProject`. The lease exposes the canonical
 file path and the shared Project Service. The Node owner provider handles revision-checked save and reload.
@@ -40,11 +44,6 @@ Present appearances may own ordered occurrence-local Picture and Audio Processes
 process the signal accumulated below their Track position. Both retain exact Control time, explicit enablement and
 closed parameters, and compile to their selected effect implementations; package UI metadata and executor plans
 are not persisted.
-
-A Layout Item places samples from a project-relative `.layout.json` file on Composition time. Picture Items can
-share it through `picture.layout.item`. Each sample supplies one complete Picture layout, including fit and focal
-alignment. Stopping follow materializes the sampled layout at a specified Composition time,
-clamped to the follower's boundary when necessary. Layout Items do not contribute to Picture, Audio or delivery duration.
 
 Items have disjoint temporal windows within each Track. Picture Transitions and Mattes are explicit multi-Item
 Project relations. Transitions own a duration centered on an adjacent cut. Matte sources supply alpha to their
@@ -95,3 +94,9 @@ the shared application boundary for a frontend, local product adapter or Agent t
 
 The Surface checks the Project revision and current session locks before mutation and returns transient projection-invalidation receipts. File persistence,
 preview/export Actions and transport adapters remain Host responsibilities.
+
+The Editing Surface owns a session-local candidate draft over the shared Project Service. Its typed begin,
+replace, commit and cancel operations reuse accepted edit planners and guards. Candidates are disposable preview
+inputs; only commit changes the owner document. See `src/surface/draft-types.ts` and `design/nle-surface.md`.
+The Node adapter offers an explicitly acquired document autosave lease. `captureSave()` and `markSaved(snapshot)`
+acknowledge the exact written history state while edits continue.

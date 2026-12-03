@@ -13,7 +13,7 @@ export const portraitMatting: Capability<PortraitMattingRequest> = {
   authoring: [
     { name: "source", kind: "resource", media: "video", required: true },
     { name: "format", kind: "choice", choices: ["WEBM", "MOV", "MP4"], default: "WEBM" },
-    { name: "backgroundColor", kind: "choice", choices: ["black", "white", "green"] },
+    { name: "backgroundColor", kind: "choice", choices: ["black", "white", "green"], default: "green", when: { field: "format", equals: "MP4" } },
   ],
   outputs: mediaOutput("video"),
   readRequest(value) {

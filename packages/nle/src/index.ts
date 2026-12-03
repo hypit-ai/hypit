@@ -1,3 +1,4 @@
+export { snapshotNleProject, nleProjectChanges, type NleProjectPath } from "./project-changes.js";
 export type * from "./types.js";
 export { resolveNleComponentItem } from "./managed-parameters.js";
 export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
@@ -60,6 +61,7 @@ export {
   type NleServiceChange,
   type NleServiceListener,
   type NleServiceSnapshot,
+  type NleSaveStatus,
   type NleServiceTransaction,
 } from "./service.js";
 export {
@@ -79,11 +81,8 @@ export {
 export { nleDirectTransitionCuts, nleSplitTransitionBlocker, nleTransitionMaximumDuration, nleTransitionWindow } from "./transition-cut.js";
 export {
   planNleSpatialEdit,
-  hasOwnNlePictureLayout,
   transformNlePictureFrame,
   type NlePictureFrame,
   type NlePictureFrameGesture,
   type NleSpatialEdit,
 } from "./spatial-authoring.js";
-
-export * from "./layout-source.js";

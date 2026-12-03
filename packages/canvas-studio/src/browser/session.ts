@@ -1,28 +1,27 @@
 import { useSyncExternalStore } from "react";
-import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
+import type { CanvasCommand, CanvasCurrent, CanvasDocument, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import type {
-  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasInvokeReceipt, CanvasObservation,
-  CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest, CanvasStudioEvent,
-  CanvasTimelineRequest, CanvasTimelineResponse,
+  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
+  CanvasMediaLibraryProjection, CanvasMediaSourcePreviewRequest, CanvasMediaSourcePreviewResponse,
+  CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
+  CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "../protocol.js";
 import { t } from "./locale.js";
 import { nodeSize, nodeTitle } from "./wiring.js";
 
-type Board = Extract<CanvasObservation, { kind: "board" }>;
-export type History = Extract<CanvasObservation, { kind: "history" }>;
+type Board = Extract<CanvasStudioObservation, { kind: "board" }>;
+export type History = Extract<CanvasStudioObservation, { kind: "history" }>;
 export type LocalSnapshot = {
   board?: Board;
-  catalog?: Extract<CanvasObservation, { kind: "catalog" }>;
+  catalog?: CanvasStudioCatalog;
   busy: boolean;
-  canUndo: boolean;
-  canRedo: boolean;
   notice: { message: string; problem: boolean };
 };
 type Edit = { before: CanvasDocument; after: CanvasDocument };
 
 const listeners = new Set<() => void>();
-let state: LocalSnapshot = { busy: false, canUndo: false, canRedo: false, notice: { message: "", problem: false } };
+let state: LocalSnapshot = { busy: false, notice: { message: "", problem: false } };
 let queue: Promise<unknown> = Promise.resolve();
 let undo: Edit[] = [], redo: Edit[] = [];
 let pending = 0, boardRead = 0, catalogRead = 0;
@@ -35,28 +34,25 @@ function update(next: Partial<LocalSnapshot>) {
 function subscribe(receive: () => void) { listeners.add(receive); return () => { listeners.delete(receive); }; }
 export function useCanvasSession() { return useSyncExternalStore(subscribe, () => state); }
 
-class RequestError extends Error {
+export class RequestError extends Error {
   constructor(message: string, readonly code?: string) { super(message); }
 }
 
-async function request<Result>(route: string, body: unknown): Promise<Result> {
+async function request<Result>(route: string, body: unknown, signal?: AbortSignal): Promise<Result> {
   const response = await fetch("api/" + route, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}),
   });
   const value = await response.json() as Result & { error?: string; code?: string };
   if (!response.ok) throw new RequestError(value.error ?? t("Canvas request failed.", "画布请求失败。"), value.code);
   return value;
 }
 
-export function timelineRequest(input: CanvasTimelineRequest) { return request<CanvasTimelineResponse>("timeline", input); }
-
-export function observe(input: CanvasObservationRequest) { return request<CanvasObservation>("observe", input); }
+export function observe(input: CanvasObservationRequest) { return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: navigator.language }), input); }
 
 export function notify(message: string, problem = false) { update({ notice: { message, problem } }); }
 export function report(error: unknown) { notify(error instanceof Error ? error.message : String(error), true); }
 
-function updateHistory() { update({ canUndo: undo.length > 0, canRedo: redo.length > 0 }); }
-function resetHistory() { undo = []; redo = []; updateHistory(); }
+function resetHistory() { undo = []; redo = []; }
 
 async function refreshBoard(expected?: string) {
   const sequence = ++boardRead;
@@ -69,7 +65,7 @@ async function refreshBoard(expected?: string) {
   return value;
 }
 
-async function refreshCatalog() {
+export async function refreshCatalog() {
   const sequence = ++catalogRead;
   const value = await observe({ kind: "catalog" });
   if (value.kind === "catalog" && sequence === catalogRead) update({ catalog: value });
@@ -85,7 +81,7 @@ export function startSession() {
   const events = new EventSource("api/events");
   events.addEventListener("change", (event: MessageEvent<string>) => {
     const change = JSON.parse(event.data) as CanvasStudioEvent;
-    if (change.kind === "media") void refreshCatalog().catch(report);
+    if (change.kind === "media" || change.kind === "media-library") void refreshCatalog().catch(report);
     else if (pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
   });
   events.addEventListener("ready", () => { if (!pending) void refreshBoard().catch(report); });
@@ -134,7 +130,6 @@ export function commit(commands: CanvasCommand[], revision?: string) {
     if (after?.revision === result.revision && before.revision !== after.revision) {
       undo.push({ before: before.document, after: after.document });
       redo = [];
-      updateHistory();
     }
     notify("");
   });
@@ -143,7 +138,7 @@ export function commit(commands: CanvasCommand[], revision?: string) {
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const addressKey = (address: InvocationAddress) => `${address.environment}/${address.invocation}`;
 
-function restoreCommands(from: CanvasDocument, to: CanvasDocument): CanvasCommand[] {
+function restoreCommands(from: CanvasDocument, to: CanvasDocument, edited: CanvasDocument): CanvasCommand[] {
   const current = new Map(from.nodes.map(node => [node.id, node]));
   const target = new Map(to.nodes.map(node => [node.id, node]));
   const commands: CanvasCommand[] = [];
@@ -162,28 +157,30 @@ function restoreCommands(from: CanvasDocument, to: CanvasDocument): CanvasComman
       });
       if (node.name !== prior.name) commands.push({ kind: "node.rename", node: node.id,
         name: nodeTitle(node, state.catalog?.models ?? []) });
-      if ("media" in node && "media" in prior && !equal(prior.media, node.media)) {
+      if (!("recipe" in node) && !("recipe" in prior) && !equal(prior.media, node.media)) {
         commands.push({ kind: "node.set-media", node: node.id, media: node.media });
       }
-      if ("capability" in node && "capability" in prior && (node.capability !== prior.capability || !equal(prior.inputs, node.inputs))) {
-        commands.push({ kind: "node.set-recipe", node: node.id, recipe: { capability: node.capability, inputs: node.inputs } });
+      if ("recipe" in node && "recipe" in prior && !equal(prior.recipe, node.recipe)) {
+        commands.push({ kind: "node.set-recipe", node: node.id, recipe: node.recipe });
       }
     }
-    if (!("capability" in node)) continue;
-    const previous = from.results[node.id], next = to.results[node.id];
+    if (!("recipe" in node)) continue;
+    const previous = from.results[node.id], next = to.results[node.id], written = edited.results[node.id];
+    if (equal(next, written)) continue;
     const keep = new Set(next?.invocations.map(addressKey));
+    const changed = new Set(written?.invocations.map(addressKey));
     const existing = new Set(previous?.invocations.map(addressKey));
     for (const address of previous?.invocations ?? []) {
-      if (!keep.has(addressKey(address))) commands.push({ kind: "result.detach", node: node.id, address });
+      if (changed.has(addressKey(address)) && !keep.has(addressKey(address))) commands.push({ kind: "result.detach", node: node.id, address });
     }
     for (const address of next?.invocations ?? []) {
-      if (!existing.has(addressKey(address))) commands.push({ kind: "result.attach", node: node.id, address });
+      if (!existing.has(addressKey(address)) && !changed.has(addressKey(address))) commands.push({ kind: "result.attach", node: node.id, address });
     }
-    for (const output of Object.keys(previous?.selected ?? {})) {
-      if (!next?.selected[output]) commands.push({ kind: "result.clear", node: node.id, output });
-    }
-    for (const [output, selection] of Object.entries(next?.selected ?? {})) {
-      if (!equal(previous?.selected[output], selection)) commands.push({ kind: "result.select", node: node.id, output, selection });
+    const desired = next?.current;
+    if (!equal(desired, written?.current) && equal(previous?.current, written?.current)) {
+      if (desired?.kind === "invocation") commands.push({ kind: "result.follow", node: node.id, address: desired.address });
+      else if (desired?.kind === "resource") commands.push({ kind: "result.select", node: node.id, selection: currentSelection(desired)! });
+      else commands.push({ kind: "result.clear", node: node.id });
     }
   }
   for (const node of from.nodes) {
@@ -198,7 +195,7 @@ export function editHistory(direction: "undo" | "redo") {
     const edit = previous.at(-1);
     if (!edit) return;
     const current = boardNow();
-    const commands = restoreCommands(current.document, direction === "undo" ? edit.before : edit.after);
+    const commands = restoreCommands(current.document, direction === "undo" ? edit.before : edit.after, direction === "undo" ? edit.after : edit.before);
     if (commands.length) {
       const result = await transact(commands, current.revision);
       const snapshot = await refreshBoard(result.revision);
@@ -206,15 +203,31 @@ export function editHistory(direction: "undo" | "redo") {
     }
     previous.pop();
     next.push(edit);
-    updateHistory();
   });
 }
 
-export async function importMedia(file: File): Promise<MediaReference> {
-  const response = await fetch("api/media/import?" + new URLSearchParams({ name: file.name }), { method: "POST", body: file });
+export async function importMedia(file: File, folder?: string | null): Promise<MediaReference> {
+  const params = new URLSearchParams({ name: file.name });
+  if (folder) params.set("folder", folder);
+  const response = await fetch("api/media/import?" + params, { method: "POST", body: file });
   const value = await response.json() as { reference: MediaReference; error?: string; code?: string };
   if (!response.ok) throw new RequestError(value.error ?? t("Media import failed.", "素材导入失败。"), value.code);
   return value.reference;
+}
+
+export async function editMediaLibrary(edit: ProjectMediaLibraryEdit): Promise<CanvasMediaLibraryProjection> {
+  const result = await request<CanvasMediaLibraryProjection>("media/library", edit);
+  await refreshCatalog();
+  return result;
+}
+
+export async function editMediaAsset(edit: ProjectMediaAssetEdit): Promise<void> {
+  await request<unknown>("media/asset", edit);
+  await refreshCatalog();
+}
+
+export function fetchSourcePreview(input: CanvasMediaSourcePreviewRequest, signal?: AbortSignal) {
+  return request<CanvasMediaSourcePreviewResponse>("media/source-preview", input, signal);
 }
 
 export async function preview(input: CanvasPreviewRequest) {
@@ -222,15 +235,15 @@ export async function preview(input: CanvasPreviewRequest) {
   return { url: "api/resources/" + encodeURIComponent(token), mediaType };
 }
 
-export async function quote(input: CanvasQuoteRequest) {
+export async function quote(input: CanvasQuoteRequest, signal?: AbortSignal) {
   await queue;
-  return request<CanvasQuoteReceipt>("quote", { ...input, expectedRevision: boardNow().revision });
+  return request<CanvasQuoteReceipt>("quote", { ...input, expectedRevision: input.expectedRevision ?? boardNow().revision }, signal);
 }
 
-export function invoke(input: CanvasQuoteRequest & { readonly invocation?: string }) {
+export function invoke(input: Omit<CanvasInvokeRequest, "expectedRevision"> & { readonly expectedRevision?: string }) {
   return serialized(async () => {
     const result = await request<CanvasInvokeReceipt>("invocations", {
-      ...input, expectedRevision: boardNow().revision, invocation: input.invocation ?? crypto.randomUUID(),
+      ...input, expectedRevision: input.expectedRevision ?? boardNow().revision, invocation: input.invocation ?? crypto.randomUUID(),
     });
     if (state.board?.revision !== result.revision) resetHistory();
     await refreshBoard(result.revision);
@@ -249,8 +262,14 @@ export async function adopt(requestBody: CanvasAdoptionRequest) {
   return receipt.reference;
 }
 
+export function currentSelection(current?: CanvasCurrent): CanvasSelection | undefined {
+  if (current?.kind !== "resource") return undefined;
+  const { kind: _kind, ...selection } = current;
+  return selection;
+}
+
 export const selectionIs = (first: CanvasSelection | undefined, second: CanvasSelection) =>
   first?.address.environment === second.address.environment && first.address.invocation === second.address.invocation
   && first.output === second.output && first.resource === second.resource;
 
-export type Recipe = Extract<CanvasNode, { capability: string }>;
+export type Recipe = Extract<CanvasNode, { recipe: unknown }>;
