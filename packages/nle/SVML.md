@@ -49,7 +49,7 @@ name current Project objects directly. There are no query, expression or fallbac
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
 | `svml` | `id`, `name`, `root` | `edit-rate` | `composition`, `parameter-record` |
-| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | none | one `parameters` |
+| `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters` |
 | `composition` | `id`, `name`, `width`, `height` | none | `track`, `transition`, `matte`, `group` |
 | `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust` |
 
@@ -138,11 +138,12 @@ input name to one Media Asset. Input names are unique within an occurrence.
 | `media-input` | `name`, `path` | none | empty |
 | `parameter-ref` | `ref` | none | empty |
 
-A component definition may declare disjoint groups of top-level parameter keys. A root-level record stores exactly the
-keys of one group for one component symbol. Each `parameter-ref` names a record for the same component symbol.
-Each group has one source for an occurrence. Referenced keys are absent from its local `parameters`. The installed
-component receives the combined parameters for text, source-time validation and rendering. Record names are unique
-within the component and group. References use the record ID.
+A component definition may declare disjoint groups of top-level parameter keys. A root-level record stores either
+one component group (`target="component"`, the default) or a shared operator parameter preset (`target="operator"`).
+Each `parameter-ref` names a matching record for the same component or operator symbol. For components, each group has
+one source for an occurrence and referenced keys are absent from its local `parameters`. For Processes and Adjusts,
+referenced operator records merge in order before local `parameters` overrides. Record names are unique within the
+target symbol and group. References use the record ID.
 
 ## Exact time mappings
 
@@ -177,7 +178,7 @@ pieces and their outward continuations. These joins keep each read's audio proce
 ## Picture and Audio appearances
 
 ```xml
-<picture>
+<picture opacity="0.85" blend-mode="screen">
   <crop left="0.25" />
   <layout x="0" y="0" width="1920" height="1080"
           fit="cover" content-x="0.5" content-y="0.5" rotation-degrees="15" />
@@ -187,6 +188,10 @@ pieces and their outward continuations. These joins keep each read's audio proce
   <!-- ordered process elements -->
 </picture>
 ```
+
+`<picture>` supports optional first-class compositing attributes: `opacity` (a finite number in `[0, 1]`, default `1`)
+and `blend-mode` (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `add`, `difference`, `soft-light`,
+`hard-light`; default `normal`). Default values are omitted on canonical serialization.
 
 `layout` stores one static frame with explicit dimensions.
 
@@ -213,18 +218,22 @@ Each appearance may contain ordered `process` elements. A Media Picture may sele
 A Process is ordered, occurrence-local use of one package Operator:
 
 ```xml
-<process id="motion" package="@project/picture-effects" symbol="transform" enabled="true">
-  <parameters>{"kind":"constant","state":{"rotationDegrees":0}}</parameters>
-  <control-time>
-    <linear target-start="0/1" target-end="10/1"
-            source-start="0/1" rate="1/1" />
-  </control-time>
+<process id="grade" package="@project/picture-adjustments" symbol="grade" enabled="true"
+         active-start="1/1" active-end="4/1">
+  <parameters>{}</parameters>
+  <parameter-ref ref="shared-grade" />
+  <media-input name="reference" path="media/ref.media.json" />
 </process>
 ```
 
-Its closed parameters are stored in the `parameters` child.
+Its closed local parameters are stored in the `parameters` child. Optional `parameter-ref` children reference
+`target="operator"` parameter records, and optional `media-input` children bind explicit Media Asset references tracked
+by `indexNleProject`. Optional `active-start` and `active-end` attributes (supplied together, inside `[0, duration]`)
+restrict when the Process is applied in Item-local time; outside that interval the upstream signal passes through
+unchanged, and trim/split edits slice or drop `active-range` accordingly.
 
-An occurrence-local Process can align the start or end of its Control interval to the corresponding Present edge:
+`<control-time>` is optional: static Operators omit it entirely (lowering supplies an identity control clock covering
+the active interval). Animated Operators declare explicit pieces or edge alignment:
 
 ```xml
 <control-time edge="end" duration="1/6" control-duration="1/4" />
@@ -237,17 +246,14 @@ also specify `control-duration` to retain the complete domain when a split prese
 The explicit map may extend past the current Item end. Evaluation uses its visible portion, and retime preserves the
 authored map.
 
-An Adjust applies one package Operator to the signal accumulated below its Track position:
+An Adjust applies one package Operator to the signal accumulated below its Track position, and accepts the same
+optional `parameter-ref`, `media-input`, and optional `control-time` (explicit map or edge alignment):
 
 ```xml
 <adjust id="look" name="Programme look"
         package="@project/picture-effects" symbol="grade"
         start="0/1" duration="10/1" enabled="true">
   <parameters>{"contrast":1.1}</parameters>
-  <control-time>
-    <linear target-start="0/1" target-end="10/1"
-            source-start="0/1" rate="1/1" />
-  </control-time>
 </adjust>
 ```
 
@@ -263,16 +269,24 @@ SVML does not add one element per effect or animated property.
   <parameters>{"softness":0.5}</parameters>
 </transition>
 
-<matte id="mask" content="title" matte="shape" />
+<transition id="xfade" medium="audio" outgoing="voice-a" incoming="voice-b" duration="1/2"
+            package="@hypit/audio-effects" symbol="crossfade">
+  <parameters>{"curve":"equal-power"}</parameters>
+</transition>
+
+<matte id="mask" content="title" matte="shape" mode="luma" invert="true" />
 ```
 
-A Transition joins adjacent enabled Picture Presents on one Track. Its positive exact duration centers on their
-common cut. Each half fits within its endpoint
-and may touch the nearest Transition window. Its package Controls use that authored duration. The optional `name`
-labels this relation in the editor. A Matte names an enabled Picture Present as `matte` and an enabled Picture
-Present or Picture Adjust as `content` in the same Composition. The source covers the full target time range.
-Its alpha in Composition coordinates weights the Present contribution or mixes the Adjust's processed Picture
-with the accumulated Picture below the Adjust.
+A Transition joins adjacent enabled Presents on one Track. Optional `medium` is `picture` (default) or `audio`,
+requiring both endpoints to carry the matching signal. Its positive exact duration centers on their common cut. Each
+half fits within its endpoint and may touch the nearest Transition window. Its package Controls use that authored
+duration. The optional `name` labels this relation in the editor.
+
+A Matte names an enabled Picture Present as `matte` and an enabled Picture Present or Picture Adjust as `content` in
+the same Composition. Optional attributes are `mode` (`alpha` default, or `luma`), `invert` (`false` default), and
+`enabled` (`true` default). The source covers the full target time range and is reserved from direct Picture emission.
+When enabled, its sampled alpha or Rec. 709 luma (optionally inverted) in Composition coordinates weights the Present
+contribution or mixes the Adjust's processed Picture with the accumulated Picture below the Adjust.
 
 ## Edit Groups
 

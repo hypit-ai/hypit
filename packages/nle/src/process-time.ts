@@ -11,12 +11,16 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { nleTimeMappingRequiredDuration, projectNleTime, sliceNleTimeMapping } from "./source-time.js";
+import { nleLinearTimeMapping, nleTimeMappingRequiredDuration, projectNleTime, sliceNleTimeMapping } from "./source-time.js";
 import type { NleProcessControlTime, NleTimeMapping } from "./types.js";
 
 type EdgeControlTime = Extract<NleProcessControlTime, { readonly edge: string }>;
 
-export function nleProcessControlDuration(time: NleProcessControlTime): ExactTemporalValue {
+export function nleProcessControlDuration(
+  time: NleProcessControlTime | undefined,
+  fallbackDuration: ExactTemporalValue = exactTemporalZero(),
+): ExactTemporalValue {
+  if (time === undefined) return fallbackDuration;
   if ("edge" in time) return time.controlDuration;
   return time.controlDuration ?? nleTimeMappingRequiredDuration(time);
 }
@@ -34,7 +38,11 @@ function controlRate(time: EdgeControlTime): TemporalRate {
 }
 
 /** Resolve visible Item-local positions into the stable Control domain. */
-export function resolveNleProcessTime(time: NleProcessControlTime, itemDuration: ExactTemporalValue): NleTimeMapping {
+export function resolveNleProcessTime(
+  time: NleProcessControlTime | undefined,
+  itemDuration: ExactTemporalValue,
+): NleTimeMapping {
+  if (time === undefined) return nleLinearTimeMapping(itemDuration);
   const zero = exactTemporalZero();
   if ("pieces" in time) {
     const end = time.pieces.at(-1)?.target.end;
@@ -63,11 +71,12 @@ export function resolveNleProcessTime(time: NleProcessControlTime, itemDuration:
 
 /** Keep alignment on the fragment with its original edge and slice the other fragment's resolved curve. */
 export function sliceNleProcessTime(
-  time: NleProcessControlTime,
+  time: NleProcessControlTime | undefined,
   itemDuration: ExactTemporalValue,
   range: TemporalRange,
   splitFragment?: "start" | "end",
-): NleProcessControlTime {
+): NleProcessControlTime | undefined {
+  if (time === undefined) return undefined;
   if ("edge" in time && (splitFragment === undefined || splitFragment === time.edge)) return time;
   const authored = "pieces" in time ? time : resolveNleProcessTime(time, itemDuration);
   const end = authored.pieces.at(-1)?.target.end;
@@ -82,4 +91,18 @@ export function sliceNleProcessTime(
   }
   const mapping = sliceNleTimeMapping({ pieces: authored.pieces }, duration, effectiveRange, time.controlDuration !== undefined);
   return time.controlDuration === undefined ? mapping : { ...mapping, controlDuration: time.controlDuration };
+}
+
+/** Intersect and shift an item-local Process activeRange against a trim/split window. Returns undefined if disjoint. */
+export function sliceNleActiveRange(
+  activeRange: TemporalRange,
+  sliceRange: TemporalRange,
+): TemporalRange | undefined {
+  const start = compareExactTemporalValues(activeRange.start, sliceRange.start) > 0 ? activeRange.start : sliceRange.start;
+  const end = compareExactTemporalValues(activeRange.end, sliceRange.end) < 0 ? activeRange.end : sliceRange.end;
+  if (compareExactTemporalValues(start, end) >= 0) return undefined;
+  return {
+    start: subtractExactTemporalValues(start, sliceRange.start),
+    end: subtractExactTemporalValues(end, sliceRange.start),
+  };
 }

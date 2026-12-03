@@ -25,7 +25,7 @@ export function compileAudio(input: {
         return [id, { kind: "media", id, media: content.media, targetStart: occurrence.placement.start,
           targetRange: occurrence.placement.active, mapping: occurrence.audio }];
       }
-      return [id, { kind: "process", id, inputs: { signal: node.input },
+      return [id, { kind: "process", id, inputs: { ...node.inputs },
         program: { filter: node.filter, controls: node.controlMappings } }];
     }));
     const result = { domain: program.domain, sampleRate: input.sampleRate, channels: input.channels, nodes, root: graph.root };

@@ -1,5 +1,6 @@
 const packageName = "@hypit/audio-effects";
 const gainSymbol = { package: packageName, symbol: "gain" };
+const crossfadeSymbol = { package: packageName, symbol: "crossfade" };
 const seconds = value => Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
 function gainExpression(parameters) {
   if (parameters.kind === "constant") return String(parameters.gain);
@@ -50,28 +51,73 @@ function editGain(operation, { parameters }) {
   throw new Error("Gain edit does not address a current value.");
 }
 
+const crossfadeCurves = [
+  { value: "equal-power", label: "等功率" },
+  { value: "linear", label: "线性" },
+];
+
+function crossfadeInspector({ transition }) {
+  return {
+    fields: [{
+      id: "curve", label: "曲线", control: "select", value: transition.parameters.curve ?? "equal-power",
+      options: crossfadeCurves,
+      operation: value => ({ kind: "curve.set", value }),
+    }],
+  };
+}
+
+function editCrossfade(operation, { transition }) {
+  if (operation?.kind !== "curve.set" || !crossfadeCurves.some(option => option.value === operation.value)) {
+    throw new Error("Audio crossfade requires a valid curve.");
+  }
+  return { ...transition.parameters, curve: operation.value };
+}
+
+function renderCrossfade(transition, { domain }) {
+  const duration = Math.max(1e-6, seconds(domain.duration));
+  const curve = transition.parameters?.curve ?? "equal-power";
+  if (curve !== "linear" && curve !== "equal-power") {
+    throw new Error(`Unsupported audio crossfade curve ${String(curve)}.`);
+  }
+  const progress = `clip({{control:progress}}/${duration}\\,0\\,1)`;
+  const outGain = curve === "equal-power" ? `cos(${progress}*PI/2)` : `(1-${progress})`;
+  const inGain = curve === "equal-power" ? `sin(${progress}*PI/2)` : progress;
+  return {
+    controls: ["progress"],
+    filter: `{{input:outgoing}}volume='${outGain}':eval=frame{{local:out}};{{input:incoming}}volume='${inGain}':eval=frame{{local:in}};{{local:out}}{{local:in}}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0{{output}}`,
+  };
+}
+
 export const hypitPackage = {
   package: packageName,
   localization: { defaultLocale: "zh-CN", messages: {
-    "zh-CN": { "catalog.mix-gain.title": "整体增益" },
-    en: { "catalog.mix-gain.title": "Mix Gain" },
+    "zh-CN": { "catalog.mix-gain.title": "整体增益", "crossfade.title": "音频交叉淡化" },
+    en: { "catalog.mix-gain.title": "Mix Gain", "crossfade.title": "Audio Crossfade" },
   } },
   contributions: [
     { kind: "hypit.nle-authoring", value: {
       kind: "hypit.nle-authoring", package: packageName, components: [],
       operators: [{ operator: gainSymbol, editParameters: editGain }],
+      transitions: [{ operator: crossfadeSymbol, editParameters: editCrossfade }],
     } },
     { kind: "hypit.nle-inspector-presentation", value: {
       kind: "hypit.nle-inspector-presentation", package: packageName, components: [],
       operators: [{ operator: gainSymbol, title: "增益", project: gainInspector }],
+      transitions: [{ operator: crossfadeSymbol, title: "音频交叉淡化", titleMessage: "crossfade.title", project: crossfadeInspector }],
     } },
-    { kind: "hypit.nle-render", value: { audioProcesses: [{
-      symbol: "gain",
-      render: (_process, { parameters }) => ({
-        controls: parameters.kind === "keyframes" ? ["gain"] : [],
-        filter: `{{input:signal}}volume='${gainExpression(parameters)}':eval=frame{{output}}`,
-      }),
-    }] } },
+    { kind: "hypit.nle-render", value: {
+      audioProcesses: [{
+        symbol: "gain",
+        render: (_process, { parameters }) => ({
+          controls: parameters.kind === "keyframes" ? ["gain"] : [],
+          filter: `{{input:signal}}volume='${gainExpression(parameters)}':eval=frame{{output}}`,
+        }),
+      }],
+      audioTransitions: [{
+        symbol: "crossfade",
+        render: renderCrossfade,
+      }],
+    } },
   ],
   catalog: [
     { id: "gain", kind: "hypit.nle-process", title: "Gain", value: {
@@ -80,6 +126,10 @@ export const hypitPackage = {
     { id: "mix-gain", kind: "hypit.nle-adjust", title: "整体增益", titleMessage: "catalog.mix-gain.title", value: {
       medium: "audio", role: "effect", operator: gainSymbol, parameters: { kind: "constant", gain: 0.5 },
       duration: { ticks: "2", timeBase: { numerator: 1, denominator: 1 } },
+    } },
+    { id: "audio-crossfade", kind: "hypit.nle-transition", title: "音频交叉淡化", titleMessage: "crossfade.title", subcategory: "crossfade", value: {
+      medium: "audio", operator: crossfadeSymbol, parameters: { curve: "equal-power" },
+      duration: { ticks: "1", timeBase: { numerator: 1, denominator: 3 } },
     } },
   ],
 };

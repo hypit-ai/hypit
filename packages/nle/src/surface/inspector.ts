@@ -4,7 +4,7 @@ import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
-import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem } from "../managed-parameters.js";
+import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
 import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalRational,
   type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 import { nleProcessControlDuration } from "../process-time.js";
@@ -13,7 +13,7 @@ import { indexNleProject } from "../indexing.js";
 import {
   resolveNlePictureLayout,
 } from "../project.js";
-import type { NleComponentItem, NleItem, NleParameterGroup, NleProcess, NleProject, NleTrack, NleTransition } from "../types.js";
+import { nlePictureBlendModes, type NleComponentItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
@@ -612,33 +612,39 @@ function processContexts(
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
   if (item.kind === "adjust") return [{
     context: {
-      project, composition, track, item, process: item,
-      parameters: item.parameters,
+      project, composition, track, item, process: resolveNleProcess(project, item),
+      parameters: resolveNleProcess(project, item).parameters,
       scope: { kind: "adjust" },
     },
     address: { kind: "adjust", item: item.id },
   }];
   return [
-    ...(item.picture?.processes ?? []).map((process) => ({
-      context: {
-        project, composition, track, item, process,
-        parameters: process.parameters,
-        scope: { kind: "occurrence" as const, medium: "picture" as const },
-      },
-      address: {
-        kind: "occurrence" as const, item: item.id, medium: "picture" as const, process: process.id,
-      },
-    })),
-    ...(item.audio?.processes ?? []).map((process) => ({
-      context: {
-        project, composition, track, item, process,
-        parameters: process.parameters,
-        scope: { kind: "occurrence" as const, medium: "audio" as const },
-      },
-      address: {
-        kind: "occurrence" as const, item: item.id, medium: "audio" as const, process: process.id,
-      },
-    })),
+    ...(item.picture?.processes ?? []).map((process) => {
+      const resolved = resolveNleProcess(project, process);
+      return {
+        context: {
+          project, composition, track, item, process: resolved,
+          parameters: resolved.parameters,
+          scope: { kind: "occurrence" as const, medium: "picture" as const },
+        },
+        address: {
+          kind: "occurrence" as const, item: item.id, medium: "picture" as const, process: process.id,
+        },
+      };
+    }),
+    ...(item.audio?.processes ?? []).map((process) => {
+      const resolved = resolveNleProcess(project, process);
+      return {
+        context: {
+          project, composition, track, item, process: resolved,
+          parameters: resolved.parameters,
+          scope: { kind: "occurrence" as const, medium: "audio" as const },
+        },
+        address: {
+          kind: "occurrence" as const, item: item.id, medium: "audio" as const, process: process.id,
+        },
+      };
+    }),
   ];
 }
 
@@ -933,6 +939,16 @@ export function createNleInspectorPresentationHost(
               { id: "contentY", label: "内容垂直对齐", control: "number" as const, value: layout.contentY ?? 0.5,
                 minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
             ]),
+            { id: "opacity", label: "不透明度", control: "number", value: (item.picture.opacity ?? 1) * 100,
+              minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "blendMode", label: "混合模式", control: "select", value: item.picture.blendMode ?? "normal", options: [
+              { value: "normal", label: "正常" }, { value: "multiply", label: "正片叠底" },
+              { value: "screen", label: "滤色" }, { value: "overlay", label: "叠加" },
+              { value: "darken", label: "变暗" }, { value: "lighten", label: "变亮" },
+              { value: "add", label: "线性减淡 (相加)" }, { value: "difference", label: "差值" },
+              { value: "soft-light", label: "柔光" }, { value: "hard-light", label: "强光" },
+            ], ...(writable ? { editable: true as const } : {}) },
           ],
         });
       }
@@ -962,7 +978,7 @@ export function createNleInspectorPresentationHost(
             sections: contributed.filter(({ address }) =>
               address?.kind === "occurrence" && address.medium === medium && address.process === process.id,
             ).map(entry => entry.section),
-            ...(presentation?.processTiming === false ? {} : { timing: "edge" in process.controlTime
+            ...(presentation?.processTiming === false || process.controlTime === undefined ? {} : { timing: "edge" in process.controlTime
               ? { edge: process.controlTime.edge, durationFrames: frames(process.controlTime.duration, project) }
               : { edge: "mapping", canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n } }),
           };
@@ -997,6 +1013,21 @@ export function createNleInspectorPresentationHost(
           assert(value === "fill" || value === "contain" || value === "cover",
             "NLE Inspector fit is invalid.");
           return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, scope);
+        }
+        if (fieldId === "opacity") {
+          assert(typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
+            "NLE Inspector opacity requires a percentage in [0, 100].");
+          const nextOpacity = value / 100;
+          const { opacity: _old, ...rest } = item.picture;
+          const picture = nextOpacity === 1 ? rest : { ...rest, opacity: nextOpacity };
+          return { commands: [{ kind: "item.replace", item: { ...item, picture } as typeof item }] };
+        }
+        if (fieldId === "blendMode") {
+          assert(typeof value === "string" && nlePictureBlendModes.includes(value as NlePictureBlendMode),
+            "NLE Inspector blendMode is invalid.");
+          const { blendMode: _old, ...rest } = item.picture;
+          const picture = value === "normal" ? rest : { ...rest, blendMode: value as NlePictureBlendMode };
+          return { commands: [{ kind: "item.replace", item: { ...item, picture } as typeof item }] };
         }
         throw new Error(`Unknown NLE Inspector Picture field: ${fieldId}.`);
       }

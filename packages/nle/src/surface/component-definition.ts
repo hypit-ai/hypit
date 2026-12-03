@@ -132,6 +132,7 @@ export function createNleComponentDefinitions(
     return bounds;
   };
   const assertParameterRecord = (record: NleParameterRecord) => {
+    if (record.target === "operator") return;
     const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
     if (group === undefined || group.keys.length !== Object.keys(record.parameters).length
       || !group.keys.every(key => Object.hasOwn(record.parameters, key))) {

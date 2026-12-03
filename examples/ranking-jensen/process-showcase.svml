@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svml id="process-showcase" name="Process spatial showcase" root="main">
+  <parameter-record id="shared-grade" name="Showcase Grade" target="operator" package="@hypit/picture-adjustments" symbol="grade" group="grade">
+    <parameters>{"light":{"exposure":0.15,"contrast":0.05},"color":{"temperature":0.05,"tint":0,"saturation":0}}</parameters>
+  </parameter-record>
   <composition id="main" name="Motion and perspective" width="1280" height="720">
     <track id="background-track" name="background" kind="picture" role="shape" picture-enabled="true" audio-enabled="false">
       <present id="background" name="background" source="component" start="0/1" duration="5/1" enabled="true">
@@ -96,31 +99,20 @@
           <layout x="350" y="270" width="230" height="135" fit="fill" />
           <process id="card-border" package="@hypit/picture-effects" symbol="border" enabled="true">
             <parameters>{"color":"#ffffff","width":5}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
           </process>
           <process id="card-rounding" package="@hypit/picture-effects" symbol="rounding" enabled="true">
             <parameters>{"radius":22}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
           </process>
           <process id="card-shadow" package="@hypit/picture-effects" symbol="shadow" enabled="true">
             <parameters>{"color":"#000000","opacity":80,"x":12,"y":20,"blur":10}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
           </process>
           <process id="card-motion" package="@hypit/picture-effects" symbol="motion-path" enabled="true">
             <parameters>{"from":{"x":-190,"y":20},"segments":[{"end":0.5,"c1":{"x":-150,"y":-60},"c2":{"x":-40,"y":-50},"to":{"x":40,"y":-10},"easing":"linear"},{"end":1,"c1":{"x":65,"y":35},"c2":{"x":10,"y":45},"to":{"x":0,"y":0},"easing":"ease-out"}],"orientToPath":false}</parameters>
             <control-time edge="start" duration="3/1" control-duration="3/1" />
           </process>
           <process id="card-grade" package="@hypit/picture-adjustments" symbol="grade" enabled="true">
-            <parameters>{"light":{"exposure":0.15,"contrast":0.05},"color":{"temperature":0.05,"tint":0,"saturation":0}}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
+            <parameters>{}</parameters>
+            <parameter-ref ref="shared-grade" />
           </process>
         </picture>
       </present>
@@ -136,19 +128,14 @@
           <layout x="730" y="285" width="430" height="100" fit="contain" />
           <process id="flight-shadow" package="@hypit/picture-effects" symbol="shadow" enabled="true">
             <parameters>{"color":"#163b79","opacity":80,"x":6,"y":10,"blur":8}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
           </process>
           <process id="flight-motion" package="@hypit/picture-effects" symbol="perspective-flight" enabled="true">
             <parameters>{"from":{"x":-160,"y":60,"z":-900,"rotateX":-15,"rotateY":65,"rotateZ":-12,"scale":1},"to":{"x":0,"y":0,"z":0,"rotateX":0,"rotateY":0,"rotateZ":0,"scale":1},"perspective":1200,"originX":0.5,"originY":0.5,"easing":"ease-out"}</parameters>
             <control-time edge="start" duration="3/1" control-duration="3/1" />
           </process>
           <process id="flight-grade" package="@hypit/picture-adjustments" symbol="grade" enabled="true">
-            <parameters>{"light":{"exposure":0.15,"contrast":0.05},"color":{"temperature":0.05,"tint":0,"saturation":0}}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
+            <parameters>{}</parameters>
+            <parameter-ref ref="shared-grade" />
           </process>
         </picture>
       </present>

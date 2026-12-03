@@ -74,6 +74,7 @@ export function selectNleCompositionOutputs(project: NleProject, composition: Nl
     }
   }
   const matteByContent = new Map(composition.mattes.flatMap(relation => {
+    if (relation.enabled === false) return [];
     const source = located.get(relation.matte)!;
     return source.track.pictureEnabled && source.item.enabled ? [[relation.content, relation] as const] : [];
   }));

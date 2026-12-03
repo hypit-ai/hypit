@@ -64,6 +64,10 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
     const composition = compositions.get(id)!;
     const { located, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
     for (const { item, track } of located.values()) {
+      if (item.kind === "adjust") {
+        references.push(...Object.values(item.media ?? {}));
+        continue;
+      }
       if (item.kind !== "present") continue;
       const needsPicture = requiredPicture.has(item.id);
       const needsAudio = requiredAudio.has(item.id);
@@ -73,6 +77,8 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
         references.push(...Object.values(item.media ?? {}));
         if (needsPicture) components.set(item.id, { composition, track, item });
       } else visit(item.composition, { picture: needsPicture, audio: needsAudio });
+      if (needsPicture) for (const process of item.picture?.processes ?? []) references.push(...Object.values(process.media ?? {}));
+      if (needsAudio) for (const process of item.audio?.processes ?? []) references.push(...Object.values(process.media ?? {}));
     }
   };
   visit(entry, outputs);
@@ -208,8 +214,13 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
       const located = affected.map(id => previous.lowering.input(project, id));
       const components = located.filter((value): value is ComponentInput =>
         value.item.kind === "present" && value.item.source === "component");
-      const references = located.flatMap(({ item }) => item.kind !== "present" ? []
-        : "asset" in item ? [item.asset] : item.source === "component" ? Object.values(item.media ?? {}) : []);
+      const references = located.flatMap(({ item }) => {
+        if (item.kind === "adjust") return Object.values(item.media ?? {});
+        const base = "asset" in item ? [item.asset] : item.source === "component" ? Object.values(item.media ?? {}) : [];
+        const procMedia = [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
+          .flatMap(process => Object.values(process.media ?? {}));
+        return [...base, ...procMedia];
+      });
       const resolver = await prepareRenderResolver(input, files, project, references, components, false);
       const lowering = previous.lowering.update(project, affected, resolver);
       input.signal?.throwIfAborted();

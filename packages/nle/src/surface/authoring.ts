@@ -1,6 +1,6 @@
 import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
-import { planNleComponentParameters, resolveNleComponentItem } from "../managed-parameters.js";
+import { planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
 import type {
   NleAdjustItem,
   NleComponentItem,
@@ -327,21 +327,26 @@ export function createNleAuthoringHost(
       if (edit === undefined) throw new Error(`NLE Operator parameter authoring ${key} is not installed.`);
       assertImplementationBinding({ implementation: context.process.operator, parameters: { operation } },
         `NLE Operator ${key} parameter operation`);
-      const parameters = edit(structuredClone(operation), context);
+      const resolved = resolveNleProcess(context.project, context.process);
+      const parameters = edit(structuredClone(operation), { ...context, process: resolved, parameters: resolved.parameters });
       assertImplementationBinding({ implementation: context.process.operator, parameters },
         `NLE Operator ${key} edited parameters`);
       if (address.kind === "adjust") {
-        return { commands: [{
+        const adjustItem = context.item as NleAdjustItem;
+        return planNleProcessParameters(context.project, adjustItem, structuredClone(parameters), local => ({
           kind: "item.replace",
-          item: { ...structuredClone(context.item), parameters: structuredClone(parameters) } as NleAdjustItem,
-        }] };
+          item: { ...structuredClone(adjustItem), parameters: local },
+        }));
       }
-      return { commands: [{
+      const authoredProcess = (context.item.kind === "present"
+        ? (address.medium === "picture" ? context.item.picture?.processes : context.item.audio?.processes)
+        : undefined)?.find(candidate => candidate.id === address.process) ?? context.process;
+      return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({
         kind: "process.replace",
         item: address.item,
         medium: address.medium,
-        process: { ...structuredClone(context.process), parameters: structuredClone(parameters) },
-      }] };
+        process: { ...structuredClone(authoredProcess), parameters: local },
+      }));
     },
   };
   return host;

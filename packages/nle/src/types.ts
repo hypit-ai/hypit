@@ -1,6 +1,6 @@
 import type { PackageSymbol } from "./implementation.js";
 import type { MediaInterpretation } from "@hypit/media";
-import type { ExactTemporalValue, TemporalMapPiece, TemporalRate } from "@hypit/temporal/algebra";
+import type { ExactTemporalValue, TemporalMapPiece, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 
 export const nleProjectFormat = "hypit.nle-project";
 export const defaultNleEditRate: TemporalRate = Object.freeze({ numerator: 30, denominator: 1 });
@@ -45,11 +45,31 @@ export type NlePictureCrop = {
   readonly bottom?: number;
 };
 
+export type NlePictureBlendMode =
+  | "normal"
+  | "multiply"
+  | "screen"
+  | "overlay"
+  | "darken"
+  | "lighten"
+  | "add"
+  | "difference"
+  | "soft-light"
+  | "hard-light";
+
+export const nlePictureBlendModes: readonly NlePictureBlendMode[] = [
+  "normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light",
+];
+
 export type NlePictureAppearance = {
   /** Occurrence-local selection of the source Picture before fitting. */
   readonly crop?: NlePictureCrop;
   /** Static occurrence frame and placement. */
   readonly layout: NlePictureLayout;
+  /** First-class layer opacity in [0, 1]. Defaults to 1. */
+  readonly opacity?: number;
+  /** First-class layer compositing blend mode. Defaults to "normal". */
+  readonly blendMode?: NlePictureBlendMode;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -81,8 +101,13 @@ export type NleProcess = {
   readonly operator: PackageSymbol;
   readonly enabled: boolean;
   readonly parameters: Readonly<Record<string, unknown>>;
-  /** Item-local target coordinates selecting the package Operator's Control clock. */
-  readonly controlTime: NleProcessControlTime;
+  readonly parameterRefs?: readonly string[];
+  /** Package-defined input names mapped to portable project Media Asset references. */
+  readonly media?: Readonly<Record<string, NleMediaReference>>;
+  /** Optional item-local active window. Outside this range the Process is bypassed. */
+  readonly activeRange?: TemporalRange;
+  /** Optional item-local target coordinates selecting the package Operator's Control clock. Omit for static Processes. */
+  readonly controlTime?: NleProcessControlTime;
 };
 
 type NleTimelineItemBase = {
@@ -133,6 +158,8 @@ export type NleParameterGroup = {
 export type NleParameterRecord = {
   readonly id: string;
   readonly name: string;
+  /** Whether this record targets a Component (default) or an Operator (Process/Adjust). */
+  readonly target?: "component" | "operator";
   readonly component: PackageSymbol;
   readonly group: string;
   readonly parameters: Readonly<Record<string, unknown>>;
@@ -156,8 +183,7 @@ export type NleCompositionItem = NlePresentBase & {
 export type NlePresentItem = NleMediaItem | NleMediaFrameItem | NleComponentItem | NleCompositionItem;
 
 /** Programme-scoped processing over the Picture or Audio accumulated below this Track position. */
-export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "controlTime"> & {
-  readonly controlTime: NleTimeMapping;
+export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "activeRange"> & {
   readonly kind: "adjust";
 };
 
@@ -183,10 +209,12 @@ export type NleTrack = {
   readonly items: readonly NleItem[];
 };
 
-/** Picture handoff centered on the common boundary of two adjacent Items. */
+/** Picture or Audio handoff centered on the common boundary of two adjacent Items. */
 export type NleTransition = {
   readonly id: string;
   readonly name?: string;
+  /** Medium processed by this Transition. Defaults to "picture". */
+  readonly medium?: "picture" | "audio";
   readonly outgoing: string;
   readonly incoming: string;
   readonly duration: ExactTemporalValue;
@@ -194,11 +222,16 @@ export type NleTransition = {
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 
+export type NleMatteMode = "alpha" | "luma";
+
 /** Picture Present or Adjust target, weighted by a Picture Present sampled only as a source. */
 export type NleMatte = {
   readonly id: string;
   readonly content: string;
   readonly matte: string;
+  readonly mode?: NleMatteMode;
+  readonly invert?: boolean;
+  readonly enabled?: boolean;
 };
 
 /** Composition-local membership for linked Item movement. */

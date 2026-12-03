@@ -35,8 +35,12 @@ function parameterRecordTracks(project: NleProject, id: string): readonly Locate
   const result: LocatedTrack[] = [];
   for (const composition of project.compositions) {
     for (const track of composition.tracks) {
-      if (track.items.some(item => item.kind === "present" && item.source === "component"
-        && item.parameterRefs?.includes(id) === true)) {
+      if (track.items.some(item => {
+        if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
+        if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
+        return [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
+          .some(process => process.parameterRefs?.includes(id) === true);
+      })) {
         result.push({ composition, track });
       }
     }
@@ -129,6 +133,12 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       return items(relationItems(project, "transition", command.id));
     case "matte.add":
       return items([command.matte.content, command.matte.matte]);
+    case "matte.replace":
+      return items([
+        ...relationItems(project, "matte", command.matte.id),
+        command.matte.content,
+        command.matte.matte,
+      ]);
     case "matte.remove":
       return items(relationItems(project, "matte", command.id));
     case "group.add":

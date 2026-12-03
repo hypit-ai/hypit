@@ -68,6 +68,7 @@ export function createNleRenderResolver(
   const pictureProcess = select(contributions, value => value.pictureProcesses, "Picture Process");
   const audioProcess = select(contributions, value => value.audioProcesses, "Audio Process");
   const transition = select(contributions, value => value.transitions, "Transition");
+  const audioTransition = select(contributions, value => value.audioTransitions, "Audio Transition");
   const pictureReconstruction = select(contributions, value => value.pictureReconstructions, "Picture Reconstruction");
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
@@ -110,8 +111,15 @@ export function createNleRenderResolver(
     resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
-        return evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration], () => {
-          const effect = implementation.render({ id: process.id, parameters: structuredClone(process.parameters) }, { parameters: structuredClone(context.parameters), controlDuration: structuredClone(context.controlDuration) });
+        return evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => {
+          const effect = implementation.render(
+            { id: process.id, parameters: structuredClone(process.parameters) },
+            {
+              parameters: structuredClone(context.parameters),
+              controlDuration: structuredClone(context.controlDuration),
+              ...(context.resources === undefined ? {} : { resources: structuredClone(context.resources) }),
+            },
+          );
           if ("spatial" in effect) {
             assertHtmlPictureSpatialProgram(effect.spatial);
             return effect;
@@ -137,7 +145,14 @@ export function createNleRenderResolver(
     },
     resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = audioProcess(process.operator, `Process ${process.id}`);
-      const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration], () => implementation.render({ id: process.id, parameters: structuredClone(process.parameters) }, { parameters: structuredClone(context.parameters), controlDuration: structuredClone(context.controlDuration) }));
+      const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => implementation.render(
+        { id: process.id, parameters: structuredClone(process.parameters) },
+        {
+          parameters: structuredClone(context.parameters),
+          controlDuration: structuredClone(context.controlDuration),
+          ...(context.resources === undefined ? {} : { resources: structuredClone(context.resources) }),
+        },
+      ));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
         throw new Error(`NLE Audio Process ${process.id} requires a filter expression.`);
       }
@@ -150,6 +165,15 @@ export function createNleRenderResolver(
         if ("shader" in effect) assertHtmlPictureShaderProgram(effect.shader);
         return effect;
       });
+    },
+    resolveAudioTransition(value: NleTransition, context: NleTransitionRenderContext) {
+      const implementation = audioTransition(value.operator, `Audio Transition ${value.id}`);
+      const effect = evaluate(`audio-transition:${value.id}`, implementation.render, [value.operator, value.parameters, context],
+        () => implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context)));
+      if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
+        throw new Error(`NLE Audio Transition ${value.id} requires a filter expression.`);
+      }
+      return effect;
     },
     resolvePictureReconstruction(value: NlePictureReconstruction,
       context: NlePictureReconstructionContext) {

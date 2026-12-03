@@ -108,8 +108,14 @@ export function planTrimEdge(
     throw new Error(`NLE Item ${item.id} trim must keep a positive duration inside Programme time.`);
   }
   const expands = compare(range.start, zero) < 0 || compare(range.end, item.duration) > 0;
-  if (item.kind === "adjust" || (item.kind === "present" && item.source === "media-frame")) {
-    sliceNleTimeMapping(item.kind === "adjust" ? item.controlTime : item.sourceTime, item.duration, range);
+  if (item.kind === "adjust") {
+    if (item.controlTime !== undefined && "pieces" in item.controlTime) {
+      sliceNleTimeMapping(item.controlTime, item.duration, range);
+    }
+    return;
+  }
+  if (item.kind === "present" && item.source === "media-frame") {
+    sliceNleTimeMapping(item.sourceTime, item.duration, range);
     return;
   }
   if (expands && source === undefined) throw new Error(`NLE Item ${item.id} requires readable source bounds to extend.`);

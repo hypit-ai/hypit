@@ -11,7 +11,7 @@ import {
 import { assertNleProject } from "./project.js";
 import { parameterRecordUseCounts } from "./managed-parameters.js";
 import { nleSplitTransitionBlocker } from "./transition-cut.js";
-import { sliceNleProcessTime } from "./process-time.js";
+import { resolveNleProcessTime, sliceNleActiveRange, sliceNleProcessTime } from "./process-time.js";
 import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime, sliceNleTimeMapping } from "./source-time.js";
 import type {
   NleCanvas,
@@ -133,7 +133,7 @@ export type NleCommand =
       readonly item: string;
       readonly medium: "picture" | "audio";
       readonly id: string;
-      readonly controlTime: NleProcessControlTime;
+      readonly controlTime: NleProcessControlTime | undefined;
     }
   | {
       readonly kind: "process.remove";
@@ -145,6 +145,7 @@ export type NleCommand =
   | { readonly kind: "transition.replace"; readonly transition: NleTransition }
   | { readonly kind: "transition.remove"; readonly id: string }
   | { readonly kind: "matte.add"; readonly composition: string; readonly matte: NleMatte }
+  | { readonly kind: "matte.replace"; readonly matte: NleMatte }
   | { readonly kind: "matte.remove"; readonly id: string }
   | { readonly kind: "group.add"; readonly composition: string; readonly group: NleEditGroup }
   | { readonly kind: "group.replace"; readonly composition: string; readonly group: NleEditGroup }
@@ -250,11 +251,11 @@ function insert<T extends { readonly id: string }>(values: readonly T[], value: 
 }
 
 function itemTime(item: NleItem): NleTimeMapping {
-  return item.kind === "adjust" ? item.controlTime : item.sourceTime;
+  return item.kind === "adjust" ? resolveNleProcessTime(item.controlTime, item.duration) : item.sourceTime;
 }
 
 function setItemTime(item: MutableItem, time: NleTimeMapping): void {
-  if (item.kind === "adjust") (item as { controlTime: NleTimeMapping }).controlTime = time;
+  if (item.kind === "adjust") (item as { controlTime?: NleProcessControlTime }).controlTime = time;
   else (item as { sourceTime: NleTimeMapping }).sourceTime = time;
   if (item.kind === "present" && item.source === "composition") delete (item as { sourceWindow?: unknown }).sourceWindow;
 }
@@ -280,14 +281,25 @@ function sliceOccurrenceOperators(
   splitFragment?: "start" | "end",
 ): void {
   if (item.kind !== "present") return;
-  for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
-    (process as { controlTime: NleProcessControlTime }).controlTime = sliceNleProcessTime(
-      process.controlTime,
-      oldDuration,
-      range,
-      splitFragment,
-    );
-  }
+  const sliceList = (appearance: { processes?: NleProcess[] } | undefined) => {
+    if (appearance?.processes === undefined) return;
+    const retained: NleProcess[] = [];
+    for (const process of appearance.processes) {
+      const mutable = process as { controlTime?: NleProcessControlTime; activeRange?: NleProcess["activeRange"] };
+      if (process.activeRange !== undefined) {
+        const slicedRange = sliceNleActiveRange(process.activeRange, range);
+        if (slicedRange === undefined) continue;
+        mutable.activeRange = slicedRange;
+      }
+      const slicedTime = sliceNleProcessTime(process.controlTime, oldDuration, range, splitFragment);
+      if (slicedTime === undefined) delete mutable.controlTime;
+      else mutable.controlTime = slicedTime;
+      retained.push(process);
+    }
+    appearance.processes = retained;
+  };
+  sliceList(item.picture as { processes?: NleProcess[] } | undefined);
+  sliceList(item.audio as { processes?: NleProcess[] } | undefined);
 }
 
 function sliceItemTime(
@@ -296,7 +308,13 @@ function sliceItemTime(
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  if (item.kind === "present" && item.source === "composition") {
+  if (item.kind === "adjust") {
+    const sliced = sliceNleProcessTime(item.controlTime, oldDuration, range, splitFragment);
+    if (sliced === undefined) delete (item as { controlTime?: unknown }).controlTime;
+    else (item as { controlTime?: NleProcessControlTime }).controlTime = sliced;
+    return;
+  }
+  if (item.source === "composition") {
     Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
   } else setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
   sliceOccurrenceOperators(item, oldDuration, range, splitFragment);
@@ -652,7 +670,8 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         const processes = mutableProcesses(next, command.item, command.medium);
         const process = processes.find((candidate) => candidate.id === command.id);
         if (process === undefined) throw new Error(`Unknown NLE Process: ${command.id}.`);
-        (process as { controlTime: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
+        if (command.controlTime === undefined) delete (process as { controlTime?: unknown }).controlTime;
+        else (process as { controlTime?: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
         break;
       }
       case "process.remove": {
@@ -684,6 +703,14 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       case "matte.add":
         mutableComposition(next, command.composition).mattes.push(structuredClone(command.matte));
         break;
+      case "matte.replace": {
+        const composition = next.compositions.find((candidate) =>
+          candidate.mattes.some((value) => value.id === command.matte.id));
+        if (composition === undefined) throw new Error(`Unknown NLE Matte: ${command.matte.id}.`);
+        const index = composition.mattes.findIndex((value) => value.id === command.matte.id);
+        composition.mattes.splice(index, 1, structuredClone(command.matte));
+        break;
+      }
       case "matte.remove": {
         const composition = next.compositions.find((candidate) =>
           candidate.mattes.some((value) => value.id === command.id));

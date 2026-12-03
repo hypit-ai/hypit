@@ -1452,15 +1452,15 @@ export class NleStudioProductSession {
         if (operation.kind === "process.timing") {
           const timing = process.controlTime;
           if (operation.edge === "mapping") {
-            if ("pieces" in timing) return commit([], result);
+            if (timing === undefined || "pieces" in timing) return commit([], result);
             return commit([{ kind: "process.retime", ...address, id: process.id,
               controlTime: { ...resolveNleProcessTime(timing, item.duration), controlDuration: timing.controlDuration },
             }], result);
           }
-          const controlDuration = nleProcessControlDuration(timing);
+          const controlDuration = nleProcessControlDuration(timing, item.duration);
           return commit([{ kind: "process.retime", ...address, id: process.id, controlTime: {
             edge: operation.edge, controlDuration,
-            duration: duration ?? ("edge" in timing ? timing.duration : controlDuration),
+            duration: duration ?? (timing !== undefined && "edge" in timing ? timing.duration : controlDuration),
           } }], result);
         }
         if (operation.kind === "process.remove") return commit([{ kind: "process.remove", ...address, id: process.id }], result);

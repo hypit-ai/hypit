@@ -24,7 +24,13 @@ export function captureStudioClipboard(project: NleProject, composition: NleComp
   }
   const origin = selection.reduce((earliest, item) =>
     compareExactTemporalValues(item.start, earliest) < 0 ? item.start : earliest, selection[0]!.start);
-  const refs = new Set(selection.flatMap(item => item.kind === "present" && item.source === "component" ? item.parameterRefs ?? [] : []));
+  const refs = new Set(selection.flatMap(item => {
+    if (item.kind === "adjust") return item.parameterRefs ?? [];
+    return [
+      ...(item.source === "component" ? item.parameterRefs ?? [] : []),
+      ...[...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])].flatMap(p => p.parameterRefs ?? []),
+    ];
+  }));
   return structuredClone({
     tracks, origin, count: selection.length,
     parameterRecords: (project.parameterRecords ?? []).filter(record => refs.has(record.id)),
@@ -49,13 +55,24 @@ export function planStudioPaste(clipboard: StudioClipboard, project: NleProject,
   const shifted = clipboard.tracks.map(track => ({
     ...track,
     items: track.items.map(item => {
-      let copy = { ...structuredClone(item), id: ids.get(item.id)!, start: addExactTemporalValues(item.start, delta) };
-      if (copy.kind === "present" && copy.source === "component" && copy.parameterRefs?.some(id => missing.has(id))) {
-        const { parameterRefs, ...occurrence } = copy;
-        const refs = parameterRefs.filter(id => records.has(id));
+      const inlineMissing = <T extends { readonly parameters: Readonly<Record<string, unknown>>; readonly parameterRefs?: readonly string[] }>(value: T): T => {
+        if (!value.parameterRefs?.some(id => missing.has(id))) return value;
+        const { parameterRefs, ...rest } = value;
+        const retained = parameterRefs.filter(id => records.has(id));
         const values = parameterRefs.flatMap(id => Object.entries(missing.get(id) ?? {}));
-        const parameters = { ...occurrence.parameters, ...Object.fromEntries(values) };
-        copy = { ...occurrence, parameters, ...(refs.length === 0 ? {} : { parameterRefs: refs }) };
+        return { ...rest, parameters: { ...rest.parameters, ...Object.fromEntries(values) }, ...(retained.length === 0 ? {} : { parameterRefs: retained }) } as unknown as T;
+      };
+      let copy = { ...structuredClone(item), id: ids.get(item.id)!, start: addExactTemporalValues(item.start, delta) };
+      if (copy.kind === "adjust") {
+        copy = inlineMissing(copy);
+      } else {
+        if (copy.source === "component") copy = inlineMissing(copy);
+        if (copy.picture?.processes?.length) {
+          copy = { ...copy, picture: { ...copy.picture, processes: copy.picture.processes.map(inlineMissing) } } as typeof copy;
+        }
+        if (copy.audio?.processes?.length) {
+          copy = { ...copy, audio: { ...copy.audio, processes: copy.audio.processes.map(inlineMissing) } } as typeof copy;
+        }
       }
       return copy;
     }),

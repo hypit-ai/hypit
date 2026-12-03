@@ -33,6 +33,9 @@ export type NlePictureReconstructionContext = Record<string, never>;
 export type NleProcessRenderContext = {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly controlDuration: ExactTemporalValue;
+  readonly resources?: {
+    readonly media: Readonly<Record<string, ResolvedMedia>>;
+  };
 };
 
 export type NleTransitionRenderContext = {
@@ -92,6 +95,7 @@ export type NleRenderContribution = {
   readonly pictureProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect>[];
   readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
   readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect>[];
+  readonly audioTransitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NleAudioEffect>[];
   readonly pictureReconstructions?: readonly RenderImplementation<
     NlePictureReconstruction, NlePictureReconstructionContext, HtmlPictureReconstruction
   >[];

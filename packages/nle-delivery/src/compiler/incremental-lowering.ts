@@ -51,7 +51,15 @@ export class NleIncrementalLowering {
     for (const [id, unit] of units) {
       this.units.set(id, unit);
       const dependencies = [this.#locations.get(id)!.path];
-      if (unit.item.kind === "present" && unit.item.source === "component") for (const reference of unit.item.parameterRefs ?? []) {
+      const refs: string[] = [];
+      if (unit.item.kind === "adjust") refs.push(...(unit.item.parameterRefs ?? []));
+      else {
+        if (unit.item.source === "component") refs.push(...(unit.item.parameterRefs ?? []));
+        for (const process of [...(unit.item.picture?.processes ?? []), ...(unit.item.audio?.processes ?? [])]) {
+          refs.push(...(process.parameterRefs ?? []));
+        }
+      }
+      for (const reference of refs) {
         const index = this.snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
         if (index >= 0) dependencies.push(["parameterRecords", String(index)]);
       }

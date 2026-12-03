@@ -261,12 +261,18 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
       output = mix(node.inputs.map(compile));
     } else {
       output = label("process");
-      let filter = node.program.filter.replaceAll("{{output}}", `[${output}]`);
+      const locals = new Map<string, string>();
+      let filter = node.program.filter.replaceAll("{{output}}", `[${output}]`)
+        .replace(/\{\{local:([A-Za-z0-9_]+)\}\}/gu, (_match, name: string) => {
+          let scoped = locals.get(name);
+          if (scoped === undefined) { scoped = label(`local_${name}`); locals.set(name, scoped); }
+          return `[${scoped}]`;
+        });
       for (const [name, input] of Object.entries(node.inputs)) filter = filter.replaceAll(`{{input:${name}}}`, `[${compile(input)}]`);
       for (const [name, map] of Object.entries(node.program.controls)) {
         filter = filter.replaceAll(`{{control:${name}}}`, controlExpression(map, `Audio process ${id} control ${name}`));
       }
-      if (/\{\{(?:input|control|output):?/u.test(filter)) throw new Error(`Audio process ${id} left unresolved placeholders.`);
+      if (/\{\{(?:input|control|output|local):?/u.test(filter)) throw new Error(`Audio process ${id} left unresolved placeholders.`);
       filters.push(filter);
     }
     const outputs = split(output, uses.get(id)!);

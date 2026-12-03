@@ -26,7 +26,7 @@ export function audioInputs(node: AudioNode): readonly string[] {
     case "silence": case "use": case "composition": return [];
     case "restrict": return [node.input];
     case "mix": return node.inputs;
-    case "apply": return [node.input];
+    case "apply": return Object.values(node.inputs);
   }
 }
 
@@ -42,7 +42,7 @@ function assertNode(id: string, node: AudioNode, program: CompilationGraph): voi
     }
     case "restrict": assertRange(node.range, program.domain, `Audio restrict ${id}`); return;
     case "mix": assert(node.inputs.length > 0, `Audio mix ${id} has no inputs.`); return;
-    case "apply": return;
+    case "apply": assert(Object.keys(node.inputs).length > 0, `Audio apply ${id} has no inputs.`); return;
   }
 }
 

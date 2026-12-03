@@ -62,12 +62,14 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
         if (item.kind === "adjust") {
           return track.kind === "audio" ? [{
             kind: "adjust", id: item.id, start: item.start, duration: item.duration,
-            operator: item.operator, parameters: item.parameters, controlTime: item.controlTime,
+            operator: item.operator, parameters: item.parameters, parameterRefs: item.parameterRefs,
+            media: item.media, controlTime: item.controlTime,
           }] : [];
         }
         if (item.audio === undefined) return [];
         const processes = (item.audio.processes ?? []).filter(p => p.enabled).map(p => ({
-          id: p.id, operator: p.operator, parameters: p.parameters, controlTime: p.controlTime,
+          id: p.id, operator: p.operator, parameters: p.parameters, parameterRefs: p.parameterRefs,
+          media: p.media, activeRange: p.activeRange, controlTime: p.controlTime,
         }));
         return [{
           kind: "present", id: item.id, source: item.source, start: item.start, duration: item.duration,
@@ -79,9 +81,11 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
       });
       return items.length === 0 ? [] : [{ id: track.id, kind: track.kind, items }];
     });
-    return { id, duration: nleCompositionDuration(project, composition), tracks };
+    const audioTransitions = composition.transitions.filter(t => t.medium === "audio");
+    return { id, duration: nleCompositionDuration(project, composition), tracks, audioTransitions };
   };
-  return JSON.stringify([rate, visit(compositionId)]);
+  const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
+  return JSON.stringify([rate, operatorRecords, visit(compositionId)]);
 }
 
 export function previewCanvas(source: { readonly width: number; readonly height: number }, maximumEdge = 960) {

@@ -57,12 +57,18 @@ export function indexNleComposition(composition: NleComposition): NleComposition
     for (const item of track.items) {
       const indexed = { composition, track, item } as const;
       items.set(item.id, indexed);
-      if (item.kind === "adjust") continue;
+      if (item.kind === "adjust") {
+        for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
+        continue;
+      }
       if (item.kind !== "present") continue;
       if ("asset" in item) append(mediaAssets, item.asset.path, indexed);
       else if (item.source === "component") {
         append(components, symbolKey(item.component), indexed);
         for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
+      }
+      for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
+        for (const asset of Object.values(process.media ?? {})) append(mediaAssets, asset.path, indexed);
       }
     }
   }
@@ -99,13 +105,19 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
       for (const item of track.items) {
         const indexed = { composition, track, item } as const;
         items.set(item.id, indexed);
-        if (item.kind === "adjust") continue;
+        if (item.kind === "adjust") {
+          for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
+          continue;
+        }
         if (item.kind !== "present") continue;
         if ("asset" in item) append(mediaAssets, item.asset.path, indexed);
         else if (item.source === "component") {
           append(components, symbolKey(item.component), indexed);
           for (const asset of Object.values(item.media ?? {})) append(mediaAssets, asset.path, indexed);
         } else append(compositionUsers, item.composition, indexed);
+        for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
+          for (const asset of Object.values(process.media ?? {})) append(mediaAssets, asset.path, indexed);
+        }
       }
     }
     for (const relation of composition.transitions) {

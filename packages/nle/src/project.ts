@@ -20,6 +20,7 @@ import { parseSvml, printSvml } from "./svml.js";
 import { nleTransitionWindow } from "./transition-cut.js";
 import { assertNleParameterReferences } from "./managed-parameters.js";
 import {
+  nlePictureBlendModes,
   nleProjectFormat,
   defaultNleEditRate,
   isNleComponentTrackRole,
@@ -29,6 +30,7 @@ import {
   type NleComposition,
   type NleItem,
   type NleProcess,
+  type NlePictureBlendMode,
   type NlePictureCrop,
   type NlePictureLayout,
   type NlePresentItem,
@@ -174,12 +176,25 @@ function assertTimeMapping(value: unknown, duration: ExactTemporalValue | undefi
   if (extent !== undefined) assertNleTimeMapping(mapping, extent, label);
 }
 
+function assertOperatorMedia(value: unknown, label: string): void {
+  record(value, label);
+  for (const [input, reference] of Object.entries(value)) {
+    identity(input, `${label} input`);
+    assertMediaReference(reference, `${label}.${input}`);
+  }
+}
+
+function assertParameterRefs(value: unknown, label: string): void {
+  assert(Array.isArray(value) && value.length > 0, `${label} must be nonempty.`);
+  for (const id of value) identity(id, `${label} record id`);
+}
+
 function assertProcesses(value: unknown, duration: ExactTemporalValue, label: string): void {
   assert(Array.isArray(value), `${label} must be an array.`);
   const ids = new Set<string>();
   for (const process of value) {
     record(process, `${label} Process`);
-    onlyKeys(process, ["id", "operator", "enabled", "parameters", "controlTime"],
+    onlyKeys(process, ["id", "operator", "enabled", "parameters", "parameterRefs", "media", "activeRange", "controlTime"],
       `${label} Process`);
     identity(process.id, `${label} Process.id`);
     assert(!ids.has(process.id), `${label} repeats Process ${process.id}.`);
@@ -192,8 +207,19 @@ function assertProcesses(value: unknown, duration: ExactTemporalValue, label: st
     assert(typeof process.enabled === "boolean",
       `${label} Process ${process.id}.enabled must be boolean.`);
     assertImplementationBinding({ implementation: process.operator as NleProcess["operator"], parameters: process.parameters as NleProcess["parameters"] }, `${label} Process ${process.id}.parameters`);
-    assertProcessTime(process.controlTime, duration,
-      `${label} Process ${process.id}.controlTime`);
+    if (process.parameterRefs !== undefined) assertParameterRefs(process.parameterRefs, `${label} Process ${process.id}.parameterRefs`);
+    if (process.media !== undefined) assertOperatorMedia(process.media, `${label} Process ${process.id}.media`);
+    if (process.activeRange !== undefined) {
+      assertRangeShape(process.activeRange, `${label} Process ${process.id}.activeRange`);
+      const active = process.activeRange as { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue };
+      assert(compareExactTemporalValues(active.start, exactTemporalZero()) >= 0
+        && compareExactTemporalValues(active.start, active.end) < 0
+        && compareExactTemporalValues(active.end, duration) <= 0,
+      `${label} Process ${process.id}.activeRange must lie inside Item duration.`);
+    }
+    if (process.controlTime !== undefined) {
+      assertProcessTime(process.controlTime, duration, `${label} Process ${process.id}.controlTime`);
+    }
   }
 }
 
@@ -223,9 +249,19 @@ function assertPictureAppearance(
   label: string,
 ): void {
   record(value, label);
-  onlyKeys(value, media ? ["crop", "layout", "reconstruction", "processes"] : ["crop", "layout", "processes"], label);
+  onlyKeys(value, media
+    ? ["crop", "layout", "opacity", "blendMode", "reconstruction", "processes"]
+    : ["crop", "layout", "opacity", "blendMode", "processes"], label);
   if (value.crop !== undefined) assertNlePictureCrop(value.crop, `${label}.crop`);
   assertNlePictureLayout(value.layout, `${label}.layout`);
+  if (value.opacity !== undefined) {
+    assert(typeof value.opacity === "number" && Number.isFinite(value.opacity) && value.opacity >= 0 && value.opacity <= 1,
+      `${label}.opacity must be between zero and one.`);
+  }
+  if (value.blendMode !== undefined) {
+    assert(typeof value.blendMode === "string" && nlePictureBlendModes.includes(value.blendMode as NlePictureBlendMode),
+      `${label}.blendMode is invalid.`);
+  }
   if (value.reconstruction !== undefined) {
     record(value.reconstruction, `${label}.reconstruction`);
     onlyKeys(value.reconstruction, ["using", "parameters"], `${label}.reconstruction`);
@@ -248,7 +284,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   const common = ["id", "name", "kind", "start", "duration", "enabled"];
   assert(value.kind === "present" || value.kind === "adjust", `${label}.kind is invalid.`);
   if (value.kind === "adjust") {
-    onlyKeys(value, [...common, "operator", "parameters", "controlTime"], label);
+    onlyKeys(value, [...common, "operator", "parameters", "parameterRefs", "media", "controlTime"], label);
   } else {
     assert(value.source === "media" || value.source === "media-frame" || value.source === "component" || value.source === "composition",
       `${label}.source is invalid.`);
@@ -279,7 +315,9 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
     onlyKeys(value.operator, ["package", "symbol"], `${label}.operator`);
     assertPackageSymbol(value.operator as NleProcess["operator"], `${label}.operator`);
     assertImplementationBinding({ implementation: value.operator as NleProcess["operator"], parameters: value.parameters as NleProcess["parameters"] }, `${label}.parameters`);
-    assertTimeMapping(value.controlTime, value.duration as ExactTemporalValue, `${label}.controlTime`);
+    if (value.parameterRefs !== undefined) assertParameterRefs(value.parameterRefs, `${label}.parameterRefs`);
+    if (value.media !== undefined) assertOperatorMedia(value.media, `${label}.media`);
+    if (value.controlTime !== undefined) assertProcessTime(value.controlTime, value.duration as ExactTemporalValue, `${label}.controlTime`);
     return;
   }
   let sourceClock = value.duration as ExactTemporalValue;
@@ -435,23 +473,33 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
   const incoming = new Map<string, NleTransition>();
   for (const value of composition.transitions) {
     record(value, "NLE Transition");
-    onlyKeys(value, ["id", "name", "outgoing", "incoming", "duration", "operator", "parameters"], "NLE Transition");
+    onlyKeys(value, ["id", "name", "medium", "outgoing", "incoming", "duration", "operator", "parameters"], "NLE Transition");
     addIdentity(value.id, "NLE Transition id");
     if (value.name !== undefined) text(value.name, `NLE Transition ${value.id}.name`);
+    const medium = value.medium ?? "picture";
+    assert(medium === "picture" || medium === "audio", `NLE Transition ${value.id}.medium must be picture or audio.`);
     identity(value.outgoing, `NLE Transition ${value.id}.outgoing`);
     identity(value.incoming, `NLE Transition ${value.id}.incoming`);
     const left = located.get(value.outgoing);
     const right = located.get(value.incoming);
     assert(left !== undefined && right !== undefined, `NLE Transition ${value.id} references a missing Item.`);
-    assert(left.track.id === right.track.id && left.track.kind === "picture",
-      `NLE Transition ${value.id} Items must belong to one Picture Track.`);
-    assert(isNlePicturePresent(left.item) && isNlePicturePresent(right.item),
-      `NLE Transition ${value.id} requires Present Items with Picture output.`);
+    assert(left.track.id === right.track.id, `NLE Transition ${value.id} Items must belong to one Track.`);
+    if (medium === "picture") {
+      assert(left.track.kind === "picture", `NLE Transition ${value.id} Items must belong to one Picture Track.`);
+      assert(isNlePicturePresent(left.item) && isNlePicturePresent(right.item),
+        `NLE Transition ${value.id} requires Present Items with Picture output.`);
+    } else {
+      assert(left.item.kind === "present" && left.item.audio !== undefined
+        && right.item.kind === "present" && right.item.audio !== undefined,
+      `NLE Audio Transition ${value.id} requires Present Items with Audio output.`);
+    }
     assert(left.item.enabled && right.item.enabled, `NLE Transition ${value.id} cannot use a disabled Item.`);
-    assert(!outgoing.has(left.item.id), `NLE Item ${left.item.id} has multiple outgoing Transitions.`);
-    assert(!incoming.has(right.item.id), `NLE Item ${right.item.id} has multiple incoming Transitions.`);
-    outgoing.set(left.item.id, value);
-    incoming.set(right.item.id, value);
+    const outKey = `${medium}:${left.item.id}`;
+    const inKey = `${medium}:${right.item.id}`;
+    assert(!outgoing.has(outKey), `NLE Item ${left.item.id} has multiple outgoing ${medium} Transitions.`);
+    assert(!incoming.has(inKey), `NLE Item ${right.item.id} has multiple incoming ${medium} Transitions.`);
+    outgoing.set(outKey, value);
+    incoming.set(inKey, value);
     assert(compareExactTemporalValues(nleItemEnd(left.item), right.item.start) === 0,
       `NLE Transition ${value.id} requires adjacent Items at one cut.`);
     assertTimeShape(value.duration, `NLE Transition ${value.id}.duration`);
@@ -462,9 +510,10 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
     `NLE Transition ${value.id} must fit on both sides of its cut.`);
     assertRelationBinding(value.operator, value.parameters, `NLE Transition ${value.id}`);
   }
-  for (const [id, before] of incoming) {
-    const after = outgoing.get(id);
+  for (const [key, before] of incoming) {
+    const after = outgoing.get(key);
     if (after === undefined) continue;
+    const id = before.incoming;
     const first = nleTransitionWindow(located.get(id)!.item.start, before.duration);
     const second = nleTransitionWindow(located.get(after.incoming)!.item.start, after.duration);
     assert(compareExactTemporalValues(first.end, second.start) <= 0,
@@ -474,10 +523,13 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
   const matteSources = new Set<string>();
   for (const value of composition.mattes) {
     record(value, "NLE Matte");
-    onlyKeys(value, ["id", "content", "matte"], "NLE Matte");
+    onlyKeys(value, ["id", "content", "matte", "mode", "invert", "enabled"], "NLE Matte");
     addIdentity(value.id, "NLE Matte id");
     identity(value.content, `NLE Matte ${value.id}.content`);
     identity(value.matte, `NLE Matte ${value.id}.matte`);
+    if (value.mode !== undefined) assert(value.mode === "alpha" || value.mode === "luma", `NLE Matte ${value.id}.mode must be alpha or luma.`);
+    if (value.invert !== undefined) assert(typeof value.invert === "boolean", `NLE Matte ${value.id}.invert must be boolean.`);
+    if (value.enabled !== undefined) assert(typeof value.enabled === "boolean", `NLE Matte ${value.id}.enabled must be boolean.`);
     const content = located.get(value.content);
     const source = located.get(value.matte);
     assert(content !== undefined && source !== undefined, `NLE Matte ${value.id} references a missing Item.`);
@@ -492,6 +544,7 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
     matteSources.add(source.item.id);
   }
   for (const value of composition.transitions) {
+    if ((value.medium ?? "picture") !== "picture") continue;
     assert(!matteSources.has(value.outgoing) && !matteSources.has(value.incoming),
       `NLE Transition ${value.id} cannot consume an Item used as a Matte source.`);
   }

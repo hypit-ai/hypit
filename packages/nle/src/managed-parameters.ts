@@ -1,6 +1,6 @@
 import { assertIdentity, assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import type { NleCommand, NleTransaction } from "./transaction.js";
-import type { NleComponentItem, NleParameterGroup, NleParameterRecord, NleProject } from "./types.js";
+import type { NleAdjustItem, NleComponentItem, NleParameterGroup, NleParameterRecord, NleProcess, NleProject } from "./types.js";
 
 export type NleParameterSourceEdit =
   | { readonly kind: "select"; readonly record: string | null }
@@ -16,15 +16,22 @@ export function sameComponent(left: PackageSymbol, right: PackageSymbol): boolea
   return left.package === right.package && left.symbol === right.symbol;
 }
 
-export function parameterRecordOptions(project: NleProject, component: PackageSymbol, group: string) {
-  return (project.parameterRecords ?? []).filter(record => record.group === group && sameComponent(record.component, component));
+export function parameterRecordOptions(project: NleProject, component: PackageSymbol, group: string,
+  target: "component" | "operator" = "component") {
+  return (project.parameterRecords ?? []).filter(record => (record.target ?? "component") === target
+    && record.group === group && sameComponent(record.component, component));
 }
 
 export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
+  const add = (refs: readonly string[] | undefined) => {
+    for (const id of refs ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
+  };
   for (const composition of project.compositions) for (const track of composition.tracks) for (const item of track.items) {
-    if (item.kind !== "present" || item.source !== "component") continue;
-    for (const id of item.parameterRefs ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (item.kind === "adjust") { add(item.parameterRefs); continue; }
+    if (item.source === "component") add(item.parameterRefs);
+    for (const process of item.picture?.processes ?? []) add(process.parameterRefs);
+    for (const process of item.audio?.processes ?? []) add(process.parameterRefs);
   }
   return counts;
 }
@@ -32,8 +39,18 @@ export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<strin
 function itemRecords(index: ReadonlyMap<string, NleParameterRecord>, item: NleComponentItem) {
   return (item.parameterRefs ?? []).map(id => {
     const record = index.get(id);
-    assert(record !== undefined && sameComponent(record.component, item.component),
+    assert(record !== undefined && (record.target ?? "component") === "component" && sameComponent(record.component, item.component),
       `NLE Item ${item.id} requires parameter record ${id} for ${item.component.package}#${item.component.symbol}.`);
+    return record;
+  });
+}
+
+function operatorRecords(index: ReadonlyMap<string, NleParameterRecord>,
+  process: Pick<NleProcess, "id" | "operator" | "parameterRefs">) {
+  return (process.parameterRefs ?? []).map(id => {
+    const record = index.get(id);
+    assert(record !== undefined && record.target === "operator" && sameComponent(record.component, process.operator),
+      `NLE Process ${process.id} requires operator parameter record ${id} for ${process.operator.package}#${process.operator.symbol}.`);
     return record;
   });
 }
@@ -49,8 +66,10 @@ export function assertNleParameterReferences(project: NleProject): void {
   const names = new Set<string>();
   for (const record of project.parameterRecords ?? []) {
     assert(record !== null && typeof record === "object" && !Array.isArray(record)
-      && Object.keys(record).every(key => ["id", "name", "component", "group", "parameters"].includes(key)),
+      && Object.keys(record).every(key => ["id", "name", "target", "component", "group", "parameters"].includes(key)),
     "NLE parameter record has invalid fields.");
+    assert(record.target === undefined || record.target === "component" || record.target === "operator",
+      `NLE parameter record ${record.id} target is invalid.`);
     assert(typeof record.id === "string" && typeof record.group === "string", "NLE parameter record requires id and group.");
     assertIdentity(record.id, "NLE parameter record id");
     assertIdentity(record.group, `NLE parameter record ${record.id} group`);
@@ -59,21 +78,34 @@ export function assertNleParameterReferences(project: NleProject): void {
     assertImplementationBinding({ implementation: record.component, parameters: record.parameters }, `NLE parameter record ${record.id}`);
     assert(Object.keys(record.component).length === 2 && Object.keys(record.parameters).length > 0,
       `NLE parameter record ${record.id} requires a component symbol and nonempty parameters.`);
-    const name = JSON.stringify([record.component.package, record.component.symbol, record.group, record.name]);
+    const name = JSON.stringify([record.target ?? "component", record.component.package, record.component.symbol, record.group, record.name]);
     assert(!index.has(record.id) && !names.has(name), `NLE parameter record ${record.id} repeats an id or name in its group.`);
     index.set(record.id, record);
     names.add(name);
   }
-  for (const composition of project.compositions) for (const track of composition.tracks) for (const item of track.items) {
-    if (item.kind !== "present" || item.source !== "component" || item.parameterRefs === undefined) continue;
-    const occupied = new Set(Object.keys(item.parameters));
+  const assertNoConflicts = (label: string, parameters: Readonly<Record<string, unknown>>, records: readonly NleParameterRecord[]) => {
+    const occupied = new Set(Object.keys(parameters));
     const groups = new Set<string>();
-    for (const record of itemRecords(index, item)) {
-      assert(!groups.has(record.group), `NLE Item ${item.id} has multiple parameter sources for ${record.group}.`);
+    for (const record of records) {
+      assert(!groups.has(record.group), `${label} has multiple parameter sources for ${record.group}.`);
       groups.add(record.group);
       for (const key of Object.keys(record.parameters)) {
-        assert(!occupied.has(key), `NLE Item ${item.id} has multiple parameter sources for ${key}.`);
+        assert(!occupied.has(key), `${label} has multiple parameter sources for ${key}.`);
         occupied.add(key);
+      }
+    }
+  };
+  for (const composition of project.compositions) for (const track of composition.tracks) for (const item of track.items) {
+    if (item.kind === "adjust") {
+      if (item.parameterRefs !== undefined) assertNoConflicts(`NLE Adjust ${item.id}`, item.parameters, operatorRecords(index, item));
+      continue;
+    }
+    if (item.source === "component" && item.parameterRefs !== undefined) {
+      assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item));
+    }
+    for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
+      if (process.parameterRefs !== undefined) {
+        assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process));
       }
     }
   }
@@ -85,6 +117,14 @@ export function resolveNleComponentItem(project: NleProject, item: NleComponentI
   const { parameterRefs: _refs, ...occurrence } = item;
   const shared = itemRecords(recordIndex(project), item).flatMap(record => Object.entries(record.parameters));
   return { ...occurrence, parameters: { ...item.parameters, ...Object.fromEntries(shared) } };
+}
+
+/** Resolve shared operator parameter records for a Process or Adjust. */
+export function resolveNleProcess<T extends NleProcess | NleAdjustItem>(project: NleProject, process: T): T {
+  if (process.parameterRefs === undefined) return process;
+  const { parameterRefs: _refs, ...occurrence } = process;
+  const shared = operatorRecords(recordIndex(project), process).flatMap(record => Object.entries(record.parameters));
+  return { ...occurrence, parameters: { ...process.parameters, ...Object.fromEntries(shared) } } as T;
 }
 
 function selectKeys(parameters: NleComponentItem["parameters"], keys: readonly string[]) {
@@ -104,10 +144,30 @@ function sameValue(left: unknown, right: unknown): boolean {
     && leftEntries.every(([key, value]) => Object.hasOwn(values, key) && sameValue(value, values[key]));
 }
 
+export function planNleProcessParameters<T extends NleProcess | NleAdjustItem>(
+  project: NleProject,
+  process: T,
+  parameters: T["parameters"],
+  replace: (local: T["parameters"]) => NleCommand,
+): NleTransaction {
+  const commands: NleCommand[] = [];
+  const local: Record<string, unknown> = { ...parameters };
+  if (process.parameterRefs !== undefined) for (const record of operatorRecords(recordIndex(project), process)) {
+    const keys = Object.keys(record.parameters);
+    const selected = selectKeys(parameters, keys);
+    if (!sameValue(selected, record.parameters)) {
+      commands.push({ kind: "parameter-record.update", id: record.id, parameters: selected });
+    }
+    for (const key of keys) delete local[key];
+  }
+  if (!sameValue(local, process.parameters)) commands.push(replace(local));
+  return { commands };
+}
+
 export function planNleComponentParameters(project: NleProject, item: NleComponentItem,
   parameters: NleComponentItem["parameters"]): NleTransaction {
   const commands: NleCommand[] = [];
-  const local = { ...parameters };
+  const local: Record<string, unknown> = { ...parameters };
   if (item.parameterRefs !== undefined) for (const record of itemRecords(recordIndex(project), item)) {
     const keys = Object.keys(record.parameters);
     const selected = selectKeys(parameters, keys);

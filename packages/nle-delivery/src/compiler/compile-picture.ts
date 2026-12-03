@@ -418,7 +418,7 @@ export function compilePicture(
         else if (element.kind === "alpha-mask") geometry = { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
         else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
         else if (element.kind === "box") {
-          if ((node.kind === "over" || node.kind === "restrict") && element.children.length > 0) {
+          if ((node.kind === "over" || node.kind === "restrict" || node.kind === "composite") && element.children.length > 0) {
             geometry = { kind: "union", reference, inputs: element.children.map(child => child.id) };
           }
           else if (node.kind === "crop") {
@@ -504,6 +504,15 @@ export function compilePicture(
       if (node.kind === "restrict") return {
         kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: [child(node.input)],
       };
+      if (node.kind === "composite") {
+        bindings.set(elementId, { path, node: nodeId });
+        return {
+          kind: "box", id: elementId, spans: visible, style: domainStyle(domain),
+          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+          ...(node.blendMode === undefined ? {} : { blendMode: node.blendMode }),
+          children: [child(node.input)],
+        };
+      }
       if (node.kind === "crop") {
         const source = localDomains.get(node.input)!.region;
         const x = node.region.x - source.x;
@@ -554,6 +563,8 @@ export function compilePicture(
       }
       if (node.kind === "alpha-mask") return {
         ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, snapshots, visible, roleId("matte")),
+        ...(node.mode === undefined ? {} : { mode: node.mode }),
+        ...(node.invert ? { invert: true } : {}),
       };
       if (node.kind === "rgb-transfer") {
         bindings.set(elementId, { path, node: nodeId });
@@ -574,6 +585,8 @@ export function compilePicture(
           ...raster(), kind: "alpha-mix", content,
           effect: windowed("effect-window", build(node.effect, density, effectInputs, spans, roleId("effect"))),
           matte: windowed("matte-window", build(node.matte, density, snapshots, spans, roleId("matte"))),
+          ...(node.mode === undefined ? {} : { mode: node.mode }),
+          ...(node.invert ? { invert: true } : {}),
         };
       }
       const sampleControls = (controlMappings: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {

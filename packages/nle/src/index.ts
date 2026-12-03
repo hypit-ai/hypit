@@ -1,8 +1,8 @@
 export { snapshotNleProject, nleProjectChanges, type NleProjectPath } from "./project-changes.js";
 export type * from "./types.js";
-export { resolveNleComponentItem } from "./managed-parameters.js";
+export { resolveNleComponentItem, resolveNleProcess } from "./managed-parameters.js";
 export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
-export { defaultNleEditRate, nleProjectFormat } from "./types.js";
+export { defaultNleEditRate, nlePictureBlendModes, nleProjectFormat } from "./types.js";
 export {
   acceptsNleAdjustTrackRole,
   assertNleProject,
@@ -39,7 +39,7 @@ export {
   sliceNleTimeMapping,
   type NleSourceTimeBounds,
 } from "./source-time.js";
-export { nleProcessControlDuration, resolveNleProcessTime, sliceNleProcessTime } from "./process-time.js";
+export { nleProcessControlDuration, resolveNleProcessTime, sliceNleActiveRange, sliceNleProcessTime } from "./process-time.js";
 export {
   centeredNlePictureLayout,
   cropNlePictureSource,
