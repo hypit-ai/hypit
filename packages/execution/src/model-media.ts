@@ -1,7 +1,7 @@
 import type { Capability, InvocationInputs, ModelField } from "./model.js";
 
 type MediaKind = "image" | "video" | "audio";
-export type ModelReference = { readonly resource: string; readonly personReference?: boolean };
+export type ModelReference = { readonly resource: string };
 
 export function modelObject(value: unknown, subject: string, fields: readonly string[]): Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)
@@ -35,21 +35,20 @@ export function modelBoolean(value: unknown, subject: string): boolean {
   return value;
 }
 
-export function readModelReference(value: unknown, field: string, classified = false): ModelReference {
-  const input = modelObject(value, field, classified ? ["resource", "personReference"] : ["resource"]);
+export function readModelReference(value: unknown, field: string): ModelReference {
+  const input = modelObject(value, field, ["resource"]);
   if (typeof input.resource !== "string" || !/^[a-z][a-z0-9.-]{0,191}$/u.test(input.resource)) {
     throw new Error(`${field} must name an Invocation input resource.`);
   }
-  return { resource: input.resource,
-    ...(classified ? { personReference: modelBoolean(input.personReference, `${field}.personReference`) } : {}) };
+  return { resource: input.resource };
 }
 
 export function readModelReferences(
-  value: unknown, field: string, max: number, classified = false,
+  value: unknown, field: string, max: number,
 ): readonly ModelReference[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > max) throw new Error(`${field} accepts up to ${max} references.`);
-  return value.map((item, index) => readModelReference(item, `${field}[${index}]`, classified));
+  return value.map((item, index) => readModelReference(item, `${field}[${index}]`));
 }
 
 export function requireModelInputs(
@@ -128,12 +127,11 @@ type VideoDefinition = ModelIdentity & {
   readonly firstFrame?: boolean;
   readonly lastFrame?: boolean;
   readonly references?: readonly [images: number, videos: number, audios: number];
-  readonly classifiedVisuals?: boolean;
   readonly audioNeedsVisual?: boolean;
 };
 
 export function defineVideoModel(definition: VideoDefinition): Capability<VideoRequest> {
-  const { firstFrame, lastFrame, references, classifiedVisuals, audioNeedsVisual, sourceDuration } = definition;
+  const { firstFrame, lastFrame, references, audioNeedsVisual, sourceDuration } = definition;
   const fields = ["mode", "prompt", "duration", "resolution", "aspectRatio"];
   if (firstFrame) fields.push("firstFrame");
   if (lastFrame) fields.push("lastFrame");
@@ -144,22 +142,34 @@ export function defineVideoModel(definition: VideoDefinition): Capability<VideoR
   if (definition.webSearch) fields.push("webSearch");
   if (definition.seed) fields.push("seed");
   const modes = ["text", ...(firstFrame ? ["frames" as const] : []), ...(references ? ["references" as const] : [])] as const;
+  const durationOptions = ([min, max]: VideoDefinition["duration"]) => [
+    ...(definition.automaticDuration ? [-1] : []),
+    ...Array.from({ length: max - min + 1 }, (_, index) => min + index),
+  ];
   const authoring: ModelField[] = [
     { name: "mode", kind: "choice", choices: modes, required: true, default: "text" },
     { name: "prompt", kind: "text", required: true },
-    { name: "duration", kind: "number", required: !sourceDuration },
+    { name: "duration", kind: "number", unit: "seconds", required: !sourceDuration,
+      ...(definition.fractionalDuration ? { range: definition.duration, step: 0.1 } : { numberChoices: durationOptions(definition.duration) }),
+      ...(definition.automaticDuration ? { choiceLabels: { "-1": "auto" } } : {}),
+      ...(!definition.fractionalDuration && definition.textDuration ? {
+        overrides: [{ when: { field: "mode", equals: "text" }, numberChoices: durationOptions(definition.textDuration) }],
+      } : {}),
+    },
     { name: "resolution", kind: "choice", choices: definition.resolutions, default: definition.defaultResolution },
-    { name: "aspectRatio", kind: "choice", choices: [...new Set([...definition.aspectRatios, ...(definition.frameRatios ?? [])])] },
+    { name: "aspectRatio", kind: "choice", choices: definition.aspectRatios,
+      ...(definition.defaultAspectRatio === undefined ? {} : { default: definition.defaultAspectRatio }),
+      ...(firstFrame ? { overrides: [{ when: { field: "mode", equals: "frames" }, choices: definition.frameRatios ?? definition.aspectRatios,
+        ...(definition.defaultFrameRatio === undefined ? {} : { default: definition.defaultFrameRatio }) }] } : {}) },
   ];
-  const classification = classifiedVisuals ? { personReference: true } : {};
-  if (firstFrame) authoring.push({ name: "firstFrame", kind: "resource", media: "image", modes: ["frames"], required: true, ...classification });
-  if (lastFrame) authoring.push({ name: "lastFrame", kind: "resource", media: "image", modes: ["frames"], ...classification });
-  if (references?.[0]) authoring.push({ name: "referenceImages", kind: "resources", media: "image", modes: ["references"], maxItems: references[0], ...classification });
-  if (references?.[1]) authoring.push({ name: "referenceVideos", kind: "resources", media: "video", modes: ["references"], maxItems: references[1], ...classification });
-  if (references?.[2]) authoring.push({ name: "referenceAudios", kind: "resources", media: "audio", modes: ["references"], maxItems: references[2] });
-  if (definition.audio !== undefined) authoring.push({ name: "generateAudio", kind: "boolean" });
-  if (definition.webSearch) authoring.push({ name: "webSearch", kind: "boolean" });
-  if (definition.seed) authoring.push({ name: "seed", kind: "number" });
+  if (firstFrame) authoring.push({ name: "firstFrame", kind: "resource", media: "image", when: { field: "mode", equals: "frames" }, required: true });
+  if (lastFrame) authoring.push({ name: "lastFrame", kind: "resource", media: "image", when: { field: "mode", equals: "frames" } });
+  if (references?.[0]) authoring.push({ name: "referenceImages", kind: "resources", media: "image", when: { field: "mode", equals: "references" }, maxItems: references[0] });
+  if (references?.[1]) authoring.push({ name: "referenceVideos", kind: "resources", media: "video", when: { field: "mode", equals: "references" }, maxItems: references[1] });
+  if (references?.[2]) authoring.push({ name: "referenceAudios", kind: "resources", media: "audio", when: { field: "mode", equals: "references" }, maxItems: references[2] });
+  if (definition.audio !== undefined) authoring.push({ name: "generateAudio", kind: "boolean", default: definition.audio });
+  if (definition.webSearch) authoring.push({ name: "webSearch", kind: "boolean", when: { field: "mode", equals: "text" } });
+  if (definition.seed) authoring.push({ name: "seed", kind: "number", range: [-1, 2_147_483_647], step: 1 });
   return {
     id: `${definition.package}/${definition.model}`,
     title: definition.title,
@@ -169,14 +179,14 @@ export function defineVideoModel(definition: VideoDefinition): Capability<VideoR
       const request = modelObject(value, definition.title, fields);
       const mode = modelOption(request.mode, "Video mode", modes);
       const frames = mode === "frames" ? {
-        firstFrame: readModelReference(request.firstFrame, "firstFrame", classifiedVisuals),
-        ...(request.lastFrame === undefined ? {} : { lastFrame: readModelReference(request.lastFrame, "lastFrame", classifiedVisuals) }),
+        firstFrame: readModelReference(request.firstFrame, "firstFrame"),
+        ...(request.lastFrame === undefined ? {} : { lastFrame: readModelReference(request.lastFrame, "lastFrame") }),
       } : {};
       if (mode !== "frames" && (request.firstFrame !== undefined || request.lastFrame !== undefined)) {
         throw new Error("First and last frame fields require frames mode.");
       }
-      const images = readModelReferences(request.referenceImages, "referenceImages", references?.[0] ?? 0, classifiedVisuals);
-      const videos = readModelReferences(request.referenceVideos, "referenceVideos", references?.[1] ?? 0, classifiedVisuals);
+      const images = readModelReferences(request.referenceImages, "referenceImages", references?.[0] ?? 0);
+      const videos = readModelReferences(request.referenceVideos, "referenceVideos", references?.[1] ?? 0);
       const audios = readModelReferences(request.referenceAudios, "referenceAudios", references?.[2] ?? 0);
       if ((mode === "references") !== (images.length + videos.length + audios.length > 0)) {
         throw new Error("References mode requires one or more references. Supply references only in that mode.");
@@ -240,6 +250,7 @@ type ImageDefinition = ModelIdentity & {
   readonly defaultResolution?: string;
   readonly quality?: readonly string[];
   readonly defaultQuality?: string;
+  readonly qualityLabels?: Readonly<Record<string, string>>;
   readonly backgrounds?: readonly string[];
   readonly formats?: readonly string[];
   readonly promptLimit?: number;
@@ -265,15 +276,17 @@ export function defineImageModel(definition: ImageDefinition): Capability<ImageR
     { name: "mode", kind: "choice", choices: ["text", "edit"], required: true, default: "text" },
     { name: "prompt", kind: "text", required: true },
     { name: "aspectRatio", kind: "choice", choices: definition.aspectRatios, default: definition.defaultAspectRatio ?? "1:1" },
-    { name: "images", kind: "resources", media: "image", required: true, modes: ["edit"], maxItems: definition.references },
+    { name: "images", kind: "resources", media: "image", required: true, when: { field: "mode", equals: "edit" }, maxItems: definition.references },
   ];
   if (definition.resolutions) authoring.push({ name: "resolution", kind: "choice", choices: definition.resolutions,
     ...(definition.defaultResolution === undefined ? {} : { default: definition.defaultResolution }) });
-  if (definition.quality) authoring.push({ name: "quality", kind: "choice", choices: definition.quality });
+  if (definition.quality) authoring.push({ name: "quality", kind: "choice", choices: definition.quality,
+    ...(definition.qualityLabels === undefined ? {} : { choiceLabels: definition.qualityLabels }),
+    ...(definition.defaultQuality === undefined ? {} : { default: definition.defaultQuality }) });
   if (definition.backgrounds) authoring.push({ name: "background", kind: "choice", choices: definition.backgrounds });
   if (definition.formats) authoring.push({ name: "outputFormat", kind: "choice", choices: definition.formats });
-  if (definition.outputs) authoring.push({ name: "n", kind: "number", default: 1 });
-  if (definition.mask) authoring.push({ name: "mask", kind: "resource", media: "image", modes: ["edit"] });
+  if (definition.outputs) authoring.push({ name: "n", kind: "number", unit: "images", default: 1, range: [1, definition.outputs], step: 1 });
+  if (definition.mask) authoring.push({ name: "mask", kind: "resource", media: "image", when: { field: "mode", equals: "edit" } });
   if (definition.watermark) authoring.push({ name: "watermark", kind: "boolean" });
   if (definition.nsfwCheck) authoring.push({ name: "nsfwCheck", kind: "boolean" });
   return {

@@ -155,10 +155,10 @@ function captionStyle(parameters) {
   return record(parameters.style, "Fine Caption style");
 }
 
-function renderCaption(item, context) {
+function renderCaption(item) {
   return {
     region: "intrinsic",
-    visual: compileCaptionFine({ id: `${item.id}:source`, parameters: item.parameters }, context.resolveTextFont),
+    visual: compileCaptionFine({ id: `${item.id}:source`, parameters: item.parameters }, item.resources.resolveTextFont),
   };
 }
 
@@ -197,7 +197,7 @@ export const hypitPackage = {
     },
     {
       kind: "hypit.nle-render",
-      value: { components: [{ symbol: "fine", render: renderCaption }] },
+      value: { components: [{ symbol: "fine", prepare: renderCaption }] },
     },
   ],
   catalog: [{ id: "caption", title: "Fine Caption", kind: "hypit.nle-component", value: {
@@ -212,6 +212,7 @@ export const hypitPackage = {
       parts: [{ text: "Subtitle", segment: "segment" }],
       timings: { segment: { start: { ...captionDuration, ticks: "0" }, end: captionDuration } },
     }, style: {
+      motionRate: { numerator: 30, denominator: 1 },
       typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 58, fontWeight: 800, lineHeight: 1.05, letterSpacingPx: 0 },
       color: "#ffffff", maxWordsPerLine: 8,
     } },

@@ -69,7 +69,7 @@ const inspector = {
 
 const render = {
   components: [
-    { symbol: "sticker", render(item) {
+    { symbol: "sticker", prepare(item) {
       const { geometry, color } = readSticker(item.parameters);
       return {
         region: { x: 0, y: 0, width: 100, height: 100 },
@@ -79,7 +79,7 @@ const render = {
         },
       };
     } },
-    { symbol: "shape", render: item => renderShape(item.parameters) },
+    { symbol: "shape", prepare: item => renderShape(item.parameters) },
   ],
 } satisfies NleRenderContribution;
 

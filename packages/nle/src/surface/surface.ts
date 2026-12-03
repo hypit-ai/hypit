@@ -1,7 +1,9 @@
+import { snapshotNleProject } from "../project-changes.js";
+import type { NleCommand, NleTransaction } from "../transaction.js";
+import type { NleDraftEdit, NleDraftProjection } from "./draft-types.js";
 import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { findNleComposition } from "../project.js";
 import { indexNleProject } from "../indexing.js";
-import type { NleLayoutSource } from "../layout-source.js";
 import { type NleProjectService } from "../service.js";
 import type { NleProject, NleTransition } from "../types.js";
 import { allNleCanvasAffordances, assertNleSpatialEditAllowed, projectNleCanvas, resolveNleSpatialItemCapabilities } from "./canvas.js";
@@ -40,7 +42,6 @@ export type NleEditingSurfaceOptions = {
   readonly componentDefinitions?: NleComponentDefinitions;
   readonly inspectorPresentations?: readonly NleInspectorPresentationContribution[];
   readonly packageMessage?: NleInspectorPackageMessage;
-  readonly readLayoutSource?: (path: string) => NleLayoutSource;
   readonly timelinePolicy?: NleTimelineAffordancePolicy;
   readonly canvasPolicy?: NleCanvasAffordancePolicy;
 };
@@ -56,6 +57,10 @@ export class NleEditingSurface {
   readonly #listeners = new Set<NleEditingSurfaceListener>();
   readonly #unsubscribeProject: () => void;
   #closed = false;
+  #draft: { id: string; baseRevision: number; base: NleProject; context: string;
+    sequence: number; payload: string; project?: NleProject; commands?: readonly NleCommand[] } | undefined;
+  readonly #closedDrafts = new Set<string>();
+  readonly #draftCommits = new Map<string, { payload: string; receipt: NleEditingSurfaceReceipt }>();
 
   constructor(
     projectService: NleProjectService,
@@ -64,7 +69,7 @@ export class NleEditingSurface {
     this.#projectService = projectService;
     this.#options = options;
     this.#inspector = createNleInspectorPresentationHost(
-      options.inspectorPresentations ?? [], options.authoring, options.readLayoutSource, options.componentDefinitions, options.packageMessage,
+      options.inspectorPresentations ?? [], options.authoring, options.componentDefinitions, options.packageMessage,
     );
     this.#unsubscribeProject = projectService.subscribe((change) => {
       this.#emit({ kind: change.kind, status: this.status() });
@@ -187,20 +192,8 @@ export class NleEditingSurface {
     };
   }
 
-  command(command: NleEditingSurfaceCommand): NleEditingSurfaceReceipt {
-    this.#assertOpen();
-    this.#requireProjectRevision(command.expectedProjectRevision);
-    const project = this.#projectService.snapshot().project;
-    const editing = this.#context(project);
-    const invalidated = ["timeline", "canvas", "inspector", "programme"] as const;
-
-    if (command.kind === "project.undo" || command.kind === "project.redo") {
-      if (command.kind === "project.undo") this.#projectService.undo(command.expectedProjectRevision);
-      else this.#projectService.redo(command.expectedProjectRevision);
-      return { status: this.status(), projectChanged: true, invalidated };
-    }
-
-    let transaction;
+  #plan(project: NleProject, editing: NleEditingContext, command: NleDraftEdit) {
+    let transaction: NleTransaction;
     switch (command.kind) {
       case "project.transact":
         transaction = { commands: command.commands };
@@ -228,7 +221,7 @@ export class NleEditingSurface {
         assertNleSpatialEditAllowed(capabilities, command.item, command.edit);
         const track = indexNleProject(project).item(command.item)!.track.id;
         const scope = editing.layoutLinkedTracks?.has(track) ? "track" : "item";
-        transaction = planNleSpatialEdit(project, command.item, command.edit, this.#options.readLayoutSource, scope);
+        transaction = planNleSpatialEdit(project, command.item, command.edit, scope);
         break;
       }
       default: {
@@ -237,19 +230,134 @@ export class NleEditingSurface {
       }
     }
 
-    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
-      return { status: this.status(), projectChanged: false, invalidated: [] };
-    }
     const completed = assertNleProjectEditAllowed(editing, project, transaction, command.kind === "project.transact"
       ? resolveNleTimelineItemCapabilities(project, editing) : undefined);
     this.#options.componentDefinitions?.assertProject(completed);
+    return { project: completed, commands: transaction.commands };
+  }
+
+  command(command: NleEditingSurfaceCommand): NleEditingSurfaceReceipt {
+    this.#assertOpen();
+    this.#requireProjectRevision(command.expectedProjectRevision);
+    const project = this.#projectService.snapshot().project;
+    const editing = this.#context(project);
+    const invalidated = ["timeline", "canvas", "inspector", "programme"] as const;
+
+    if (command.kind === "project.undo" || command.kind === "project.redo") {
+      if (command.kind === "project.undo") this.#projectService.undo(command.expectedProjectRevision);
+      else this.#projectService.redo(command.expectedProjectRevision);
+      return { status: this.status(), projectChanged: true, invalidated };
+    }
+
+    const transaction = this.#plan(project, editing, command);
+
+    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
+      return { status: this.status(), projectChanged: false, invalidated: [] };
+    }
     this.#projectService.transact({ expectedRevision: command.expectedProjectRevision, commands: transaction.commands });
     return { status: this.status(), projectChanged: true, invalidated };
+  }
+
+  #draftContext(project: NleProject): string {
+    const context = this.#context(project);
+    return JSON.stringify([context.activeComposition, [...context.lockedTracks].sort(), [...(context.layoutLinkedTracks ?? [])].sort()]);
+  }
+
+  beginDraft(id: string, expectedRevision: number): NleDraftProjection {
+    this.#assertOpen(); this.#requireProjectRevision(expectedRevision);
+    if (typeof id !== "string" || id.length === 0 || id.length > 128 || this.#closedDrafts.has(id)) throw new Error("NLE draft identity is unavailable.");
+    if (this.#draft !== undefined) {
+      if (this.#draft.id === id && this.#draft.baseRevision === expectedRevision) return this.#draftProjection();
+      throw new Error("Finish the current NLE draft before opening another.");
+    }
+    const base = this.#projectService.snapshot().project;
+    this.#draft = { id, baseRevision: expectedRevision, base, context: this.#draftContext(base), sequence: 0, payload: "[]" };
+    return this.#draftProjection();
+  }
+
+  #draftProjection(): NleDraftProjection {
+    const { id, baseRevision, sequence } = this.#draft!;
+    return { id, baseRevision, sequence };
+  }
+
+  #requireDraft(id: string) {
+    this.#assertOpen();
+    const draft = this.#draft;
+    if (draft === undefined || draft.id !== id) throw new Error("NLE draft is no longer available.");
+    this.#requireProjectRevision(draft.baseRevision);
+    if (draft.context !== this.#draftContext(draft.base)) throw new Error("NLE editing context changed during the draft.");
+    return draft;
+  }
+
+  replaceDraft(id: string, sequence: number, edits: readonly NleDraftEdit[]): NleDraftProjection {
+    const draft = this.#requireDraft(id);
+    if (!Number.isSafeInteger(sequence) || sequence <= 0 || sequence < draft.sequence) throw new Error("NLE draft sequence is stale or invalid.");
+    if (!Array.isArray(edits) || edits.length === 0 || edits.length > 256) throw new Error("NLE draft requires a bounded set of edits.");
+    const payload = JSON.stringify(edits);
+    if (sequence === draft.sequence && payload !== draft.payload) throw new Error("NLE draft sequence identifies different edits.");
+    draft.sequence = sequence; draft.payload = payload;
+    delete draft.project; delete draft.commands;
+    let project = draft.base;
+    const commands: NleCommand[] = [];
+    for (const edit of edits) {
+      const planned = this.#plan(project, this.#context(project), edit);
+      project = planned.project; commands.push(...planned.commands);
+    }
+    draft.project = project; draft.commands = commands;
+    return this.#draftProjection();
+  }
+
+  draftStatus(): NleDraftProjection | undefined {
+    this.#assertOpen();
+    return this.#draft === undefined ? undefined : this.#draftProjection();
+  }
+
+  draftSnapshot(): (NleDraftProjection & { readonly project: NleProject }) | undefined {
+    const draft = this.#draft;
+    if (draft?.project === undefined || draft.baseRevision !== this.#projectService.snapshot().revision
+      || draft.context !== this.#draftContext(draft.base)) return undefined;
+    return { ...this.#draftProjection(), project: snapshotNleProject(draft.project) };
+  }
+
+  commitDraft(id: string, sequence: number, edits: readonly NleDraftEdit[], operationId: string): NleEditingSurfaceReceipt {
+    this.#assertOpen();
+    if (typeof operationId !== "string" || operationId.length === 0 || operationId.length > 128) throw new Error("NLE draft commit identity is invalid.");
+    const payload = JSON.stringify([id, sequence, edits]);
+    const previous = this.#draftCommits.get(operationId);
+    if (previous !== undefined) {
+      if (previous.payload !== payload) throw new Error("NLE commit identity identifies different edits.");
+      return structuredClone(previous.receipt);
+    }
+    this.replaceDraft(id, sequence, edits);
+    const draft = this.#draft!;
+    this.#draft = undefined;
+    let receipt: NleEditingSurfaceReceipt;
+    try {
+      if (draft.commands!.length > 0) this.#projectService.transact({ expectedRevision: draft.baseRevision, commands: draft.commands! });
+      receipt = { status: this.status(), projectChanged: draft.commands!.length > 0,
+        invalidated: draft.commands!.length > 0 ? ["timeline", "canvas", "inspector", "programme"] : [] };
+    } catch (error) { this.#draft = draft; throw error; }
+    this.#closeDraftId(id);
+    this.#draftCommits.set(operationId, { payload, receipt: structuredClone(receipt) });
+    if (this.#draftCommits.size > 64) this.#draftCommits.delete(this.#draftCommits.keys().next().value!);
+    return receipt;
+  }
+
+  #closeDraftId(id: string): void {
+    this.#closedDrafts.add(id);
+  }
+
+  cancelDraft(id: string): void {
+    this.#assertOpen();
+    if (this.#draft?.id === id) { this.#draft = undefined; this.#closeDraftId(id); }
+    else if (!this.#closedDrafts.has(id)) throw new Error("NLE draft is no longer available.");
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
+    this.#draft = undefined;
+    this.#closedDrafts.clear(); this.#draftCommits.clear();
     this.#unsubscribeProject();
     this.#listeners.clear();
   }

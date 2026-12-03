@@ -1,5 +1,6 @@
 // Project-owned title, caption, and reveal design values.
 export const captionStyle = {
+  "motionRate": { "numerator": 30, "denominator": 1 },
   "activeBox": {
     "background": "#83e21b",
     "borderColor": "#00000000",
@@ -42,14 +43,6 @@ export const captionStyle = {
     "continuity": "isolated",
     "paddingX": 0,
     "paddingY": 0
-  },
-  "entry": {
-    "frames": 2,
-    "kind": "fade"
-  },
-  "exit": {
-    "frames": 2,
-    "kind": "fade"
   },
   "karaoke": {
     "activeColor": "#ffffff",

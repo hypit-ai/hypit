@@ -1,3 +1,4 @@
+import { spatialProcesses } from "./spatial-processes.js";
 import { clipProcesses, clipProcessRecipes } from "./clip-processes.js";
 
 const packageName = "@hypit/picture-effects";
@@ -197,10 +198,10 @@ const valueAt=(p,frame)=>{
  return frames[frames.length-1].state;
 };`;
 
-const transformVisual = parameters => ({html:'<div data-transform>{{input:signal}}</div>',data:parameters,css:':scope>[data-transform]{position:absolute;inset:0;transform-origin:0 0}',setup:helpers+`
-const element=root.querySelector('[data-transform]');return frame=>{const s=valueAt(data,frame),ox=(s.originX??.5)*context.width,oy=(s.originY??.5)*context.height;element.style.transformOrigin=ox+'px '+oy+'px';element.style.transform='translate('+(s.translateX||0)+'px,'+(s.translateY||0)+'px) rotate('+(s.rotationDegrees||0)+'deg) scale('+(s.scaleX??1)+','+(s.scaleY??1)+')';};`});
-const filterVisual = parameters => ({html:'<div data-filter>{{input:signal}}</div>',data:parameters,css:':scope>[data-filter]{position:absolute;inset:0}',setup:helpers+`
-const element=root.querySelector('[data-filter]');return frame=>{const s=valueAt(data,frame);element.style.opacity=String(s.opacity??1);element.style.filter='blur('+(s.blurRadius||0)+'px) brightness('+(s.brightness??1)+') contrast('+(s.contrast??1)+') saturate('+(s.saturation??1)+') hue-rotate('+(s.hue||0)+'deg) grayscale('+(s.grayscale||0)+') sepia('+(s.sepia||0)+') invert('+(s.invert||0)+')';};`});
+const transformVisual = parameters => ({spatial:'render',html:'<div data-transform>{{input:signal}}</div>',data:parameters,css:':scope>[data-transform]{position:absolute;inset:0;transform-origin:0 0}',setup:helpers+`
+return frame=>{const s=valueAt(data,frame),ox=(s.originX??.5)*context.reference.width,oy=(s.originY??.5)*context.reference.height;return { transform: Array.from(new DOMMatrix().translate(ox+(s.translateX||0),oy+(s.translateY||0)).rotate(s.rotationDegrees||0).scale(s.scaleX??1,s.scaleY??1).translate(-ox,-oy).toFloat64Array()) };};`});
+const filterVisual = parameters => ({spatial:'render',html:'<div data-filter>{{input:signal}}</div>',data:parameters,css:':scope>[data-filter]{position:absolute;inset:0}',setup:helpers+`
+const element=root.querySelector('[data-filter]');return frame=>{const s=valueAt(data,frame);element.style.opacity=String(s.opacity??1);element.style.filter='blur('+(s.blurRadius||0)+'px) brightness('+(s.brightness??1)+') contrast('+(s.contrast??1)+') saturate('+(s.saturation??1)+') hue-rotate('+(s.hue||0)+'deg) grayscale('+(s.grayscale||0)+') sepia('+(s.sepia||0)+') invert('+(s.invert||0)+')';const radius=4*(s.blurRadius||0);return {outset:{left:radius,right:radius,top:radius,bottom:radius}};};`});
 const transitionVisual = (parameters, duration) => ({
   html: '<div data-dissolve><div data-outgoing>{{input:outgoing}}</div><div data-incoming>{{input:incoming}}</div></div>',
   data: { ...parameters, domainDuration: duration },
@@ -252,6 +253,7 @@ export const hypitPackage = {
         "catalog.scale-out.title": "Scale Out",
         "catalog.wipe-in.title": "Wipe In",
         "catalog.wipe-out.title": "Wipe Out",
+        "catalog.invert.title": "Invert",
       },
     },
   },
@@ -261,6 +263,7 @@ export const hypitPackage = {
       package: packageName,
       components: [],
       operators: [
+        ...spatialProcesses.map(process => ({ operator: symbol(process.name), editParameters: process.edit })),
         ...clipProcesses.map(process => ({ operator: symbol(process.name), editParameters: process.edit })),
         { operator: symbol("warm-film"), editParameters: editWarmFilm },
         { operator: symbol("transform"), editParameters: editControlledParameters },
@@ -274,6 +277,7 @@ export const hypitPackage = {
       components: [],
       transitions: [{ operator: symbol("transition"), title: "叠化", titleMessage: "transition.title", project: transitionInspector }],
       operators: [
+        ...spatialProcesses.map(process => ({ operator: symbol(process.name), title: process.title, project: process.project })),
         ...clipProcesses.map(process => ({ operator: symbol(process.name), title: process.title,
           ...(process.animated ? {} : { processTiming: false }),
           ...(process.processTitle === undefined ? {} : { processTitle: process.processTitle }), project: process.project })),
@@ -284,6 +288,7 @@ export const hypitPackage = {
     } },
     { kind: "hypit.nle-render", value: {
       pictureProcesses: [
+        ...spatialProcesses.map(process => ({ symbol: process.name, render: process.render })),
         ...clipProcesses.map(process => ({ symbol: process.name, render: process.render })),
         { symbol: "warm-film", render: (_process, { parameters }) => ({ visual: warmFilmVisual(parameters) }) },
         { symbol: "transform", render: (_process, { parameters }) => ({
@@ -299,6 +304,10 @@ export const hypitPackage = {
     } },
   ],
   catalog: [
+    ...spatialProcesses.map(process => ({ id: process.name, kind: "hypit.nle-process", title: process.title, subcategory: "entrance", value: {
+      medium: "picture", category: "animation", operator: symbol(process.name), parameters: process.parameters,
+      timing: { edge: "start", duration: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } }, controlDuration: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } },
+    } })),
     { id: "crossfade", kind: "hypit.nle-transition", title: "叠化", titleMessage: "transition.title", subcategory: "dissolve", value: {
       operator: symbol("transition"), parameters: { kind: "cross-dissolve", easing: "linear" },
       duration: { ticks: "1", timeBase: { numerator: 1, denominator: 3 } },
@@ -318,6 +327,11 @@ export const hypitPackage = {
     { id: "filter", kind: "hypit.nle-process", title: "Picture adjustments", value: {
       medium: "picture", category: "effect", operator: symbol("filter"),
       parameters: { kind: "constant", state: neutralPictureControls },
+    } },
+    { id: "invert", kind: "hypit.nle-adjust", title: "反相", titleMessage: "catalog.invert.title", value: {
+      medium: "picture", role: "effect", operator: symbol("filter"),
+      parameters: { kind: "constant", state: { ...neutralPictureControls, invert: 1 } },
+      duration: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } },
     } },
     ...clipProcessRecipes.map(({ id, title, operator, subcategory, ...recipe }) => ({
       id, title, titleMessage: `catalog.${id}.title`, subcategory,

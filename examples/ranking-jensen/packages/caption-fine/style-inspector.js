@@ -1,5 +1,5 @@
 import { assertNleTextTypography } from "@hypit/nle-delivery";
-import { captionTypographyDefaults, oneShotMotions } from "./component.js";
+import { captionMotionRate, captionTypographyDefaults, oneShotMotions } from "./component.js";
 
 const styleButtons = [
     { field: "bold", icon: "bold" },
@@ -36,8 +36,6 @@ const exitLabels = { fade: "淡出", "slide-left": "向左滑出", "slide-right"
     "slide-up": "向上滑出", "slide-down": "向下滑出" };
 const motions = {
     activeResponse: { label: "强调", choices: ["none", "pop", "scale", "spring"], initialFrames: 6 },
-    entry: { label: "入场", choices: cueMotions, initialFrames: 4, labels: enterLabels },
-    exit: { label: "出场", choices: cueMotions, initialFrames: 4, labels: exitLabels },
     segmentEntry: { label: "入场", choices: cueMotions, initialFrames: 4, labels: enterLabels,
         styleKey: "atom", kindKey: "enter", framesKey: "enterFrames" },
     segmentExit: { label: "出场", choices: cueMotions, initialFrames: 4, labels: exitLabels,
@@ -213,6 +211,7 @@ function wordBoxFields(style) {
 }
 
 export function styleInspector(style) {
+    const motionRate = captionMotionRate(style.motionRate);
     const typography = { ...captionTypographyDefaults, ...style.typography };
     assertNleTextTypography(style.typography ?? {});
     const typographyOperation = field => value => ({ kind: "typography.set", field, value });
@@ -269,8 +268,9 @@ export function styleInspector(style) {
     const backdrop = boxPaintFields("cueBox", style.cueBox ?? {}, "#00000000", 0,
         field => value => ({ kind: "cue-box.set", field, value }));
     const wordBox = wordBoxFields(style);
-    const segmentMotion = segmentMotionFields(style);
-    const cueMotion = [...motionFields(style, "entry"), ...motionFields(style, "exit")];
+    const segmentMotion = [numberField("motionRate", { label: "动画帧率", minimum: 1, maximum: 240, step: 1 },
+        motionRate.numerator / motionRate.denominator,
+        value => ({ kind: "motion-rate.set", value })), ...segmentMotionFields(style)];
     const effects = [{
         id: "stroke", label: "描边",
         fields: [
@@ -291,7 +291,7 @@ export function styleInspector(style) {
     return {
         fields: [...fields, ...fillFields, ...wordLimit, ...spacing, ...backdrop.fields, ...effects.flatMap(effect =>
             effect.fields.map(field => ({ ...field, id: localId(effect.id, field.id) }))),
-            ...highlights, ...wordBox.fields, ...segmentMotion, ...cueMotion],
+            ...highlights, ...wordBox.fields, ...segmentMotion],
         toggleRows: [{ label: "字形", buttons: styleButtons }],
         groups: [
             { id: "spacing", label: "间距", fields: spacing.map(field => field.id), collapsed: true },
@@ -303,7 +303,6 @@ export function styleInspector(style) {
             { id: "highlight", label: "高亮", fields: highlights.map(field => field.id), collapsed: true },
             { id: "word-box", label: "词盒", fields: wordBox.fields.map(field => field.id), collapsed: true },
             { id: "segment-motion", label: "逐段动画", fields: segmentMotion.map(field => field.id), collapsed: true },
-            { id: "cue-motion", label: "整句动画", fields: cueMotion.map(field => field.id), collapsed: true },
         ],
         pairs: [...backdrop.pairs, ...wordBox.pairs, ...effects.flatMap(effect => (effect.pairs ?? []).map(pair => ({
             ...pair, fields: pair.fields.map(field => localId(effect.id, field)),
@@ -459,6 +458,11 @@ export function editStyle(edit, style, item) {
                 const atom = { ...style.atom, reveal: value };
                 if (value === "all" && atom.enter !== undefined) atom.enter = "none";
                 return { ...style, atom };
+            }
+            break;
+        case "motion-rate.set":
+            if (Number.isSafeInteger(value) && value >= 1 && value <= 240) {
+                return { ...style, motionRate: { numerator: value, denominator: 1 } };
             }
             break;
         case "motion.set":

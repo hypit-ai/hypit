@@ -13,7 +13,7 @@ import { rowSize, rulerHeight } from "./timelineGeometry.js";
 import type { TimelineViewport } from "./useTimelineViewport.js";
 
 type PreviewWindow = { readonly left: number; readonly right: number };
-export type TimelinePreviewTrim = { readonly edge: "start" | "end"; readonly atFrame: number };
+export type TimelinePreviewTrim = { readonly edge: "start" | "end"; readonly position: number; readonly at: ExactTemporalValue };
 const overscan = 108;
 const retainedPreviews = 32;
 
@@ -67,10 +67,9 @@ export function useTimelineMedia(
 }
 
 function trimSourceTime(source: TemporalMap | undefined, start: ExactTemporalValue,
-  trims: readonly TimelinePreviewTrim[] | undefined, rate: TemporalRate, sourceDuration: ExactTemporalValue | undefined) {
+  trims: readonly TimelinePreviewTrim[] | undefined, sourceDuration: ExactTemporalValue | undefined) {
   let clock = source;
-  for (const { edge, atFrame } of trims ?? []) {
-    const at = studioFrameTime(atFrame, rate);
+  for (const { edge, at } of trims ?? []) {
     const offset = subtractExactTemporalValues(at, start);
     const [stage, basis] = clock?.stages ?? [];
     if (stage !== undefined) {
@@ -174,7 +173,7 @@ export function TimelineSourcePreview({ source, pictureItem, generation, authore
   const clockDuration = sourceDuration ?? audio?.duration;
   const sample = useMemo(() => {
     try {
-      const { start, clock } = trimSourceTime(sourceTime, source.start, trims, editRate, clockDuration);
+      const { start, clock } = trimSourceTime(sourceTime, source.start, trims, clockDuration);
       return { start, clock, evaluate: clock === undefined ? undefined : createRationalTemporalMapEvaluator(clock), drafted: true };
     } catch (error) {
       // A queued trim can briefly outlive the accepted window it was planned against.
@@ -182,7 +181,7 @@ export function TimelineSourcePreview({ source, pictureItem, generation, authore
       return { start: source.start, clock: sourceTime,
         evaluate: sourceTime === undefined ? undefined : createRationalTemporalMapEvaluator(sourceTime), drafted: false };
     }
-  }, [sourceTime, source.start, trims, editRate, clockDuration]);
+  }, [sourceTime, source.start, trims, clockDuration]);
   const origin = sample.drafted ? window.start : authored.startFrame;
   const duration = sample.drafted ? window.duration : authored.durationFrames;
   const targetKey = picture !== undefined && "target" in picture ? JSON.stringify(picture.target) : undefined;

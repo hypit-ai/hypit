@@ -45,13 +45,11 @@ export type NlePictureCrop = {
   readonly bottom?: number;
 };
 
-export type NlePictureLayoutBinding = NlePictureLayout | { readonly item: string };
-
 export type NlePictureAppearance = {
   /** Occurrence-local selection of the source Picture before fitting. */
   readonly crop?: NlePictureCrop;
-  /** Occurrence layout or placement sampled from a Layout Item. */
-  readonly layout: NlePictureLayoutBinding;
+  /** Static occurrence frame and placement. */
+  readonly layout: NlePictureLayout;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -163,19 +161,12 @@ export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "controlTime"
   readonly kind: "adjust";
 };
 
-/** Placement of a finite project Layout source on the Composition clock. */
-export type NleLayoutItem = NleTimelineItemBase & {
-  readonly kind: "layout";
-  readonly path: string;
-  readonly sourceTime: NleTimeMapping;
-};
-
-export type NleItem = NlePresentItem | NleAdjustItem | NleLayoutItem;
+export type NleItem = NlePresentItem | NleAdjustItem;
 
 export type NleAdjustTrackRole = "filter" | "adjustment" | "effect";
 const componentTrackRoles = ["picture", "text", "subtitle", "sticker", "shape", "effect"] as const;
 export type NleComponentTrackRole = typeof componentTrackRoles[number];
-export type NleTrackRole = NleComponentTrackRole | "audio" | "layout" | NleAdjustTrackRole;
+export type NleTrackRole = NleComponentTrackRole | "audio" | NleAdjustTrackRole;
 
 export function isNleComponentTrackRole(value: unknown): value is NleComponentTrackRole {
   return componentTrackRoles.some(role => role === value);
@@ -184,7 +175,7 @@ export function isNleComponentTrackRole(value: unknown): value is NleComponentTr
 export type NleTrack = {
   readonly id: string;
   readonly name: string;
-  readonly kind: "picture" | "audio" | "layout";
+  readonly kind: "picture" | "audio";
   readonly role: NleTrackRole;
   readonly pictureEnabled: boolean;
   readonly audioEnabled: boolean;

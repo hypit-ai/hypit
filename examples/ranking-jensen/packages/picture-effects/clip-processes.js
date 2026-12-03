@@ -19,19 +19,21 @@ function layer(declaration) {
 
 const styles = {
   rounding: { title: "圆角", parameters: { radius: 24 }, fields: { radius: length("半径", 0, 2048) },
-    visual: ({ radius }) => layer(`border-radius: ${radius}px; overflow: hidden;`) },
+    visual: ({ radius }) => ({ ...layer(`border-radius: ${radius}px; overflow: hidden;`), spatial: { clip: "reference" } }) },
   border: { title: "描边", parameters: { color: "#ffffff", width: 2 },
     fields: { color: color("颜色"), width: length("宽度", 0, 128) },
     visual: ({ color, width }) => {
       const visual = layer("");
-      return { ...visual, css: `${visual.css}\n:scope > [data-clip-process]::after { content: ''; position: absolute;
+      return { ...visual, spatial: { includeReference: true }, css: `${visual.css}\n:scope > [data-clip-process]::after { content: ''; position: absolute;
         inset: 0; box-shadow: inset 0 0 0 ${width}px ${color}; pointer-events: none; }` };
     } },
   shadow: { title: "阴影", parameters: { color: "#000000", opacity: 85, x: 0, y: 18, blur: 34 },
     fields: { color: color("颜色"), opacity: percent("不透明度"), x: offset("水平偏移"), y: offset("垂直偏移"), blur: length("模糊", 0, 512) },
     pairs: [pair("偏移", ["x", "y"], ["X", "Y"])],
-    visual: ({ color, opacity, x, y, blur }) => layer(
-      `filter: drop-shadow(${x}px ${y}px ${blur}px ${color}${Math.round(opacity * 255 / 100).toString(16).padStart(2, "0")});`) },
+    visual: ({ color, opacity, x, y, blur }) => ({ ...layer(
+      `filter: drop-shadow(${x}px ${y}px ${blur}px ${color}${Math.round(opacity * 255 / 100).toString(16).padStart(2, "0")});`),
+      spatial: { outset: { left: Math.max(0, 4 * blur - x), right: Math.max(0, 4 * blur + x),
+        top: Math.max(0, 4 * blur - y), bottom: Math.max(0, 4 * blur + y) } } }) },
   opacity: { title: "不透明度", parameters: { opacity: 70 }, fields: { opacity: percent("强度") },
     visual: ({ opacity }) => layer(`opacity: ${opacity / 100};`) },
 };
@@ -43,10 +45,12 @@ const animations = {
     update: `element.style.opacity = String(mix(data.from, data.to, progress) / 100);` },
   slide: { title: "滑动", fields: { fromX: offset("起点 X"), fromY: offset("起点 Y"), toX: offset("终点 X"), toY: offset("终点 Y") },
     pairs: [pair("起点", ["fromX", "fromY"], ["X", "Y"]), pair("终点", ["toX", "toY"], ["X", "Y"])],
-    update: `element.style.transform = 'translate(' + mix(data.fromX, data.toX, progress) + 'px,' + mix(data.fromY, data.toY, progress) + 'px)';` },
+    spatial: 'render',
+    update: `return { transform: Array.from(new DOMMatrix().translate(mix(data.fromX, data.toX, progress), mix(data.fromY, data.toY, progress)).toFloat64Array()) };` },
   scale: { title: "缩放", processTitle: ({ controlTime }) => controlTime.edge === "start" ? "缩放入场" : controlTime.edge === "end" ? "缩放出场" : "缩放",
     fields: { from: percent("起点", 0, 400), to: percent("终点", 0, 400) },
-    update: `element.style.transform = 'scale(' + mix(data.from, data.to, progress) / 100 + ')';` },
+    spatial: 'render',
+    update: `const x=context.reference.width/2,y=context.reference.height/2;return { transform: Array.from(new DOMMatrix().translate(x,y).scale(mix(data.from,data.to,progress)/100).translate(-x,-y).toFloat64Array()) };` },
   wipe: { title: "擦拭", fields: { direction, from: percent("起点"), to: percent("终点") },
     update: `const hidden = (100 - mix(data.from, data.to, progress)) + '%';
       const side = {right: 1, left: 3, down: 2, up: 0}[data.direction];
@@ -69,7 +73,7 @@ function readParameters(parameters, fields, id) {
   return parameters;
 }
 
-function processDefinition(name, { title, processTitle, fields, pairs, visual, parameters, update }) {
+function processDefinition(name, { title, processTitle, fields, pairs, visual, parameters, update, spatial }) {
   const animated = update !== undefined;
   const formFields = input => animated
     ? { ...fields, easing, ...(Object.hasOwn(input, "finish") ? { finish: endHold } : {}) }
@@ -94,7 +98,7 @@ function processDefinition(name, { title, processTitle, fields, pairs, visual, p
       readParameters(parameters, formFields(parameters), process.id);
       if (!animated) return { visual: visual(parameters) };
       return { controls: ["control"], visual: {
-        ...layer(""), data: { ...parameters, controlDuration },
+        ...layer(""), ...(spatial === undefined ? {} : { spatial }), data: { ...parameters, controlDuration },
         setup: `const element = root.querySelector('[data-clip-process]');
           const seconds = time => time === undefined ? 0 : Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
           const duration = seconds(data.controlDuration);

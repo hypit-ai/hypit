@@ -2,3 +2,7 @@ node_modules/
 dist/
 packages/*/dist/
 *.tsbuildinfo
+.DS_Store
+.env
+.env.*
+

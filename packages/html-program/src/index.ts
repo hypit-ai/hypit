@@ -8,3 +8,9 @@ export * from "./reconstruction.js";
 export { htmlLut3dMaximumSize, type HtmlLut3d } from "./lut3d.js";
 export { readHtmlSrgbColor } from "./oklab.js";
 export * from "./rgb-transfer.js";
+
+export { HtmlPictureCompilation } from "./picture-program.js";
+
+export { HtmlProgramMaterializer } from "./program.js";
+
+export * from "./picture-space.js";

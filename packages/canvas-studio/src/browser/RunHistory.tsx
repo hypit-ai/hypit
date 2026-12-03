@@ -1,24 +1,34 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, Download, Film, Image, Plus, RefreshCw, Unlink } from "lucide-react";
-import type { CanvasCommand, CanvasDocument, CanvasSelection } from "@hypit/canvas";
+import { motion, useReducedMotion } from "motion/react";
+import {
+  ArrowLeft, ArrowRight, AudioLines, Check, CircleAlert, CircleOff, Clock3, Download, Expand, Film,
+  FolderPlus, Image, LoaderCircle, RotateCw, Square, X,
+} from "lucide-react";
+import type { CanvasCommand, CanvasDocument, CanvasNode } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
-import type { CanvasModel } from "../protocol.js";
+import { CardAudio } from "./MediaPlayer.js";
+import { popupMotion } from "./motion.js";
 import { fieldLabel, MediaPreview, usePreview } from "./presentation.js";
-import { adopt, cancel, commit, invoke, notify, observe, preview, report, selectionIs, type History, type Recipe } from "./session.js";
-import { publicationPlacement, type PlacementSource } from "./PlaceMediaDialog.js";
+import { adopt, cancel, commit, currentSelection, observe, preview, report, selectionIs, type History, type Recipe } from "./session.js";
 import { Dialog, IconButton, t } from "./ui.js";
+import { nodeTitle, type Catalog } from "./wiring.js";
 
-export type RunEntries = History["entries"];
-const activePhases = new Set(["received", "queued", "submitting", "running", "collecting"]);
+export type RunEntries = History["runs"];
+export type MediaCandidate = History["files"][number];
+export const emptyHistory = { runs: [], files: [] } satisfies Pick<History, "runs" | "files">;
+export const activePhases = new Set(["received", "queued", "submitting", "running", "collecting"]);
 const runKey = (address: InvocationAddress) => address.environment + "/" + address.invocation;
+const sameAddress = (a: InvocationAddress | undefined, b: InvocationAddress | undefined) =>
+  a !== undefined && b !== undefined && a.environment === b.environment && a.invocation === b.invocation;
+export const candidateKey = (entry: MediaCandidate) => JSON.stringify(entry.selection);
 
 export function useRunEntries(board: CanvasDocument, revision: string, selected?: string) {
-  const [entries, setEntries] = useState<Readonly<Record<string, RunEntries>>>({});
+  const [entries, setEntries] = useState<Readonly<Record<string, Pick<History, "runs" | "files">>>>({});
   const [poll, setPoll] = useState(0);
   const refresh = useCallback(() => setPoll(value => value + 1), []);
   const attached = Object.keys(board.results).filter(id => board.results[id]?.invocations.length);
   const ids = JSON.stringify([...new Set(selected ? [...attached, selected] : attached)].filter(id =>
-    board.nodes.some(node => node.id === id && "capability" in node)));
+    board.nodes.some(node => node.id === id && "recipe" in node)));
   useEffect(() => {
     const nodes = JSON.parse(ids) as string[];
     if (!nodes.length) { setEntries({}); return; }
@@ -27,11 +37,11 @@ export function useRunEntries(board: CanvasDocument, revision: string, selected?
       const values = await Promise.all(nodes.map(async id => {
         try {
           const value = await observe({ kind: "history", node: id });
-          return [id, value.kind === "history" ? value.entries : []] as const;
-        } catch { return [id, []] as const; }
+          return [id, value.kind === "history" ? value : emptyHistory] as const;
+        } catch { return [id, undefined] as const; }
       }));
       if (!active) return;
-      setEntries(Object.fromEntries(values));
+      setEntries(previous => Object.fromEntries(values.map(([id, history]) => [id, history ?? previous[id] ?? emptyHistory])));
       timer = window.setTimeout(read, document.visibilityState === "visible" ? 3000 : 12000);
     };
     void read();
@@ -40,156 +50,286 @@ export function useRunEntries(board: CanvasDocument, revision: string, selected?
   return { entries, refresh };
 }
 
-type Entry = {
-  name: string;
-  mediaType?: string;
-  selection: CanvasSelection;
-  output?: string | undefined;
-};
-
-function displayEntry(node: Recipe, model: CanvasModel | undefined, entries: RunEntries) {
-  return entries.toReversed().map(run => {
-    const outputs: Entry[] = !("publication" in run) ? [] : Object.entries(run.publication?.outputs ?? {}).flatMap(([output, value]) => {
-      const target = Object.entries(model?.outputs ?? {}).filter(([, expected]) => expected.type === value.type);
-      const port = target.find(([name]) => name === output) ?? (target.length === 1 ? target[0] : undefined);
-      const resources: Entry[] = Object.entries(value.resources).map(([resource, info]) => ({
-        name: resource, mediaType: info.mediaType, selection: { address: run.address, output, resource },
-        output: port?.[1].media && info.mediaType.startsWith(port[1].media + "/") ? port[0] : undefined,
-      }));
-      return !resources.length || port?.[1].media === undefined && port !== undefined
-        ? [{ name: output, selection: { address: run.address, output }, output: port?.[0] }, ...resources] : resources;
-    });
-    return { run, outputs, key: node.id + "/" + runKey(run.address) };
-  });
+export async function downloadCandidate(nodeId: string, entry: MediaCandidate) {
+  try {
+    const { url, mediaType } = await preview({ node: nodeId, selection: entry.selection });
+    const extension = ({ "image/jpeg": "jpg", "image/svg+xml": "svg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "video/quicktime": "mov" } as Record<string, string>)[mediaType]
+      ?? mediaType.split("/").at(-1)?.split("+")[0] ?? "bin";
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = entry.name.endsWith("." + extension) ? entry.name : entry.name + "." + extension;
+    anchor.click();
+  } catch (error) { report(error); }
 }
 
-function CandidatePreview({ node, entry, thumbnail = false }: { node: string; entry: Entry; thumbnail?: boolean }) {
-  const { resource, error } = usePreview(node, entry.selection, Boolean(entry.selection.resource));
-  return resource ? <MediaPreview resource={resource} title={entry.name} controls={!thumbnail} className="graph-candidate-preview"/>
-    : <span className="candidate-media-fallback">{error || (entry.mediaType?.startsWith("video/") ? <Film size={20}/> : <Image size={20}/>)}</span>;
+export function CandidatePreview({ node, entry, thumbnail = false }: { node: string; entry: MediaCandidate; thumbnail?: boolean }) {
+  const audioThumbnail = thumbnail && entry.mediaType?.startsWith("audio/");
+  const { resource, error } = usePreview(node, entry.selection, !audioThumbnail && Boolean(entry.selection.resource));
+  const Fallback = audioThumbnail ? AudioLines : entry.mediaType?.startsWith("video/") ? Film : Image;
+  if (!resource) return <span className="candidate-media-fallback" title={error || undefined}><Fallback size={18}/></span>;
+  if (!thumbnail && resource.mediaType.startsWith("audio/")) {
+    return <div className="lightbox-audio-wrap"><CardAudio src={resource.url} title={entry.name}/></div>;
+  }
+  return <MediaPreview resource={resource} title={entry.name} controls={!thumbnail} className="graph-candidate-preview"/>;
 }
 
-export function RunHistory({ node, model, document: board, entries, revision, busy, refresh, onPlace }: {
-  node: Recipe; model?: CanvasModel | undefined; document: CanvasDocument; entries: RunEntries;
-  revision: string; busy: boolean; refresh: () => void; onPlace: (source: PlacementSource) => void;
+/**
+ * Full-screen Lightbox opened by double-clicking any node or from the node toolbar / history strip.
+ * Supports browsing all flat history files for recipe nodes or inspecting a Project Media node.
+ */
+export function MediaLightbox({ node, catalog, document: board, files, initialKey, revision, busy, close }: {
+  node: CanvasNode; catalog: Catalog; document: CanvasDocument; files: readonly MediaCandidate[];
+  initialKey?: string | undefined; revision: string; busy: boolean; close: () => void;
 }) {
-  const [viewer, setViewer] = useState<string>();
-  const [attach, setAttach] = useState(false);
-  const [adoption, setAdoption] = useState<Entry>();
-  const results = board.results[node.id];
-  const runs = displayEntry(node, model, entries);
-  const outputs = runs.flatMap(item => item.outputs);
-  const playable = (entry: Entry) => publicationPlacement(entry.name, node.id, entry.selection, entry.mediaType) !== undefined;
-  const candidates = outputs.filter(playable);
-  const unavailableChoices = Object.entries(results?.selected ?? {}).filter(([output, selection]) =>
-    !outputs.some(entry => entry.output === output && selectionIs(selection, entry.selection)));
-  const itemKey = (entry: Entry) => JSON.stringify(entry.selection);
-  const viewerIndex = candidates.findIndex(entry => itemKey(entry) === viewer);
-  const viewed = candidates[viewerIndex];
-  const choose = (entry: Entry) => {
-    if (!entry.output) return;
-    const command: CanvasCommand = selectionIs(results?.selected[entry.output], entry.selection)
-      ? { kind: "result.clear", node: node.id, output: entry.output }
-      : { kind: "result.select", node: node.id, output: entry.output, selection: entry.selection };
+  const isRecipe = "recipe" in node;
+  const current = isRecipe ? currentSelection(board.results[node.id]?.current) : undefined;
+  const defaultIndex = isRecipe
+    ? Math.max(0, files.findIndex(item => initialKey ? candidateKey(item) === initialKey : current ? selectionIs(current, item.selection) : false))
+    : 0;
+  const [index, setIndex] = useState(defaultIndex);
+  const [adoption, setAdoption] = useState<MediaCandidate>();
+  const entry = isRecipe ? files[Math.min(index, Math.max(0, files.length - 1))] : undefined;
+  const { resource: directMedia, error: mediaError } = usePreview(node.id, undefined, !isRecipe, !isRecipe ? node.media.path : "");
+  const title = entry?.name ?? nodeTitle(node, catalog.models);
+
+  useEffect(() => {
+    if (!isRecipe || files.length <= 1) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft") { event.preventDefault(); setIndex(value => Math.max(0, value - 1)); }
+      if (event.key === "ArrowRight") { event.preventDefault(); setIndex(value => Math.min(files.length - 1, value + 1)); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isRecipe, files.length]);
+
+  const choose = (item: MediaCandidate) => {
+    const command: CanvasCommand = selectionIs(current, item.selection)
+      ? { kind: "result.clear", node: node.id }
+      : { kind: "result.select", node: node.id, selection: item.selection };
     void commit([command], revision).catch(() => {});
   };
-  async function download(entry: Entry) {
-    try {
-      const { url, mediaType } = await preview({ node: node.id, selection: entry.selection });
-      const extension = ({ "image/jpeg": "jpg", "image/svg+xml": "svg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "video/quicktime": "mov" } as Record<string, string>)[mediaType]
-        ?? mediaType.split("/").at(-1)?.split("+")[0] ?? "bin";
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = entry.name.endsWith("." + extension) ? entry.name : entry.name + "." + extension;
-      anchor.click();
-    } catch (error) { report(error); }
-  }
-  const actionButtons = (entry: Entry) => {
-    const source = publicationPlacement(entry.name, node.id, entry.selection, entry.mediaType);
-    return <div className="canvas-run-actions">
-      {entry.output && <button type="button" className="button" disabled={busy} onClick={() => choose(entry)}>
-        <Check size={14}/>{selectionIs(results?.selected[entry.output], entry.selection) ? t("Clear choice", "取消选用") : t("Use output", "选用结果")}
-      </button>}
-      {source && <>
-        <button type="button" className="button" onClick={() => void download(entry)}><Download size={14}/>{t("Export asset", "导出素材")}</button>
-        <button type="button" className="button" disabled={busy} onClick={() => setAdoption(entry)}>{t("Add to Project Media", "加入项目素材")}</button>
-        <button type="button" className="button" disabled={busy} onClick={() => { setViewer(undefined); onPlace(source); }}>
-          <Film size={14}/>{t("Add to editing", "加入剪辑")}
-        </button>
-      </>}
-    </div>;
-  };
-  return <section className="graph-candidates canvas-run-history">
-    <div className="candidate-gallery-heading"><strong>{t("Generation history", "生成记录")}</strong>
-      <IconButton label={t("Refresh history", "刷新记录")} onClick={refresh}><RefreshCw size={14}/></IconButton>
-      <IconButton label={t("Attach invocation", "附上任务")} disabled={busy} onClick={() => setAttach(true)}><Plus size={15}/></IconButton>
-    </div>
-    {unavailableChoices.map(([output, selection]) => <div className="canvas-result-choice" key={output}>
-      <span>{fieldLabel(output)} / {selection.resource ?? fieldLabel(selection.output)}<small>{t("Selected result unavailable", "已选结果不可用")}</small></span>
-      <button type="button" className="button" disabled={busy}
-        onClick={() => void commit([{ kind: "result.clear", node: node.id, output }], revision).catch(() => {})}>
-        {t("Clear choice", "取消选用")}
-      </button>
-    </div>)}
-    {runs.length === 0 && <p className="candidate-empty">{t("Results appear here after you generate.", "生成结果会显示在这里。")}</p>}
-    {runs.map(({ run, outputs, key }) => {
-      const issue = "issue" in run ? run.issue : run.observation?.failure?.message;
-      return <article className="canvas-run" key={key}>
-        <header><strong>{fieldLabel(run.phase)}</strong><small title={runKey(run.address)}>{run.address.invocation.slice(0, 8)}</small>
-          {activePhases.has(run.phase) && <button type="button" className="button" onClick={() => void cancel(node.id, run.address).then(refresh).catch(report)}>{t("Cancel run", "取消生成")}</button>}
-          {run.phase === "unconfirmed" && <button type="button" className="button" disabled={busy} onClick={() => void invoke({
-            node: node.id, environment: run.address.environment, invocation: run.address.invocation,
-          }).then(receipt => { notify(fieldLabel(receipt.admission), receipt.admission !== "accepted"); refresh(); }).catch(() => {})}>{t("Reconnect", "重新连接")}</button>}
-          <IconButton label={t("Detach invocation", "解除任务关联")} disabled={busy} onClick={() => void commit(
-            [{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {})}><Unlink size={14}/></IconButton>
-        </header>
-        {issue && <p className="canvas-error-text">{issue}</p>}
-        {"observation" in run && run.observation?.progress && <p>{run.observation.progress}</p>}
-        <div className="candidate-grid">{outputs.map(entry => {
-          const selected = entry.output !== undefined && selectionIs(results?.selected[entry.output], entry.selection);
-          return <div key={itemKey(entry)} className="canvas-candidate">
-            {playable(entry) ? <button type="button" className="candidate-tile" aria-label={entry.name} onClick={() => setViewer(itemKey(entry))}>
-              <span className="candidate-tile-media"><CandidatePreview node={node.id} entry={entry} thumbnail/></span>
-              {selected && <span className="candidate-selected"><Check size={12}/>{t("In use", "已选用")}</span>}<span className="candidate-resource-name">{entry.name}</span>
-            </button> : <strong>{entry.name}</strong>}
-            {actionButtons(entry)}
-          </div>;
-        })}</div>
-      </article>;
-    })}
-    {viewed && <Dialog title={viewed.name} close={() => setViewer(undefined)} wide>
+
+  return <>
+    <Dialog title={title} close={close} lightbox
+      headerExtra={isRecipe && files.length > 0 ? <span className="lightbox-counter">{index + 1} / {files.length}</span> : undefined}>
       <div className="candidate-stage">
-        <IconButton label={t("Previous result", "上一个结果")} disabled={viewerIndex <= 0} onClick={() => setViewer(itemKey(candidates[viewerIndex - 1]!))}><ArrowLeft size={18}/></IconButton>
-        <div className="candidate-stage-media"><CandidatePreview key={viewer} node={node.id} entry={viewed}/></div>
-        <IconButton label={t("Next result", "下一个结果")} disabled={viewerIndex >= candidates.length - 1} onClick={() => setViewer(itemKey(candidates[viewerIndex + 1]!))}><ArrowRight size={18}/></IconButton>
+        {isRecipe && files.length > 1
+          ? <IconButton label={t("Previous result", "上一个结果")} disabled={index <= 0} onClick={() => setIndex(value => value - 1)}><ArrowLeft size={18}/></IconButton>
+          : <span/>}
+        <div className="candidate-stage-media">
+          {isRecipe && entry ? <CandidatePreview key={candidateKey(entry)} node={node.id} entry={entry}/>
+            : !isRecipe && directMedia
+              ? (directMedia.mediaType.startsWith("audio/")
+                ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.url} title={title}/></div>
+                : <MediaPreview resource={directMedia} title={title} controls className="graph-candidate-preview"/>)
+              : <span className="candidate-media-fallback">{mediaError || t("No preview available", "暂无可预览内容")}</span>}
+        </div>
+        {isRecipe && files.length > 1
+          ? <IconButton label={t("Next result", "下一个结果")} disabled={index >= files.length - 1} onClick={() => setIndex(value => value + 1)}><ArrowRight size={18}/></IconButton>
+          : <span/>}
       </div>
-      <div className="candidate-filmstrip">{candidates.map(entry => <button type="button" key={itemKey(entry)} aria-label={entry.name}
-        aria-pressed={itemKey(entry) === viewer} onClick={() => setViewer(itemKey(entry))}>
-        <CandidatePreview node={node.id} entry={entry} thumbnail/>
-      </button>)}</div>
-      <div className="candidate-viewer-footer">{actionButtons(viewed)}</div>
-    </Dialog>}
-    {attach && <Dialog title={t("Attach invocation", "附上任务")} close={() => setAttach(false)}>
-      <form className="canvas-dialog-form" onSubmit={event => {
-        event.preventDefault(); const fields = new FormData(event.currentTarget);
-        const address = { environment: String(fields.get("environment")).trim(), invocation: String(fields.get("invocation")).trim() };
-        void commit([{ kind: "result.attach", node: node.id, address }], revision).then(() => { setAttach(false); refresh(); }).catch(() => {});
-      }}>
-        <label>{t("Environment ID", "执行环境 ID")}<input name="environment" required autoFocus/></label>
-        <label>{t("Invocation ID", "任务 ID")}<input name="invocation" required/></label>
-        <button type="submit" className="button primary" disabled={busy}>{t("Attach", "附上")}</button>
-      </form>
-    </Dialog>}
-    {adoption && <Dialog title={t("Add to Project Media", "加入项目素材")} close={() => setAdoption(undefined)}>
-      <form className="canvas-dialog-form" onSubmit={event => {
-        event.preventDefault();
-        const path = String(new FormData(event.currentTarget).get("asset")).trim();
-        void adopt({ node: node.id, selection: adoption.selection, target: { kind: "media", ...(path ? { path } : {}) } })
-          .then(() => setAdoption(undefined)).catch(report);
-      }}>
-        <label>{t("Project media path", "项目素材路径")}<input name="asset" placeholder={t("Automatic", "自动选择")}/></label>
-        <button type="submit" className="button primary">{t("Add", "加入")}</button>
-      </form>
-    </Dialog>}
-  </section>;
+      {isRecipe && files.length > 1 && <div className="candidate-filmstrip">
+        {files.map((item, i) => <button type="button" key={candidateKey(item)} aria-label={item.name}
+          aria-pressed={i === index} onClick={() => setIndex(i)}>
+          <CandidatePreview node={node.id} entry={item} thumbnail/>
+          {selectionIs(current, item.selection) && <span className="candidate-filmstrip-active" aria-hidden="true"><Check size={10}/></span>}
+        </button>)}
+      </div>}
+      {entry && <div className="candidate-viewer-footer">
+        <div className="canvas-run-actions">
+          <button type="button" className={`button${selectionIs(current, entry.selection) ? "" : " neutral-primary"}`} disabled={busy}
+            onClick={() => choose(entry)}>
+            <Check size={14}/>{selectionIs(current, entry.selection) ? t("In use (click to clear)", "已选用（取消）") : t("Use output", "设为当前输出")}
+          </button>
+          <button type="button" className="button" onClick={() => void downloadCandidate(node.id, entry)}>
+            <Download size={14}/>{t("Export asset", "导出素材")}
+          </button>
+          <button type="button" className="button" disabled={busy} onClick={() => setAdoption(entry)}>
+            <FolderPlus size={14}/>{t("Add to Project Media", "加入项目素材")}
+          </button>
+        </div>
+      </div>}
+    </Dialog>
+    {adoption && <AdoptMediaDialog nodeId={node.id} entry={adoption} close={() => setAdoption(undefined)}/>}
+  </>;
+}
+
+function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: MediaCandidate; close: () => void }) {
+  return <Dialog title={t("Add to Project Media", "加入项目素材")} close={close}>
+    <form className="canvas-dialog-form" onSubmit={event => {
+      event.preventDefault();
+      const path = String(new FormData(event.currentTarget).get("asset")).trim();
+      void adopt({ node: nodeId, selection: entry.selection, target: { kind: "media", ...(path ? { path } : {}) } })
+        .then(close).catch(report);
+    }}>
+      <label>{t("Project media path", "项目素材路径")}<input name="asset" placeholder={t("Automatic", "自动选择")}/></label>
+      <div className="canvas-dialog-actions">
+        <button type="button" className="button" onClick={close}>{t("Cancel", "取消")}</button>
+        <button type="submit" className="button neutral-primary">{t("Add", "加入")}</button>
+      </div>
+    </form>
+  </Dialog>;
+}
+
+/**
+ * Decoupled side-anchored Node History Strip — docked cleanly beside the node card so the bottom
+ * Composer remains unobstructed. Single-click selects directly (`result.select`); clicking an active
+ * run tile follows that invocation (`result.follow`); double-click opens the full-screen Lightbox.
+ */
+export function NodeHistoryStrip({ node, document: board, entries, files, revision, busy, refresh, close, onOpenLightbox, onRetry }: {
+  node: Recipe; document: CanvasDocument; entries: RunEntries; files: readonly MediaCandidate[];
+  revision: string; busy: boolean; refresh: () => void; close: () => void;
+  onOpenLightbox: (key?: string) => void; onRetry?: () => void;
+}) {
+  const [adoption, setAdoption] = useState<MediaCandidate>();
+  const reduced = useReducedMotion();
+  const currentResult = board.results[node.id]?.current;
+  const current = currentSelection(currentResult);
+  const followedAddress = currentResult?.kind === "invocation" ? currentResult.address : undefined;
+  const nonCompleteRuns = entries.toReversed().filter(run => run.phase !== "complete");
+  const activeRuns = nonCompleteRuns.filter(run => activePhases.has(run.phase));
+  const problemRuns = nonCompleteRuns.filter(run => !activePhases.has(run.phase));
+  const unavailable = current && !files.some(entry => selectionIs(current, entry.selection));
+  const isAudioNode = node.media === "audio";
+
+  const selectResult = (entry: MediaCandidate) => {
+    if (busy || selectionIs(current, entry.selection)) return;
+    void commit([{ kind: "result.select", node: node.id, selection: entry.selection }], revision).catch(() => {});
+  };
+
+  const followRun = (address: InvocationAddress) => {
+    if (busy || sameAddress(followedAddress, address)) return;
+    void commit([{ kind: "result.follow", node: node.id, address }], revision).catch(() => {});
+  };
+
+  const clearSelection = () => {
+    if (busy || !currentResult) return;
+    void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
+  };
+
+  return <motion.section className="node-history-strip" aria-label={t("Generation history", "生成历史")}
+    style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, 0.94)} initial={false}>
+    <header className="node-history-header">
+      <div className="node-history-title">
+        {activeRuns.length > 0 && <span className="history-live-dot" aria-hidden="true"/>}
+        <strong>{t("History", "历史记录")}</strong>
+        <span className="node-history-count">{files.length}</span>
+      </div>
+      <div className="node-history-header-actions">
+        {current && <IconButton label={t("Clear selection", "清空当前选用")} disabled={busy} onClick={clearSelection}><CircleOff size={13}/></IconButton>}
+        <IconButton label={t("Close", "关闭")} onClick={close}><X size={14}/></IconButton>
+      </div>
+    </header>
+
+    <div className="node-history-scroll">
+      {unavailable && <div className="history-notice">
+        <div className="history-notice-copy">
+          <strong>{current.resource}</strong>
+          <small>{t("Selected result unavailable", "已选结果暂不可用")}</small>
+        </div>
+        <button type="button" className="button" disabled={busy} onClick={clearSelection}>{t("Clear", "清空")}</button>
+      </div>}
+
+      {(activeRuns.length > 0 || problemRuns.length > 0) && <div className="history-runs-stack">
+        {activeRuns.map(run => {
+          const followed = sameAddress(followedAddress, run.address);
+          const Icon = run.phase === "queued" ? Clock3 : LoaderCircle;
+          return <div key={runKey(run.address)}
+            className={`history-run-tile is-active${followed ? " is-followed" : ""}`}
+            role="button" tabIndex={0} aria-pressed={followed}
+            title={followed ? t("Currently shown on card", "当前正在卡片中展示") : t("Click to watch on card", "点击切回此运行中任务")}
+            onClick={() => followRun(run.address)}
+            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.address); } }}>
+            <div className="history-run-sheen" aria-hidden="true"/>
+            <div className="history-run-row">
+              <Icon size={13} className={run.phase !== "queued" ? "spinning" : undefined} aria-hidden="true"/>
+              <strong className="history-run-phase">{fieldLabel(run.phase)}</strong>
+              {run.observation?.progress && <span className="history-run-progress">{run.observation.progress}</span>}
+              <button type="button" className="history-run-action" aria-label={t("Cancel run", "取消生成")} title={t("Cancel run", "取消生成")}
+                onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
+                <Square size={10}/>
+              </button>
+            </div>
+            {!followed && <span className="history-run-hint">{t("Click to follow on card", "点击在卡片中查看进度")}</span>}
+          </div>;
+        })}
+
+        {problemRuns.map(run => {
+          const followed = sameAddress(followedAddress, run.address);
+          return <div key={runKey(run.address)} className={`history-run-tile is-problem${followed ? " is-followed" : ""}`}>
+            <div className="history-run-row">
+              <CircleAlert size={13} className="canvas-error-text" aria-hidden="true"/>
+              <strong className="history-run-phase canvas-error-text">{fieldLabel(run.phase)}</strong>
+              <div className="history-run-controls">
+                {onRetry && <button type="button" className="history-run-action" disabled={busy}
+                  aria-label={t("Retry", "重试")} title={t("Retry", "重试")}
+                  onClick={event => { event.stopPropagation(); onRetry(); }}>
+                  <RotateCw size={11}/>
+                </button>}
+                <button type="button" className="history-run-action" disabled={busy}
+                  aria-label={t("Remove from history", "移除记录")} title={t("Remove from history", "移除记录")}
+                  onClick={event => {
+                    event.stopPropagation();
+                    void commit([{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {});
+                  }}>
+                  <X size={12}/>
+                </button>
+              </div>
+            </div>
+            {run.issue && <p className="history-run-issue" title={run.issue}>{run.issue}</p>}
+          </div>;
+        })}
+      </div>}
+
+      {!nonCompleteRuns.length && !files.length && <p className="candidate-empty">{t("Generated results appear here.", "生成后的结果会平铺在这里。")}</p>}
+
+      {files.length > 0 && <div className={`history-file-grid${isAudioNode ? " is-audio" : ""}`}>
+        {files.map((entry, idx) => {
+          const picked = selectionIs(current, entry.selection);
+          const playable = Boolean(entry.selection.resource && entry.mediaType && /^(image|video|audio)\//u.test(entry.mediaType));
+          const isVideo = entry.mediaType?.startsWith("video/") === true;
+          const isAudio = isAudioNode || entry.mediaType?.startsWith("audio/") === true;
+          const versionIndex = files.length - idx;
+
+          if (isAudio) {
+            return <div key={candidateKey(entry)} className={`history-audio-row${picked ? " is-picked" : ""}`}>
+              <button type="button" className="history-audio-main" aria-label={entry.name} aria-pressed={picked}
+                onClick={() => selectResult(entry)} onDoubleClick={() => onOpenLightbox(candidateKey(entry))}>
+                <span className="history-audio-icon">{picked ? <Check size={12}/> : <AudioLines size={13}/>}</span>
+                <span className="history-audio-meta">
+                  <span className="history-audio-name">{entry.name}</span>
+                  <span className="history-audio-ver">#{versionIndex}</span>
+                </span>
+              </button>
+              <div className="history-audio-actions" onClick={event => event.stopPropagation()}>
+                <IconButton label={t("Preview", "大图预览")} onClick={() => onOpenLightbox(candidateKey(entry))}><Expand size={12}/></IconButton>
+                {playable && <>
+                  <IconButton label={t("Export asset", "导出素材")} onClick={() => void downloadCandidate(node.id, entry)}><Download size={12}/></IconButton>
+                  <IconButton label={t("Add to Project Media", "加入项目素材")} disabled={busy} onClick={() => setAdoption(entry)}><FolderPlus size={12}/></IconButton>
+                </>}
+              </div>
+            </div>;
+          }
+
+          return <div key={candidateKey(entry)} className={`history-file-card${picked ? " is-picked" : ""}`}>
+            <button type="button" className="history-file-tile" aria-label={entry.name} aria-pressed={picked}
+              onClick={() => selectResult(entry)} onDoubleClick={() => onOpenLightbox(candidateKey(entry))}>
+              <span className="history-file-media"><CandidatePreview node={node.id} entry={entry} thumbnail/></span>
+              {picked && <span className="history-file-check" aria-label={t("Active output", "当前输出")}><Check size={11}/></span>}
+              <span className="history-file-badge">{isVideo && <Film size={10}/>}#{versionIndex}</span>
+            </button>
+            <div className="history-file-actions" onClick={event => event.stopPropagation()}>
+              <IconButton label={t("Preview", "大图预览")} onClick={() => onOpenLightbox(candidateKey(entry))}><Expand size={12}/></IconButton>
+              {playable && <>
+                <IconButton label={t("Export asset", "导出素材")} onClick={() => void downloadCandidate(node.id, entry)}><Download size={12}/></IconButton>
+                <IconButton label={t("Add to Project Media", "加入项目素材")} disabled={busy} onClick={() => setAdoption(entry)}><FolderPlus size={12}/></IconButton>
+              </>}
+            </div>
+          </div>;
+        })}
+      </div>}
+    </div>
+
+    {adoption && <AdoptMediaDialog nodeId={node.id} entry={adoption} close={() => setAdoption(undefined)}/>}
+  </motion.section>;
 }

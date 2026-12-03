@@ -1,3 +1,4 @@
+import { assertHtmlPictureSpatialState } from "./picture-space.js";
 import type { HtmlVisual, HtmlVisualDependency } from "./types.js";
 
 export function htmlVisualDependencyUrl(id: string): string {
@@ -55,6 +56,8 @@ export function assertHtmlVisual(value: HtmlVisual): void {
   if (value.css !== undefined && typeof value.css !== "string") throw new Error("HTML visual css must be a string.");
   if (value.setup !== undefined && typeof value.setup !== "string") throw new Error("HTML visual setup must be a string.");
   if (value.data !== undefined) closed(value.data, "HTML visual data", new Set());
+  if (value.spatial !== undefined && value.spatial !== "render") assertHtmlPictureSpatialState(value.spatial);
+  if (value.spatial === "render" && value.setup === undefined) throw new Error("Dynamic Picture geometry requires setup.");
   const identities = new Set<string>();
   for (const [index, item] of (value.dependencies ?? []).entries()) {
     dependency(item, index);

@@ -24,9 +24,8 @@ const underlineRuns = textMap(underlineLayer);
 const isolatedBoxes = root.querySelector('[data-caption-isolated-boxes]');
 const rational = value => [BigInt(value.ticks) * BigInt(value.timeBase.numerator), BigInt(value.timeBase.denominator)];
 const seconds = value => Number(value[0]) / Number(value[1]);
-const secondsOfTime = value => seconds(rational(value));
 const before = (left, right) => left[0] * right[1] < right[0] * left[1];
-const fps = typeof context.frameRate === 'number' ? context.frameRate : context.frameRate.numerator / context.frameRate.denominator;
+const fps = data.motionRate.numerator / data.motionRate.denominator;
 const clamp = value => Math.max(0, Math.min(1, value));
 
 const styleCache = new WeakMap();
@@ -214,15 +213,6 @@ const oneShot = (kind, progress, startScale) => {
   if (kind === 'slide-up') return state(eased, 'translateY(' + -remaining + 'px)' + optionalScale(eased));
   return state(eased, 'translateY(' + remaining + 'px)' + optionalScale(eased));
 };
-const cueEntrance = progress => {
-  const authored = oneShot(data.entry.kind, progress, data.entry.startScale);
-  if (data.entry.kind !== 'spring') return authored;
-  const value = clamp(progress), start = data.entry.startScale ?? 0.72;
-  const scale = value <= 0.5 ? start + (1.05 - start) * value / 0.5
-    : value <= 0.75 ? 1.05 + (0.95 - 1.05) * (value - 0.5) / 0.25
-      : 0.95 + (1 - 0.95) * (value - 0.75) / 0.25;
-  return { ...authored, opacity: 1, transform: 'scale(' + scale + ')' };
-};
 const applyMotion = (element, states) => {
   if (element === undefined) return;
   setStyle(element, 'opacity', String(states.reduce((amount, state) => amount * state.opacity, 1)));
@@ -256,8 +246,9 @@ const loopAt = (localFrame, startFrame, activePaint) => {
     + translucent(selected.color, selected.opacity) + ')' };
 };
 
-const activeBoxAt = (localFrame, startFrame, endFrame, itemFrame, durationFrames) => {
-  const untilEnd = data.activeBox.mode === 'trail' ? durationFrames - itemFrame : endFrame - localFrame;
+const captionEndFrame = records.reduce((end, record) => Math.max(end, record.endFrame), 0);
+const activeBoxAt = (localFrame, startFrame, endFrame) => {
+  const untilEnd = endFrame - localFrame;
   const sinceStart = localFrame - startFrame;
   if (data.activeBox.mode === 'off' || sinceStart < 0 || untilEnd <= 0) {
     return { active: false, motion: { ...neutral, opacity: 0, transform: 'scale(0.82)' } };
@@ -332,18 +323,10 @@ const revealGraphemes = (record, localFrame) => {
 };
 
 let activePath = '';
-return (_localFrame, _outputFrame, { time }) => {
-  const source = rational(time.source);
+return sourceTime => {
+  const source = rational(sourceTime);
   const localFrame = seconds(source) * fps;
-  const itemFrame = secondsOfTime(time.item) * fps;
-  const duration = Math.ceil(secondsOfTime(time.itemDuration) * fps);
-  const enterFrames = data.entry.kind === 'none' ? 0 : Math.min(data.entry.frames, Math.floor(duration / 2));
-  const exitFrames = data.exit.kind === 'none' ? 0 : Math.min(data.exit.frames, Math.floor(duration / 2));
-  const entryProgress = enterFrames <= 0 ? 1 : clamp(itemFrame / enterFrames);
-  const exitProgress = exitFrames <= 0 ? 1 : clamp((duration - itemFrame) / exitFrames);
-  const cueLifecycle = entryProgress < 1 ? cueEntrance(entryProgress)
-    : exitProgress < 1 ? oneShot(data.exit.kind, exitProgress) : neutral;
-  applyMotion(cue, [cueLifecycle, data.loop.target === 'cue' ? loopAt(localFrame, 0, false) : neutral]);
+  applyMotion(cue, [data.loop.target === 'cue' ? loopAt(localFrame, 0, false) : neutral]);
 
   let selectedPath = '';
   let selectedBoxMotion = neutral;
@@ -365,7 +348,7 @@ return (_localFrame, _outputFrame, { time }) => {
     const box = data.activeBox.mode === 'current' && !current || !started
       ? { active: false, motion: { ...neutral, opacity: 0 } }
       : activeBoxAt(localFrame, record.startFrame,
-        data.activeBox.mode === 'current' ? record.activationEndFrame : record.endFrame, itemFrame, duration);
+        data.activeBox.mode === 'current' ? record.activationEndFrame : captionEndFrame);
     applyMotion(record.box, [box.motion]);
     if (data.activeBox.continuity === 'joined' && box.active) {
       selectedPath = data.activeBox.mode === 'trail' ? record.trailPath : record.currentPath;

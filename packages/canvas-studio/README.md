@@ -25,16 +25,13 @@ hypit canvas open generation/opening.canvas.json
 hypit canvas catalog generation/opening.canvas.json --json
 ```
 
-Use the tool rail or double-click empty space to add a model or place Project Media on the board. Import local media
-from the rail or drop files onto the canvas. Use search to locate a card and double-click it to trace its inputs.
-Drag cards to move them, use the resize handle on the selected card, and use the hand tool or middle mouse button
-to pan. Card placement is saved with the document. The viewport and groups are browser view settings.
+## Working on the board
 
-Select a card to open its composer. Edit inputs there, drag connectors between compatible cards, or drop a connector
-on empty space to add and connect a card in one edit. Select a completed result on an upstream card to make it
-available when quoting or submitting a downstream recipe.
-
-Open generation history to inspect and cancel runs, choose results, preview or export assets, and add generated media
-to Project Media. Use **Add to editing** on a Media card or generated result to place it in a composition
-and track of a saved project editing document. A generated result is adopted into Project Media before placement.
-Project Media is available in both Canvas and NLE through the shared Project catalog.
+- **Create & browse**: Open a media category or **Project media** from the left tool rail. Both side panels and the reference library dialog share the same opaque neutral surface, search field, and neutral selection state. Drag models or assets onto the canvas, double-click or right-click empty space, or drop/paste media files directly onto the board.
+- **Nodes & inline editing**: Click a card's title to rename it inline. Cards automatically adapt their aspect ratio to the active selected output (or the recipe's configured aspect ratio/size before generation, and a compact horizontal bar for audio); manual resizing via the bottom-right corner grip is preserved and can be reset from the node context menu.
+- **Previews & Lightbox**: Hover video cards for muted playback with a duration badge, or select a video card for lightweight custom controls. Audio cards render a custom waveform player. Double-click any node with media to open the full-screen Lightbox viewer.
+- **Decoupled history & consistent composer**: Clicking any node consistently selects it and opens the anchored Composer below it. Generation history is decoupled from the Composer onto the node's top action toolbar (`< n/m >` quick switcher and expandable node history panel).
+- **Unified two-tree node UI protocol**: Model packages keep flat `.canvas.json` `recipe.inputs` bindings and declare two declarative presentation trees — `surface` (`media`, `content`, `bar`) and `extended` (grouped single/multi-column rows) — choosing from finite standard controls (`textarea`, `select`, `segmented`, `toggle`, `switch`, `number` with optional randomize, `slider`, `text`, `multiline`, `color`, `readout`) evaluated against Schema `when`/`disabledWhen`/`overrides` rules.
+- **Edges & connections**: Unselected references stay legible and dim gently when unrelated nodes are selected; active and selected edges highlight in accent with a layered transmission pulse. Clicking an edge selects it and shows a midpoint disconnect button (`×`) without opening the downstream Composer. Right-clicking an edge also offers locate and disconnect actions.
+- **Context menus, deletion & shortcuts**: Right-click nodes, multi-selections, edges, or empty space for contextual actions including paste-at-cursor and upstream tracing. Deleting isolated nodes commits directly (undoable with `Cmd/Ctrl+Z`); deleting nodes referenced downstream opens the replacement confirmation dialog.
+- **Credits & Project Media**: The Composer quotes the active recipe and displays credits-only estimates alongside the generate action. Generated outputs enter Project Media through explicit adoption and become available to NLE and other products via the shared Project Media catalog.

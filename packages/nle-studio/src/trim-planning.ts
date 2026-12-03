@@ -20,13 +20,14 @@ import {
   assertTemporalMapPieces,
   compareExactTemporalValues,
   exactTemporalZero,
+  exactTemporalRational,
   sealLocalTemporalDomain,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { studioFrameBoundary as editFrame, studioFrameTime } from "./timeline-time.js";
-import type { NleStudioTrimRange } from "./protocol.js";
+import { studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
+import type { NleStudioTimeRange } from "./protocol.js";
 
 type TrimEdge = "start" | "end";
 const compare = compareExactTemporalValues;
@@ -75,7 +76,7 @@ export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack,
 }
 
 export function prepareOrdinaryTrims(
-  project: NleProject, composition: NleComposition, lockedTracks: ReadonlySet<string>,
+  composition: NleComposition, lockedTracks: ReadonlySet<string>,
   trims: readonly Extract<NleCommand, { kind: "item.trim" }>[],
   sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined = () => undefined,
 ): NleCommand[] {
@@ -87,21 +88,21 @@ export function prepareOrdinaryTrims(
     const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
     neighborsByTrack.set(track.id, neighbors);
     assertOrdinaryTrim(composition, track, item, edge, at, neighbors.get(id)?.[edge]);
-    const prepare = planTrimEdge(item, edge, at, project.editRate, sourceForItem(item));
+    const prepare = planTrimEdge(item, edge, at, sourceForItem(item));
     return prepare === undefined ? [] : [prepare];
   });
 }
 
 /** Validate one edge's window and supply any source preparation for the atomic edit. */
 export function planTrimEdge(
-  item: NleItem, edge: TrimEdge, at: ExactTemporalValue, rate: TemporalRate, source: NleSourceTimeBounds | undefined,
+  item: NleItem, edge: TrimEdge, at: ExactTemporalValue, source: NleSourceTimeBounds | undefined,
 ): NleCommand | undefined {
   const zero = exactTemporalZero();
   const offset = subtractExactTemporalValues(at, item.start);
   const range = edge === "start" ? { start: offset, end: item.duration } : { start: zero, end: offset };
   const duration = subtractExactTemporalValues(range.end, range.start);
-  if (compare(at, zero) < 0 || compare(duration, studioFrameTime(1, rate)) < 0) {
-    throw new Error(`NLE Item ${item.id} trim must keep at least one edit frame inside Programme time.`);
+  if (compare(at, zero) < 0 || compare(duration, zero) <= 0) {
+    throw new Error(`NLE Item ${item.id} trim must keep a positive duration inside Programme time.`);
   }
   const expands = compare(range.start, zero) < 0 || compare(range.end, item.duration) > 0;
   if (item.kind === "adjust" || (item.kind === "present" && item.source === "media-frame")) {
@@ -124,71 +125,69 @@ export function planTrimEdge(
         sealLocalTemporalDomain({ id: `${item.id}:source`, duration: source.duration }));
     }
   }
-  if (item.kind === "layout") return;
   for (const process of [...item.picture?.processes ?? [], ...item.audio?.processes ?? []]) {
     sliceNleProcessTime(process.controlTime, item.duration, range);
   }
   if (constantTime !== undefined) return { kind: "item.retime", id: item.id, time: constantTime };
 }
 
-function farthestFrame(anchor: number, limit: number, accepts: (frame: number) => boolean): number {
-  if (anchor === limit || accepts(limit)) return limit;
-  const direction = Math.sign(limit - anchor);
-  const extent = Math.abs(limit - anchor);
-  let accepted = 0;
-  let rejected = 1;
-  while (rejected < extent && accepts(anchor + direction * rejected)) {
-    accepted = rejected;
-    rejected = Math.min(extent, rejected * 2);
-  }
-  while (rejected - accepted > 1) {
-    const middle = accepted + Math.floor((rejected - accepted) / 2);
-    if (accepts(anchor + direction * middle)) accepted = middle;
-    else rejected = middle;
-  }
-  return anchor + direction * accepted;
+const minimumPointerDuration: ExactTemporalValue = { ticks: "1", timeBase: { numerator: 1, denominator: studioPointerTimeBase } };
+function minimumDuration(item: NleItem): ExactTemporalValue {
+  return compare(item.duration, minimumPointerDuration) < 0 ? item.duration : minimumPointerDuration;
 }
 
-function projectEdgeRange(current: ExactTemporalValue, minimum: number, maximum: number, rate: TemporalRate,
-  accepts: (frame: number) => boolean): NleStudioTrimRange | undefined {
-  if (maximum < minimum || !Number.isSafeInteger(minimum) || !Number.isSafeInteger(maximum)) return;
-  const before = Math.min(maximum, editFrame(current, rate, false));
-  const after = Math.max(minimum, editFrame(current, rate, true));
-  const left = before >= minimum && accepts(before) ? farthestFrame(before, minimum, accepts) : undefined;
-  const right = after <= maximum && accepts(after) ? farthestFrame(after, maximum, accepts) : undefined;
-  if (left === undefined && right === undefined) return;
-  const range = { minimum: left ?? after, maximum: right ?? before };
-  if (range.minimum === range.maximum && compare(studioFrameTime(range.minimum, rate), current) === 0) return;
+/** Exact authored limits win; unknown source limits are located to pointer precision. */
+function farthestTime(anchor: ExactTemporalValue, limit: ExactTemporalValue,
+  accepts: (at: ExactTemporalValue) => boolean): ExactTemporalValue {
+  if (compare(anchor, limit) === 0 || accepts(limit)) return limit;
+  const direction = compare(limit, anchor) > 0 ? 1n : -1n;
+  const ticks = (value: ExactTemporalValue) => {
+    const r = exactTemporalRational(value), n = r.numerator * BigInt(studioPointerTimeBase);
+    return n / r.denominator;
+  };
+  const origin = ticks(anchor), extent = (ticks(limit) - origin) * direction;
+  const at = (distance: bigint): ExactTemporalValue => ({ ticks: String(origin + direction * distance), timeBase: minimumPointerDuration.timeBase });
+  let accepted = 0n, rejected = 1n;
+  while (rejected < extent && accepts(at(rejected))) { accepted = rejected; rejected = rejected * 2n < extent ? rejected * 2n : extent; }
+  while (rejected - accepted > 1n) {
+    const middle = (accepted + rejected) / 2n;
+    if (accepts(at(middle))) accepted = middle; else rejected = middle;
+  }
+  return accepted === 0n ? anchor : at(accepted);
+}
+
+function projectEdgeRange(current: ExactTemporalValue, minimum: ExactTemporalValue, maximum: ExactTemporalValue,
+  accepts: (at: ExactTemporalValue) => boolean): NleStudioTimeRange | undefined {
+  if (compare(maximum, minimum) < 0) return;
+  const range = { minimum: farthestTime(current, minimum, accepts), maximum: farthestTime(current, maximum, accepts) };
+  if (compare(range.minimum, range.maximum) === 0) return;
   return range;
 }
 
 /** Prepare both authored source windows in the same edit, using the normal trim constraints. */
 export function prepareRoll(
-  left: NleItem, right: NleItem, at: ExactTemporalValue, rate: TemporalRate,
+  left: NleItem, right: NleItem, at: ExactTemporalValue,
   sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
 ): NleCommand[] {
   const result = [
-    planTrimEdge(left, "end", at, rate, sourceForItem(left)),
-    planTrimEdge(right, "start", at, rate, sourceForItem(right)),
+    planTrimEdge(left, "end", at, sourceForItem(left)),
+    planTrimEdge(right, "start", at, sourceForItem(right)),
   ].filter(command => command !== undefined);
   return [...result, { kind: "item.roll", left: left.id, right: right.id, at }];
 }
 
-/** Present the connected legal range for one shared cut in whole edit frames. */
+/** Present the connected legal time range for one shared cut. */
 export function projectRollRange(
   project: NleProject, left: NleItem, right: NleItem,
   sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
-): NleStudioTrimRange | undefined {
-  const rate = project.editRate;
-  const oneFrame = studioFrameTime(1, rate);
-  const minimum = editFrame(addExactTemporalValues(left.start, oneFrame), rate, true);
-  const maximum = editFrame(subtractExactTemporalValues(nleItemEnd(right), oneFrame), rate, false);
+): NleStudioTimeRange | undefined {
+  const minimum = addExactTemporalValues(left.start, minimumDuration(left));
+  const maximum = subtractExactTemporalValues(nleItemEnd(right), minimumDuration(right));
   const current = right.start;
-  return projectEdgeRange(current, minimum, maximum, rate, frame => {
-    const at = studioFrameTime(frame, rate);
+  return projectEdgeRange(current, minimum, maximum, at => {
     if (compare(at, current) === 0) return true;
     try {
-      applyNleTransaction(project, { commands: prepareRoll(left, right, at, rate, sourceForItem) });
+      applyNleTransaction(project, { commands: prepareRoll(left, right, at, sourceForItem) });
       return true;
     } catch {
       return false;
@@ -196,33 +195,27 @@ export function projectRollRange(
   });
 }
 
-/** Project the connected legal range around the current edge onto Studio's edit-frame grid. */
+/** Project the connected legal range around the current edge independently of the editing grid. */
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
   source: NleSourceTimeBounds | undefined, neighbor: ExactTemporalValue | undefined,
-): NleStudioTrimRange | undefined {
+): NleStudioTimeRange | undefined {
   if (transitionOwnsEdge(composition, item, edge)) return;
   const end = nleItemEnd(item);
-  const oneFrame = studioFrameTime(1, rate);
-  const minimum = edge === "start" ? editFrame(neighbor ?? exactTemporalZero(), rate, true)
-    : editFrame(addExactTemporalValues(item.start, oneFrame), rate, true);
-  const maximum = edge === "end" ? (neighbor === undefined ? Number.MAX_SAFE_INTEGER : editFrame(neighbor, rate, false))
-    : editFrame(subtractExactTemporalValues(end, oneFrame), rate, false);
+  const minimum = edge === "start" ? neighbor ?? exactTemporalZero()
+    : addExactTemporalValues(item.start, minimumDuration(item));
+  const maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate)
+    : subtractExactTemporalValues(end, minimumDuration(item));
   const current = edge === "start" ? item.start : end;
-  const related = (item.kind === "present" && item.picture !== undefined && "item" in item.picture.layout)
-    || (item.kind === "layout" && composition.tracks.some(track => track.items.some(candidate =>
-      candidate.kind === "present" && candidate.picture !== undefined
-      && "item" in candidate.picture.layout && candidate.picture.layout.item === item.id)))
-    || composition.transitions.some(value => value.outgoing === item.id || value.incoming === item.id)
+  const related = composition.transitions.some(value => value.outgoing === item.id || value.incoming === item.id)
     || composition.mattes.some(value => value.content === item.id || value.matte === item.id)
     || (edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
       && project.compositions.some(value => value.tracks.some(track => track.items.some(candidate =>
         candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id))));
-  const accepts = (frame: number): boolean => {
+  const accepts = (at: ExactTemporalValue): boolean => {
     try {
-      const at = studioFrameTime(frame, rate);
       if (compare(at, current) === 0) return true;
-      const prepare = planTrimEdge(item, edge, at, rate, source);
+      const prepare = planTrimEdge(item, edge, at, source);
       if (related) applyNleTransaction(project, { commands: [
         ...(prepare === undefined ? [] : [prepare]), { kind: "item.trim", id: item.id, edge, at },
       ] });
@@ -231,5 +224,5 @@ export function projectTrimRange(
       return false;
     }
   };
-  return projectEdgeRange(current, minimum, maximum, rate, accepts);
+  return projectEdgeRange(current, minimum, maximum, accepts);
 }

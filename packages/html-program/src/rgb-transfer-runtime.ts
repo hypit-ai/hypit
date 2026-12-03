@@ -102,7 +102,7 @@ function createPictureRgbRenderer() {
   gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, 1, 1, 1, 0, gl.RGB, gl.FLOAT, null);
   const bindCorrection = createCorrectionTextures(gl, program);
 
-  return (source, linear, correction, table, strength) => {
+  const render = (source, linear, correction, table, strength) => {
     const {width, height} = source;
     if (gl.isContextLost() || Math.max(width, height, correction?.rangeCount ?? 0) > maxSide
       || (table && table.size > maxCube)) return null;
@@ -142,6 +142,8 @@ function createPictureRgbRenderer() {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return gl.getError() === gl.NO_ERROR ? output : null;
   };
+  render.clearTables=()=>{for(const texture of tables.values())gl.deleteTexture(texture);tables.clear();};
+  return render;
 }
 
 const decodeSrgb = Float64Array.from({length: 256}, (_, byte) => {
@@ -221,17 +223,18 @@ function grainNoise(x, seed) {
   return ((hash ^ (hash >>> 16)) >>> 0) / 0xffffffff * 2 - 1;
 }
 
-function applyPictureDetail(image, detail, grainFrame) {
+function applyPictureDetail(image, detail, grainFrame, region, reference) {
   const {width, height, data} = image;
   const {sharpen, clarity, vignette, grain = 0} = detail;
   const luminance = sharpen || clarity ? Float32Array.from({length: width * height}, (_, i) => {
     const n = i * 4;
     return 0.2126 * data[n] + 0.7152 * data[n + 1] + 0.0722 * data[n + 2];
   }) : undefined;
-  const fine = Math.max(1, Math.round(Math.min(width, height) / 720));
+  const sx = width / region.width, sy = height / region.height;
+  const fine = Math.max(1, Math.round(Math.min(reference.width * sx, reference.height * sy) / 720));
   const vignetteAmount = 0.75 * Math.abs(vignette);
   const vignetteColor = vignette < 0 ? 255 : 0;
-  const grainScale = 1080 / Math.min(width, height);
+  const grainScale = 1080 / Math.min(reference.width, reference.height);
   const grainAmount = 16 * grain;
   const grainSeed = Math.imul(grainFrame + 1, 0x9e3779b1);
   const average = (x, y, radius, center) => {
@@ -249,8 +252,9 @@ function applyPictureDetail(image, detail, grainFrame) {
     return weight === 0 ? center : total / weight;
   };
   for (let y = 0; y < height; y++) {
-    const ny = 2 * (y + 0.5) / height - 1;
-    const rowSeed = grainSeed ^ Math.imul(Math.floor((y + 0.5) * grainScale), 0x94d049bb);
+    const py = region.y + (y + 0.5) / sy;
+    const ny = 2 * (py - reference.y) / reference.height - 1;
+    const rowSeed = grainSeed ^ Math.imul(Math.floor(py * grainScale), 0x94d049bb);
     for (let x = 0; x < width; x++) {
       const pixel = y * width + x;
       const n = pixel * 4;
@@ -258,9 +262,10 @@ function applyPictureDetail(image, detail, grainFrame) {
       const value = luminance?.[pixel] ?? 0;
       const edge = sharpen === 0 ? 0 : sharpen * (value - average(x, y, fine, value));
       const local = clarity === 0 ? 0 : clarity * (value - average(x, y, 4 * fine, value));
-      const nx = 2 * (x + 0.5) / width - 1;
+      const px = region.x + (x + 0.5) / sx;
+      const nx = 2 * (px - reference.x) / reference.width - 1;
       const blend = vignetteAmount === 0 ? 0 : vignetteAmount * smoothstep(0.4, 1, Math.hypot(nx, ny) / Math.SQRT2);
-      const noise = grainAmount === 0 ? 0 : grainAmount * grainNoise(Math.floor((x + 0.5) * grainScale), rowSeed);
+      const noise = grainAmount === 0 ? 0 : grainAmount * grainNoise(Math.floor(px * grainScale), rowSeed);
       for (let c = 0; c < 3; c++) {
         data[n + c] = (data[n + c] + edge + local) * (1 - blend) + vignetteColor * blend + noise;
       }
@@ -291,14 +296,16 @@ function applyPictureRgbTransfer(canvas, context, frame) {
     } else {
       const image = context.getImageData(0, 0, width, height);
       transferPicturePixels(image, linear, prepared, table, amount);
-      if (detail) applyPictureDetail(image, detail, grainFrame);
+      if (detail) applyPictureDetail(image, detail, grainFrame, canvas.hypitRasterRegion ?? { x:0,y:0,width,height },
+      pictureGeometry.get(canvas.id)?.geometry.reference ?? { x:0,y:0,width,height });
       context.putImageData(image, 0, 0);
       return;
     }
   }
   if (detail) {
     const image = context.getImageData(0, 0, width, height);
-    applyPictureDetail(image, detail, grainFrame);
+    applyPictureDetail(image, detail, grainFrame, canvas.hypitRasterRegion ?? { x:0,y:0,width,height },
+      pictureGeometry.get(canvas.id)?.geometry.reference ?? { x:0,y:0,width,height });
     context.putImageData(image, 0, 0);
   }
 }

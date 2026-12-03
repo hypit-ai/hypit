@@ -1,16 +1,18 @@
-import { fitNlePictureContent, nlePicturePlacement, type NlePictureExtent } from "@hypit/nle";
+import type { NlePictureExtent } from "@hypit/nle";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { programmeAudioSampleRate, type ProgrammePlacementDraft } from "../programme-transport.js";
+import { programmeAudioSampleRate } from "../programme-transport.js";
 import type { NleStudioProgrammeProjection } from "../protocol.js";
 import { playProgramme } from "./programme-playback.js";
 
 type Mounted = {
   readonly element: HTMLIFrameElement;
+  generation: string;
+  revision: number;
   samples?: ReadonlyMap<string, NlePictureExtent>;
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
 };
 
-export function useProgrammePreview(programme: NleStudioProgrammeProjection | undefined, frame: number, seeking: boolean, holdHandoff: boolean, playback: {
+export function useProgrammePreview(programme: NleStudioProgrammeProjection | undefined, frame: number, seeking: boolean, playback: {
   readonly from: number | undefined;
   readonly fps: number;
   readonly muted: boolean;
@@ -18,12 +20,14 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   readonly onEnd: () => void;
   readonly onError: (message: string) => void;
 }) {
+  const [surface, setSurface] = useState<NleStudioProgrammeProjection>();
+  const [installation, setInstallation] = useState(0);
+  const [mountRevision, setMountRevision] = useState(0);
+  const updating = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const mounted = useRef(new Map<string, Mounted>());
-  const placement = useRef<readonly ProgrammePlacementDraft[]>([]);
-  const placementTick = useRef<number>(undefined);
   const sequence = useRef(0);
   const audio = useRef<{ context: AudioContext; output: GainNode }>(undefined);
   const running = useRef<{ generation: string; transport: number; stop: () => void }>(undefined);
@@ -52,7 +56,24 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
       if (event.origin !== "null") return;
       const { programme, target, seeking } = current.current;
       const data = event.data;
+      const shared = [...mounted.current.values()].find(page => page.element.contentWindow === event.source);
+      if (data?.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
+        shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
+        mounted.current.set(data.generation, shared);
+        const request = { frame: current.current.target, sequence: ++sequence.current };
+        shared.sent = request;
+        shared.element.contentWindow?.postMessage({ kind: "programme-seek", generation: data.generation, ...request }, "*");
+        return;
+      }
+      if (data?.kind === "programme-install-error" && shared !== undefined) {
+        updating.current = undefined;
+        mounted.current.clear(); setSurface(current.current.programme === undefined ? undefined : { ...current.current.programme, document: `${current.current.programme.document}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        return;
+      }
       if (data?.kind !== "programme-presented" && data?.kind !== "programme-error") return;
+      if (data.generation === updating.current && shared !== undefined) {
+        updating.current = undefined; setInstallation(value => value + 1);
+      }
       const page = mounted.current.get(data.generation);
       if (!page?.sent || page.element.contentWindow !== event.source) return;
       if (data.kind === "programme-presented" && Array.isArray(data.samples)) {
@@ -88,54 +109,41 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, []);
+  }, [send]);
 
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
-    if (ready && (!holdHandoff || visible === undefined)) setActive(programme);
-  }, [ready, holdHandoff, programme, visible]);
+    if (programme === undefined) { setSurface(undefined); mounted.current.clear(); updating.current = undefined; }
+    else if (surface === undefined || surface.composition !== programme.composition) {
+      mounted.current.clear(); updating.current = undefined; setSurface({ ...programme, document: `${programme.document}?frame=${current.current.target}` });
+    }
+  }, [programme, surface]);
+  useEffect(() => {
+    if (programme === undefined || surface === undefined || programme.composition !== surface.composition || updating.current !== undefined) return;
+    const page = [...mounted.current.values()].find(value => value.element.isConnected);
+    if (page === undefined || page.generation === programme.generation) return;
+    updating.current = programme.generation;
+    page.element.contentWindow?.postMessage({ kind: "programme-update", generation: programme.generation,
+      frame: current.current.target, base: new URL("./", new URL(programme.document, location.href)).href }, "*");
+  }, [programme, surface, installation]);
+  useLayoutEffect(() => {
+    if (ready) setActive(programme);
+  }, [ready, programme]);
   useEffect(() => {
     for (const key of mounted.current.keys()) {
-      if (key !== visibleGeneration && key !== generation) mounted.current.delete(key);
+      const page = mounted.current.get(key)!;
+      if (key !== visibleGeneration && key !== generation && key !== page.generation) mounted.current.delete(key);
     }
     if (generation === undefined) setActive(undefined);
     const pending = requestAnimationFrame(send);
     return () => cancelAnimationFrame(pending);
   }, [generation, visibleGeneration, target, seeking, from, send]);
 
-  const drawPlacement = useCallback((drafts: readonly ProgrammePlacementDraft[]) => {
-    placement.current = drafts;
-    if (placementTick.current !== undefined) return;
-    placementTick.current = requestAnimationFrame(() => {
-      placementTick.current = undefined;
-      const generation = current.current.visible?.generation;
-      if (generation !== undefined) {
-        const page = mounted.current.get(generation);
-        const drafts = placement.current.map(({ layout, items }) => {
-          const collapsed = layout.width === 0 || layout.height === 0;
-          return {
-            frame: layout, placement: nlePicturePlacement(layout),
-            items: items.flatMap(item => {
-              if (collapsed) return [{ item }];
-              const extent = page?.samples?.get(item);
-              return extent === undefined ? [] : [{ item, content: fitNlePictureContent({ ...layout, x: 0, y: 0 }, extent) }];
-            }),
-          };
-        });
-        page?.element.contentWindow?.postMessage({
-          kind: "programme-placement-draft", generation, drafts,
-        }, "*");
-      }
-    });
-  }, []);
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;
     return generation === undefined ? undefined : mounted.current.get(generation)?.samples?.get(item);
-  }, []);
-  useEffect(() => () => {
-    if (placementTick.current !== undefined) cancelAnimationFrame(placementTick.current);
   }, []);
 
   useEffect(() => {
@@ -190,7 +198,8 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   }, [document, generation, from, start, end, fps]);
 
   const loaded = (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
-    mounted.current.set(entry.generation, { element });
+    mounted.current.set(entry.generation, { element, generation: entry.generation, revision: 0 });
+    setInstallation(value => value + 1);
     send();
   };
 
@@ -203,8 +212,8 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
 
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, drawPlacement, sourceExtent,
-    documents: [...(visible === undefined ? [] : [visible]),
-      ...(programme === undefined || programme.generation === visibleGeneration ? [] : [programme])],
+    visible, loaded, unlockAudio, failure, sourceExtent,
+    mountRevision,
+    documents: surface === undefined ? [] : [surface],
   };
 }

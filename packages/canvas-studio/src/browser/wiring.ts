@@ -1,28 +1,145 @@
+import { modelId } from "@hypit/canvas";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasNode, CanvasSource, CanvasValue } from "@hypit/canvas";
+import type { JsonValue } from "@hypit/execution";
+import { evaluateModelFields, type EffectiveModelField } from "@hypit/execution/model";
 import type { Connection } from "@xyflow/react";
-import type { CanvasModel, CanvasObservation } from "../protocol.js";
+import type { CanvasModel, CanvasStudioCatalog } from "../protocol.js";
 import { cardSize } from "./placement.js";
 
-export type Catalog = Extract<CanvasObservation, { kind: "catalog" }>;
-type Recipe = Extract<CanvasNode, { capability: string }>;
-export type Field = CanvasModel["fields"][number];
+export type Catalog = CanvasStudioCatalog;
+type Recipe = Extract<CanvasNode, { recipe: unknown }>;
+export type Field = EffectiveModelField<CanvasModel["authoring"][number]>;
 export type Wire = { source: CanvasSource; target: string; input: string; index: number };
+
+export const audioCardSize = { width: 320, height: 84 };
 
 export function filename(path: string) { return (path.split("/").at(-1) ?? path).replace(/\.media\.json$/u, ""); }
 
-export function nodeSize(node: CanvasNode, catalog?: Catalog) {
-  if (!("media" in node) || !catalog) return cardSize;
+export function parseAspect(value: string): number | undefined {
+  const ratio = /^(\d+(?:\.\d+)?)\s*[:/x×]\s*(\d+(?:\.\d+)?)$/iu.exec(value.trim());
+  if (!ratio) return undefined;
+  const w = Number(ratio[1]), h = Number(ratio[2]);
+  return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 ? w / h : undefined;
+}
+
+export function sizeForAspect(aspect: number): { width: number; height: number } {
+  if (!Number.isFinite(aspect) || aspect <= 0) return cardSize;
+  if (Math.abs(aspect - 1) <= 0.04) return { width: 320, height: 320 };
+  if (aspect > 1) {
+    const width = 368;
+    return { width, height: Math.round(Math.max(120, Math.min(460, width / aspect))) };
+  }
+  const height = 380;
+  return { width: Math.round(Math.max(180, Math.min(368, height * aspect))), height };
+}
+
+function recipeAspect(node: Recipe, catalog: Catalog): number | undefined {
+  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  const fields = model ? activeFields(node, model) : [];
+  for (const name of ["aspectRatio", "size"]) {
+    const binding = node.recipe.inputs[name];
+    const field = fields.find(item => item.name === name);
+    const raw = binding && "value" in binding ? String(binding.value ?? "") : String(field?.default ?? "");
+    const parsed = parseAspect(raw);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: number) {
+  if (!catalog) return cardSize;
+  if ("recipe" in node) {
+    if (node.media === "audio") return audioCardSize;
+    if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
+      return sizeForAspect(naturalAspect);
+    }
+    const aspect = recipeAspect(node, catalog);
+    if (aspect !== undefined) return sizeForAspect(aspect);
+    if (node.media === "video") return sizeForAspect(16 / 9);
+    return cardSize;
+  }
   const asset = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
   if (!asset || asset.state !== "available") return cardSize;
+  if (asset.mediaType.startsWith("audio/")) return audioCardSize;
+  if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
+    return sizeForAspect(naturalAspect);
+  }
   const picture = asset.picture;
-  if (!picture) return asset.mediaType.startsWith("audio/") ? { width: cardSize.width, height: 96 } : cardSize;
+  if (!picture || !picture.codedWidth || !picture.codedHeight) return cardSize;
   const rotated = picture.rotationDegrees === 90 || picture.rotationDegrees === 270;
-  const ratio = rotated ? picture.codedWidth / picture.codedHeight : picture.codedHeight / picture.codedWidth;
-  return { width: cardSize.width, height: Math.max(96, Math.min(640, cardSize.width * ratio)) };
+  const aspect = rotated ? picture.codedHeight / picture.codedWidth : picture.codedWidth / picture.codedHeight;
+  return sizeForAspect(aspect);
 }
 
 export function nodeTitle(node: CanvasNode, models: readonly CanvasModel[]) {
-  return node.name ?? ("media" in node ? filename(node.media.path) : models.find(model => model.id === node.capability)?.title ?? node.capability);
+  return node.name ?? (!("recipe" in node) ? filename(node.media.path) : models.find(model => model.id === modelId(node.recipe.model))?.title ?? modelId(node.recipe.model));
+}
+
+export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undefined {
+  if (!("recipe" in node)) return undefined;
+  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  if (!model) return undefined;
+  const fields = activeFields(node, model);
+  const byName = new Map(fields.map(field => [field.name, field]));
+  const parts: string[] = [model.title];
+  let specs = 0;
+  for (const barItem of model.presentation.surface.bar) {
+    if (specs >= 2) break;
+    if (barItem.control === "toggle" || barItem.field === "mode") continue;
+    const field = byName.get(barItem.field);
+    if (!field || field.kind === "boolean") continue;
+    const binding = node.recipe.inputs[field.name];
+    const raw = binding && "value" in binding ? binding.value : field.default;
+    if (raw === undefined || raw === null || raw === "") continue;
+    const str = String(raw);
+    const label = field.choiceLabels?.[str] ?? (field.unit ? `${str} ${field.unit}` : str);
+    parts.push(label);
+    specs++;
+  }
+  return parts.join(" · ");
+}
+
+export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | undefined {
+  if (!("recipe" in node) || node.media !== "audio") return undefined;
+  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  const fields = model ? activeFields(node, model) : [];
+  const byName = new Map(fields.map(field => [field.name, field]));
+  const contentOrder = model?.presentation.surface.content.map(item => item.field) ?? [];
+  const preferred = [
+    ...contentOrder.filter(name => name === "text" || name === "prompt"),
+    ...contentOrder.filter(name => name !== "text" && name !== "prompt"),
+  ];
+  for (const name of preferred) {
+    const field = byName.get(name);
+    if (field?.disabled) continue;
+    const binding = node.recipe.inputs[name];
+    if (binding && "value" in binding && typeof binding.value === "string") {
+      const cleaned = binding.value.replace(/\s+/gu, " ").trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return undefined;
+}
+
+export function nodeWaitingUpstream(node: CanvasNode, board: CanvasDocument): boolean {
+  if (!("recipe" in node)) return false;
+  for (const binding of Object.values(node.recipe.inputs)) {
+    for (const item of values(binding)) {
+      if (!("from" in item)) continue;
+      const source = board.nodes.find(candidate => candidate.id === item.from.node);
+      if (source && "recipe" in source && board.results[source.id]?.current?.kind !== "resource") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function nodeMediaMissing(node: CanvasNode, catalog: Catalog): { name: string; reason?: string } | undefined {
+  if ("recipe" in node) return undefined;
+  const entry = catalog.media.entries.find(item => item.reference.path === node.media.path);
+  if (entry?.state === "available") return undefined;
+  return { name: filename(node.media.path), ...(entry?.diagnostic ? { reason: entry.diagnostic } : {}) };
 }
 
 export function values(binding: CanvasBinding | undefined): readonly CanvasValue[] {
@@ -30,25 +147,21 @@ export function values(binding: CanvasBinding | undefined): readonly CanvasValue
 }
 
 export function wires(document: CanvasDocument): Wire[] {
-  return document.nodes.flatMap(node => "capability" in node ? Object.entries(node.inputs).flatMap(([input, binding]) =>
+  return document.nodes.flatMap(node => "recipe" in node ? Object.entries(node.recipe.inputs).flatMap(([input, binding]) =>
     values(binding).flatMap((value, index) => "from" in value ? [{ source: value.from, target: node.id, input, index }] : [])) : []);
 }
 
 export function resourceField(field: Field) { return field.kind === "resource" || field.kind === "resources"; }
 
-export function outputsFor(node: CanvasNode, catalog: Catalog) {
-  return "media" in node ? ["media"] : Object.keys(catalog.models.find(model => model.id === node.capability)?.outputs ?? {});
+export function outputsFor(node: CanvasNode) {
+  return ["recipe" in node ? node.media : "media"];
 }
 
 export function supplies(node: CanvasNode, output: string, field: Field, catalog: Catalog) {
-  if ("media" in node) {
-    const match = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
-    return resourceField(field) && output === "media" && match?.state === "available" && (field.media === undefined || match.mediaType.startsWith(field.media + "/"));
-  }
-  const model = catalog.models.find(item => item.id === node.capability);
-  const definition = model?.outputs[output];
-  return model !== undefined && Object.hasOwn(model.outputs, output) && definition !== undefined
-    && (resourceField(field) ? definition.media !== undefined && (field.media === undefined || definition.media === field.media) : definition.media === undefined);
+  if (!resourceField(field)) return false;
+  if ("recipe" in node) return output === node.media && (field.media === undefined || field.media === node.media);
+  const match = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
+  return output === "media" && match?.state === "available" && (field.media === undefined || match.mediaType.startsWith(field.media + "/"));
 }
 
 export function inputCommand(node: string, input: string, binding?: CanvasBinding): CanvasCommand {
@@ -57,21 +170,31 @@ export function inputCommand(node: string, input: string, binding?: CanvasBindin
 
 type Link = Pick<Connection, "source" | "target"> & Partial<Pick<Connection, "sourceHandle" | "targetHandle">>;
 
-export function activeFields(node: Recipe, model: CanvasModel) {
-  const mode = node.inputs.mode;
-  const active = mode !== undefined && "value" in mode ? mode.value : model.fields.find(field => field.name === "mode")?.default;
-  return model.fields.filter(field => field.modes === undefined || field.modes.some(mode => mode === active));
+export function literalInputs(node: Recipe): Readonly<Record<string, JsonValue | undefined>> {
+  const out: Record<string, JsonValue | undefined> = {};
+  for (const [name, binding] of Object.entries(node.recipe.inputs)) {
+    if ("value" in binding) out[name] = binding.value;
+  }
+  return out;
+}
+
+export function activeFields(node: Recipe, model: CanvasModel): readonly Field[] {
+  return evaluateModelFields(model.authoring, literalInputs(node));
+}
+
+export function previewFieldsWith(node: Recipe, model: CanvasModel, activates: Readonly<Record<string, JsonValue>>): readonly Field[] {
+  return evaluateModelFields(model.authoring, { ...literalInputs(node), ...activates });
 }
 
 export function connect(document: CanvasDocument, catalog: Catalog, link: Link): CanvasCommand | undefined {
   if (link.source === link.target || link.sourceHandle == null || link.targetHandle == null) return;
   const source = document.nodes.find(node => node.id === link.source);
   const target = document.nodes.find(node => node.id === link.target);
-  if (source === undefined || target === undefined || !("capability" in target)) return;
-  const model = catalog.models.find(model => model.id === target.capability);
+  if (source === undefined || target === undefined || !("recipe" in target)) return;
+  const model = catalog.models.find(model => model.id === modelId(target.recipe.model));
   const field = model === undefined ? undefined : activeFields(target, model).find(field => field.name === link.targetHandle);
   if (field === undefined || !supplies(source, link.sourceHandle, field, catalog)) return;
-  const previous = values(target.inputs[field.name]);
+  const previous = values(target.recipe.inputs[field.name]);
   const output = link.sourceHandle;
   if (previous.some(value => "from" in value && value.from.node === source.id && value.from.output === output)) return;
   const value = { from: { node: source.id, output } };
@@ -82,8 +205,8 @@ export function connect(document: CanvasDocument, catalog: Catalog, link: Link):
 
 export function disconnect(document: CanvasDocument, wire: Wire): CanvasCommand | undefined {
   const target = document.nodes.find(node => node.id === wire.target);
-  if (target === undefined || !("capability" in target)) return;
-  const binding = target.inputs[wire.input];
+  if (target === undefined || !("recipe" in target)) return;
+  const binding = target.recipe.inputs[wire.input];
   const previous = values(binding);
   const value = previous[wire.index];
   if (binding === undefined || value === undefined || !("from" in value)

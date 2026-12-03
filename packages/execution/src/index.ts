@@ -4,6 +4,7 @@ export type InvocationAddress = { readonly environment: string; readonly invocat
 export class InvocationIdentityConflict extends Error {
   constructor(readonly address: InvocationAddress) { super(`Invocation ${address.invocation} already exists in ${address.environment}.`); }
 }
+export class InvocationRejected extends Error {}
 export type InvocationRequest = {
   readonly capability: string;
   readonly input: JsonValue;

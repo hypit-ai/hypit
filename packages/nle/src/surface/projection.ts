@@ -1,5 +1,4 @@
 import { resolveNleItemTitle } from "./item-title.js";
-import { hasOwnNlePictureLayout } from "../spatial-authoring.js";
 import { findNleComposition, isNleMatteTarget, isNlePicturePresent, nleItemEnd } from "../project.js";
 import { resolveNleCompositionSignals } from "../composition-signals.js";
 import { nleDirectTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
@@ -130,10 +129,6 @@ export function projectNleTimeline(
   const requiredItems = new Set([
     ...composition.transitions.flatMap(({ outgoing, incoming }) => [outgoing, incoming]),
     ...composition.mattes.flatMap(({ content, matte }) => [content, matte]),
-    ...composition.tracks.flatMap(track => track.items.flatMap(item => {
-      const layout = item.kind === "present" ? item.picture?.layout : undefined;
-      return layout !== undefined && "item" in layout ? [layout.item] : [];
-    })),
   ]);
   const timelineTracks = orderNleTimelineTracks(composition.tracks);
   const tracks = timelineTracks.map((track) => {
@@ -144,8 +139,6 @@ export function projectNleTimeline(
       const observation = byItem.get(item.id);
       const group = groupByItem.get(item.id);
       const capability = capabilitiesByItem.get(item.id);
-      const layout = item.kind === "present" ? item.picture?.layout : undefined;
-      const layoutItem = layout !== undefined && "item" in layout ? layout.item : undefined;
       return {
         id: item.id,
         track: track.id,
@@ -158,8 +151,9 @@ export function projectNleTimeline(
         ...(item.kind === "present" && item.source === "composition"
           ? { nestedComposition: item.composition }
           : {}),
-        ...(layoutItem === undefined ? {} : { layoutItem }),
         enabled: item.enabled,
+        start: structuredClone(item.start),
+        end: nleItemEnd(item),
         startFrame,
         durationFrames,
         ...(group === undefined ? {} : { group }),
@@ -171,7 +165,6 @@ export function projectNleTimeline(
           select: true,
           setEnabled: !locked && !requiredItems.has(item.id),
           bindMatte: !locked && item.enabled && !matteContents.has(item.id) && isNleMatteTarget(item, track),
-          followLayout: !locked && layout !== undefined && layoutItem === undefined,
           move: capability?.move === true && policy.move,
           trimStart: capability?.trimStart === true && policy.trimStart,
           trimEnd: capability?.trimEnd === true && policy.trimEnd,
@@ -182,7 +175,7 @@ export function projectNleTimeline(
     return {
       id: track.id,
       name: track.name,
-      ownLayoutCount: track.items.filter(hasOwnNlePictureLayout).length,
+      layoutCount: track.items.filter(isNlePicturePresent).length,
       layoutLinked: editing.layoutLinkedTracks?.has(track.id) === true,
       kind: track.kind,
       role: track.role,

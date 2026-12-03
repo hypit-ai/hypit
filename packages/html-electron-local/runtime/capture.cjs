@@ -73,23 +73,43 @@ async function run() {
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
+  let activeCapture, cancelledCapture, completedRequest = 0;
   lines.on("line", (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    const request = JSON.parse(trimmed);
+    if (request.cancelFrame) {
+      if (request.cancelFrame > completedRequest) cancelledCapture = request.cancelFrame;
+      if (activeCapture === request.cancelFrame) void evaluate(dbg, "window.__hypitFrameProgram.cancelFrame()").catch(fail);
+      return;
+    }
     chain = chain.then(async () => {
-      const request = JSON.parse(trimmed);
       if (request.close) {
         if (!win.isDestroyed()) win.destroy();
         app.exit(0);
         return;
       }
       try {
+        if (request.update !== undefined) {
+          stage = "while updating the HTML program";
+          const { canvas } = request.update.state;
+          if (canvas) {
+            const { width, height } = canvas;
+            win.setContentSize(width, height);
+            await dbg.sendCommand("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+          }
+          const result = await evaluate(dbg, `window.__hypitFrameProgram.update(${JSON.stringify(request.update)})`);
+          process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, result })}\n`);
+          return;
+        }
         if (request.measurement !== undefined) {
           const result = await evaluate(dbg, request.measurement);
           process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, result })}\n`);
           return;
         }
         stage = `at program frame ${request.frame}`;
+        if (cancelledCapture === request.id) throw new Error("HTML preview frame was cancelled.");
+        activeCapture = request.id;
         await evaluate(dbg, `window.__hypitFrameProgram.applyFrame(${request.frame})`);
         await dbg.sendCommand(
           "Emulation.setDefaultBackgroundColorOverride",
@@ -105,6 +125,10 @@ async function run() {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         process.stdout.write(`HYPIT_CAPTURE_RESULT ${JSON.stringify({ id: request.id, error: message })}\n`);
+      } finally {
+        activeCapture = undefined;
+        completedRequest = request.id;
+        if (cancelledCapture === request.id) cancelledCapture = undefined;
       }
     });
   });

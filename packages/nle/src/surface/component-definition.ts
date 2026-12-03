@@ -5,7 +5,7 @@ import { assertIdentity, type PackageSymbol } from "../implementation.js";
 import { resolveNleComponentItem } from "../managed-parameters.js";
 import type { NleSourceTimeBounds } from "../source-time.js";
 import { isNleComponentTrackRole, type NleComponentItem, type NleComponentTrackRole,
-  type NleComposition, type NleParameterGroup, type NleProject, type NleTrack } from "../types.js";
+  type NleComposition, type NleParameterGroup, type NleParameterRecord, type NleProject, type NleTrack } from "../types.js";
 import type { NleTimelineItemObservation } from "./projection-types.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
 
@@ -33,6 +33,7 @@ export type NleComponentDefinitionContribution = {
 export type NleComponentDefinitions = {
   readonly definition: (symbol: PackageSymbol) => NleComponentDefinition;
   readonly assertProject: (project: NleProject) => void;
+  readonly assertParameterRecord: (record: NleParameterRecord) => void;
   readonly resolve: (project: NleProject, item: NleComponentItem, track: NleTrack) => NleSourceTimeBounds;
   readonly sourceTime: (project: NleProject, item: NleComponentItem) => NleSourceTimeBounds;
   readonly text: (project: NleProject, composition: NleComposition) => readonly NleTimelineItemObservation[];
@@ -130,18 +131,20 @@ export function createNleComponentDefinitions(
     }
     return bounds;
   };
+  const assertParameterRecord = (record: NleParameterRecord) => {
+    const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
+    if (group === undefined || group.keys.length !== Object.keys(record.parameters).length
+      || !group.keys.every(key => Object.hasOwn(record.parameters, key))) {
+      throw new Error(`NLE parameter record ${record.id} does not match declared group ${record.group}.`);
+    }
+  };
   return {
     definition,
     resolve,
     sourceTime,
+    assertParameterRecord,
     assertProject(project) {
-      for (const record of project.parameterRecords ?? []) {
-        const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
-        if (group === undefined || group.keys.length !== Object.keys(record.parameters).length
-          || !group.keys.every(key => Object.hasOwn(record.parameters, key))) {
-          throw new Error(`NLE parameter record ${record.id} does not match declared group ${record.group}.`);
-        }
-      }
+      for (const record of project.parameterRecords ?? []) assertParameterRecord(record);
       for (const composition of project.compositions) for (const track of composition.tracks) {
         for (const item of track.items) {
           if (item.kind === "present" && item.source === "component") {

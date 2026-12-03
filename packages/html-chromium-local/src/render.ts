@@ -37,7 +37,8 @@ export function chromiumHtmlBackend(chromePath = defaultChrome): HtmlCaptureBack
         options.signal.throwIfAborted();
       }
       return {
-        capture: (frame, transparent) => page.capture(frame, transparent),
+        update: update => page.update(update),
+        capture: (frame, transparent, signal) => page.capture(frame, transparent, signal),
         measure: elements => page.measure(htmlPictureMeasurementScript(elements)),
         close: () => {
           options.signal?.removeEventListener("abort", abort);

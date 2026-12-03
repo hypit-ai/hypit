@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { stat, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type {
   ExecutionClient, ExecutionClientLease, ExecutionEnvironment, ExecutionQuote, ExecutionResourceSource, InvocationAddress,
   InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs,
 } from "../index.js";
-import { InvocationIdentityConflict } from "../index.js";
+import { InvocationIdentityConflict, InvocationRejected } from "../index.js";
 import type {
   ProviderCollection, ProviderContext, ProviderDirectEndpoint, ProviderEndpoint, ProviderOutputWriter,
   ProviderPending, ProviderReceipt, ProviderSubmission,
@@ -112,7 +112,10 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
             throw new Error(`Publication output ${output} is unavailable for Invocation ${address.invocation}.`);
           }
           const resource = availableResource(publication.outputs[output]!.resources, name);
-          return openStoredResource(join(this.#storage.directory(address.invocation), "publication"), resource);
+          const directory = join(this.#storage.directory(address.invocation), "publication");
+          const stored = await stat(join(directory, resource.path));
+          if (!stored.isFile() || stored.size !== resource.size) throw new Error(`Execution resource ${name} is unavailable.`);
+          return openStoredResource(directory, resource);
         },
       },
     };
@@ -167,7 +170,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
     return publication;
   }
 
-  #prepare(request: InvocationRequest, inputs: QuoteInputs) {
+  private prepareInvocation(request: InvocationRequest, inputs: QuoteInputs) {
     object(request, "Invocation request", ["capability", "input", "endpoint"]);
     const capability = text(request.capability, "Capability id");
     const endpointId = request.endpoint === undefined ? undefined : identity(request.endpoint, "Endpoint id");
@@ -198,7 +201,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       return [name, { mediaType, ...(size === undefined ? {} : { size }),
         ...(durationSeconds === undefined ? {} : { durationSeconds }) }];
     }));
-    const { endpoint, capability, input } = this.#prepare(request, inputs);
+    const { endpoint, capability, input } = this.prepareInvocation(request, inputs);
     const result = await endpoint.quote?.(input, inputs, signal)
       ?? { kind: "unavailable" as const, reason: "This Endpoint does not publish a quote." };
     return { ...result, environment: this.projection.id, capability, endpoint: endpoint.id };
@@ -214,7 +217,10 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       const size = source.size === undefined ? undefined : integer(source.size, "Input size", 0);
       return [name, { mediaType, ...(size === undefined ? {} : { size }) }];
     }));
-    const { endpoint, claims, capability, input } = this.#prepare(request, metadata);
+    let prepared: ReturnType<LocalExecutionEnvironment["prepareInvocation"]>;
+    try { prepared = this.prepareInvocation(request, metadata); }
+    catch (error) { throw new InvocationRejected(error instanceof Error ? error.message : String(error), { cause: error }); }
+    const { endpoint, claims, capability, input } = prepared;
     const address = { environment: this.projection.id,
       invocation: options.invocation === undefined ? randomUUID() : invocationId(options.invocation) };
     if (this.#records.has(address.invocation) || this.#starting.has(address.invocation)) throw new InvocationIdentityConflict(address);

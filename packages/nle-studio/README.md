@@ -11,6 +11,18 @@ Executor port.
 
 The browser presents the editor in the viewport assigned to its Product Session.
 
+
+Interactive Inspector and spatial previews use backend-owned Editing Surface drafts through `POST /api/draft`.
+`begin` pins a document revision; `replace` supplies the latest complete semantic intent; `commit` accepts the final
+payload as one undoable transaction; `cancel` discards it. The browser coalesces waiting input. Text, sliders, curves,
+color wheels, color pickers and spatial gestures use this path. Preview consumes immutable candidate snapshots;
+export reads accepted edits. Drafts do not change SVML, dirty state or undo history.
+
+Accepted edits save asynchronously through one writer per shared document. The edit queue does not await disk I/O.
+Save status and failures are visible; I/O errors can be retried and external-file conflicts require explicit reload.
+`openNleStudioProductSession` accepts `autoSave: { delayMs }` (default 200 ms), or `autoSave: false` for a manual caller.
+Closing an autosaving session flushes accepted edits. Unsaved edits are held in memory, without a crash-recovery journal.
+
 Build and open the included project through the shared Hypit Host from the repository root.
 
 ```sh
@@ -54,7 +66,7 @@ The same endpoint applies trim, multi-Item split, and removal. Callers can close
 contiguous interval by selecting an explicit Track scope.
 The `timeline-cuts` observation reports which selected Items the playhead crosses and which cuts can apply to
 that entire set. Trim keeps Group membership, and split leaves both pieces in the original Group.
-The Timeline reports the legal edit-frame range of each trim handle. Both projection and mutation use the resolved
+The Timeline reports the legal exact time range of each trim handle. Both projection and mutation use the resolved
 source time and the Item's time maps. Move keeps those maps intact. Trim changes the visible window, and split
 preserves its source coordinates in both pieces. Splitting outside a Transition window keeps the Transition on
 the piece beside its cut. Selecting an Item exposes a Roll handle where its edge shares a Transition. Roll keeps
@@ -68,11 +80,11 @@ with `media.freeze`. Freeze samples and inserts a Picture-only `media-frame` Pre
 `picture` role Track. The selected Item must be outside Groups and may be Matte content. Its sample stays fixed
 through trims and splits. Freeze moves the right piece and the linked suffix by the hold duration in the same
 transaction. Fragments and the new Media Frame keep reading their original Matte source in place. The resulting
-timeline must preserve Layout and Matte coverage.
+timeline must preserve Matte coverage.
 The speed curve editor accepts source-anchored positive speeds on timed Media and Composition Presents with a
 supported forward source mapping. This includes audio and audiovisual clips. The editor derives its points
 from the saved mapping. A Composition's split and inward trim retain the mapping and change its visible read
-window. The Inspector previews the proposed duration and checks the draft before Apply writes it to SVML.
+window. The Inspector previews the proposed duration and checks the draft before Apply commits it to the owner; asynchronous saving writes SVML.
 Studio handles Cmd/Ctrl+C, X and V through the session clipboard. Paste preserves relative timing and complete
 audiovisual relations and Groups within the open NLE document. Dragging a Group member moves the whole Group.
 The Group control can create a Group, remove selected members or dissolve the selected Group.
@@ -83,10 +95,14 @@ Entering a nested Composition follows the Item's source time. Returning restores
 inner Timeline independent retargets the same Item to a copied definition. Exploding a full-duration occurrence
 with identity time and layout restores its inner Tracks and relationships at the parent position.
 Paused scrubbing and frame stepping reuse the active Composition's Picture Programme in a sandboxed browser
-frame. Source media load on demand. When an accepted edit replaces the Programme, Studio waits for the new
-document to paint at the current playhead before switching. Play advances the same document using native video
+frame. Source media load on demand. Candidate and accepted edits install versioned structured updates into that
+same document, then acknowledge painting at the current playhead. Play advances the same document using native video
 decoding where the source mapping permits it. The browser queues bounded PCM mixes on its audio clock. Exact
 single-frame PNG and MP4 review Actions use the selected Chromium and Media toolchain.
+The Host frame path uses an asynchronous preview session across edits. Content revisions and frame-demand sequences
+are explicit; a newer demand replaces pending work and suppresses stale results. The renderer process and bounded,
+file-versioned source cache survive updates. The completed-picture cache follows actual materialized picture changes.
+Audio preparation starts only when playback requests an audio buffer.
 During playback, the Timeline turns a page at the right edge. Horizontal scrolling or zoom disables following
 for the current run, and pausing leaves the viewport where it is.
 
@@ -160,16 +176,15 @@ Studio can request a denser grid while displaying the coarse samples. The Produc
 HTML program and resources are equivalent. Composition samples use the child clock and are shared across occurrences.
 Component samples use the placed Item window on the owning Composition's edit grid. They retain the Component's Picture
 extent, source mapping and Item-local controls.
+When a viewport or source version changes, thumbnail and waveform requests without remaining visible demand
+cancel their Actions and resource downloads, freeing the bounded preview lanes for the current view.
 
 Each SVML Track declares its role. Text and subtitle Tracks display their Components' plain text when available.
-Clip titles follow the Media display filename, referenced Composition name, layout filename or installed package symbol
+Clip titles follow the Media display filename, referenced Composition name or installed package symbol
 presentation. Studio chooses the appearance by Track role and draws source previews for Picture and Audio from Media
 and compiled Composition or Component outputs.
 
-Right-click a Picture clip to follow a Layout Item that covers it, or to stop following. Stopping preserves the
-effective layout at the playhead, using the closest clip boundary when the playhead is outside. The Space inspector
-shows the follower's trajectory, which supplies fitting and alignment.
-Setting a Matte or following a Layout Item checks sources when requested. If there are candidates, the Timeline
+Setting a Matte checks sources when requested. If there are candidates, the Timeline
 highlights them. Otherwise the toolbar explains why no source is available and the playhead stays in place.
 
 Studio autosaves Project edits to the SVML file.
@@ -180,3 +195,22 @@ Consecutive canvas gestures can continue from the displayed placement while the 
 When the file has changed on disk, Studio keeps the unsaved edits and reports the conflict. The notice offers to use
 the file version and asks for confirmation before replacing the open edits.
 The Timeline uses the Host’s resolved drop destination, trim ranges, and guarded operations.
+
+The monitor prepares bounded two-second Picture windows around its requested programme frame and prefetches one
+adjacent window during playback. It retains at most four windows, releasing evicted source readers and resource
+leases. The page serializes content and window installations against its actual installed revision. Seeking and
+playback keep global programme frame addresses; source requests carry the window identity and local sample index.
+
+Picture window handoff pins the installed and incoming windows independently of prefetch. The running page
+acknowledges each installed window by key before advancing the lease; Studio's iframe load is not that acknowledgement.
+Window plans include the successor sample needed to derive playback velocity at their last visible frame, without
+extending their display coverage. A window handoff within the same content generation does not pause media decoders.
+The HTML terminal publishes only completed frames from its working scene into a persistent presentation buffer;
+window installation and frame publication are separate acknowledgements.
+
+
+The Timeline toolbar has independent **Snapping** and **Frame grid** toggles. Frame grid is on by default and
+remembered locally. Turning it off allows subframe seeking, moving, trimming and splitting. Free pointer input
+uses microsecond precision; snapping to an existing boundary preserves its exact rational time in either mode.
+Alt bypasses the magnet without changing the grid. Preview still samples output frames. Editing requests carry
+exact `at` positions and `delta` displacements; transition resize carries exact `duration`.

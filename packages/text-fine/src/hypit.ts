@@ -214,7 +214,7 @@ const definition = { kind: nleComponentDefinitionKind, package: packageName, com
 const inspectorContribution = createNleInspectorPresentationContribution({
   package: packageName, components: [{ component, title: "文本", project: inspector }],
 });
-const render = { components: [{ symbol: component.symbol, render: renderTextFine }] } satisfies NleRenderContribution;
+const render = { components: [{ symbol: component.symbol, prepare: renderTextFine }] } satisfies NleRenderContribution;
 
 const starter: TextFineParameters = {
   typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 64, fontWeight: 700, lineHeight: 1.15,

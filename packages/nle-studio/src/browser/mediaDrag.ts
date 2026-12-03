@@ -12,6 +12,7 @@ export type TransitionCut = {
 };
 
 export type MediaDrop = {
+  readonly at?: import("@hypit/temporal/algebra").ExactTemporalValue;
   readonly id: string;
   readonly frame: number;
   readonly snapFrame?: number;

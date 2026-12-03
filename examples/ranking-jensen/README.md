@@ -4,7 +4,8 @@ Current Hypit Project for the 58.208333-second, 720×1280, 24 fps Jensen ranking
 NLE Project. Project packages supply the ranking, title, flash, caption and effect implementations. Delivery produces
 `deliveries/ranking-jensen.mp4`; the resulting resource may subsequently be accepted by the Project Media Service.
 
-The local `media/` collection and deliveries are working data and are not committed.
+The repository includes the edit, its authoring source and the project packages. Playback and delivery require the
+41 accepted assets in the local `media/` collection, which is kept outside Git along with deliveries.
 
 ## Import this cut from TSX
 
@@ -34,11 +35,25 @@ timed cues into editable subtitle Items with cue-local word times. The project c
 The import creates `film.from-source.svml`. To choose another new file inside the Project, run
 `pnpm import:composition --to film.review.svml`. Open that file in Studio as an editable NLE Project.
 
+### Follow the ranking board from source to export
+
+1. [package.json](package.json) links the local `@hypit-example/ranking-football-components` workspace package.
+   [hypit.project.json](hypit.project.json) activates it and selects its `tier-board` and `reveal-flash` offerings.
+2. [The package entry point](packages/ranking-football-components/hypit.js) registers the board's definition,
+   creation recipe, form, edit reducer and renderer. [The implementation](packages/ranking-football-components/tier-board.js)
+   defines the ordered entries, exact entrance and exit durations and `subject.<id>` Media slots.
+3. [authors/main.tsx](authors/main.tsx) places the board with an explicit time window, parameters and Media bindings.
+   [import-composition.mjs](import-composition.mjs) resolves the inputs and materializes a new edit.
+4. The working [film.svml](film.svml) records the board as a Component Present on a Picture track, with its
+   implementation reference, instance values, source time and layout. Changing a row's Media in Studio updates
+   the corresponding binding in that file.
+5. Studio resolves the package for thumbnails and preview. [deliver.mjs](deliver.mjs) opens the working edit through
+   the ProjectHost and submits a Delivery Action with the compiled Picture and Audio programs.
+
 ### Studio observation project
 
-Open `film.svml` for integrated Studio walkthroughs. The main timeline has a **B-roll 04 · 布局轨迹** item
-from 9 to 11.5 seconds. It reads [a 24-sample-per-second Layout Source](layouts/broll-04.layout.json) and moves the
-LinkedIn B-roll frame slightly up and back. Select the Layout item to inspect its source and follower.
+Open `film.svml` for integrated Studio walkthroughs. Picture Items store their static frames inline;
+entry and exit animations use their ordered Picture Processes.
 
 | In Studio | What to inspect |
 | --- | --- |
@@ -47,7 +62,35 @@ LinkedIn B-roll frame slightly up and back. Select the Layout item to inspect it
 | B-roll 09 or B-roll 11 compound | Open the child timeline and select its Crossfade. The Timeline handles resize its window, and the Inspector edits easing. |
 | Any main caption | The Caption page shows its own text and source timing with the shared `主字幕` style. The List page seeks to any subtitle on the active timeline. |
 | Ranking | The ordered foldout rows use the shared Media picker and exact-time fields for entry and exit. |
-| Basic adjustment | The same Item exposes Overall, HSL, Curves and Wheels. The Overall page has the project LUT path and strength. |
+| Basic adjustment | The opening adjustment exposes Overall, HSL, Curves and Wheels. The showcase timeline has a second adjustment with a LUT already applied. |
+
+### Studio catalog coverage
+
+Open `film.svml`. Use the main timeline and the six-second **栏目示例 · 特效与素材** timeline to inspect all
+twelve Studio categories.
+
+| Studio category | Where to see it |
+| --- | --- |
+| 素材 | Images, video and audio in the Media bin. The showcase has a video clip, background music and a source-frame hold. |
+| 组件 | Tier board on the main timeline, with ordered rows and Media bindings. The bin also has the flag component. |
+| 文本 | Ranking title on the main timeline. |
+| 字幕 | Main captions with timed segments and the named style `主字幕`. |
+| 贴纸 | A component sticker on the main timeline and an image-backed sticker in the showcase. |
+| 形状 | Rectangle behind the title and ellipse used as the spy image's Matte source. |
+| 样式 | **边缘** includes rounding and border. **外观** includes shadow and opacity. The title, B-roll and showcase sticker demonstrate all four. |
+| 动画 | **入场** and **出场** offer fade, slide, scale and wipe. Select the showcase sticker to see wipe at both edges. |
+| 转场 | **叠化** in the B-roll 09 and B-roll 11 child timelines. |
+| 滤镜 | Warm Film above the main edit and the same look attached to the showcase video clip. |
+| 调节 | Basic adjustment in the main opening and a 65% [project LUT](looks/warm-highlights.cube) from 3 to 5 seconds in the showcase. |
+| 特效 | Reveal flash in the main edit. The showcase contains both Picture and Audio Adjusts and Processes. |
+
+The Effects bin demonstrates three ways an effect can enter an edit.
+
+| Placement | Example |
+| --- | --- |
+| Component Present | The reveal flash produces its own picture on a track in the main timeline. |
+| Adjust | In the showcase, the **画面特效** track inverts the picture from 2 to 3 seconds. The **音频特效** track reduces the combined audio from 1 to 3 seconds. |
+| Process | In the showcase, select the video for Transform and Picture adjustments, or the music for Gain. Each acts on the selected clip and appears in its Inspector. |
 
 ### Prepare a replacement transcript
 
@@ -101,9 +144,8 @@ when that unit ends or the next one starts, whichever comes first. Units on the 
 according to exact start time, with later display order taking precedence when their starts are equal. `trail`
 accumulates units as they start. Each timed segment has a strictly positive duration.
 
-Studio's Effects bin offers Transform and Picture adjustments for a selected Picture Present, and Gain for a selected Audio
-Present. The Inspector enables, reorders and removes occurrences of these effects. Gain exposes its constant value
-or the values of existing linear envelope points. Preview and Delivery consume the edited Process chain.
+The Inspector enables, reorders and removes attached effects. Gain exposes its constant value or the values of
+existing linear envelope points. Preview and Delivery consume the edited Process chain.
 
 The Filters bin offers 淡暖胶片, a mild warm film look with slightly brighter midtones, more contrast and lower
 saturation. The cut uses the look as one full-length Adjust above the A-roll, ranking board and B-roll. Titles,
@@ -112,10 +154,10 @@ to the full look. The same operator can be attached to an individual Picture Ite
 
 The Adjustments bin offers **新建调节** from neutral values and **柔和明暗** as an editable preset. A neutral **基础调节**
 Item spans the opening five seconds. Select it for light and colour controls, HSL, curves, wheels and picture detail.
-The Inspector offers sliders, colour selections, editable curve graphs and wheels. In the same Item, enter `looks/warm-highlights.cube`
-in the LUT field and edit its strength. To use another SDR 3D LUT, copy its
-`.cube` file into the project and enter its project-relative path. Place the adjustment below any captions or graphics
-that should keep their original colors. Both offerings come from `@hypit/picture-adjustments`.
+The Inspector offers sliders, colour selections, editable curve graphs and wheels. The showcase's LUT adjustment
+uses `looks/warm-highlights.cube` and exposes its strength. To use another SDR 3D LUT, copy its `.cube` file into
+the project and enter its project-relative path. Place the adjustment below any captions or graphics that should
+keep their original colors. Both offerings come from `@hypit/picture-adjustments`.
 
 The spy B-roll at about 12.74 seconds uses a Picture Matte. Its source is an ordinary Picture Item named
 椭圆遮罩 on the neighboring track. The project package draws the ellipse. NLE uses the resulting alpha to reveal the
@@ -126,7 +168,8 @@ may declare a positive source-time interval for emphasis. The order and spacing 
 strings. An optional words-per-line limit inserts line breaks at the authored spacing. The browser measures the
 resulting paragraph as the intrinsic source picture, and the Item's spatial layout places it in the Composition.
 Studio can append, reorder and remove segments. Typography edits write to the selected caption or its referenced
-Project style record.
+Project style record. Its `motionRate` explicitly defines the source animation frame rate used by style durations;
+output frame rate and Item boundaries do not drive caption behavior. Trail boxes end at the last authored segment end.
 The ranking package owns the design of the S–D tiers and exposes one ordered list of entries. Each expandable row
 edits its still-Picture binding, tier, entrance and optional exit. The exact timing is local to the component
 source. List order places pictures within each tier. Add and reorder entries in the Inspector. Removing an entry also
@@ -135,3 +178,24 @@ first row accepts the `subject.first` Media seed when materialized through the P
 
 Local delivery resolves `ffmpeg` and `ffprobe` from the Host `PATH`. Set `HYPIT_FFMPEG_PATH` and
 `HYPIT_FFPROBE_PATH` to select explicit executables; `HYPIT_ELECTRON_PATH` selects Electron instead of Chromium.
+
+## Motion and perspective
+
+Open the editable `process-showcase.svml` to view a five-second example with ordinary installed components:
+
+```sh
+hypit nle open process-showcase.svml --project examples/ranking-jensen
+```
+
+The Picture Effects catalog includes **运动轨迹** (`motion-path`) and **透视飞入** (`perspective-flight`).
+The path stores a start point and inline cubic segments with increasing end fractions, two control points,
+an endpoint and easing; the final fraction is 1. Fractions address the explicit Process Control duration.
+Optional tangent orientation rotates about the reference-frame center. The Inspector exposes the authored
+segment coordinates; additional segments can be authored in the closed parameters without a separate timeline.
+
+Perspective flight interpolates two poses containing X/Y/Z offsets, X/Y/Z rotations and uniform scale,
+with an explicit perspective distance, normalized origin and easing. It transforms one flat input picture;
+text remains an ordinary text component. Keep the finite input support in front of the perspective near plane.
+
+The showcase combines border, rounding, shadow, motion and RGB grading in declared order. Static occurrence
+layouts remain editable. Parameters, paths and timing save in SVML; output matrices and buffer extents do not.

@@ -66,7 +66,7 @@ export function ArrivalLayer() {
       // Background dots sit half a gap off the canvas origin, half a pixel left and up.
       const offsetX = ((panX + gap / 2 - .5) % gap + gap) % gap, offsetY = ((panY + gap / 2 - .5) % gap + gap) % gap;
       const theme = getComputedStyle(element);
-      const dot = theme.color, accent = theme.getPropertyValue('--pink');
+      const dot = theme.color, accent = theme.getPropertyValue('--accent');
       for (let row = Math.max(0, Math.floor((origin.y - reachY / 2 - offsetY) / gap)); row <= Math.min(Math.ceil((origin.y + reachY / 2 - offsetY) / gap), Math.floor((height - offsetY) / gap)); row++)
         for (let column = Math.max(0, Math.floor((origin.x - reach / 2 - offsetX) / gap)); column <= Math.min(Math.ceil((origin.x + reach / 2 - offsetX) / gap), Math.floor((width - offsetX) / gap)); column++) {
           const x = offsetX + column * gap, y = offsetY + row * gap, z = random((x - panX) / zoom, (y - panY) / zoom);

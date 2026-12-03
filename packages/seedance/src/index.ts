@@ -2,7 +2,7 @@ import { defineVideoModel } from "@hypit/execution/model";
 
 const family = {
   package: "@hypit/seedance",
-  firstFrame: true, lastFrame: true, classifiedVisuals: true, audio: false, webSearch: true, seed: true,
+  firstFrame: true, lastFrame: true, audio: false, webSearch: true, seed: true,
   aspectRatios: ["1:1", "4:3", "3:4", "16:9", "9:16", "21:9", "adaptive"],
   defaultResolution: "720p", defaultAspectRatio: "9:16", defaultFrameRatio: "9:16",
 } as const;

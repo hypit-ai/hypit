@@ -1,8 +1,10 @@
+import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { studioFrameTime } from "../timeline-time.js";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { NleStudioOpenProjection } from "../protocol.js";
 import { editableSelection } from "./selection.js";
 
-type Position = { readonly frame: number; readonly selection: readonly string[] };
+type Position = { readonly at: ExactTemporalValue; readonly selection: readonly string[] };
 type EditorPosition = { previewExpanded: boolean; positions: Record<string, Position> };
 
 function read(key: string): EditorPosition {
@@ -26,12 +28,16 @@ export function useEditorPosition(session: NleStudioOpenProjection | undefined, 
     const saved = initial ? read(key) : active.current!.saved;
     active.current = { key, composition, saved };
     const position = saved.positions[composition];
+    let at = exactTemporalZero();
+    try { assertExactTemporalValue(position!.at); at = position!.at; } catch { /* Missing or invalid stored position starts at zero. */ }
     restoring.current = true;
     const frame = navigationFrame.current;
     navigationFrame.current = undefined;
-    restoreRef.current({
-      frame: Math.max(0, Math.min(session.timeline.scene.programmeEndFrame,
-        frame ?? (position !== undefined && Number.isSafeInteger(position.frame) ? position.frame : 0))),
+    if (frame !== undefined) at = studioFrameTime(frame, session.timeline.scene.editRate);
+    const end = studioFrameTime(session.timeline.scene.programmeEndFrame, session.timeline.scene.editRate);
+    if (compareExactTemporalValues(at, exactTemporalZero()) < 0) at = exactTemporalZero();
+    if (compareExactTemporalValues(at, end) > 0) at = end;
+    restoreRef.current({ at,
       selection: editableSelection(session.timeline.scene, Array.isArray(position?.selection) ? position.selection.filter(id => typeof id === "string") : []),
       previewExpanded: initial ? saved.previewExpanded : value.previewExpanded,
     });
@@ -42,10 +48,10 @@ export function useEditorPosition(session: NleStudioOpenProjection | undefined, 
     if (restoring.current) { restoring.current = false; return; }
     const saved = active.current.saved;
     saved.previewExpanded = value.previewExpanded;
-    saved.positions[composition] = { frame: value.frame, selection: [...value.selection] };
+    saved.positions[composition] = { at: value.at, selection: [...value.selection] };
     const write = () => { try { localStorage.setItem(key, JSON.stringify(saved)); } catch { /* The open editing session remains usable when browser storage is unavailable. */ } };
     const timer = setTimeout(write, 250);
     window.addEventListener("pagehide", write);
     return () => { clearTimeout(timer); write(); window.removeEventListener("pagehide", write); };
-  }, [key, composition, value.frame, value.selection, value.previewExpanded]);
+  }, [key, composition, value.at, value.selection, value.previewExpanded]);
 }

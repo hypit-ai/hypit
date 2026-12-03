@@ -1,3 +1,6 @@
+import { subtractExactTemporalValues } from "@hypit/temporal/algebra";
+import { studioGridPosition, studioPositionTime } from "../timeline-time.js";
+import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
@@ -11,7 +14,7 @@ type AssetDragSource =
   | { readonly kind: "media"; readonly entry: NleStudioMediaEntry }
   | { readonly kind: "catalog"; readonly entry: NleStudioCatalogEntry };
 
-export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObject<HTMLElement | null>, frame: number, busy: boolean, editVersion: number,
+export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObject<HTMLElement | null>, frame: number, playheadTime: import("@hypit/temporal/algebra").ExactTemporalValue, busy: boolean, editVersion: number,
   place: (drop: MediaDrop) => void, moveToFolder: (asset: string, folder: string | null) => void) {
   const [drag, setDrag] = useState<AssetDragSource & {
     x: number; y: number;
@@ -38,6 +41,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const fps = scene.editRate.numerator / scene.editRate.denominator;
     const duration = asset?.duration === undefined ? placement?.durationFrames ?? asset?.durationFrames ?? Math.max(1, Math.round(5 * fps))
       : Number(asset.duration.ticks) * asset.duration.timeBase.numerator / asset.duration.timeBase.denominator * fps;
+    const editTime = createTimelineTimeIndex(scene, [playheadTime]);
     const timeline = root.current?.querySelector<HTMLElement>(".nle-timeline-scroll") ?? undefined;
     let edge: "top" | "bottom" | undefined;
     const locatePlacement = (scroller: HTMLElement, hit: Element | null): TimelinePlacementPosition | undefined => {
@@ -70,7 +74,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
           && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
           heldSnap = undefined;
           snapDestination = undefined;
-          drop = { id, frame: Math.max(0, Math.round(frameAtPointer)), item };
+          drop = { id, frame: Math.max(0, studioGridPosition(frameAtPointer, scene.editRate, scroller.dataset.frameGrid !== "false")), item };
         }
       }
       if (offering?.kind === "process" || drop !== undefined) return;
@@ -87,16 +91,20 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         ? snapTimelineEdges([raw, raw + duration], frame, boundaries, pixels, { held: heldSnap,
           allows: candidate => {
             const start = raw + candidate.correction;
-            return start >= 0 && Math.abs(start - Math.round(start)) < 1e-6;
+            return start >= 0;
           } }) : undefined;
-      const at = Math.round(raw + (heldSnap?.correction ?? 0));
+      const at = heldSnap === undefined ? studioGridPosition(raw, scene.editRate, scroller.dataset.frameGrid !== "false")
+        : heldSnap.frame - (heldSnap.movingEdge === 1 ? duration : 0);
+      const time = heldSnap === undefined ? studioPositionTime(at, scene.editRate)
+        : heldSnap.movingEdge === 0 ? editTime(heldSnap.frame)
+        : subtractExactTemporalValues(editTime(heldSnap.frame), asset?.duration ?? studioPositionTime(duration, scene.editRate));
       const position = {
         left: location.bounds.left + timelineOrigin + at * pixels - scroller.scrollLeft,
         top: pointer.y - (rowSize({ role: destinationRole }) - 6) / 2,
         pixels, frame: at, durationFrames: duration,
       };
       if (target !== undefined && (asset !== undefined || "gap" in target || (track !== undefined && trackHasRoom(track, at, duration)))) {
-        drop = { id, frame: at, target, position,
+        drop = { id, frame: at, at: time, target, position,
           ...(heldSnap === undefined ? {} : { snapFrame: heldSnap.frame }) };
       }
       return position;

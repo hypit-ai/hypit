@@ -1,3 +1,5 @@
+import type { NleDraftRequest } from "@hypit/nle/surface";
+import type { NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
 import { openNodeFeedback } from "@hypit/feedback/node";
 import { randomUUID } from "node:crypto";
@@ -28,13 +30,10 @@ import {
   createComponentMaterialization,
   createCompositionMaterialization,
   createMediaAssetMaterialization,
-  hasOwnNlePictureLayout,
+  isNlePicturePresent,
   indexNleComposition,
   indexNleProject,
   nleCompositionDuration,
-  nleLayoutSourceDuration,
-  createNleLayoutSourceReader,
-  observeNleItemLayoutAt,
   nleItemEnd,
   nleLinearTimeMapping,
   nleProcessControlDuration,
@@ -50,7 +49,7 @@ import {
   type NleTrack,
 } from "@hypit/nle";
 import {
-  assertTemporalMapPieces, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational, exactTemporalZero, sealLocalTemporalDomain,
+  assertExactTemporalValue, assertTemporalMapPieces, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational, exactTemporalZero, sealLocalTemporalDomain,
   subtractExactTemporalValues, type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 import {
@@ -77,6 +76,7 @@ import { compositionEntry, planCompound, planCopyComposition, planExplodeComposi
 import {
   nleProjectOwnerProvider,
   nodeNleProjectSavedAt,
+  acquireNleAutoSave, type NleAutoSaveLease,
   openNodeNleProject,
 } from "@hypit/nle/node";
 import {
@@ -90,7 +90,7 @@ import {
   resolveTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
 import { programmeAudioSampleRate } from "./programme-transport.js";
-import { studioFrameBoundary, studioFrameTime } from "./timeline-time.js";
+import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
 import { projectSpeedCurve } from "./speed-curve.js";
 import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media.js";
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
@@ -136,6 +136,7 @@ const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<
 export type OpenNleStudioProductSessionOptions = {
   readonly project: ProjectHost;
   readonly document: string;
+  readonly autoSave?: false | { readonly delayMs: number };
   readonly frameExecutor?: HtmlFrameExecutor;
   readonly playbackExecutor?: HtmlVideoExecutor;
   readonly mediaTools?: LocalMediaToolchainOptions;
@@ -193,6 +194,7 @@ export class NleStudioProductSession {
   readonly #projectLease: ProjectDocumentLease<NleProjectService>;
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
+  readonly #autoSave: NleAutoSaveLease | undefined;
   readonly #packages: NleStudioPackageBridge;
   readonly #preview: NleStudioPreview | undefined;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
@@ -231,6 +233,7 @@ export class NleStudioProductSession {
     editing: StudioEditingContext;
     surface: NleEditingSurface;
     packages: NleStudioPackageBridge;
+    autoSave: OpenNleStudioProductSessionOptions["autoSave"];
     frameExecutor: HtmlFrameExecutor | undefined;
     playbackExecutor: HtmlVideoExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
@@ -285,6 +288,9 @@ export class NleStudioProductSession {
         invalidated,
       });
     });
+    this.#autoSave = value.autoSave === false ? undefined
+      : acquireNleAutoSave(this.#context, this.#projectDocument, this.#projectLease.service, value.autoSave?.delayMs ?? 200,
+        () => this.#emit({ scope: "product", kind: "document.persistence", status: this.#status(), invalidated: [] }));
     this.#unsubscribeMedia = this.#project.subscribe((event) => {
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
@@ -319,7 +325,6 @@ export class NleStudioProductSession {
         componentDefinitions: packages.componentDefinitions,
         inspectorPresentations: packages.inspectorPresentations,
         packageMessage: projectContext.packages.message.bind(projectContext.packages),
-        readLayoutSource: path => createNleLayoutSourceReader(projectContext.files)(path),
       });
       surface.observe({ kind: "open" });
       return new NleStudioProductSession({
@@ -330,6 +335,7 @@ export class NleStudioProductSession {
         editing,
         surface,
         packages,
+        autoSave: options.autoSave,
         frameExecutor: options.frameExecutor,
         playbackExecutor: options.playbackExecutor,
         mediaTools: options.mediaTools,
@@ -587,8 +593,7 @@ export class NleStudioProductSession {
     const observation = this.#surface.observe({ kind: "timeline", observations }, locale);
     if (observation.kind !== "timeline") throw new Error("NLE Studio received an invalid Timeline projection.");
     const tracksById = new Map(composition.tracks.map(track => [track.id, track]));
-    const readLayout = createNleLayoutSourceReader(this.#project.files);
-    const sourceForItem = (item: NleItem) => this.#trimSource(project, item, entries, readLayout);
+    const sourceForItem = (item: NleItem) => this.#trimSource(project, item, entries);
     const visit = this.#navigation.at(-1);
     const ranges: [string, NleStudioTimelineProjection["trimRanges"][string]][] = [];
     for (const track of observation.value.tracks) {
@@ -614,8 +619,9 @@ export class NleStudioProductSession {
       const { item: left, track } = timelineItems.item(transition.outgoing)!;
       if (this.#editing.lockedTracks.has(track.id)) continue;
       const right = timelineItems.item(transition.incoming)!.item;
-      const maximum = studioFrameBoundary(nleTransitionMaximumDuration(composition, left, right), project.editRate, false);
-      if (maximum >= 1 && Number.isSafeInteger(maximum)) transitionDurationRanges.push([transition.id, { minimum: 1, maximum }]);
+      const maximum = nleTransitionMaximumDuration(composition, left, right);
+      const minimum = { ticks: "1", timeBase: { numerator: 1, denominator: studioPointerTimeBase } };
+      if (compareExactTemporalValues(maximum, minimum) >= 0) transitionDurationRanges.push([transition.id, { minimum, maximum }]);
       const sources = new Map([[left.id, sourceForItem(left)], [right.id, sourceForItem(right)]]);
       const roll = projectRollRange(project, left, right, item => sources.get(item.id));
       if (roll !== undefined) rollRanges.push([transition.id, roll]);
@@ -652,16 +658,7 @@ export class NleStudioProductSession {
   }
 
   #trimSource(project: NleProject, item: NleItem,
-    entries: ReadonlyMap<string, ProjectMediaCatalogEntry>,
-    readLayout?: ReturnType<typeof createNleLayoutSourceReader>): NleSourceTimeBounds | undefined {
-    if (item.kind === "layout") {
-      try {
-        const source = (readLayout ?? createNleLayoutSourceReader(this.#project.files))(item.path);
-        return { kind: "timed", duration: nleLayoutSourceDuration(source) };
-      } catch {
-        return undefined;
-      }
-    }
+    entries: ReadonlyMap<string, ProjectMediaCatalogEntry>): NleSourceTimeBounds | undefined {
     if (item.kind !== "present" || item.source === "media-frame") return undefined;
     if (item.source === "component") {
       return this.#packages.componentDefinitions.sourceTime(project, item);
@@ -716,7 +713,7 @@ export class NleStudioProductSession {
 
   async #planMediaDrop(project: NleProject, composition: NleComposition, drop: NleStudioMediaDrop) {
     const { asset, interpretation, catalog } = await this.#resolveMediaBinding(drop.media);
-    const at = studioFrameTime(drop.atFrame, project.editRate);
+    const at = drop.at;
     const { numerator, denominator } = project.editRate;
     const duration = defaultMediaPlacementDuration(project, interpretation);
     const role = interpretation.picture === undefined ? "audio" : "picture";
@@ -734,7 +731,7 @@ export class NleStudioProductSession {
       { media: this.#mediaViews !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration, revision: drop.expectedProjectRevision })[item];
     const { numerator: ticks, denominator: unit } = exactTemporalRational(duration);
     const projection: NleStudioMediaDropPreview = {
-      target: drop.target, role, startFrame: drop.atFrame, durationFrames: Number(ticks * BigInt(numerator)) / Number(unit * BigInt(denominator)),
+      target: drop.target, role, startFrame: studioFramePosition(drop.at, project.editRate), durationFrames: Number(ticks * BigInt(numerator)) / Number(unit * BigInt(denominator)),
       ...(preview === undefined ? {} : { preview }), shifted: placement.shifted,
     };
     return { commands: [...placement.commands, ...commands], result: { item, track: placement.track }, projection };
@@ -742,7 +739,7 @@ export class NleStudioProductSession {
 
   async #planMediaFreeze(
     project: NleProject, composition: NleComposition,
-    location: Pick<Extract<NleStudioOperation, { kind: "media.freeze" }>, "item" | "atFrame" | "durationFrames">,
+    location: Pick<Extract<NleStudioOperation, { kind: "media.freeze" }>, "item" | "at" | "durationFrames">,
   ) {
     const source = indexNleComposition(composition).item(location.item);
     const item = source?.item;
@@ -761,7 +758,7 @@ export class NleStudioProductSession {
     if (item.picture.processes?.some(process => process.enabled)) {
       throw new Error(`NLE Item ${item.name ?? item.id} has an active Picture Process.`);
     }
-    const at = studioFrameTime(location.atFrame, project.editRate);
+    const at = location.at;
     if (compareExactTemporalValues(at, item.start) < 0 || compareExactTemporalValues(at, nleItemEnd(item)) >= 0) {
       throw new Error(`NLE Studio sample frame is outside Item ${item.name ?? item.id}.`);
     }
@@ -854,7 +851,8 @@ export class NleStudioProductSession {
   }
 
   #status(surface = this.#surface.status()): NleStudioStatus {
-    return { ...surface, savedAt: new Date(nodeNleProjectSavedAt(this.#projectLease.service)).toISOString() };
+    const draft = this.#surface.draftStatus();
+    return { ...surface, ...(draft === undefined ? {} : { draft }), persistence: this.#autoSave?.status() ?? { state: "manual" }, savedAt: new Date(nodeNleProjectSavedAt(this.#projectLease.service)).toISOString() };
   }
 
   async #openProjection(locale?: string): Promise<NleStudioOpenProjection> {
@@ -900,13 +898,17 @@ export class NleStudioProductSession {
 
   #previewProjection(): NleStudioPreviewProjection {
     if (this.#preview === undefined || this.programme === undefined) return { state: "unavailable" };
-    const { project, revision } = this.#projectLease.service.snapshot();
+    const accepted = this.#projectLease.service.snapshot();
+    const draft = this.#surface.draftSnapshot();
+    const project = draft?.project ?? accepted.project;
+    const revision = accepted.revision;
     const { activeComposition } = this.#editing;
     const { editRate } = project;
     const composition = project.compositions.find(entry => entry.id === activeComposition);
-    const key = JSON.stringify([revision, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration]);
+    const key = JSON.stringify([revision, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration]);
     const programme = composition === undefined || nleCompositionDuration(project, composition).ticks === "0" ? undefined
-      : this.programme.select(key, composition.id, project, editRate, revision);
+      : this.programme.select(key, composition.id, project, editRate, revision,
+        draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence });
     if (programme === undefined) this.programme.clear();
     return { state: "available", playback: this.#preview.playback, waveform: this.#preview.waveform,
       generation: this.#preview.generation, ...(programme === undefined ? {} : { programme }) };
@@ -965,13 +967,13 @@ export class NleStudioProductSession {
           throw new Error(`NLE Studio Timeline cuts target inactive Composition ${cut.composition}.`);
         }
         const lockedTracks = this.#editing.lockedTracks;
-        const items = timelineCutItems(composition, cut.items, studioFrameTime(cut.atFrame, project.editRate));
+        const items = timelineCutItems(composition, cut.items, cut.at);
         const canApply = (edit: NleStudioTimelineEdit) => {
           if (items.length === 0) return false;
           try {
             const { commands } = planTimelineEdit({ project, composition, lockedTracks }, edit);
             const trims = commands.filter(command => command.kind === "item.trim");
-            const preparation = prepareOrdinaryTrims(project, composition, lockedTracks, trims);
+            const preparation = prepareOrdinaryTrims(composition, lockedTracks, trims);
             applyNleTransaction(project, { commands: [...preparation, ...commands] });
             return true;
           } catch {
@@ -992,7 +994,7 @@ export class NleStudioProductSession {
         }
         let freeze: NonNullable<NleStudioTimelineCutsProjection["freeze"]>;
         try {
-          await this.#planMediaFreeze(project, composition, { item: selected.item.id, atFrame: cut.atFrame });
+          await this.#planMediaFreeze(project, composition, { item: selected.item.id, at: cut.at });
           freeze = { item: selected.item.id, available: true };
         } catch (error) {
           freeze = { item: selected.item.id, available: false, diagnostic: error instanceof Error ? error.message : String(error) };
@@ -1046,19 +1048,6 @@ export class NleStudioProductSession {
         } };
       }
       case "canvas": return { kind: "canvas", value: this.#canvas(await this.#project.media.observe(), locale) };
-      case "layout-at": {
-        const { project, revision } = this.#projectLease.service.snapshot();
-        const composition = project.compositions.find(value => value.id === this.#editing.activeComposition)!;
-        if (this.programme !== undefined) {
-          this.#previewProjection();
-          const value = await this.programme.layoutAt(composition.id, request.item, request.at, request.generation);
-          if (value !== undefined) return { kind: "layout-at", value };
-        }
-        if (request.generation !== undefined) throw new Error("Studio Programme preview is unavailable.");
-        const resolved = observeNleItemLayoutAt(composition, request.item, request.at,
-          createNleLayoutSourceReader(this.#project.files));
-        return { kind: "layout-at", value: { ...resolved, item: request.item, composition: composition.id, projectRevision: revision } };
-      }
       case "inspector": {
         const catalog = await this.#project.media.observe();
         const observation = this.#surface.observe({ kind: "inspector", item: request.item, observations: this.#mediaTitles(catalog) }, locale);
@@ -1080,7 +1069,7 @@ export class NleStudioProductSession {
         }
         const composition = project.compositions.find(value => value.id === this.#editing.activeComposition)!;
         return { kind: request.kind, value: projectRelationSources({ project, composition, lockedTracks: this.#editing.lockedTracks },
-          request, createNleLayoutSourceReader(this.#project.files)) };
+          request) };
       }
       case "component-inputs": return { kind: "component-inputs", value: this.#componentInputs(request.item) };
       case "clipboard": return { kind: "clipboard", value: this.#clipboardProjection() };
@@ -1155,6 +1144,24 @@ export class NleStudioProductSession {
     return this.#observationReceipt(request.kind, request.kind === "asset.remove" ? ["media", "media-library"] : ["media", "timeline", "canvas", "inspector"]);
   }
 
+  draft(request: NleDraftRequest): NleStudioDraftResponse {
+    this.#assertOpen();
+    let draft: NleStudioDraftResponse["draft"];
+    let receipt: NleStudioOperationReceipt | undefined;
+    try {
+      switch (request.kind) {
+        case "begin": draft = this.#surface.beginDraft(request.id, request.expectedProjectRevision); break;
+        case "replace": draft = this.#surface.replaceDraft(request.id, request.sequence, request.edits); break;
+        case "commit": receipt = this.#receipt("draft.commit",
+          this.#surface.commitDraft(request.id, request.sequence, request.edits, request.operationId)); break;
+        case "cancel": this.#surface.cancelDraft(request.id); break;
+      }
+      return { ...(draft === undefined ? {} : { draft }), ...(receipt === undefined ? {} : { receipt }), preview: this.#previewProjection() };
+    } finally {
+      this.#emit({ scope: "product", kind: "draft.changed", status: this.#status(), invalidated: ["preview"] });
+    }
+  }
+
   async command(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
     return this.#receipt(command.kind, this.#surface.command(command));
@@ -1186,8 +1193,9 @@ export class NleStudioProductSession {
     if (durationOverride !== undefined && (!Number.isSafeInteger(durationOverride) || durationOverride <= 0)) {
       throw new Error("NLE Studio occurrence duration must be a positive safe integer.");
     }
-    if ("atFrame" in operation && (!Number.isSafeInteger(operation.atFrame) || operation.atFrame < 0)) {
-      throw new Error("NLE Studio placement frame must be a non-negative safe integer.");
+    if ("at" in operation) {
+      assertExactTemporalValue(operation.at, "NLE Studio edit position");
+      if (compareExactTemporalValues(operation.at, exactTemporalZero()) < 0) throw new Error("NLE Studio edit position must be nonnegative.");
     }
     const duration = durationOverride === undefined ? undefined : frameTime(durationOverride);
     const lockedTracks = this.#editing.lockedTracks;
@@ -1234,7 +1242,7 @@ export class NleStudioProductSession {
         const linked = this.#editing.layoutLinkedTracks;
         if (linked.has(track.id) === operation.linked) return this.#observationReceipt(operation.kind, []);
         if (operation.linked) {
-          if (!track.items.some(hasOwnNlePictureLayout)) throw new Error(`NLE Track ${track.id} has no editable Picture layout.`);
+          if (!track.items.some(isNlePicturePresent)) throw new Error(`NLE Track ${track.id} has no editable Picture layout.`);
           linked.add(track.id);
         } else linked.delete(track.id);
         return this.#sessionChange(operation.kind, ["timeline"]);
@@ -1263,7 +1271,7 @@ export class NleStudioProductSession {
           const catalog = await this.#project.media.observe();
           const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
           const trims = plan.commands.filter(command => command.kind === "item.trim");
-          const preparation = prepareOrdinaryTrims(project, composition, lockedTracks, trims, item => this.#trimSource(project, item, entries));
+          const preparation = prepareOrdinaryTrims(composition, lockedTracks, trims, item => this.#trimSource(project, item, entries));
           return commit([...preparation, ...plan.commands], { count: plan.count });
         }
         const roll = plan.commands.find(command => command.kind === "item.roll");
@@ -1272,7 +1280,7 @@ export class NleStudioProductSession {
           const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
           const index = indexNleComposition(composition);
           const commands = prepareRoll(index.item(roll.left)!.item, index.item(roll.right)!.item,
-            roll.at, project.editRate, item => this.#trimSource(project, item, entries));
+            roll.at, item => this.#trimSource(project, item, entries));
           return commit(commands, { count: plan.count });
         }
         const trims = plan.commands.filter(command => command.kind === "item.ripple-trim");
@@ -1282,7 +1290,7 @@ export class NleStudioProductSession {
           const index = indexNleProject(project);
           const preparation = trims.flatMap(({ id, edge, at }) => {
             const { item } = index.item(id)!;
-            const prepare = planTrimEdge(item, edge, at, project.editRate, this.#trimSource(project, item, entries));
+            const prepare = planTrimEdge(item, edge, at, this.#trimSource(project, item, entries));
             return prepare === undefined ? [] : [prepare];
           });
           return commit([...preparation, ...plan.commands], { count: plan.count });
@@ -1301,7 +1309,7 @@ export class NleStudioProductSession {
       }
       case "clipboard.paste": {
         if (this.#clipboard === undefined) throw new Error("NLE Studio clipboard is empty.");
-        const plan = planStudioPaste(this.#clipboard, project, composition, lockedTracks, frameTime(operation.atFrame));
+        const plan = planStudioPaste(this.#clipboard, project, composition, lockedTracks, operation.at);
         return commit(plan.commands, { item: plan.items[0]!, count: plan.items.length });
       }
       case "media.drop": {
@@ -1311,12 +1319,12 @@ export class NleStudioProductSession {
       case "media.place-on-new-tracks": {
         const catalog = await this.#project.media.observe();
         const sources = await Promise.all(operation.media.map(media => this.#resolveMediaBinding(media, catalog)));
-        const { commands, item, count } = planMediaOnNewTracks(project, composition, sources, frameTime(operation.atFrame));
+        const { commands, item, count } = planMediaOnNewTracks(project, composition, sources, operation.at);
         return commit(commands, { item, count });
       }
       case "media.materialize": {
         const { asset, interpretation } = await this.#resolveMediaBinding(operation.media);
-        const at = frameTime(operation.atFrame);
+        const at = operation.at;
         const length = duration ?? defaultMediaPlacementDuration(project, interpretation);
         if (interpretation.domain !== undefined && compareExactTemporalValues(length, interpretation.domain.duration) > 0) {
           throw new Error(`NLE Studio placement duration exceeds Project Media ${operation.media}.`);
@@ -1339,7 +1347,7 @@ export class NleStudioProductSession {
         if (offering === undefined) {
           throw new Error(`NLE Studio Component offering ${operation.package}#${operation.offering} is not selected.`);
         }
-        const at = frameTime(operation.atFrame);
+        const at = operation.at;
         const length = duration ?? offering.value.duration;
         const placement = placePresent(operation, "picture", at, length, offering.role);
         const item = identity("component");
@@ -1376,7 +1384,7 @@ export class NleStudioProductSession {
         if (offering === undefined) {
           throw new Error(`NLE Studio Adjust offering ${operation.package}#${operation.offering} is not selected.`);
         }
-        const start = frameTime(operation.atFrame);
+        const start = operation.at;
         const length = duration ?? offering.value.duration;
         const placement = allocateTimelinePlacement(context, {
           medium: offering.value.medium, role: offering.value.role, target: operation.target,
@@ -1460,7 +1468,7 @@ export class NleStudioProductSession {
         }
         const items = "items" in operation ? currentItems().filter(item => operation.items.includes(item.id))
           .sort((left, right) => compareExactTemporalValues(left.start, right.start)).map(item => item.id)
-          : resolveTransitionCut(composition, operation.track, frameTime(operation.atFrame));
+          : resolveTransitionCut(composition, operation.track, operation.at);
         const [outgoing, incoming] = items;
         if (!outgoing || !incoming || items.length !== 2) throw new Error("NLE Studio Transition requires two Items in the active Composition.");
         const transition = identity("transition");
@@ -1479,7 +1487,7 @@ export class NleStudioProductSession {
         const result = { transition: transition.id };
         if (operation.kind === "transition.remove") return commit([{ kind: "transition.remove", id: transition.id }], result);
         if (operation.kind === "transition.resize") return commit([{
-          kind: "transition.replace", transition: { ...transition, duration: duration! },
+          kind: "transition.replace", transition: { ...transition, duration: operation.duration },
         }], result);
         const offering = this.#packages.transition(operation.package, operation.offering);
         if (offering === undefined) {
@@ -1502,7 +1510,7 @@ export class NleStudioProductSession {
       case "composition.materialize": {
         const source = project.compositions.find(entry => entry.id === operation.source);
         if (source === undefined) throw new Error(`Unknown NLE Composition ${operation.source}.`);
-        const at = frameTime(operation.atFrame);
+        const at = operation.at;
         const placement = placePresent(operation, "picture", at, nleCompositionDuration(project, source));
         const item = identity("composition");
         const materialization = createCompositionMaterialization(placement.project, {
@@ -1531,7 +1539,7 @@ export class NleStudioProductSession {
           ? commit([], { composition: composition.id })
           : navigate(operation.target, 0, []);
       case "composition.enter": {
-        const at = frameTime(operation.atFrame);
+        const at = operation.at;
         const entry = compositionEntry(project, composition, operation.item, at);
         const previous = this.#navigation.at(-1)?.child === composition.id ? this.#navigation : [];
         return navigate(entry.composition, entry.frame, [
@@ -1690,7 +1698,8 @@ export class NleStudioProductSession {
 
   save(): Promise<NleStudioOperationReceipt> {
     return this.#withProjectFile(async () => {
-      if (this.#projectLease.service.snapshot().dirty) {
+      if (this.#autoSave !== undefined) await this.#autoSave.flush();
+      else if (this.#projectLease.service.snapshot().dirty) {
         await nleProjectOwnerProvider.save(this.#context, this.#projectDocument, this.#projectLease.service);
       }
       return this.#observationReceipt("document.save", []);
@@ -1715,6 +1724,8 @@ export class NleStudioProductSession {
 
   async close(): Promise<void> {
     if (this.closed.aborted) return;
+    await this.#autoSave?.flush();
+    this.#autoSave?.release();
     this.#lifetime.abort();
     this.#clipboard = undefined;
     this.#navigation = [];

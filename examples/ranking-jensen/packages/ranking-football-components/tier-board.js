@@ -183,8 +183,8 @@ export function tierBoardVisual(source) {
 const seconds = ${seconds};
 const clamp = x => Math.max(0, Math.min(1, x));
 const elements = [...root.querySelectorAll('[data-ranking-entry]')];
-return (_frame, _output, {time}) => {
-  const t = seconds(time.source);
+return sourceTime => {
+  const t = seconds(sourceTime);
   for (const [index, entry] of data.placed.entries()) {
     const element = elements[index];
     const {entrance, exit} = entry;

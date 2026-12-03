@@ -1,3 +1,4 @@
+import { snapshotNleProject } from "./project-changes.js";
 import { assertNleProject, sealNleProject } from "./project.js";
 import { applyNleTransaction, type NleCommand } from "./transaction.js";
 import type { NleProject } from "./types.js";
@@ -15,6 +16,9 @@ export class NleRevisionConflict extends Error {
   }
 }
 
+export type NleSaveStatus =
+  | { readonly state: "idle" | "pending" | "saving" }
+  | { readonly state: "error"; readonly conflict: boolean; readonly message: string };
 export type NleServiceTransaction = {
   readonly expectedRevision: number;
   readonly commands: readonly NleCommand[];
@@ -55,6 +59,7 @@ export class NleProjectService {
   #savedStateId = 0;
   #nextStateId = 1;
   #revision = 0;
+  #saveSnapshots = new WeakMap<NleServiceSnapshot, number>();
   readonly #listeners = new Set<NleServiceListener>();
 
   constructor(project: NleProject, private readonly validateBindings?: (project: NleProject) => void) {
@@ -64,7 +69,7 @@ export class NleProjectService {
 
   snapshot(): NleServiceSnapshot {
     return {
-      project: structuredClone(this.#current.project),
+      project: snapshotNleProject(this.#current.project),
       revision: this.#revision,
       dirty: this.#current.stateId !== this.#savedStateId,
       canUndo: this.#undo.length > 0,
@@ -87,7 +92,7 @@ export class NleProjectService {
     const snapshot = this.snapshot();
     for (const listener of this.#listeners) {
       try {
-        listener({ kind, snapshot: structuredClone(snapshot) });
+        listener({ kind, snapshot: { ...snapshot, project: snapshotNleProject(snapshot.project) } });
       } catch {
         // Observation cannot veto or partially roll back an already committed owner mutation.
       }
@@ -126,10 +131,19 @@ export class NleProjectService {
     return this.#emit("redo");
   }
 
-  /** Mark the current state as durably saved after the Host has completed its explicit file write. */
-  markSaved(expectedRevision: number): NleServiceSnapshot {
-    this.#requireRevision(expectedRevision);
-    this.#savedStateId = this.#current.stateId;
+  /** Capture the exact history state which the adapter will write. */
+  captureSave(): NleServiceSnapshot {
+    const snapshot = this.snapshot();
+    this.#saveSnapshots.set(snapshot, this.#current.stateId);
+    return snapshot;
+  }
+
+  /** Acknowledge only the captured state, even if editing continued during file I/O. */
+  markSaved(snapshot: NleServiceSnapshot): NleServiceSnapshot {
+    const stateId = this.#saveSnapshots.get(snapshot);
+    if (stateId === undefined) throw new Error("NLE save snapshot is unavailable in this Service.");
+    this.#saveSnapshots.delete(snapshot);
+    this.#savedStateId = stateId;
     return this.#emit("savepoint");
   }
 
@@ -146,6 +160,7 @@ export class NleProjectService {
     this.#undo = [];
     this.#redo = [];
     this.#savedStateId = stateId;
+    this.#saveSnapshots = new WeakMap();
     this.#revision += 1;
     return this.#emit("reload");
   }

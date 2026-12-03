@@ -115,6 +115,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly mediaGeneration: number | undefined;
   readonly programme: {
     readonly frame: number;
+    readonly frameGrid: boolean;
     readonly end: number;
     readonly fps: number;
     readonly playing: boolean;
@@ -145,11 +146,11 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   const seek = source === undefined ? programme.seek : playback.seek;
   const fraction = seekEnd > 0 ? seekPosition / seekEnd : 0;
   const { fps } = programme;
-  const currentLabel = timecode(source === undefined ? programme.frame : playback.time * fps, fps);
+  const currentLabel = timecode(source === undefined ? Math.floor(programme.frame) : playback.time * fps, fps);
   const endLabel = timecode(source === undefined ? programme.end : sourceEnd * fps, fps);
   const elementKey = `${playback.key}:${playback.attempt}`;
   const scrubber = (waveformSeek = false) => <input className={waveformSeek ? "nle-waveform-seek" : "nle-monitor-seek"}
-    type="range" min={0} max={seekEnd || 1} step={source === undefined ? 1 : "any"} value={seekPosition} disabled={!canSeek}
+    type="range" min={0} max={seekEnd || 1} step={source === undefined && programme.frameGrid ? 1 : "any"} value={seekPosition} disabled={!canSeek}
     style={{ "--monitor-progress": `${fraction * 100}%` } as CSSProperties}
     tabIndex={waveformSeek ? -1 : undefined}
     aria-label={waveformSeek ? localize("波形播放位置", "Waveform position") : source === undefined ? localize("时间线播放位置", "Timeline playhead") : localize("素材播放位置", "Source playhead")}
@@ -181,7 +182,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
     <div className="nle-transport" data-static={staticSource}>
       {scrubber()}
       <span className="nle-transport-time">
-        <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
+        <span className="current" title={source === undefined ? `${(programme.frame / fps).toFixed(6)} s` : undefined}>{staticSource ? "--:--:--:--" : currentLabel}</span>
         <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span>
       <button type="button" className="nle-play" aria-label={playing ? localize("暂停", "Pause") : localize("播放", "Play")} disabled={!canPlay && !playing}
         onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>

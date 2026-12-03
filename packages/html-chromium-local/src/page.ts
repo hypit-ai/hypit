@@ -138,8 +138,13 @@ export class ChromiumHtmlPage {
     }
   }
 
-  async capture(frame: number, transparent: boolean): Promise<Buffer> {
-    await this.#evaluate(`window.__hypitFrameProgram.applyFrame(${frame})`, true);
+  async capture(frame: number, transparent: boolean, signal?: AbortSignal): Promise<Buffer> {
+    signal?.throwIfAborted();
+    const applied = this.#evaluate(`window.__hypitFrameProgram.applyFrame(${frame})`, true);
+    const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
+    signal?.addEventListener("abort", abort, { once: true });
+    try { await applied; signal?.throwIfAborted(); }
+    finally { signal?.removeEventListener("abort", abort); }
     await this.#call("Emulation.setDefaultBackgroundColorOverride", transparent
       ? { color: { r: 0, g: 0, b: 0, a: 0 } }
       : {}, true);
@@ -147,7 +152,16 @@ export class ChromiumHtmlPage {
       format: "png", fromSurface: true, captureBeyondViewport: false,
     }, true) as { data?: unknown };
     if (typeof result.data !== "string") throw new Error("Chromium returned no frame image.");
+    signal?.throwIfAborted();
     return Buffer.from(result.data, "base64");
+  }
+
+  async update(update: import("@hypit/html-program").HtmlProgramUpdate): Promise<void> {
+    if (update.state.canvas !== undefined) await this.#call("Emulation.setDeviceMetricsOverride", {
+      width: update.state.canvas.width, height: update.state.canvas.height, deviceScaleFactor: 1, mobile: false,
+    }, true);
+    const result = await this.#evaluate(`window.__hypitFrameProgram.update(${JSON.stringify(update)})`, true) as { revision?: number };
+    if (result?.revision !== update.revision) throw new Error("Chromium did not acknowledge the installed program.");
   }
 
   measure(expression: string): Promise<unknown> {

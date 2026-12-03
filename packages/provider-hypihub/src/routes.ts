@@ -12,10 +12,10 @@ import { bindHypiHubJob } from "./jobs.js";
 import type { ReportOffering, Selection } from "./catalog.js";
 import type { HypiHubClient, HypiHubInputs } from "./client.js";
 
-async function urls(input: HypiHubInputs, refs: readonly ModelReference[] | undefined): Promise<string[] | undefined> {
+async function urls(input: HypiHubInputs, refs: readonly ModelReference[] | undefined, reviewVisual?: true): Promise<string[] | undefined> {
   if (refs === undefined) return undefined;
   const result: string[] = [];
-  for (const ref of refs) result.push(await input.url(ref));
+  for (const ref of refs) result.push(await input.url(ref, reviewVisual));
   return result;
 }
 
@@ -37,14 +37,14 @@ function videoSelection(model: string, request: VideoRequest): Selection {
   } };
 }
 
-async function videoBody(request: VideoRequest, input: HypiHubInputs): Promise<object> {
+async function videoBody(request: VideoRequest, input: HypiHubInputs, reviewVisual?: true): Promise<object> {
   return {
     prompt: request.prompt, seconds: request.duration, resolution: request.resolution, aspect_ratio: request.aspectRatio,
     generate_audio: request.generateAudio, web_search: request.webSearch, seed: request.seed,
-    first_frame: request.firstFrame === undefined ? undefined : await input.url(request.firstFrame),
-    last_frame: request.lastFrame === undefined ? undefined : await input.url(request.lastFrame),
-    reference_image_urls: await urls(input, request.referenceImages),
-    reference_videos: await urls(input, request.referenceVideos),
+    first_frame: request.firstFrame === undefined ? undefined : await input.url(request.firstFrame, reviewVisual),
+    last_frame: request.lastFrame === undefined ? undefined : await input.url(request.lastFrame, reviewVisual),
+    reference_image_urls: await urls(input, request.referenceImages, reviewVisual),
+    reference_videos: await urls(input, request.referenceVideos, reviewVisual),
     reference_audios: await urls(input, request.referenceAudios),
   };
 }
@@ -99,7 +99,7 @@ export function hypiHubJobs(id: string, client: HypiHubClient, report: ReportOff
     ...videoModels.map(([capability, model]) => {
       report(capability.id, [{ model, operation: "videos" }]);
       return bindHypiHubJob(id, client, {
-        capability, output: "video", select: request => videoSelection(model, request), body: videoBody, mime: () => "video/mp4",
+        capability, output: "video", select: request => videoSelection(model, request), body: (request, input) => videoBody(request, input, model.startsWith("bytedance/seedance-") ? true : undefined), mime: () => "video/mp4",
         quoteUsage: request => ({ videos: (request.referenceVideos ?? []).map(reference => reference.resource) }),
       });
     }),

@@ -1,18 +1,20 @@
+import { createTimelineTimeIndex } from "./timeline-time.js";
+import { studioGridPosition, studioFramePosition, studioPointerTimeBase } from "../timeline-time.js";
 import { studioText as localize } from "./studio-locale.js";
 import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, AudioLines, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
+  ArrowLeft, AudioLines, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet, Grid2X2,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlink2, Unlock,
   Ungroup, Volume2, X,
 } from "lucide-react";
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, NleStudioRelationSourcesProjection, NleStudioRelationSourceSelection,
-  NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom, NleStudioTrimRange } from "../protocol.js";
+  NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "../protocol.js";
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
-import { stopFollowingLayoutIcon, studioIcons, timelineBadgeIcons, trackLayoutLinkIcons, unavailableTrackIcons } from "./studio-icons.js";
+import { studioIcons, timelineBadgeIcons, trackLayoutLinkIcons, unavailableTrackIcons } from "./studio-icons.js";
 import { labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
   timelineOrigin, timelineSnapBoundaries, timelineStartPadding, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
@@ -33,6 +35,8 @@ import { directionalSelection, editableSelection, resolveGroupSelection, selecti
 import { fadeMotion, softEase } from "./motion.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
+
+type TimelinePositionRange = { readonly minimum: number; readonly maximum: number };
 
 type TrimEdge = "start" | "end";
 
@@ -62,21 +66,13 @@ type SourceInteraction = { readonly request: NleStudioRelationSourceSelection } 
   | { readonly phase: "unavailable"; readonly message: string }
 );
 
-const sourceLabels = { matte: "遮罩源", layout: "布局轨迹" } as const;
+const sourceLabels = { matte: "遮罩源" } as const;
 const sourceMessages = {
   matte: {
     "no-source": "时间线里没有其他画面片段",
     "outside-range": "没有遮罩源完整覆盖这个片段",
     locked: "解锁相关轨道后才能选源",
     ineligible: "当前没有可用的遮罩源",
-    "invalid-source": "遮罩源无法使用",
-  },
-  layout: {
-    "no-source": "当前时间线没有已启用的布局轨迹",
-    "outside-range": "没有布局轨迹完整覆盖这个片段",
-    locked: "解锁片段所在轨道后才能跟随",
-    ineligible: "当前片段无法跟随布局轨迹",
-    "invalid-source": "覆盖片段的轨迹文件无法读取，或其时间映射无效",
   },
 } satisfies Record<NleStudioRelationSourceSelection["relation"], Record<NonNullable<NleStudioRelationSourcesProjection["unavailable"]>, string>>;
 type PendingTrim = TimelinePreviewTrim & { readonly item: string };
@@ -104,8 +100,8 @@ function heldPictureFrames(half: number, edge: NleStudioTransitionPictureEdgeRoo
 function itemWindow(item: NleTimelineSceneItem, pending: readonly PendingTrim[]) {
   let start = item.startFrame, end = start + item.durationFrames;
   for (const trim of pending) if (trim.item === item.id) {
-    if (trim.edge === "start" && trim.atFrame <= end - 1) start = trim.atFrame;
-    if (trim.edge === "end" && trim.atFrame >= start + 1) end = trim.atFrame;
+    if (trim.edge === "start" && trim.position < end) start = trim.position;
+    if (trim.edge === "end" && trim.position > start) end = trim.position;
   }
   return { start, duration: end - start };
 }
@@ -126,11 +122,11 @@ function FloatingFilmstrip({ picture }: { readonly picture: HTMLCanvasElement })
   return <span ref={host} aria-hidden="true"/>;
 }
 
-export function Timeline({ session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
   onItemEnabled, onTrackSignal, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
-  onBindMatte, onRemoveMatte, onFollowLayout, onStopFollowingLayout, onDetachAudio,
+  onBindMatte, onRemoveMatte, onDetachAudio,
   canUndo, canRedo, onUndo, onRedo, drop, placement, fileDrop, isSampledMedia, onFreeze,
   selectedTransition, onSelectTransition, onTransitionResize, ref }: {
   readonly ref?: Ref<HTMLElement>;
@@ -143,16 +139,19 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   readonly placement: TimelinePlacementDraft | undefined;
   readonly fileDrop: { readonly frame: number; readonly pending: boolean } | undefined;
   readonly isSampledMedia: (item: string) => boolean;
-  readonly onFreeze: (item: string, atFrame: number) => void;
+  readonly onFreeze: (item: string, position: number) => void;
   readonly onCompositionCreate: (name: string, canvas: { width: number; height: number }) => void;
   readonly onCompositionInsert: (id: string) => void;
   readonly onCompositionCopy: (id: string) => void;
   readonly onCompositionRoot: (id: string) => void;
   readonly onCompositionRemove: (id: string) => void;
   readonly onRippleRemove: (items: readonly NleTimelineSceneItem[]) => void;
-  readonly onCloseGap: (track: string, atFrames: readonly number[]) => void;
+  readonly onCloseGap: (track: string, positions: readonly number[]) => void;
   readonly onCompoundUnique: (item: string) => void;
   readonly onCompoundExplode: (item: string) => void;
+  readonly playheadTime: import("@hypit/temporal/algebra").ExactTemporalValue;
+  readonly frameGrid: boolean;
+  readonly onFrameGridChange: (value: boolean) => void;
   readonly frame: number;
   readonly playing: boolean;
   readonly reveal: { readonly frame: number } | undefined;
@@ -163,10 +162,10 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   readonly onSeek: (frame: number) => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
-  readonly onTrim: (items: readonly string[], edge: "start" | "end", atFrame: number) => void;
-  readonly onTrimGesture: (item: string, edge: TrimEdge, atFrame: number) => Promise<void>;
-  readonly onRoll: (left: string, right: string, atFrame: number) => Promise<void>;
-  readonly onSplit: (items: readonly string[], atFrame: number) => void;
+  readonly onTrim: (items: readonly string[], edge: "start" | "end", position: number) => void;
+  readonly onTrimGesture: (item: string, edge: TrimEdge, position: number) => Promise<void>;
+  readonly onRoll: (left: string, right: string, position: number) => Promise<void>;
+  readonly onSplit: (items: readonly string[], position: number) => void;
   readonly onRemove: () => void;
   readonly onItemEnabled: (item: string, enabled: boolean) => void;
   readonly onTrackSignal: (track: string, signal: "picture" | "audio", enabled: boolean) => void;
@@ -181,8 +180,6 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   readonly onEditGroup: (items: readonly string[]) => void;
   readonly onBindMatte: (content: string, source: string) => void;
   readonly onRemoveMatte: (matte: string) => void;
-  readonly onFollowLayout: (item: string, source: string) => void;
-  readonly onStopFollowingLayout: (item: string) => void;
   readonly onDetachAudio: (item: string) => void;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
@@ -190,6 +187,14 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   readonly canRedo: boolean;
 }) {
   const scene = session.timeline.scene, fps = scene.editRate.numerator / scene.editRate.denominator;
+  const quantize = (value: number) => studioGridPosition(value, scene.editRate, frameGrid);
+  const timeRange = (value: { minimum: import('@hypit/temporal/algebra').ExactTemporalValue; maximum: import('@hypit/temporal/algebra').ExactTemporalValue }) => ({
+    minimum: studioFramePosition(value.minimum, scene.editRate), maximum: studioFramePosition(value.maximum, scene.editRate),
+  });
+  const editTime = useMemo(() => createTimelineTimeIndex(scene, [playheadTime,
+    ...Object.values(session.timeline.trimRanges).flatMap(range => Object.values(range).flatMap(value => [value.minimum, value.maximum])),
+    ...Object.values(session.timeline.rollRanges).flatMap(value => [value.minimum, value.maximum]),
+  ]), [scene, playheadTime, session.timeline.trimRanges, session.timeline.rollRanges]);
   const reduced = useReducedMotion();
   const present = useIsPresent();
   const scroller = useRef<HTMLDivElement>(null);
@@ -210,14 +215,15 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   const cancelTrim = useRef<() => void>(() => undefined);
   const snapBoundaries = useMemo(() => timelineSnapBoundaries(scene), [scene]);
   const seekEnd = scene.programmeEndFrame;
-  const seek = useTimelineSeek(scroller, pixels, seekEnd, snap ? snapBoundaries : undefined, onSeek, present);
+  const seek = useTimelineSeek(scroller, pixels, seekEnd, snap ? snapBoundaries : undefined, onSeek, present, scene.editRate, frameGrid);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
     selection, onSelect, disabled: busy || !present,
     targetAttribute: "data-clip-id", exclude: ".nle-clip,.nle-track-label,.nle-ruler,button",
     insetLeft: labelWidth, insetTop: rulerHeight,
     filterSelection: ids => editableSelection(scene, ids),
     onBlankClick: origin => {
-      const at = Math.round((origin.x - timelineOrigin) / pixels);
+      const raw = Math.max(0, (origin.x - timelineOrigin) / pixels);
+      const at = (snap ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels) : undefined)?.frame ?? quantize(raw);
       onSeek(Math.max(0, Math.min(seekEnd, at)));
     },
   });
@@ -242,7 +248,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   const shiftedByMedia = useMemo(() => new Set(placement?.shifted), [placement?.shifted]);
   const shift = placement?.position.durationFrames ?? 0;
   const trackLayout = useMemo(() => JSON.stringify(visibleTracks.map(track => [track.id, rowSize(track)])), [visibleTracks]);
-  const itemGesture = useItemGesture({ scene, scroller, pixels, frame, snap, busy: gestureBlocked || !present, editVersion, selection, onSelect, onMove });
+  const itemGesture = useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy: gestureBlocked || !present, editVersion, selection, onSelect, onMove });
   const [resolvedDrop, setResolvedDrop] = useState<{ key: string; value: NleStudioDropDestination }>();
   const itemDrag = itemGesture.gesture;
   const intent = itemDrag?.intent;
@@ -327,7 +333,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
       const leftEdge = previewTrims.get(outgoing)?.findLast(edit => edit.edge === "end");
       const rightEdge = previewTrims.get(incoming)?.findLast(edit => edit.edge === "start");
       const mediaOffset = shiftedByMedia.has(incoming) ? shift : 0;
-      const cut = leftEdge?.atFrame === rightEdge?.atFrame ? leftEdge?.atFrame ?? cutFrame : cutFrame;
+      const cut = leftEdge?.position === rightEdge?.position ? leftEdge?.position ?? cutFrame : cutFrame;
       const middle = cut + mediaOffset;
       const half = (durationEdits.get(id) ?? durationFrames) / 2;
       const transition = { id, outgoing, incoming, cut, start: middle - half, end: middle + half, middle };
@@ -340,10 +346,12 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
     return { trackTransitions, clipTransitions };
   }, [sceneItems, scene.transitions, shift, shiftedByMedia, previewTrims, durationEdits]);
   const selected = scene.tracks.flatMap(track => track.items).find(item => selection.includes(item.id));
-  const trimRanges = session.timeline.trimRanges;
+  const trimRanges = Object.fromEntries(Object.entries(session.timeline.trimRanges).map(([id, range]) => [id, {
+    ...(range.start ? { start: timeRange(range.start) } : {}), ...(range.end ? { end: timeRange(range.end) } : {}),
+  }]));
   const cutIntent = playing || selection.length === 0 ? undefined : JSON.stringify({
     composition: scene.composition, expectedProjectRevision: session.status.projectRevision,
-    items: selection, atFrame: frame,
+    items: selection, at: editTime(frame),
   });
   const [resolvedCuts, setResolvedCuts] = useState<{ key: string; scene: typeof scene; value: NleStudioTimelineCutsProjection }>();
   useEffect(() => {
@@ -443,9 +451,8 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
     if (sourcePick === undefined) return;
     if (item !== undefined && sourceCandidates.has(item)) {
       if (busy) return;
-      const { item: target, relation } = sourcePick.request;
-      if (relation === "matte") onBindMatte(target, item);
-      else onFollowLayout(target, item);
+      const { item: target } = sourcePick.request;
+      onBindMatte(target, item);
     }
     setSourceInteraction(undefined);
   };
@@ -469,8 +476,6 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
     if (item.nestedComposition !== undefined) badges.push("composition");
     if (matteByContent.has(item.id)) badges.push("matteContent");
     if (matteSources.has(item.id)) badges.push("matteSource");
-    if (item.layoutItem !== undefined) badges.push("layoutContent");
-    if (item.kind === "layout") badges.push("layoutSource");
     if (item.group !== undefined) badges.push("group");
     return badges;
   };
@@ -513,14 +518,6 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
         actions.push({ label: "设置遮罩", Icon: timelineBadgeIcons.matteContent.Icon, run: () => pickSource("matte", single.id) });
       }
     }
-    if (single?.layoutItem !== undefined) {
-      const hint = frame < single.startFrame ? "保留片段起点的布局"
-        : frame >= single.startFrame + single.durationFrames ? "保留片段结束前的最后布局" : "保留播放头处的布局";
-      actions.push({ label: "停止跟随", Icon: stopFollowingLayoutIcon, hint, run: () => onStopFollowingLayout(single.id) });
-    } else if (single?.affordances.followLayout) {
-      actions.push({ label: "跟随布局轨迹", Icon: timelineBadgeIcons.layoutContent.Icon,
-        run: () => pickSource("layout", single.id) });
-    }
     const placement = ids.length === selection.length && ids.every(id => selection.includes(id)) ? compositionActions : undefined;
     const action = (label: string, Icon: ClipMenuAction["Icon"], run: () => void,
       availability: NleStudioCompositionActionsProjection["compound"] | undefined): ClipMenuAction => ({
@@ -558,7 +555,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
   };
   const dragBoundary = (event: React.PointerEvent<HTMLElement>, origin: number, minimum: number, maximum: number,
     items: readonly string[], changeAt: (at: number) => BoundaryChange, commit: (at: number) => Promise<void>,
-    quantize: (at: number) => number = Math.round) => {
+    project: (at: number) => number = quantize) => {
     const viewport = scroller.current;
     if (viewport === null || maximum < minimum || event.button !== 0 || !event.isPrimary) return;
     cancelTrim.current();
@@ -572,27 +569,28 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
       const other = sceneItems.get(id);
       if (other === undefined || items.includes(id)) continue;
       const { start, duration } = itemWindow(other, pendingTrims);
-      if (start > 0) boundaries.push(Math.round(start));
-      boundaries.push(Math.round(start + duration));
+      if (start > 0) boundaries.push(start);
+      boundaries.push(start + duration);
     }
-    const clamp = (value: number) => Math.max(minimum, Math.min(maximum, quantize(value)));
+    const clamp = (value: number) => Math.max(minimum, Math.min(maximum, project(value)));
     let heldSnap: TimelineSnap | undefined;
     const proposal = (next: PointerEvent) => {
       const delta = (next.clientX - clientX + viewport.scrollLeft - scrollLeft) / pixels;
       const raw = origin + delta;
       const at = clamp(raw);
       const advances = (candidate: number) => (candidate - origin) * delta > 0;
-      if (!advances(at)) { heldSnap = undefined; return; }
+
       heldSnap = snap && !next.altKey ? snapTimelineEdges([raw], frame, boundaries, pixels, {
         held: heldSnap,
-        allows: value => value.frame >= minimum && value.frame <= maximum && advances(value.frame)
-          && Math.abs(quantize(value.frame) - value.frame) < 1e-8,
+        allows: value => value.frame >= minimum && value.frame <= maximum && advances(value.frame),
       }) : undefined;
-      return { atFrame: heldSnap?.frame ?? at, snapFrame: heldSnap?.frame };
+      const resolved = heldSnap?.frame ?? at;
+      if (!advances(resolved)) return;
+      return { position: resolved, snapFrame: heldSnap?.frame };
     };
     const move = (next: PointerEvent) => {
       const nextEdge = proposal(next);
-      setDraft(nextEdge === undefined ? undefined : { change: changeAt(nextEdge.atFrame), snapFrame: nextEdge.snapFrame });
+      setDraft(nextEdge === undefined ? undefined : { change: changeAt(nextEdge.position), snapFrame: nextEdge.snapFrame });
     };
     const cleanup = () => {
       cancelTrim.current = () => undefined;
@@ -602,12 +600,14 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
       const final = proposal(next);
       cleanup();
       if (final === undefined) return;
-      submitBoundary(changeAt(final.atFrame), () => commit(final.atFrame));
+      submitBoundary(changeAt(final.position), () => commit(final.position));
     };
     cancelTrim.current = trackPointerGesture(element, event.pointerId, { move, release: finish, cancel: cleanup });
   };
-  const frameInClip = (event: React.PointerEvent<HTMLElement>, item: NleTimelineSceneItem) =>
-    Math.round(item.startFrame + (event.clientX - event.currentTarget.getBoundingClientRect().left) / pixels);
+  const frameInClip = (event: React.PointerEvent<HTMLElement>, item: NleTimelineSceneItem) => {
+    const raw = item.startFrame + (event.clientX - event.currentTarget.getBoundingClientRect().left) / pixels;
+    return (snap && !event.altKey ? snapTimelineEdges([raw], frame, snapBoundaries, pixels) : undefined)?.frame ?? quantize(raw);
+  };
   const begin = (event: React.PointerEvent<HTMLElement>, item: NleTimelineSceneItem, mode: "move" | TrimEdge, track: NleTimelineSceneTrack) => {
     if (gestureBlocked || (busy && tool !== "select") || event.button !== 0) return;
     event.stopPropagation();
@@ -623,22 +623,22 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
     onSelect(event.metaKey || event.ctrlKey ? [...new Set([...selection, item.id])] : [item.id]);
     const { start, duration } = itemWindow(item, pendingTrims);
     const end = start + duration;
-    const minimum = mode === "end" ? Math.max(range.minimum, Math.ceil(start + 1)) : range.minimum;
-    const maximum = mode === "start" ? Math.min(range.maximum, Math.floor(end - 1)) : range.maximum;
+    const minimum = mode === "end" ? Math.max(range.minimum, start + fps / studioPointerTimeBase) : range.minimum;
+    const maximum = mode === "start" ? Math.min(range.maximum, end - fps / studioPointerTimeBase) : range.maximum;
     dragBoundary(event, mode === "start" ? start : end, minimum, maximum, [item.id],
-      atFrame => ({ kind: "item-edges", edits: [{ item: item.id, edge: mode, atFrame }] }),
-      atFrame => onTrimGesture(item.id, mode, atFrame));
+      position => ({ kind: "item-edges", edits: [{ item: item.id, edge: mode, position, at: editTime(position) }] }),
+      position => onTrimGesture(item.id, mode, position));
   };
 
   const resizeTransition = (event: React.PointerEvent<HTMLButtonElement>, edge: TrimEdge, window: TransitionWindow,
-    range: NleStudioTrimRange) => {
+    range: TimelinePositionRange) => {
     const direction = edge === "start" ? -1 : 1;
     const boundary = (frames: number) => window.middle + direction * frames / 2;
-    const duration = (at: number) => Math.round(direction * (at - window.middle) * 2);
+    const duration = (at: number) => direction * (at - window.middle) * 2;
     const limits = [boundary(range.minimum), boundary(range.maximum)];
     dragBoundary(event, window[edge], Math.min(...limits), Math.max(...limits), [window.incoming, window.outgoing],
       at => ({ kind: "transition-duration", transition: window.id, duration: duration(at) }),
-      at => onTransitionResize(window.id, duration(at)), at => boundary(duration(at)));
+      at => onTransitionResize(window.id, duration(at)), at => boundary(quantize(duration(at))));
   };
 
   return <motion.section ref={ref} className="nle-timeline" {...fadeMotion(reduced)} inert={!present}>
@@ -665,6 +665,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
           onClick={() => setSourceInteraction(undefined)}><X size={14}/></IconButton>
       </div>}
       <IconButton label={localize("吸附", "Snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
+      <IconButton label={localize("帧网格", "Frame grid")} aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><Grid2X2 size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={localize("适合时间线", "Fit timeline")} onClick={fit}><Scan size={18} strokeWidth={1.6}/></IconButton>
       <div className="nle-zoom">
         <IconButton label={localize("缩小", "Zoom out")} disabled={zoom <= minZoom} onClick={() => stepZoom(-1, frame)}><CircleMinus size={18} strokeWidth={1.6}/></IconButton>
@@ -676,7 +677,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
         <IconButton label={localize("放大", "Zoom in")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, frame)}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
       </div>
     </div>
-    <motion.div layoutScroll data-frame-pixels={pixels} data-snap={snap} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
+    <motion.div layoutScroll data-frame-pixels={pixels} data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
       tabIndex={-1} role="region" aria-label={localize("时间线编辑区", "Timeline editor")} data-source-pick={sourcePick !== undefined ? "" : undefined}
       onClickCapture={event => {
         if (sourcePick === undefined || !(event.target instanceof Element)) return;
@@ -695,7 +696,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
     }} onPointerDown={event => {
       if (tool === "select") startMarquee(event);
       else if ((tool === "left" || tool === "right") && !(event.target as Element).closest(".nle-clip,.nle-track-label,.nle-ruler,button")) {
-        const bounds = event.currentTarget.getBoundingClientRect(); onSelect(directionalSelection(scene, Math.max(0, Math.round((event.clientX - bounds.left - timelineOrigin + event.currentTarget.scrollLeft) / pixels)), tool));
+        const bounds = event.currentTarget.getBoundingClientRect(); onSelect(directionalSelection(scene, Math.max(0, quantize((event.clientX - bounds.left - timelineOrigin + event.currentTarget.scrollLeft) / pixels)), tool));
       }
     }} onPointerLeave={() => setCutCursor(undefined)}>
       <div className="nle-tracks" style={{ width: timelineOrigin + width, minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
@@ -707,7 +708,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
           const TrackIcon = studioIcons[track.role];
           const picture = track.kind === "picture";
           const audio = track.kind === "audio" || track.items.some(item => item.signals.audio);
-          const hasLayout = track.ownLayoutCount > 0;
+          const hasLayout = track.layoutCount > 0;
           const PictureIcon = picture ? Eye : unavailableTrackIcons.picture;
           const AudioIcon = audio ? Volume2 : unavailableTrackIcons.audio;
           const LayoutIcon = hasLayout ? trackLayoutLinkIcons.available : trackLayoutLinkIcons.unavailable;
@@ -716,7 +717,7 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
           const intervals = [...track.items].sort((left, right) => left.startFrame - right.startFrame);
           let end = 0;
           const gaps = intervals.flatMap(item => {
-            const gap = Math.ceil(end) < Math.floor(item.startFrame) ? [{ start: Math.ceil(end), end: Math.floor(item.startFrame) }] : [];
+            const gap = end < item.startFrame ? [{ start: end, end: item.startFrame }] : [];
             end = Math.max(end, item.startFrame + item.durationFrames);
             return gap;
           });
@@ -849,16 +850,18 @@ export function Timeline({ session, editVersion, frame, playing, reveal, selecti
               const duration = timecode(end - start, fps);
               const label = `${title} · ${duration}`;
               const selected = selectedTransition === id;
-              const rollRange = session.timeline.rollRanges[id];
-              const durationRange = session.timeline.transitionDurationRanges[id];
+              const exactRollRange = session.timeline.rollRanges[id];
+              const rollRange = exactRollRange === undefined ? undefined : timeRange(exactRollRange);
+              const exactDurationRange = session.timeline.transitionDurationRanges[id];
+              const durationRange = exactDurationRange === undefined ? undefined : timeRange(exactDurationRange);
               const rollEdge = selection.includes(outgoing) ? "end" : selection.includes(incoming) ? "start" : undefined;
               const handlesVisible = tool === "select" && sourcePick === undefined && placement === undefined && itemDrag === undefined;
               const endpointsBusy = gestureBlocked || pendingTrims.some(edit => edit.item === outgoing || edit.item === incoming);
               const rollBlocked = endpointsBusy || pending.some(edit => edit.kind === "transition-duration" && edit.transition === id);
-              const rollAt = (atFrame: number): BoundaryChange => ({ kind: "item-edges", edits: [
-                { item: outgoing, edge: "end", atFrame }, { item: incoming, edge: "start", atFrame },
+              const rollAt = (position: number): BoundaryChange => ({ kind: "item-edges", edits: [
+                { item: outgoing, edge: "end", position, at: editTime(position) }, { item: incoming, edge: "start", position, at: editTime(position) },
               ] });
-              const roll = (atFrame: number) => onRoll(outgoing, incoming, atFrame);
+              const roll = (position: number) => onRoll(outgoing, incoming, position);
               const cached = pictureRoom?.get(id);
               const resolved = cached?.incoming === incoming && cached.outgoing === outgoing ? cached : undefined;
               const left = sceneItems.get(outgoing), right = sceneItems.get(incoming);

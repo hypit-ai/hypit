@@ -1,9 +1,10 @@
+import type { NlePictureSelection } from "./picture-demand.js";
 import { pictureItemClock, selectItemPictureSource } from "./transition-picture-time.js";
 import { resolvedMediaSource } from "./media.js";
 import { sealCompilationGraph } from "./program.js";
 import { invertSpatialMap, sealLocalSpatialDomain, sealSpatialMap, type LocalSpatialDomain, type SpatialMap } from "./spatial.js";
 import type {
-  AudioNode, CompilationGraph, NlePicturePlacementPart, NleTransitionPictureEdgeRoom, Occurrence, PictureLayoutRead, PictureNode, PictureRead, ResolvedSource,
+  AudioNode, CompilationGraph, NlePicturePlacementPart, NleTransitionPictureEdgeRoom, Occurrence, PictureNode, PictureRead, ResolvedSource,
 } from "./types.js";
 import type { HtmlPictureReconstruction } from "@hypit/html-program";
 import {
@@ -30,10 +31,6 @@ import {
   assertIdentity,
   assertNleProject,
   findNleComposition,
-  findNleLayoutItem,
-  nleLayoutItemSourceMap,
-  resolveNlePictureLayoutAt,
-  sliceNleTimeMapping,
   selectNleCompositionOutputs,
   nleItemEnd,
   nleCompositionSourceMap,
@@ -139,25 +136,22 @@ function placementMap(
   });
 }
 
-export function resolveComponentPicture(project: NleProject, composition: NleComposition, track: NleTrack,
+export function resolveComponentPicture(project: NleProject, track: NleTrack,
   item: NleComponentItem, host: NleRenderResolver) {
   const media = Object.fromEntries(Object.entries(item.media ?? {}).map(([input, asset]) => [input, host.resolveMedia(asset)]));
   const bounds = host.componentDefinitions.resolve(project, item, track);
   const requested = nleTimeMappingRequiredDuration(item.sourceTime);
-  const requestedSourceDuration = compareExactTemporalValues(requested, exactTemporalZero()) > 0
+  const requiredDuration = compareExactTemporalValues(requested, exactTemporalZero()) > 0
     ? requested : bounds.kind === "timed" && bounds.duration !== undefined ? bounds.duration : item.duration;
-  const { width, height } = resolveNlePictureLayoutAt(composition, item.picture.layout, item.start, host.resolveLayout);
-  const space = { frame: { width, height } };
   const resolved = resolveNleComponentItem(project, item);
   return {
-    picture: host.resolveComponent(resolved, { project, composition, track, item: resolved, media, requestedSourceDuration, space }),
-    duration: bounds.kind === "timed" ? bounds.duration ?? requestedSourceDuration : undefined,
+    picture: host.resolveComponent(resolved, { media }),
+    duration: bounds.kind === "timed" ? bounds.duration ?? requiredDuration : undefined,
   };
 }
 
 function resolveItem(
   project: NleProject,
-  composition: NleComposition,
   track: NleTrack,
   item: NlePresentItem,
   host: NleRenderResolver,
@@ -173,7 +167,7 @@ function resolveItem(
     return resolvedMediaSource(`${item.id}:source`, media);
   }
   assert(item.source === "component", `NLE Item ${item.id} is not a resolvable Media or Component source.`);
-  const { picture: { region, visual }, duration } = resolveComponentPicture(project, composition, track, item, host);
+  const { picture: { region, visual }, duration } = resolveComponentPicture(project, track, item, host);
   assert(region !== "intrinsic", `NLE Item ${item.id} requires a measured Picture extent.`);
   return {
     content: { kind: "visual", visual },
@@ -194,11 +188,10 @@ function pictureRead(
   picture: NonNullable<ResolvedSource["picture"]>,
   reconstruction: HtmlPictureReconstruction | undefined,
   window?: NleTimeMapping,
-  component?: PictureRead["component"],
 ): PictureRead {
   if (picture.time === undefined) {
     assert(reconstruction === undefined, `NLE Item ${item.id} reconstruction requires a timed Picture.`);
-    return { kind: "constant", spatialDomain: picture.spatialDomain, ...(component === undefined ? {} : { component }) };
+    return { kind: "constant", spatialDomain: picture.spatialDomain };
   }
   return {
     kind: "signal",
@@ -206,7 +199,6 @@ function pictureRead(
     mapping: window === undefined ? sourceMap(item, domain, picture.time) : sealTemporalMap({
       stages: [{ target: domain, source: picture.time, pieces: window.pieces }],
     }),
-    ...(component === undefined ? {} : { component }),
     ...(reconstruction === undefined ? {} : { reconstruction }),
   };
 }
@@ -223,25 +215,6 @@ function bindControls(
     assertIdentity(name, `NLE ${id} control name`);
     return [name, mapping({ id: `${id}:${name}`, duration })];
   }));
-}
-
-function pictureLayoutRead(composition: NleComposition, item: NlePresentItem, host: NleRenderResolver,
-  domain: LocalTemporalDomain, authoredTime: LocalTemporalDomain, placementClock?: TemporalMap,
-): PictureLayoutRead | undefined {
-  const binding = item.picture!.layout;
-  if (!("item" in binding)) return undefined;
-  const provider = findNleLayoutItem(composition, binding.item);
-  const source = host.resolveLayout(provider.path);
-  const sourceDomain = nleLayoutItemSourceMap(provider, source).stages[0]!.source;
-  const selected = sliceNleTimeMapping(provider.sourceTime, provider.duration, {
-    start: subtractExactTemporalValues(item.start, provider.start),
-    end: subtractExactTemporalValues(nleItemEnd(item), provider.start),
-  });
-  const mapping = placementClock === undefined ? operatorControlMapping(selected, item.start, domain, sourceDomain)
-    : composeTemporalMaps(placementClock, sealTemporalMap({ stages: [{
-      target: authoredTime, source: sourceDomain, pieces: selected.pieces,
-    }] }));
-  return { source, mapping };
 }
 
 function operatorControlMapping(
@@ -267,18 +240,15 @@ function operatorControlMapping(
   }] });
 }
 
+type ProcessContext = NleProcessRenderContext & {
+  readonly scope: { readonly kind: "occurrence" | "adjust"; readonly item: NlePresentItem | NleAdjustItem };
+};
+
 function processContext(
-  project: NleProject,
-  composition: NleComposition,
-  track: NleTrack,
   process: NleProcess,
-  scope: NleProcessRenderContext["scope"],
-): NleProcessRenderContext {
+  scope: ProcessContext["scope"],
+): ProcessContext {
   return {
-    project,
-    composition,
-    track,
-    process,
     parameters: process.parameters,
     scope,
     controlDuration: nleProcessControlDuration(process.controlTime),
@@ -289,7 +259,7 @@ function pictureProcessNode(
   nodes: Record<string, PictureNode>,
   input: string,
   process: NleProcess,
-  context: NleProcessRenderContext,
+  context: ProcessContext,
   host: NleRenderResolver,
   parent: LocalTemporalDomain,
   itemClock?: TemporalMap,
@@ -321,7 +291,7 @@ function audioProcessNode(
   nodes: Record<string, AudioNode>,
   input: string,
   process: NleProcess,
-  context: NleProcessRenderContext,
+  context: ProcessContext,
   host: NleRenderResolver,
   parent: LocalTemporalDomain,
 ): string {
@@ -412,15 +382,198 @@ function preimageRanges(
       : []);
 }
 
+export type NleItemLoweringContext = {
+  readonly duration: ExactTemporalValue;
+  readonly domain: LocalTemporalDomain;
+  readonly pictureDomain: LocalSpatialDomain;
+  readonly pictureWindow: TemporalRange | undefined;
+  readonly selection?: NlePictureSelection;
+  readonly needsPicture: boolean;
+  readonly needsAudio: boolean;
+  readonly processInput?: string;
+};
+
+export function lowerPresent(project: NleProject, composition: NleComposition, track: NleTrack, item: NlePresentItem,
+  host: NleRenderResolver, children: Map<string, CompilationGraph>, context: NleItemLoweringContext, record?: RecordItemLowering) {
+  const { duration, domain, pictureDomain, needsPicture, needsAudio, pictureWindow } = context;
+  const id = item.id;
+  const occurrences: Record<string, Occurrence> = {};
+  const pictureNodes: Record<string, PictureNode> = {};
+  const audioNodes: Record<string, AudioNode> = {};
+  const itemPictureRoots = new Map<string, string>();
+  const itemAudioRoots = new Map<string, string>();
+  const placements = new Map<string, NlePicturePlacementPart>();
+  const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
+  const finish = () => ({ occurrences, pictureNodes, audioNodes, itemPictureRoots, itemAudioRoots, placements, movingRoom });
+  const range = { start: item.start, end: nleItemEnd(item) };
+  const pictureRange = limitProgrammeRange(pictureWindow ?? range, duration);
+  const authoredTime = sealLocalTemporalDomain({ id: `${id}:time`, duration: item.duration });
+  const localRange = pictureRange === range ? undefined : {
+    start: subtractExactTemporalValues(pictureRange.start, item.start),
+    end: subtractExactTemporalValues(pictureRange.end, item.start),
+  };
+  const pictureTime = localRange === undefined ? authoredTime : sealLocalTemporalDomain({
+    id: `${id}:picture-time`, duration: subtractExactTemporalValues(pictureRange.end, pictureRange.start),
+  });
+  const itemClock = localRange === undefined ? undefined : { pieces: pictureItemClock(item.duration, localRange) };
+  const placementClock = itemClock === undefined ? undefined
+    : operatorControlMapping(itemClock, pictureRange.start, domain, authoredTime);
+  const layout = needsPicture ? resolveNlePictureLayout(item.picture!.layout) : undefined;
+  const extendedSource = (source: LocalTemporalDomain, readable?: readonly TemporalRange[]) => localRange === undefined
+    ? item.sourceTime : selectItemPictureSource(item.sourceTime, authoredTime, source, localRange, readable, (edge, observation) => {
+      const room = movingRoom.get(id) ?? {};
+      // A Component can resolve a different source duration after an Item edit.
+      room[edge] = item.source === "component" ? { duration: observation.duration } : observation;
+      movingRoom.set(id, room);
+    });
+  const placePicture = (input: string, space: LocalSpatialDomain) => {
+    const picture = item.picture!;
+    const localPicture = itemSpace(item, layout!);
+    const fitted = `${id}:picture-fitted`;
+    const placed = `${id}:picture-placed`;
+    const restricted = `${id}:picture-range`;
+    let root = fitItemPicture(pictureNodes, placements, item, input, fitted, localPicture, space);
+    for (const process of item.picture!.processes ?? []) {
+      if (!process.enabled) continue;
+      const applied = pictureProcessNode(pictureNodes, root, process,
+        processContext(process, { kind: "occurrence", item }), host, domain, placementClock);
+      if (applied !== root) placements.set(applied, { kind: "bounds", item: id });
+      root = applied;
+    }
+    pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
+    placements.set(placed, { kind: "position", item: id });
+    pictureNodes[restricted] = { kind: "restrict", input: placed, range: pictureRange };
+    itemPictureRoots.set(id, restricted);
+  };
+  const placeAudio = (input: string) => {
+    let root = input;
+    for (const process of item.audio!.processes ?? []) {
+      if (!process.enabled) continue;
+      root = audioProcessNode(audioNodes, root, process,
+        processContext(process, { kind: "occurrence", item }), host, domain);
+    }
+    const restricted = `${id}:audio-range`;
+    audioNodes[restricted] = { kind: "restrict", input: root, range };
+    itemAudioRoots.set(id, restricted);
+  };
+
+  if (item.source === "composition") {
+    const source = findNleComposition(project, item.composition);
+    const key = JSON.stringify([source.id, needsPicture, needsAudio]);
+    let child = children.get(key);
+    if (child === undefined) {
+      const lowered = lowerComposition(project, source, host, { picture: needsPicture, audio: needsAudio }, children, record, context.selection);
+      child = lowered.picture === undefined && lowered.audio === undefined ? lowered : sealCompilationGraph(lowered, false);
+      children.set(key, child);
+    }
+    const mapping = nleCompositionSourceMap(item, child.domain);
+    if (needsPicture) {
+      const body = `${id}:composition-picture`;
+      pictureNodes[body] = { kind: "composition", child, start: item.start, mapping };
+      let input = body;
+      if (localRange !== undefined) {
+        const visible = nleVisibleCompositionTime(item);
+        const handles = selectItemPictureSource(visible, authoredTime, child.domain, localRange, undefined, (edge, observation) => {
+          const room = movingRoom.get(id) ?? {};
+          room[edge] = observation;
+          movingRoom.set(id, room);
+        });
+        const nodes = [body];
+        const extended = `${id}:composition-handles`;
+        for (const [edge, start, end] of [["start", pictureRange.start, range.start], ["end", range.end, pictureRange.end]] as const) {
+          if (compareExactTemporalValues(start, end) >= 0) continue;
+          const restricted = `${extended}:${edge}`;
+          pictureNodes[restricted] = { kind: "restrict", input: extended, range: { start, end } };
+          nodes.push(restricted);
+        }
+        if (nodes.length > 1) {
+          pictureNodes[extended] = { kind: "composition", child, start: pictureRange.start,
+            mapping: sealTemporalMap({ stages: [{ target: pictureTime, source: child.domain, pieces: handles.pieces }] }) };
+          input = `${id}:composition-picture-with-handles`;
+          pictureNodes[input] = { kind: "over", inputs: nodes };
+        }
+      }
+      placePicture(input, child.pictureDomain!);
+    }
+    if (needsAudio) {
+      const input = `${id}:composition-audio`;
+      const boundaries = item.sourceWindow?.boundaries;
+      audioNodes[input] = child.audio === undefined ? { kind: "silence" } : { kind: "composition", child, start: item.start, mapping,
+        ...(boundaries === undefined ? {} : { boundaries }) };
+      placeAudio(input);
+    }
+    return finish();
+  }
+
+  const resolved = resolveItem(project, track, item, host);
+  const picture = needsPicture ? resolved.picture : undefined;
+  const audio = needsAudio ? resolved.audio : undefined;
+  assert(!needsPicture || picture !== undefined, `NLE Item ${id} requires a Picture source.`);
+  assert(!needsAudio || audio !== undefined, `NLE Item ${id} requires an Audio source.`);
+  const reconstruction = "asset" in item ? item.picture?.reconstruction : undefined;
+  const member = resolved.content.kind === "media" ? resolved.content.media.interpretation.picture : undefined;
+  const readable = localRange !== undefined && member?.kind === "signal" ? (() => {
+    const source = member.map.stages.at(-1)!.source;
+    return preimageRanges(member.map, source, { start: exactTemporalZero(), end: source.duration });
+  })() : undefined;
+  const occurrence = (occurrenceId: string, time: LocalTemporalDomain, start: ExactTemporalValue,
+    picture?: PictureRead, audio?: TemporalMap) => {
+    occurrences[occurrenceId] = {
+      id: occurrenceId, content: resolved.content, domain: time,
+      placement: { parent: domain, start, active: { start: exactTemporalZero(), end: time.duration } },
+      ...(picture === undefined ? {} : { picture }),
+      ...(audio === undefined ? {} : { audio }),
+    };
+  };
+  const pictureReadValue = picture === undefined ? undefined : pictureRead(item, pictureTime, picture,
+    reconstruction === undefined ? undefined : host.resolvePictureReconstruction(reconstruction, {}),
+    itemClock === undefined || picture.time === undefined ? undefined : extendedSource(picture.time, readable));
+
+  const pictureId = localRange === undefined ? id : `${id}:picture-read`;
+  const audioRead = audio === undefined ? undefined : sourceMap(item, authoredTime, audio);
+  if (localRange === undefined) occurrence(id, authoredTime, item.start, pictureReadValue, audioRead);
+  else {
+    occurrence(pictureId, pictureTime, pictureRange.start, pictureReadValue);
+    if (audioRead !== undefined) occurrence(id, authoredTime, item.start, undefined, audioRead);
+  }
+  if (picture !== undefined) {
+    const input = `${id}:picture`;
+    pictureNodes[input] = { kind: "use", occurrence: pictureId };
+    placePicture(input, picture.spatialDomain);
+  }
+  if (audio !== undefined) {
+    const input = `${id}:audio`;
+    audioNodes[input] = { kind: "use", occurrence: id };
+    placeAudio(input);
+  }
+  return finish();
+}
+
+export function lowerItem(project: NleProject, composition: NleComposition, track: NleTrack,
+  item: NlePresentItem | NleAdjustItem, host: NleRenderResolver, children: Map<string, CompilationGraph>,
+  context: NleItemLoweringContext, record?: RecordItemLowering): ReturnType<typeof lowerPresent> {
+  if (item.kind === "present") return lowerPresent(project, composition, track, item, host, children, context, record);
+  if (context.processInput === undefined) throw new Error(`NLE Adjust ${item.id} has no bound Picture input.`);
+  const pictureNodes: Record<string, PictureNode> = {};
+  const root = pictureProcessNode(pictureNodes, context.processInput, item, processContext(item, { kind: "adjust", item }), host, context.domain);
+  return { occurrences: {}, pictureNodes, audioNodes: {}, itemPictureRoots: new Map([[item.id, root]]),
+    itemAudioRoots: new Map(), placements: new Map(), movingRoom: new Map() };
+}
+
+export type RecordItemLowering = (composition: NleComposition, track: NleTrack, item: NlePresentItem | NleAdjustItem,
+  context: NleItemLoweringContext, value: ReturnType<typeof lowerPresent>) => void;
+
 function lowerComposition(
   project: NleProject,
   composition: NleComposition,
   host: NleRenderResolver,
   outputs: NleCompositionOutputs,
   children: Map<string, CompilationGraph>,
+  record?: RecordItemLowering,
+  selection?: NlePictureSelection,
 ): CompilationGraph {
   const { programmeEnd: duration, located, matteByContent, pictureOrder, audioOrder, requiredPicture, requiredAudio } =
-    selectNleCompositionOutputs(project, composition, outputs);
+    selection?.(composition) ?? selectNleCompositionOutputs(project, composition, outputs);
   assert(compareExactTemporalValues(duration, exactTemporalZero()) > 0,
     `NLE Composition ${composition.id} has no Picture or Audio placements in its programme.`);
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration });
@@ -455,171 +608,19 @@ function lowerComposition(
   const placements = new Map<string, NlePicturePlacementPart>();
   const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
   for (const [id, { item, track }] of located) {
-    const needsPicture = requiredPicture.has(id);
-    const needsAudio = requiredAudio.has(id);
+    const needsPicture = requiredPicture.has(id), needsAudio = requiredAudio.has(id);
     if (!needsPicture && !needsAudio) continue;
     assert(item.kind === "present", `NLE source Item ${item.id} is not a Present.`);
-    const range = { start: item.start, end: nleItemEnd(item) };
-    const pictureRange = limitProgrammeRange(pictureWindows.get(id) ?? range, duration);
-    const authoredTime = sealLocalTemporalDomain({ id: `${id}:time`, duration: item.duration });
-    const localRange = pictureRange === range ? undefined : {
-      start: subtractExactTemporalValues(pictureRange.start, item.start),
-      end: subtractExactTemporalValues(pictureRange.end, item.start),
-    };
-    const pictureTime = localRange === undefined ? authoredTime : sealLocalTemporalDomain({
-      id: `${id}:picture-time`, duration: subtractExactTemporalValues(pictureRange.end, pictureRange.start),
-    });
-    const itemClock = localRange === undefined ? undefined : { pieces: pictureItemClock(item.duration, localRange) };
-    const placementClock = itemClock === undefined ? undefined
-      : operatorControlMapping(itemClock, pictureRange.start, domain, authoredTime);
-    const layout = needsPicture ? resolveNlePictureLayoutAt(composition, item.picture!.layout, item.start, host.resolveLayout) : undefined;
-    const layoutRead = needsPicture ? pictureLayoutRead(composition, item, host, domain, authoredTime, placementClock) : undefined;
-    const extendedSource = (source: LocalTemporalDomain, readable?: readonly TemporalRange[]) => localRange === undefined
-      ? item.sourceTime : selectItemPictureSource(item.sourceTime, authoredTime, source, localRange, readable, (edge, observation) => {
-        const room = movingRoom.get(id) ?? {};
-        // A Component can resolve a different source duration after an Item edit.
-        room[edge] = item.source === "component" ? { duration: observation.duration } : observation;
-        movingRoom.set(id, room);
-      });
-    const placePicture = (input: string, space: LocalSpatialDomain) => {
-      const picture = item.picture!;
-      const localPicture = itemSpace(item, layout!);
-      const fitted = `${id}:picture-fitted`;
-      const placed = `${id}:picture-placed`;
-      const restricted = `${id}:picture-range`;
-      const read = layoutRead;
-      let root: string;
-      if (read !== undefined) {
-        const sampled = cropNlePictureSource(space.region, picture.crop);
-        const cropped = sampled === space.region ? input : `${fitted}:source-crop`;
-        if (cropped !== input) pictureNodes[cropped] = { kind: "crop", input, region: sampled };
-        pictureNodes[fitted] = { kind: "layout-fit", input: cropped, target: localPicture, read, sample: sampled };
-        root = fitted;
-      } else {
-        root = fitItemPicture(pictureNodes, placements, item, input, fitted, localPicture, space);
-      }
-      for (const process of item.picture!.processes ?? []) {
-        if (!process.enabled) continue;
-        const applied = pictureProcessNode(pictureNodes, root, process,
-          processContext(project, composition, track, process, { kind: "occurrence", item }), host, domain, placementClock);
-        if (read === undefined && applied !== root) placements.set(applied, { kind: "bounds", item: id });
-        root = applied;
-      }
-      pictureNodes[placed] = read === undefined
-        ? { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) }
-        : { kind: "layout-place", input: root, target: pictureDomain, read };
-      if (read === undefined) placements.set(placed, { kind: "position", item: id });
-      pictureNodes[restricted] = { kind: "restrict", input: placed, range: pictureRange };
-      itemPictureRoots.set(id, restricted);
-    };
-    const placeAudio = (input: string) => {
-      let root = input;
-      for (const process of item.audio!.processes ?? []) {
-        if (!process.enabled) continue;
-        root = audioProcessNode(audioNodes, root, process,
-          processContext(project, composition, track, process, { kind: "occurrence", item }), host, domain);
-      }
-      const restricted = `${id}:audio-range`;
-      audioNodes[restricted] = { kind: "restrict", input: root, range };
-      itemAudioRoots.set(id, restricted);
-    };
-
-    if (item.source === "composition") {
-      const source = findNleComposition(project, item.composition);
-      const key = JSON.stringify([source.id, needsPicture, needsAudio]);
-      let child = children.get(key);
-      if (child === undefined) {
-        const lowered = lowerComposition(project, source, host, { picture: needsPicture, audio: needsAudio }, children);
-        child = lowered.picture === undefined && lowered.audio === undefined ? lowered : sealCompilationGraph(lowered, false);
-        children.set(key, child);
-      }
-      const mapping = nleCompositionSourceMap(item, child.domain);
-      if (needsPicture) {
-        const body = `${id}:composition-picture`;
-        pictureNodes[body] = { kind: "composition", child, start: item.start, mapping };
-        let input = body;
-        if (localRange !== undefined) {
-          const visible = nleVisibleCompositionTime(item);
-          const handles = selectItemPictureSource(visible, authoredTime, child.domain, localRange, undefined, (edge, observation) => {
-            const room = movingRoom.get(id) ?? {};
-            room[edge] = observation;
-            movingRoom.set(id, room);
-          });
-          const nodes = [body];
-          const extended = `${id}:composition-handles`;
-          for (const [edge, start, end] of [["start", pictureRange.start, range.start], ["end", range.end, pictureRange.end]] as const) {
-            if (compareExactTemporalValues(start, end) >= 0) continue;
-            const restricted = `${extended}:${edge}`;
-            pictureNodes[restricted] = { kind: "restrict", input: extended, range: { start, end } };
-            nodes.push(restricted);
-          }
-          if (nodes.length > 1) {
-            pictureNodes[extended] = { kind: "composition", child, start: pictureRange.start,
-              mapping: sealTemporalMap({ stages: [{ target: pictureTime, source: child.domain, pieces: handles.pieces }] }) };
-            input = `${id}:composition-picture-with-handles`;
-            pictureNodes[input] = { kind: "over", inputs: nodes };
-          }
-        }
-        placePicture(input, child.pictureDomain!);
-      }
-      if (needsAudio) {
-        const input = `${id}:composition-audio`;
-        const boundaries = item.sourceWindow?.boundaries;
-        audioNodes[input] = child.audio === undefined ? { kind: "silence" } : { kind: "composition", child, start: item.start, mapping,
-          ...(boundaries === undefined ? {} : { boundaries }) };
-        placeAudio(input);
-      }
-      continue;
-    }
-
-    const resolved = resolveItem(project, composition, track, item, host);
-    const picture = needsPicture ? resolved.picture : undefined;
-    const audio = needsAudio ? resolved.audio : undefined;
-    assert(!needsPicture || picture !== undefined, `NLE Item ${id} requires a Picture source.`);
-    assert(!needsAudio || audio !== undefined, `NLE Item ${id} requires an Audio source.`);
-    const reconstruction = "asset" in item ? item.picture?.reconstruction : undefined;
-    const member = resolved.content.kind === "media" ? resolved.content.media.interpretation.picture : undefined;
-    const readable = localRange !== undefined && member?.kind === "signal" ? (() => {
-      const source = member.map.stages.at(-1)!.source;
-      return preimageRanges(member.map, source, { start: exactTemporalZero(), end: source.duration });
-    })() : undefined;
-    const occurrence = (occurrenceId: string, time: LocalTemporalDomain, start: ExactTemporalValue,
-      picture?: PictureRead, audio?: TemporalMap) => {
-      occurrences[occurrenceId] = {
-        id: occurrenceId, content: resolved.content, domain: time,
-        placement: { parent: domain, start, active: { start: exactTemporalZero(), end: time.duration } },
-        ...(picture === undefined ? {} : { picture }),
-        ...(audio === undefined ? {} : { audio }),
-      };
-    };
-    const pictureReadValue = picture === undefined ? undefined : pictureRead(item, pictureTime, picture,
-      reconstruction === undefined ? undefined : host.resolvePictureReconstruction(reconstruction, { project, composition, track, item }),
-      itemClock === undefined || picture.time === undefined ? undefined : extendedSource(picture.time, readable),
-      resolved.content.kind !== "visual" ? undefined : {
-        itemDuration: item.duration,
-        frame: { width: layout!.width, height: layout!.height },
-        ...(itemClock === undefined ? {} : { clock: sealTemporalMap({
-          stages: [{ target: pictureTime, source: authoredTime, pieces: itemClock.pieces }],
-        }) }),
-        ...(layoutRead === undefined ? {} : { layout: layoutRead }),
-      });
-    const pictureId = localRange === undefined ? id : `${id}:picture-read`;
-    const audioRead = audio === undefined ? undefined : sourceMap(item, authoredTime, audio);
-    if (localRange === undefined) occurrence(id, authoredTime, item.start, pictureReadValue, audioRead);
-    else {
-      occurrence(pictureId, pictureTime, pictureRange.start, pictureReadValue);
-      if (audioRead !== undefined) occurrence(id, authoredTime, item.start, undefined, audioRead);
-    }
-    if (picture !== undefined) {
-      const input = `${id}:picture`;
-      pictureNodes[input] = { kind: "use", occurrence: pictureId };
-      placePicture(input, picture.spatialDomain);
-    }
-    if (audio !== undefined) {
-      const input = `${id}:audio`;
-      audioNodes[input] = { kind: "use", occurrence: id };
-      placeAudio(input);
-    }
+    const context = { duration, domain, pictureDomain, needsPicture, needsAudio, pictureWindow: pictureWindows.get(id), ...(selection === undefined ? {} : { selection }) };
+    const unit = lowerPresent(project, composition, track, item, host, children, context, record);
+    record?.(composition, track, item, context, unit);
+    Object.assign(occurrences, unit.occurrences);
+    Object.assign(pictureNodes, unit.pictureNodes);
+    Object.assign(audioNodes, unit.audioNodes);
+    for (const [key, value] of unit.itemPictureRoots) itemPictureRoots.set(key, value);
+    for (const [key, value] of unit.itemAudioRoots) itemAudioRoots.set(key, value);
+    for (const [key, value] of unit.placements) placements.set(key, value);
+    for (const [key, value] of unit.movingRoom) movingRoom.set(key, value);
   }
 
   const linearControlMappings = (
@@ -677,11 +678,6 @@ function lowerComposition(
       duration: value.duration,
     });
     const effect = host.resolveTransition(value, {
-      project,
-      composition,
-      track: outgoing.track,
-      outgoing: outgoing.item,
-      incoming: incoming.item,
       domain: transitionDomain,
     });
     const applied = `${value.id}:apply`;
@@ -743,7 +739,6 @@ function lowerComposition(
   let pictureRoot: string | undefined;
   for (const id of pictureOrder) {
     const { item, track } = located.get(id)!;
-    if (item.kind === "layout") continue;
     if (item.kind === "present") {
       const chain = chainByMember.get(id);
       if (chain !== undefined && chain.emit !== id) continue;
@@ -758,14 +753,12 @@ function lowerComposition(
     }
     const input = pictureRoot ?? `${composition.id}:transparent`;
     if (pictureRoot === undefined) pictureNodes[input] = { kind: "transparent", spatialDomain: pictureDomain };
-    const applied = pictureProcessNode(
-      pictureNodes,
-      input,
-      item,
-      processContext(project, composition, track, item, { kind: "adjust", item }),
-      host,
-      domain,
-    );
+    const context = { duration, domain, pictureDomain, needsPicture: true, needsAudio: false,
+      pictureWindow: undefined, processInput: input };
+    const unit = lowerItem(project, composition, track, item, host, children, context);
+    record?.(composition, track, item, context, unit);
+    Object.assign(pictureNodes, unit.pictureNodes);
+    const applied = unit.itemPictureRoots.get(item.id)!;
     const matte = matteByContent.get(id);
     if (matte !== undefined && input !== applied) {
       pictureRoot = `${id}:adjusted-picture`;
@@ -779,7 +772,6 @@ function lowerComposition(
   let audioRoot: string | undefined;
   for (const id of audioOrder) {
     const { item, track } = located.get(id)!;
-    if (item.kind === "layout") continue;
     if (item.kind === "present") {
       const contribution = itemAudioRoots.get(id);
       if (contribution === undefined) continue;
@@ -797,7 +789,7 @@ function lowerComposition(
       audioNodes,
       input,
       item,
-      processContext(project, composition, track, item, { kind: "adjust", item }),
+      processContext(item, { kind: "adjust", item }),
       host,
       domain,
     );
@@ -828,26 +820,22 @@ function lowerComposition(
 
 /** Deterministically project the selected Composition into one closed compilation graph. */
 export function lowerNleProject(project: NleProject, host: NleRenderResolver,
-  entry: NleComposition, outputs: NleCompositionOutputs): CompilationGraph {
+  entry: NleComposition, outputs: NleCompositionOutputs, record?: RecordItemLowering, selection?: NlePictureSelection): CompilationGraph {
   assertNleProject(project);
-  return sealCompilationGraph(lowerComposition(project, entry, host, outputs, new Map()));
+  return sealCompilationGraph(lowerComposition(project, entry, host, outputs, new Map(), record, selection));
 }
 
 /** Read one Component Picture on the owning Composition's clock, inside its own Picture extent. */
 export function lowerNleComponentPicture(project: NleProject, composition: NleComposition, track: NleTrack,
   item: NleComponentItem, host: NleRenderResolver): CompilationGraph {
-  const source = resolveItem(project, composition, track, item, host);
+  const source = resolveItem(project, track, item, host);
   assert(source.picture !== undefined, `NLE Component ${item.id} requires a Picture source.`);
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration: nleItemEnd(item) });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
-  const { width, height } = resolveNlePictureLayoutAt(composition, item.picture.layout, item.start, host.resolveLayout);
-  const layout = pictureLayoutRead(composition, item, host, domain, localTime);
   const occurrence = {
     id: item.id, domain: localTime, content: source.content,
     placement: { parent: domain, start: item.start, active: { start: exactTemporalZero(), end: item.duration } },
-    picture: pictureRead(item, localTime, source.picture, undefined, undefined, {
-      itemDuration: item.duration, frame: { width, height }, ...(layout === undefined ? {} : { layout }),
-    }),
+    picture: pictureRead(item, localTime, source.picture, undefined),
   };
   return sealCompilationGraph({
     id: `${project.id}:${composition.id}:${item.id}`,

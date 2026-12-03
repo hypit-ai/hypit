@@ -81,3 +81,5 @@
 .dropdown-positioner.nle-export-menu { z-index: 202; }
 .nle-titlebar-name { max-width: 40cqw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; font-weight: 600; border: 0; background: transparent; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { .studio-dialog, .studio-dialog-backdrop { transition: none; } }
+
+.nle-save-status { color: var(--muted); font-size: var(--font-size-caption); white-space: nowrap; }

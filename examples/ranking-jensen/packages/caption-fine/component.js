@@ -178,6 +178,14 @@ export const captionTypographyDefaults = {
     variantCaps: "normal", kerning: "auto",
 };
 
+export function captionMotionRate(value) {
+    const rate = record(value, "Fine Caption motionRate");
+    exactKeys(rate, ["numerator", "denominator"], "Fine Caption motionRate");
+    assert([rate.numerator, rate.denominator].every(value => Number.isSafeInteger(value) && value > 0),
+      "Fine Caption motionRate requires positive integer numerator and denominator.");
+    return rate;
+}
+
 export function compileCaptionFine(source, resolveTextFont) {
     const parameters = record(source.parameters, `Fine Caption ${source.id} parameters`);
     exactKeys(parameters, ["caption", "style"], `Fine Caption ${source.id} parameters`);
@@ -190,7 +198,7 @@ export function compileCaptionFine(source, resolveTextFont) {
         "textAlign", "maxWordsPerLine", "maxLines", "outlineColor", "outlineWidth",
         "shadowColor", "shadowBlur", "shadowOffsetX",
         "shadowOffsetY", "shadowSpread", "glow", "longShadow", "gradient", "opacity",
-        "cueBox", "activeBox", "karaoke", "activePaint", "entry", "exit", "atom", "activeResponse", "loop",
+        "cueBox", "activeBox", "karaoke", "activePaint", "motionRate", "atom", "activeResponse", "loop",
         "slideDistance", "attributeFaces",
         "underline", "activeUnderline", "strikethrough",
     ], `NLE Fine Caption ${item.id} style`);
@@ -298,19 +306,7 @@ export function compileCaptionFine(source, resolveTextFont) {
         angleDeg: optionalNumber(activeLongShadowInput?.angleDeg, longShadow.angleDeg, "Fine Caption activePaint.longShadow.angleDeg", -3600, 3600),
         steps: optionalInteger(activeLongShadowInput?.steps, Math.min(32, Math.max(1, Math.ceil(activeLongShadowDistance))), "Fine Caption activePaint.longShadow.steps", 1, 128),
     };
-    const entryInput = style.entry === undefined ? {} : record(style.entry, "Fine Caption entry");
-    exactKeys(entryInput, ["kind", "frames", "startScale"], "Fine Caption entry");
-    const entry = {
-        kind: optionalChoice(entryInput.kind, "none", oneShotMotions, "Fine Caption entry kind"),
-        frames: optionalInteger(entryInput.frames, 0, "Fine Caption entry frames", 0, 120),
-        ...(entryInput.startScale === undefined ? {} : { startScale: optionalNumber(entryInput.startScale, 1, "Fine Caption entry startScale", 0.01, 10) }),
-    };
-    const exitInput = style.exit === undefined ? {} : record(style.exit, "Fine Caption exit");
-    exactKeys(exitInput, ["kind", "frames"], "Fine Caption exit");
-    const exit = {
-        kind: optionalChoice(exitInput.kind, "none", oneShotMotions, "Fine Caption exit kind"),
-        frames: optionalInteger(exitInput.frames, 0, "Fine Caption exit frames", 0, 120),
-    };
+    const motionRate = captionMotionRate(style.motionRate);
     const atomInput = style.atom === undefined ? {} : record(style.atom, "Fine Caption atom");
     exactKeys(atomInput, ["enter", "enterFrames", "exit", "exitFrames", "reveal"], "Fine Caption atom");
     const atom = {
@@ -434,7 +430,7 @@ export function compileCaptionFine(source, resolveTextFont) {
     return {
             dependencies: text.dependencies,
             data: { timed: timed.map(({ id, timing }) => ({ timing, runs: paintRuns.get(id) })),
-                karaoke, cueBox, activeBox, entry, exit, atom,
+                karaoke, cueBox, activeBox, motionRate, atom,
                 activeResponse, loop, slideDistance, direction,
                 loopPaint: {
                     base: { fill: color, glow: { color: glow.color, opacity: glow.opacity, blur: glow.blur } },

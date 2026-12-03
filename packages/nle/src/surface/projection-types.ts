@@ -29,18 +29,18 @@ export type NleTimelineItemAffordances = NleTimelineAffordancePolicy & {
   readonly select: true;
   readonly setEnabled: boolean;
   readonly bindMatte: boolean;
-  readonly followLayout: boolean;
 };
 
 export type NleTimelineSceneItem = {
   readonly id: string;
   readonly track: string;
-  readonly kind: "present" | "adjust" | "layout";
-  readonly source: NlePresentItem["source"] | "adjust" | "layout";
+  readonly kind: "present" | "adjust";
+  readonly source: NlePresentItem["source"] | "adjust";
   readonly signals: { readonly picture: boolean; readonly audio: boolean };
   readonly nestedComposition?: string;
-  readonly layoutItem?: string;
   readonly enabled: boolean;
+  readonly start: ExactTemporalValue;
+  readonly end: ExactTemporalValue;
   readonly startFrame: number;
   readonly durationFrames: number;
   readonly group?: string;
@@ -59,7 +59,7 @@ export type NleTimelineSceneTrack = {
   readonly pictureEnabled: boolean;
   readonly audioEnabled: boolean;
   readonly locked: boolean;
-  readonly ownLayoutCount: number;
+  readonly layoutCount: number;
   readonly layoutLinked: boolean;
   readonly items: readonly NleTimelineSceneItem[];
 };
@@ -102,8 +102,6 @@ export type NleSpatialItemCapabilities = {
   readonly setFit: boolean;
   readonly setFocus: boolean;
   readonly setCrop: boolean;
-  readonly followLayout: boolean;
-  readonly unfollowLayout: boolean;
 };
 
 export type NleCanvasAffordancePolicy = {
@@ -121,7 +119,6 @@ export type NleCanvasSceneLayer = {
   readonly enabled: boolean;
   readonly trackPictureEnabled: boolean;
   readonly layout?: NlePictureLayout;
-  readonly layoutItem?: string;
   readonly crop?: NlePictureCrop;
   readonly content?: NlePictureRect;
   readonly affordances: {
@@ -181,7 +178,6 @@ export type NleInspectorSlider = {
 
 export const nlePictureInspectorSections = {
   placement: "nle-picture-layout",
-  trajectory: "nle-layout-source",
   crop: "nle-picture-crop",
 } as const;
 

@@ -23,6 +23,7 @@ const elementDuration = 200, softEasing = 'cubic-bezier(.4,0,.2,1)';
 
 function clearSurface(surface: HTMLElement) {
   delete surface.dataset.connectionReceiving;
+  delete surface.dataset.connectionRejected;
   surface.style.removeProperty('transform');
   surface.style.removeProperty('transform-origin');
   surface.style.removeProperty('transition');
@@ -38,13 +39,15 @@ export class ReceivingMotion {
   private pointer: { x: number; y: number } | null = null;
 
   /** Follows the pointer over `surface`, or settles the current surface back to rest when `surface` is null. */
-  track(surface: HTMLElement | null, clientX: number, clientY: number) {
+  track(surface: HTMLElement | null, clientX: number, clientY: number, compatible = true) {
     if (surface !== this.surface) {
       if (this.surface) clearSurface(this.surface);
       this.surface = surface;
       this.current = restMotion;
     }
     if (!surface) return;
+    if (compatible) delete surface.dataset.connectionRejected;
+    else surface.dataset.connectionRejected = 'true';
     if (reducedMotion()) { surface.dataset.connectionReceiving = 'true'; return; }
     this.settling = false;
     this.pointer = { x: clientX, y: clientY };
@@ -58,6 +61,7 @@ export class ReceivingMotion {
     this.pointer = null;
     this.target = restMotion;
     delete this.surface.dataset.connectionReceiving;
+    delete this.surface.dataset.connectionRejected;
     this.schedule();
   }
 
@@ -72,6 +76,7 @@ export class ReceivingMotion {
     this.current = restMotion;
     this.target = restMotion;
     delete surface.dataset.connectionReceiving;
+    delete surface.dataset.connectionRejected;
     return { surface, transform };
   }
 

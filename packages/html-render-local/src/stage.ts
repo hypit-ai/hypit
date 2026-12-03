@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { materializeHtmlProgram, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/html-program";
+import { HtmlProgramMaterializer, htmlProgramDocument, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/html-program";
 import { localVideoSourceVersion } from "./source-frames.js";
 import type { StagedHtmlFiles } from "./types.js";
 
@@ -20,6 +21,9 @@ export async function stageHtmlProgram(
   program: HtmlProgram,
   directory: string,
   frameSelection?: readonly HtmlFrameSpan[],
+  resources: "copy" | "reference" = "copy",
+  writeDocument = true,
+  materializer = new HtmlProgramMaterializer(),
 ): Promise<StagedHtmlFiles> {
   await mkdir(join(directory, "artifacts"), { recursive: true });
   const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
@@ -27,10 +31,23 @@ export async function stageHtmlProgram(
   const artifactPaths = new Map<string, string>();
   const videoPaths = new Set(program.videoSources.map(source => source.resource.address));
   const videoVersions = new Map<string, string>();
-  for (const [index, artifact] of program.artifacts.entries()) {
-    const relative = `artifacts/asset-${index}${extension(artifact.resource.address, artifact.resource.mediaType)}`;
+  const referencedArtifacts = new Map<string, string>();
+  for (const artifact of program.artifacts) {
+    const information = resources === "reference" ? await stat(artifact.resource.address) : undefined;
+    const resourceVersion = information === undefined ? "" : "-" + createHash("sha256").update(JSON.stringify([
+      information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
+    ])).digest("hex").slice(0, 24);
+    const relative = `artifacts/${artifact.id}${resourceVersion}${extension(artifact.resource.address, artifact.resource.mediaType)}`;
     paths.set(artifact.id, `./${relative}`);
     if (!selected.has(artifact.id)) continue;
+    if (resources === "reference") {
+      if (!information!.isFile() || artifact.resource.size !== undefined && information!.size !== artifact.resource.size) {
+        throw new Error(`HTML Programme Artifact ${artifact.id} differs from its declared resource.`);
+      }
+      artifactPaths.set(artifact.resource.address, artifact.resource.address);
+      referencedArtifacts.set(`/${relative}`, artifact.resource.address);
+      continue;
+    }
     const destination = join(directory, relative);
     artifactPaths.set(artifact.resource.address, destination);
     const version = videoPaths.has(artifact.resource.address) ? await localVideoSourceVersion(artifact.resource.address) : undefined;
@@ -42,12 +59,13 @@ export async function stageHtmlProgram(
       videoVersions.set(artifact.resource.address, version);
     }
   }
-  const html = materializeHtmlProgram(program, (_resource, id) => {
+  const state = materializer.materialize(program, (_resource, id) => {
     const path = paths.get(id);
     if (path === undefined) throw new Error(`HTML Programme Artifact ${id} has no staged path.`);
     return path;
   });
   const document = join(directory, "index.html");
-  await writeFile(document, html, "utf8");
-  return { directory, document, artifactPaths, videoVersions };
+  if (writeDocument) await writeFile(document, htmlProgramDocument(state), "utf8");
+  return { state, directory, document, artifactPaths, videoVersions,
+    ...(resources === "reference" ? { referencedArtifacts } : {}) };
 }

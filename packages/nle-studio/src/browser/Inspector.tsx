@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { NleStudioComponentInputsProjection, NleStudioMediaEntry, NleStudioProcessEdit } from "../protocol.js";
 import { IconButton } from "./common.js";
+import { InspectorDraftContext } from "./draft-context.js";
 import { ColorPicker } from "./ColorPicker.js";
 import { ColorSample } from "./ColorSample.js";
 import { CurvePlot } from "./CurvePlot.js";
@@ -32,7 +33,8 @@ type FieldProps = {
 };
 
 function NumericField({ section, field, disabled, onEdit, prefix, commitEqualInput }: FieldProps & { readonly prefix?: string }) {
-  return <NumberField disabled={disabled} label={field.label} value={Number(field.value)} unit={field.unit}
+  const preview = useContext(InspectorDraftContext);
+  return <NumberField onPreview={value => preview?.(section, field.id, value)} disabled={disabled} label={field.label} value={Number(field.value)} unit={field.unit}
     commitEqualInput={commitEqualInput}
     {...(prefix === undefined ? {} : { prefix })}
     {...(field.minimum === undefined ? {} : { min: field.minimum })}
@@ -53,6 +55,8 @@ function NumericPair({ label, section, fields, prefixes, disabled, onEdit, commi
 }
 
 function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput }: FieldProps) {
+  const preview = useContext(InspectorDraftContext);
+  const onPreview = (value: import("@hypit/nle/surface").NleInspectorEditValue | undefined) => preview?.(section, field.id, value);
   if (field.mediaSlot !== undefined) return <InlineMediaInput slot={field.mediaSlot} label={field.label} locked={disabled}/>;
   if (field.control === "exact-time") return <ExactTimeField label={field.label} value={field.value as ExactTemporalValue}
     disabled={disabled || field.editable !== true} rate={field.timeEditRate} positive={field.positiveTime === true}
@@ -69,10 +73,10 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
     <FontPicker label={field.label} sources={Array.isArray(field.value) ? field.value : []} disabled={disabled || !field.editable}
       onChange={sources => onEdit(section, field.id, sources)}/>
   </Row>;
-  if (field.control === "multiline") return <MultilineField label={field.label} value={String(field.value)} disabled={disabled}
+  if (field.control === "multiline") return <MultilineField onPreview={onPreview} label={field.label} value={String(field.value)} disabled={disabled}
     onCommit={field.editable && onTextEdit !== undefined ? edit => onTextEdit(section, field.id, edit) : undefined}/>;
   if (field.control === "number" && field.slider !== undefined && field.minimum !== undefined && field.maximum !== undefined) {
-    return <RangeField label={field.label} value={Number(field.value)} unit={field.unit} slider={field.slider}
+    return <RangeField onPreview={onPreview} label={field.label} value={Number(field.value)} unit={field.unit} slider={field.slider}
       range={{ minimum: field.minimum, maximum: field.maximum }}
       {...(field.step === undefined ? {} : { step: field.step })}
       disabled={disabled} onCommit={field.editable ? value => onEdit(section, field.id, value) : undefined}/>;
@@ -102,9 +106,9 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
     </Row>;
   }
   return <Row label={field.label}>{field.control === "color"
-    ? <ColorPicker label={field.label} value={String(field.value)} disabled={disabled}
+    ? <ColorPicker onPreview={onPreview} label={field.label} value={String(field.value)} disabled={disabled}
       onCommit={value => onEdit(section, field.id, value)}/>
-    : <TextField label={field.label} size={field.textSize} value={String(field.value)} disabled={disabled}
+    : <TextField onPreview={onPreview} label={field.label} size={field.textSize} value={String(field.value)} disabled={disabled}
       onCommit={value => onEdit(section, field.id, value)}/>}</Row>;
 }
 
@@ -240,6 +244,8 @@ function Collection(props: CollectionProps) {
 }
 
 export type InspectorGestures = InspectorGestureView & {
+  readonly previewCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit | undefined) => void;
+  readonly previewWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit | undefined) => void;
   readonly submitCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
   readonly submitWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
 };
@@ -380,8 +386,10 @@ function InspectorSectionFields({ item, section, disabled, onEdit, onTextEdit, o
       </Section>;
     })}
     {gestures !== undefined && section.curvePlot !== undefined && <CurvePlot plot={section.curvePlot} {...gestures}
+      onPreview={(curve, edit) => gestures.previewCurve(item, section.id, curve, edit)}
       onEdit={(curve, edit) => gestures.submitCurve(item, section.id, curve, edit)}/>}
     {gestures !== undefined && section.colorWheels !== undefined && <ColorWheels value={section.colorWheels} {...gestures}
+      onPreview={edit => gestures.previewWheel(item, section.id, edit)}
       onEdit={edit => gestures.submitWheel(item, section.id, edit)}/>}
     {section.collections?.filter(collection => collection.display !== "timed-text").map(collection =>
       collection.listEdits !== undefined && onListEdit !== undefined
@@ -434,9 +442,8 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
   readonly linkedLayoutCount?: number | undefined;
 }) {
   const placement = sections.find(section => section.id === nlePictureInspectorSections.placement);
-  const trajectory = sections.find(section => section.id === nlePictureInspectorSections.trajectory);
   const crop = sections.find(section => section.id === nlePictureInspectorSections.crop);
-  if (placement === undefined && trajectory === undefined && crop === undefined) return null;
+  if (placement === undefined && crop === undefined) return null;
   const placementFields = new Map(placement?.fields.map(field => [field.id, field]));
   const cropFields = new Map(crop?.fields.map(field => [field.id, field]));
   const focusAxis = pictureFocusAxis(layout, pictureExtent);
@@ -452,7 +459,6 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
     <NumericPair label={label} section={section} fields={[left, right]} prefixes={[leftPrefix, rightPrefix]}
       disabled={disabled} onEdit={onEdit} commitEqualInput={section === placement?.id && linkedLayoutCount !== undefined}/>;
   return <Section title="空间">
-    {trajectory?.fields.map(value => <Field key={value.id} section={trajectory.id} field={value} disabled={disabled} onEdit={onEdit}/>)}
     {placement !== undefined && <>
       {linkedLayoutCount !== undefined && <Row label="布局范围"><output>整轨 · {linkedLayoutCount} 个片段</output></Row>}
       {pair("位置", placement.id, placementFields.get("x"), placementFields.get("y"), "X", "Y")}

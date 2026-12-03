@@ -12,7 +12,6 @@ import {
   type NleComponentItem,
   type NleComposition,
   type NleItem,
-  type NleLayoutItem,
   type NleMatte,
   type NleProcess,
   type NleProcessControlTime,
@@ -431,16 +430,7 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
   }) };
 }
 
-function readLayout(value: XmlElement): NlePictureAppearance["layout"] {
-  if (optionalAttr(value, "item") !== undefined) {
-    attributes(value, ["item"]);
-    assertChildren(value, []);
-    return { item: attr(value, "item") };
-  }
-  return readLayoutValue(value);
-}
-
-function readLayoutValue(value: XmlElement): NlePictureLayout {
+function readLayout(value: XmlElement): NlePictureLayout {
   attributes(value, ["x", "y", "width", "height", "fit"], ["content-x", "content-y", "rotation-degrees", "mirrored"]);
   assertChildren(value, []);
   return normalizeNlePictureLayout({
@@ -625,21 +615,11 @@ function readAdjust(value: XmlElement): NleItem {
   };
 }
 
-function readLayoutItem(value: XmlElement): NleLayoutItem {
-  attributes(value, ["id", "path", "start", "duration", "enabled"], ["name"]);
-  assertChildren(value, ["source-time"]);
-  const name = optionalAttr(value, "name");
-  return { kind: "layout", id: attr(value, "id"), ...(name === undefined ? {} : { name }),
-    path: attr(value, "path"), start: time(attr(value, "start"), "Layout start"),
-    duration: time(attr(value, "duration"), "Layout duration"), enabled: booleanAttr(value, "enabled"),
-    sourceTime: readTimeMapping(onlyChild(value, "source-time")) };
-}
-
 function readTrack(value: XmlElement): NleTrack {
   attributes(value, ["id", "name", "kind", "role", "picture-enabled", "audio-enabled"]);
-  assertChildren(value, ["present", "adjust", "layout-item"]);
+  assertChildren(value, ["present", "adjust"]);
   const role = attr(value, "role");
-  if (role !== "audio" && role !== "layout" && role !== "filter" && role !== "adjustment" && !isNleComponentTrackRole(role)) {
+  if (role !== "audio" && role !== "filter" && role !== "adjustment" && !isNleComponentTrackRole(role)) {
     fail(`<track> role ${role} is invalid.`);
   }
   return {
@@ -650,7 +630,7 @@ function readTrack(value: XmlElement): NleTrack {
     pictureEnabled: booleanAttr(value, "picture-enabled"),
     audioEnabled: booleanAttr(value, "audio-enabled"),
     items: value.children.map(child => child.name === "present" ? readPresent(child)
-      : child.name === "adjust" ? readAdjust(child) : readLayoutItem(child)),
+      : readAdjust(child)),
   };
 }
 
@@ -764,7 +744,6 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
 
 function layout(value: NlePictureAppearance["layout"], depth: number): string {
   const indent = "  ".repeat(depth);
-  if ("item" in value) return `${indent}<layout${a("item", value.item)} />\n`;
   const { x, y, width, height, fit, contentX, contentY, rotationDegrees, mirrored } = normalizeNlePictureLayout(value);
   return `${indent}<layout${a("x", x)}${a("y", y)}${a("width", width)}`
     + `${a("height", height)}${a("fit", fit)}${a("content-x", contentX)}`
@@ -843,19 +822,12 @@ function adjust(value: Extract<NleItem, { readonly kind: "adjust" }>, depth: num
     + `${indent}</adjust>\n`;
 }
 
-function printLayoutItem(value: NleLayoutItem, depth: number): string {
-  const indent = "  ".repeat(depth);
-  return `${indent}<layout-item${a("id", value.id)}${a("name", value.name)}${a("path", value.path)}`
-    + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}>\n`
-    + timeMapping(value.sourceTime, depth + 1, "source-time") + `${indent}</layout-item>\n`;
-}
-
 function track(value: NleTrack, depth: number): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("kind", value.kind)}`
     + `${a("role", value.role)}${a("picture-enabled", value.pictureEnabled)}${a("audio-enabled", value.audioEnabled)}>\n`;
   for (const item of value.items) result += item.kind === "present" ? present(item, depth + 1)
-    : item.kind === "adjust" ? adjust(item, depth + 1) : printLayoutItem(item, depth + 1);
+    : adjust(item, depth + 1);
   return `${result}${indent}</track>\n`;
 }
 

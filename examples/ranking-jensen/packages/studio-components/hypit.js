@@ -1,9 +1,7 @@
-import { renderFlag } from "./flag.js";
 
 const packageName = "@hypit/studio-components";
 const title = { package: packageName, symbol: "Title" };
 const subtitle = { package: packageName, symbol: "Subtitle" };
-const flag = { package: packageName, symbol: "Flag" };
 
 function stringParameter(parameters, name, fallback) {
   const value = parameters[name];
@@ -116,7 +114,6 @@ export const hypitPackage = {
       components: [
         { component: title, role: "text", sourceTime, readText },
         { component: subtitle, role: "subtitle", sourceTime, readText },
-        { component: flag, role: "picture", sourceTime: () => ({ kind: "timed" }) },
       ],
     },
   }, {
@@ -140,9 +137,8 @@ export const hypitPackage = {
   }, {
     kind: "hypit.nle-render",
     value: { components: [
-      { symbol: title.symbol, render: item => renderTitle(item, "flex-start") },
-      { symbol: subtitle.symbol, render: item => renderTitle(item, "center") },
-      { symbol: flag.symbol, render: renderFlag },
+      { symbol: title.symbol, prepare: item => renderTitle(item, "flex-start") },
+      { symbol: subtitle.symbol, prepare: item => renderTitle(item, "center") },
     ] },
   }],
   catalog: [{
@@ -169,16 +165,6 @@ export const hypitPackage = {
       parameters: { viewport: { width: 1680, height: 140 }, eyebrow: "", title: "Subtitle", accent: "#ffffff" },
       duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
       layout: { x: 120, y: 860, width: 1680, height: 140, fit: "contain" }
-    }
-  }, {
-    id: "flag",
-    kind: "hypit.nle-component",
-    title: "Flag",
-    value: {
-      component: flag,
-      parameters: {},
-      duration: { ticks: "4", timeBase: { numerator: 1, denominator: 1 } },
-      layout: { x: 480, y: 270, width: 960, height: 540, fit: "fill" },
     }
   }]
 };

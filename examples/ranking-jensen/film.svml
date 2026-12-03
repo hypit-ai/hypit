@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svml id="ranking-jensen" name="Ranking the best person Jensen ever dated" root="main">
   <parameter-record id="caption-style-main" name="主字幕" package="@hypit/caption-fine" symbol="fine" group="style">
-    <parameters>{"style":{"activeBox":{"background":"#83e21b","borderColor":"#00000000","borderRadius":6,"borderWidth":0,"continuity":"isolated","mode":"current","paddingX":10,"paddingY":4,"shadow":{"blur":10,"color":"#70d812","offsetX":0,"offsetY":0,"opacity":0.36,"spread":0},"transitionFrames":2},"activePaint":{"color":"#ffffff","outlineColor":"#090a0f","outlineWidth":2.6,"shadowBlur":3,"shadowColor":"#0000008f","shadowOffsetX":0,"shadowOffsetY":1},"activeResponse":{"frames":3,"kind":"pop","scale":1.03},"color":"#ffffff","cueBox":{"background":"#00000000","borderColor":"#00000000","borderRadius":0,"borderWidth":0,"continuity":"isolated","paddingX":0,"paddingY":0},"entry":{"frames":2,"kind":"fade"},"exit":{"frames":2,"kind":"fade"},"karaoke":{"activeColor":"#ffffff","mode":"current","transition":"step"},"maxLines":2,"maxWordsPerLine":5,"outlineColor":"#090a0f","outlineWidth":2.8,"shadowBlur":7,"shadowColor":"#000000b8","shadowOffsetX":0,"shadowOffsetY":3,"textAlign":"center","typography":{"fontSizePx":44,"fontWeight":900,"fonts":["@fontsource-variable/montserrat","Arial Black","Arial","sans-serif"],"letterSpacingPx":-0.8,"lineHeight":1.25},"atom":{"reveal":"on-start"},"activeUnderline":{"mode":"current","color":"#d03636"}}}</parameters>
+    <parameters>{"style":{"activeBox":{"background":"#83e21b","borderColor":"#00000000","borderRadius":6,"borderWidth":0,"continuity":"isolated","mode":"current","paddingX":10,"paddingY":4,"shadow":{"blur":10,"color":"#70d812","offsetX":0,"offsetY":0,"opacity":0.36,"spread":0},"transitionFrames":2},"activePaint":{"color":"#ffffff","outlineColor":"#090a0f","outlineWidth":2.6,"shadowBlur":3,"shadowColor":"#0000008f","shadowOffsetX":0,"shadowOffsetY":1},"activeResponse":{"frames":3,"kind":"pop","scale":1.03},"color":"#ffffff","cueBox":{"background":"#00000000","borderColor":"#00000000","borderRadius":0,"borderWidth":0,"continuity":"isolated","paddingX":0,"paddingY":0},"karaoke":{"activeColor":"#ffffff","mode":"current","transition":"step"},"maxLines":2,"maxWordsPerLine":5,"outlineColor":"#090a0f","outlineWidth":2.8,"shadowBlur":7,"shadowColor":"#000000b8","shadowOffsetX":0,"shadowOffsetY":3,"textAlign":"center","typography":{"fontSizePx":44,"fontWeight":900,"fonts":["@fontsource-variable/montserrat","Arial Black","Arial","sans-serif"],"letterSpacingPx":-0.8,"lineHeight":1.25},"atom":{"reveal":"on-start","exitFrames":4,"exit":"none"},"activeUnderline":{"mode":"current","color":"#d03636"},"motionRate":{"numerator":30,"denominator":1}}}</parameters>
   </parameter-record>
   <composition id="main" name="Ranking the best person Jensen ever dated" width="720" height="1280">
     <track id="performance-compound-track" name="A-roll + BGM" kind="picture" role="picture" picture-enabled="true" audio-enabled="true">
@@ -122,7 +122,7 @@
           <linear target-start="0/1" target-end="4901/3000" source-start="0/1" rate="0/1" />
         </source-time>
         <picture>
-          <layout item="broll-04-layout" />
+          <layout x="17" y="328" width="691" height="518.25" fit="contain" />
           <process id="broll-04-linkedin-job-shadow" package="@hypit/picture-effects" symbol="shadow" enabled="true">
             <parameters>{"color":"#000000","opacity":85,"x":0,"y":18,"blur":34}</parameters>
             <control-time>
@@ -890,12 +890,12 @@
           <layout x="281.0685585235685" y="737.1266803397804" width="139.265625" height="55" fit="contain" />
         </picture>
       </present>
-      <present id="wife-captions:ranking-jensen.caption:cue:8" source="component" start="31757/4000" duration="13621/12000" enabled="true">
+      <present id="wife-captions:ranking-jensen.caption:cue:8" source="component" start="31757/4000" duration="15529/12000" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
         <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:8","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"five","segment":"ranking-jensen.caption:unit:18"},{"text":" "},{"text":"million","segment":"ranking-jensen.caption:unit:19"},{"text":" "},{"text":"a","segment":"ranking-jensen.caption:unit:20"},{"text":" "},{"text":"day!","segment":"ranking-jensen.caption:unit:21"}],"timings":{"ranking-jensen.caption:unit:18":{"start":{"ticks":"0","timeBase":{"denominator":1,"numerator":1}},"end":{"ticks":"231","timeBase":{"denominator":800,"numerator":1}}},"ranking-jensen.caption:unit:19":{"start":{"ticks":"59","timeBase":{"denominator":160,"numerator":1}},"end":{"ticks":"2683","timeBase":{"denominator":4000,"numerator":1}}},"ranking-jensen.caption:unit:20":{"start":{"ticks":"2843","timeBase":{"denominator":4000,"numerator":1}},"end":{"ticks":"3003","timeBase":{"denominator":4000,"numerator":1}}},"ranking-jensen.caption:unit:21":{"start":{"ticks":"3163","timeBase":{"denominator":4000,"numerator":1}},"end":{"ticks":"4207","timeBase":{"denominator":4000,"numerator":1}}}}}}</parameters>
         <parameter-ref ref="caption-style-main" />
         <source-time>
-          <linear target-start="0/1" target-end="13621/12000" source-start="0/1" rate="1/1" />
+          <linear target-start="0/1" target-end="15529/12000" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
           <layout x="31.09039351977185" y="727.9177057356609" width="657.8192129604563" height="59.5602942643391" fit="contain" content-x="0.5" />
@@ -912,12 +912,12 @@
           <layout x="159.55293352356853" y="737.1266803397804" width="382.296875" height="55" fit="contain" />
         </picture>
       </present>
-      <present id="wife-captions:ranking-jensen.caption:cue:10" source="component" start="10297/1000" duration="1999/3000" enabled="true">
+      <present id="wife-captions:ranking-jensen.caption:cue:10" source="component" start="10297/1000" duration="2609/3000" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
         <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:10","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"in","segment":"ranking-jensen.caption:unit:24"},{"text":" "},{"text":"history.","segment":"ranking-jensen.caption:unit:25"}],"timings":{"ranking-jensen.caption:unit:24":{"start":{"ticks":"0","timeBase":{"denominator":1,"numerator":1}},"end":{"ticks":"81","timeBase":{"denominator":1000,"numerator":1}}},"ranking-jensen.caption:unit:25":{"start":{"ticks":"181","timeBase":{"denominator":1000,"numerator":1}},"end":{"ticks":"583","timeBase":{"numerator":1,"denominator":1000}}}}}}</parameters>
         <parameter-ref ref="caption-style-main" />
         <source-time>
-          <linear target-start="0/1" target-end="1999/3000" source-start="0/1" rate="1/1" />
+          <linear target-start="0/1" target-end="2609/3000" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
           <layout x="235.89668352356853" y="737.1266803397804" width="229.609375" height="55" fit="contain" />
@@ -967,12 +967,12 @@
           <layout x="188.17012102356853" y="737.1266803397804" width="325.0625" height="55" fit="contain" />
         </picture>
       </present>
-      <present id="trump-captions:ranking-jensen.caption:cue:15" source="component" start="16259/1000" duration="237/200" enabled="true">
+      <present id="trump-captions:ranking-jensen.caption:cue:15" source="component" start="16259/1000" duration="5023/3000" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
         <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:15","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"an","segment":"ranking-jensen.caption:unit:40"},{"text":" "},{"text":"honorable","segment":"ranking-jensen.caption:unit:41"},{"text":" "},{"text":"guy.","segment":"ranking-jensen.caption:unit:42"}],"timings":{"ranking-jensen.caption:unit:40":{"start":{"ticks":"53","timeBase":{"denominator":3000,"numerator":1}},"end":{"ticks":"293","timeBase":{"denominator":3000,"numerator":1}}},"ranking-jensen.caption:unit:41":{"start":{"ticks":"179","timeBase":{"denominator":750,"numerator":1}},"end":{"ticks":"1051","timeBase":{"denominator":1500,"numerator":1}}},"ranking-jensen.caption:unit:42":{"start":{"ticks":"1141","timeBase":{"denominator":1500,"numerator":1}},"end":{"ticks":"661","timeBase":{"denominator":600,"numerator":1}}}}}}</parameters>
         <parameter-ref ref="caption-style-main" />
         <source-time>
-          <linear target-start="0/1" target-end="237/200" source-start="0/1" rate="1/1" />
+          <linear target-start="0/1" target-end="5023/3000" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
           <layout x="142.06074602356853" y="737.1266803397804" width="417.28125" height="55" fit="contain" />
@@ -1123,7 +1123,7 @@
       </present>
       <present id="kimberly-captions:ranking-jensen.caption:cue:29" source="component" start="32237/1000" duration="111/125" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
-        <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:29","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"and","segment":"ranking-jensen.caption:unit:78"},{"text":" "},{"text":"my","segment":"ranking-jensen.caption:unit:79"},{"text":" "},{"text":"job.","segment":"ranking-jensen.caption:unit:80"}],"timings":{"ranking-jensen.caption:unit:78":{"start":{"ticks":"1","timeBase":{"denominator":12,"numerator":1}},"end":{"ticks":"613","timeBase":{"denominator":3000,"numerator":1}}},"ranking-jensen.caption:unit:79":{"start":{"ticks":"793","timeBase":{"denominator":3000,"numerator":1}},"end":{"ticks":"152","timeBase":{"denominator":375,"numerator":1}}},"ranking-jensen.caption:unit:80":{"start":{"ticks":"182","timeBase":{"denominator":375,"numerator":1}},"end":{"ticks":"1271","timeBase":{"denominator":1500,"numerator":1}}}}},"style":{"activeBox":{"background":"#83e21b","borderColor":"#00000000","borderRadius":6,"borderWidth":0,"continuity":"isolated","mode":"current","paddingX":10,"paddingY":4,"shadow":{"blur":10,"color":"#70d812","offsetX":0,"offsetY":0,"opacity":0.36,"spread":0},"transitionFrames":2},"activePaint":{"color":"#ffffff","outlineColor":"#090a0f","outlineWidth":2.6,"shadowBlur":3,"shadowColor":"#0000008f","shadowOffsetX":0,"shadowOffsetY":1},"activeResponse":{"frames":3,"kind":"pop","scale":1.04},"color":"#ffffff","cueBox":{"background":"#00000000","borderColor":"#00000000","borderRadius":0,"borderWidth":0,"continuity":"isolated","paddingX":0,"paddingY":0},"entry":{"frames":2,"kind":"fade"},"exit":{"frames":2,"kind":"fade"},"karaoke":{"activeColor":"#ffffff","mode":"off","transition":"step"},"maxLines":2,"maxWordsPerLine":5,"outlineColor":"#090a0f","outlineWidth":2.8,"shadowBlur":7,"shadowColor":"#000000b8","shadowOffsetX":0,"shadowOffsetY":3,"textAlign":"center","typography":{"fontWeight":900,"lineHeight":1.25,"fontSizePx":44,"letterSpacingPx":-0.8,"fonts":["@fontsource-variable/montserrat","Arial Black","Arial","sans-serif"]}}}</parameters>
+        <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:29","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"and","segment":"ranking-jensen.caption:unit:78"},{"text":" "},{"text":"my","segment":"ranking-jensen.caption:unit:79"},{"text":" "},{"text":"job.","segment":"ranking-jensen.caption:unit:80"}],"timings":{"ranking-jensen.caption:unit:78":{"start":{"ticks":"1","timeBase":{"denominator":12,"numerator":1}},"end":{"ticks":"613","timeBase":{"denominator":3000,"numerator":1}}},"ranking-jensen.caption:unit:79":{"start":{"ticks":"793","timeBase":{"denominator":3000,"numerator":1}},"end":{"ticks":"152","timeBase":{"denominator":375,"numerator":1}}},"ranking-jensen.caption:unit:80":{"start":{"ticks":"182","timeBase":{"denominator":375,"numerator":1}},"end":{"ticks":"1271","timeBase":{"denominator":1500,"numerator":1}}}}},"style":{"activeBox":{"background":"#83e21b","borderColor":"#00000000","borderRadius":6,"borderWidth":0,"continuity":"isolated","mode":"current","paddingX":10,"paddingY":4,"shadow":{"blur":10,"color":"#70d812","offsetX":0,"offsetY":0,"opacity":0.36,"spread":0},"transitionFrames":2},"activePaint":{"color":"#ffffff","outlineColor":"#090a0f","outlineWidth":2.6,"shadowBlur":3,"shadowColor":"#0000008f","shadowOffsetX":0,"shadowOffsetY":1},"activeResponse":{"frames":3,"kind":"pop","scale":1.04},"color":"#ffffff","cueBox":{"background":"#00000000","borderColor":"#00000000","borderRadius":0,"borderWidth":0,"continuity":"isolated","paddingX":0,"paddingY":0},"karaoke":{"activeColor":"#ffffff","mode":"off","transition":"step"},"maxLines":2,"maxWordsPerLine":5,"outlineColor":"#090a0f","outlineWidth":2.8,"shadowBlur":7,"shadowColor":"#000000b8","shadowOffsetX":0,"shadowOffsetY":3,"textAlign":"center","typography":{"fontWeight":900,"lineHeight":1.25,"fontSizePx":44,"letterSpacingPx":-0.8,"fonts":["@fontsource-variable/montserrat","Arial Black","Arial","sans-serif"]},"motionRate":{"numerator":30,"denominator":1}}}</parameters>
         <source-time>
           <linear target-start="0/1" target-end="111/125" source-start="0/1" rate="1/1" />
         </source-time>
@@ -1274,23 +1274,23 @@
           <layout x="98.21699602356853" y="737.1266803397804" width="504.96875" height="55" fit="contain" />
         </picture>
       </present>
-      <present id="jacket-captions:ranking-jensen.caption:cue:43" source="component" start="70087/1500" duration="1901/1500" enabled="true">
+      <present id="jacket-captions:ranking-jensen.caption:cue:43" source="component" start="70087/1500" duration="2213/1500" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
         <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:43","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"it's","segment":"ranking-jensen.caption:unit:119"},{"text":" "},{"text":"DLSS","segment":"ranking-jensen.caption:unit:120"},{"text":" "},{"text":"5?","segment":"ranking-jensen.caption:unit:121"}],"timings":{"ranking-jensen.caption:unit:119":{"start":{"ticks":"0","timeBase":{"denominator":1,"numerator":1}},"end":{"ticks":"121","timeBase":{"denominator":1000,"numerator":1}}},"ranking-jensen.caption:unit:120":{"start":{"ticks":"201","timeBase":{"denominator":1000,"numerator":1}},"end":{"ticks":"7899","timeBase":{"denominator":8000,"numerator":1}}},"ranking-jensen.caption:unit:121":{"start":{"ticks":"7899","timeBase":{"denominator":8000,"numerator":1}},"end":{"ticks":"148","timeBase":{"denominator":125,"numerator":1}}}}}}</parameters>
         <parameter-ref ref="caption-style-main" />
         <source-time>
-          <linear target-start="0/1" target-end="1901/1500" source-start="0/1" rate="1/1" />
+          <linear target-start="0/1" target-end="2213/1500" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
           <layout x="219.37324602356853" y="737.1266803397804" width="262.65625" height="55" fit="contain" />
         </picture>
       </present>
-      <present id="jacket-captions:ranking-jensen.caption:cue:44" source="component" start="144619/3000" duration="43987/48000" enabled="true">
+      <present id="jacket-captions:ranking-jensen.caption:cue:44" source="component" start="144619/3000" duration="2681/3000" enabled="true">
         <component package="@hypit/caption-fine" symbol="fine" />
         <parameters>{"caption":{"cueId":"ranking-jensen.caption:cue:44","documentId":"ranking-jensen.caption","role":"HOST","parts":[{"text":"Forty","segment":"ranking-jensen.caption:unit:122"},{"text":" "},{"text":"years,","segment":"ranking-jensen.caption:unit:123"}],"timings":{"ranking-jensen.caption:unit:122":{"start":{"ticks":"1","timeBase":{"denominator":12,"numerator":1}},"end":{"ticks":"4799","timeBase":{"denominator":9600,"numerator":1}}},"ranking-jensen.caption:unit:123":{"start":{"ticks":"4799","timeBase":{"denominator":9600,"numerator":1}},"end":{"ticks":"43987","timeBase":{"denominator":48000,"numerator":1}}}}}}</parameters>
         <parameter-ref ref="caption-style-main" />
         <source-time>
-          <linear target-start="0/1" target-end="43987/48000" source-start="0/1" rate="1/1" />
+          <linear target-start="0/1" target-end="2681/3000" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
           <layout x="214.29512102356853" y="737.1266803397804" width="272.8125" height="55" fit="contain" />
@@ -1500,27 +1500,8 @@
     </track>
     <track id="track-b2f4c420" name="新轨道" kind="picture" role="picture" picture-enabled="true" audio-enabled="true">
     </track>
-    <track id="track-da94ed15" name="新轨道" kind="picture" role="picture" picture-enabled="true" audio-enabled="true">
-      <present id="component-0a2fe30f-e50d-45dc-97e4-25e0ce21e3c2" source="component" start="85/6" duration="111/10" enabled="true">
-        <component package="@hypit/studio-components" symbol="Flag" />
-        <parameters>{}</parameters>
-        <source-time>
-          <linear target-start="0/1" target-end="111/10" source-start="0/1" rate="1/1" />
-        </source-time>
-        <picture>
-          <layout x="74.52211266574363" y="101.49813178227521" width="607.4778873342564" height="1056.5471176861354" fit="fill" />
-        </picture>
-      </present>
-    </track>
-    <track id="layout-trajectories" name="布局轨迹" kind="layout" role="layout" picture-enabled="false" audio-enabled="false">
-      <layout-item id="broll-04-layout" name="B-roll 04 · 布局轨迹" path="layouts/broll-04.layout.json" start="136/15" duration="13/6" enabled="true">
-        <source-time>
-          <linear target-start="0/1" target-end="13/6" source-start="7/60" rate="1/1" />
-        </source-time>
-      </layout-item>
-    </track>
     <track id="track-9a5b67f8-8265-4f21-94f0-a7b741d870a4" name="贴纸轨道" kind="picture" role="sticker" picture-enabled="true" audio-enabled="true">
-      <present id="component-e3e98e3c-002b-4912-9531-ffa1957ea974" source="component" start="74/15" duration="5/1" enabled="true">
+      <present id="component-e3e98e3c-002b-4912-9531-ffa1957ea974" source="component" start="25/6" duration="5/1" enabled="true">
         <component package="@hypit/picture-elements" symbol="sticker" />
         <parameters>{"element":"star","color":"#f4ad38"}</parameters>
         <source-time>
@@ -1840,5 +1821,118 @@
       <member item="broll-11-hermes" />
       <member item="broll-11-h100" />
     </group>
+  </composition>
+  <composition id="studio-catalog-showcase" name="栏目示例 · 特效与素材" width="720" height="1280">
+    <track id="showcase-music-track" name="背景音乐" kind="audio" role="audio" picture-enabled="false" audio-enabled="true">
+      <present id="showcase-bgm" name="背景音乐" source="media" start="0/1" duration="6/1" enabled="true">
+        <media path="media/bgm-thank-you/bgm-thank-you.media.json" />
+        <source-time>
+          <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
+        </source-time>
+        <audio>
+          <process id="showcase-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
+            <parameters>{"kind":"constant","gain":0.12}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+        </audio>
+      </present>
+    </track>
+    <track id="showcase-picture-track" name="片段处理与定格" kind="picture" role="picture" picture-enabled="true" audio-enabled="true">
+      <present id="showcase-aroll" name="画面 Process" source="media" start="0/1" duration="5/1" enabled="true">
+        <media path="media/aroll-wife/aroll-wife.media.json" />
+        <source-time>
+          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+        </source-time>
+        <picture>
+          <layout x="0" y="0" width="720" height="1280" fit="cover" />
+          <process id="showcase-transform" package="@hypit/picture-effects" symbol="transform" enabled="true">
+            <parameters>{"kind":"constant","state":{"translateX":0,"translateY":0,"scaleX":1.04,"scaleY":1.04,"rotationDegrees":0,"originX":0.5,"originY":0.5}}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="showcase-filter" package="@hypit/picture-effects" symbol="filter" enabled="true">
+            <parameters>{"kind":"constant","state":{"opacity":1,"blurRadius":0,"brightness":1,"contrast":1,"saturation":0.85,"hue":0,"grayscale":0,"sepia":0,"invert":0}}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="showcase-local-look" package="@hypit/picture-effects" symbol="warm-film" enabled="true">
+            <parameters>{"strength":1}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+        </picture>
+        <audio>
+        </audio>
+      </present>
+      <present id="showcase-freeze" name="定格" source="media-frame" start="5/1" duration="1/1" enabled="true">
+        <media path="media/aroll-wife/aroll-wife.media.json" />
+        <source-time>
+          <linear target-start="0/1" target-end="1/1" source-start="119/24" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="0" y="0" width="720" height="1280" fit="cover" />
+        </picture>
+      </present>
+    </track>
+    <track id="showcase-audio-adjust-track" name="音频特效" kind="audio" role="effect" picture-enabled="false" audio-enabled="true">
+      <adjust id="showcase-mix-adjust" name="整体增益" package="@hypit/audio-effects" symbol="gain" start="1/1" duration="2/1" enabled="true">
+        <parameters>{"kind":"constant","gain":0.5}</parameters>
+        <control-time>
+          <linear target-start="0/1" target-end="2/1" source-start="0/1" rate="1/1" />
+        </control-time>
+      </adjust>
+    </track>
+    <track id="showcase-picture-adjust-track" name="画面特效" kind="picture" role="effect" picture-enabled="true" audio-enabled="true">
+      <adjust id="showcase-invert-adjust" name="反相" package="@hypit/picture-effects" symbol="filter" start="2/1" duration="1/1" enabled="true">
+        <parameters>{"kind":"constant","state":{"opacity":1,"blurRadius":0,"brightness":1,"contrast":1,"saturation":1,"hue":0,"grayscale":0,"sepia":0,"invert":1}}</parameters>
+        <control-time>
+          <linear target-start="0/1" target-end="1/1" source-start="0/1" rate="1/1" />
+        </control-time>
+      </adjust>
+    </track>
+    <track id="showcase-lut-track" name="LUT 调节" kind="picture" role="adjustment" picture-enabled="true" audio-enabled="true">
+      <adjust id="showcase-lut" name="LUT 调节" package="@hypit/picture-adjustments" symbol="grade" start="3/1" duration="2/1" enabled="true">
+        <parameters>{"light":{"exposure":0,"contrast":0},"color":{"temperature":0,"tint":0,"saturation":0},"hsl":[{"id":"range-1","select":{"color":"#F04343","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-2","select":{"color":"#F58F34","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-3","select":{"color":"#EBC623","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-4","select":{"color":"#4ABE52","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-5","select":{"color":"#39C6C8","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-6","select":{"color":"#428CF1","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-7","select":{"color":"#905AE4","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-8","select":{"color":"#E044B2","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}}],"lut":{"path":"looks/warm-highlights.cube","amount":0.65}}</parameters>
+        <control-time>
+          <linear target-start="0/1" target-end="2/1" source-start="0/1" rate="1/1" />
+        </control-time>
+      </adjust>
+    </track>
+    <track id="showcase-sticker-track" name="素材贴纸、样式与动画" kind="picture" role="sticker" picture-enabled="true" audio-enabled="true">
+      <present id="showcase-media-sticker" name="素材贴纸" source="media" start="7/2" duration="3/2" enabled="true">
+        <media path="media/icon-alice/icon-alice.media.json" />
+        <source-time>
+          <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="0/1" />
+        </source-time>
+        <picture>
+          <layout x="488" y="92" width="170" height="170" fit="contain" />
+          <process id="showcase-rounding" package="@hypit/picture-effects" symbol="rounding" enabled="true">
+            <parameters>{"radius":24}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="showcase-opacity" package="@hypit/picture-effects" symbol="opacity" enabled="true">
+            <parameters>{"opacity":70}</parameters>
+            <control-time>
+              <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="1/1" />
+            </control-time>
+          </process>
+          <process id="showcase-wipe-in" package="@hypit/picture-effects" symbol="wipe" enabled="true">
+            <parameters>{"direction":"right","from":0,"to":100,"easing":"ease-out"}</parameters>
+            <control-time edge="start" duration="1/4" control-duration="1/4" />
+          </process>
+          <process id="showcase-wipe-out" package="@hypit/picture-effects" symbol="wipe" enabled="true">
+            <parameters>{"direction":"right","from":100,"to":0,"easing":"ease-in"}</parameters>
+            <control-time edge="end" duration="1/4" control-duration="1/4" />
+          </process>
+        </picture>
+      </present>
+    </track>
   </composition>
 </svml>

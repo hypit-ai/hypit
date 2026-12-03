@@ -10,8 +10,8 @@ export const miMoVoiceDesign: Capability<MiMoDesignRequest> = {
   title: "MiMo 2.5 Voice Design",
   authoring: [
     { name: "description", kind: "text", required: true },
-    { name: "text", kind: "text" },
-    { name: "autoGenerateText", kind: "boolean" },
+    { name: "text", kind: "text", disabledWhen: { field: "autoGenerateText", equals: true } },
+    { name: "autoGenerateText", kind: "boolean", default: false },
     { name: "format", kind: "choice", choices: formats, default: "wav" },
   ],
   outputs: mediaOutput("audio"),

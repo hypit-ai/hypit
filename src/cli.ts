@@ -69,7 +69,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "canvas" && action === "create" ? { name: { type: "string" } } as const : {}),
     ...(group === "canvas" && ["apply", "adopt"].includes(action) ? { input: { type: "string" } } as const : {}),
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" }, "if-revision": { type: "string" } } as const : {}),
-    ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
+    ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" }, "quote-basis": { type: "string" } } as const : {}),
     ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" } } as const : {}),
   };
   return parseArgs({ args: raw, options, allowPositionals: true, strict: true });
@@ -203,10 +203,12 @@ async function command(args: string[]): Promise<void> {
       const expectedRevision = text("if-revision");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
+      const basis = text("quote-basis");
       output(await canvasCommand(host, action, subject!, {
         ...project, ...environmentOption, noOpen: values["no-open"] === true,
         ...(canvasNode === undefined ? {} : { node: canvasNode }),
         ...(name === undefined ? {} : { name }),
+        ...(basis === undefined ? {} : { basis }),
         ...(input === undefined ? {} : { input }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(invocation === undefined ? {} : { invocation }),

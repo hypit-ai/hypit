@@ -1,5 +1,5 @@
 import type { AudioProgram } from "@hypit/audio-program";
-import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/html-program";
+import type { HtmlFrameRequest, HtmlRasterRequest, HtmlVisual } from "@hypit/html-program";
 import type { MediaResource } from "@hypit/media";
 import type { TemporalRange } from "@hypit/temporal/algebra";
 
@@ -20,15 +20,48 @@ export type HtmlVideoDeliveryPlan = {
   readonly range?: TemporalRange;
 };
 
-export type MeasureHtmlPictures = (program: HtmlFrameRequest["program"], elements: readonly string[], signal?: AbortSignal) =>
+/** Measure independent, untransformed visual markup and declared resources; setup/render is not executed. */
+export type MeasureHtmlPictures = (pictures: readonly HtmlVisual[], signal?: AbortSignal) =>
   Promise<readonly { readonly width: number; readonly height: number }[]>;
+
+export interface HtmlPictureMeasurements {
+  readonly measure: MeasureHtmlPictures;
+  close(): Promise<void>;
+}
 
 export interface HtmlFrameExecutor {
   readonly measurePictures?: MeasureHtmlPictures;
+  /** Keep measurement resources for an explicitly owned compilation/monitor lifetime. */
+  openMeasurements?(): Promise<HtmlPictureMeasurements>;
+  /** An interactive monitor owns this session across content revisions. */
+  openPreview?(signal?: AbortSignal): Promise<HtmlPreviewSession>;
   capture(request: HtmlFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
   captureFrames?(request: HtmlFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture?(request: Pick<HtmlRasterRequest, "program" | "picture">, signal?: AbortSignal): Promise<HtmlFrameCapture>;
   openSourceFrames?(program: HtmlFrameRequest["program"], signal: AbortSignal): Promise<HtmlSourceFrames>;
+}
+
+export type HtmlPreviewContent = Pick<HtmlRasterRequest, "program" | "picture"> & {
+  /** Strictly increasing within one open session. Content is immutable after acceptance. */
+  readonly revision: number;
+};
+
+export type HtmlPreviewDemand = {
+  readonly revision: number;
+  /** Strictly increasing within one open session, independent of content revision. */
+  readonly sequence: number;
+  readonly frame: number;
+};
+
+export type HtmlPreviewFrame = HtmlPreviewDemand & { readonly bytes: Uint8Array };
+
+export interface HtmlPreviewSession {
+  /** Accept content without preparing unused frames. Supersedes outstanding demands. */
+  update(content: HtmlPreviewContent): Promise<void>;
+  /** Latest demand wins. Superseded/cancelled demands reject with AbortError; the session survives. */
+  render(demand: HtmlPreviewDemand, signal?: AbortSignal): Promise<HtmlPreviewFrame>;
+  /** Release the renderer and all session-owned resources, including work still in flight. */
+  close(): Promise<void>;
 }
 
 export interface HtmlFrameCapture {
@@ -78,6 +111,8 @@ export type HtmlVideoExecutionOptions = {
 export interface HtmlVideoExecution {
   readonly renderer: HtmlVideoRenderer;
   readonly measurePictures?: MeasureHtmlPictures;
+  /** Keep measurement resources for an explicitly owned compilation/monitor lifetime. */
+  openMeasurements?(): Promise<HtmlPictureMeasurements>;
   execute(plan: HtmlVideoDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
 }
 

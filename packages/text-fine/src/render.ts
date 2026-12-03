@@ -1,6 +1,5 @@
-import type { NleComponentItem } from "@hypit/nle";
 import { htmlTextBackdropCss } from "@hypit/html-program";
-import { nleTextFragment, type NleComponentPicture, type NleComponentRenderContext, type NleTextNode } from "@hypit/nle-delivery";
+import { nleTextFragment, type NleComponentPicture, type NleComponentPreparation, type NleTextNode } from "@hypit/nle-delivery";
 import { assertTextFineParameters } from "./parameters.js";
 import { htmlPathTextRuntime } from "./path-text.js";
 import { htmlTextSequenceRuntime } from "./text-sequence.js";
@@ -218,7 +217,7 @@ function compileTextSequences(
   });
 }
 
-export function renderTextFine(item: NleComponentItem, context: NleComponentRenderContext): NleComponentPicture {
+export function renderTextFine(item: NleComponentPreparation): NleComponentPicture {
   const parameters = item.parameters;
   assertTextFineParameters(parameters);
   const { placement } = parameters;
@@ -228,7 +227,7 @@ export function renderTextFine(item: NleComponentItem, context: NleComponentRend
   const text = nleTextFragment({
     id: item.id, typography: parameters.typography, paints: parameters.paints, children: sequenced.children,
     ...(parameters.decoration === undefined ? {} : { decoration: parameters.decoration }),
-  }, context.resolveTextFont);
+  }, item.resources.resolveTextFont);
   const html = placement.kind === "paragraph"
     ? `<div data-hypit-text-fine-paragraph>${text.html}</div>`
     : placement.kind === "flow"
@@ -289,9 +288,9 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
       html, css, dependencies: text.dependencies,
       ...(update.length === 0 ? {} : {
         data: { placement, sequences: compiledSequences, motionRate: parameters.motionRate ?? null },
-        setup: `${init.join("\n")}\nconst sourceScale = data.motionRate === null ? 1
-          : data.motionRate.numerator / data.motionRate.denominator / context.frameRate;
-          return localFrame => { const sourceFrame = localFrame * sourceScale; ${update.join("\n")} };`,
+        setup: `${init.join("\n")}\nconst sourceRate = data.motionRate === null ? 0
+          : data.motionRate.numerator / data.motionRate.denominator;
+          return sourceTime => { const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate; ${update.join("\n")} };`,
       }),
     },
   };

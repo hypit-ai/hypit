@@ -15,6 +15,7 @@
   "scripts": { "build": "tsc -p tsconfig.build.json" },
   "dependencies": {
     "@hypit/html-program": "workspace:^0.1.0",
+    "@hypit/html-video": "workspace:^0.1.0",
     "@hypit/media-local": "workspace:^0.1.0"
   },
   "devDependencies": { "@types/node": "24.10.1" }

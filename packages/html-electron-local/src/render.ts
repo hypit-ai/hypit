@@ -216,7 +216,7 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
       const selection = "frames" in request
         ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
         : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }];
-      const directory = await mkdtemp(join(staged.directory, "electron-capture-"));
+      const directory = await mkdtemp(join(tmpdir(), "hypit-electron-capture-"));
       const config = join(directory, "config.json");
       await writeFile(config, JSON.stringify({
         url: staged.url,
@@ -297,6 +297,7 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
           }
           child.stdout.destroy();
           child.stderr.destroy();
+          await rm(directory, { recursive: true, force: true });
         })();
         return closing;
       };
@@ -321,7 +322,8 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
         clearTimeout(timeout);
       }
 
-      const send = (request: { frame: number; transparent: boolean } | { measurement: string }): Promise<unknown> => {
+      const send = (request: { frame: number; transparent: boolean } | { measurement: string }
+        | { update: import("@hypit/html-program").HtmlProgramUpdate }): Promise<unknown> => {
         if (child.exitCode !== null || child.signalCode !== null) {
           return Promise.reject(new Error("Electron frame capture worker is closed."));
         }
@@ -332,8 +334,19 @@ export function electronHtmlFrameBackend(electronPath: string): HtmlCaptureBacke
         });
       };
       return {
-        async capture(frame, transparent) {
-          const data = await send({ frame, transparent });
+        async update(update) {
+          const result = await send({ update }) as { revision?: number };
+          if (result?.revision !== update.revision) throw new Error("Electron did not acknowledge the installed program.");
+        },
+        async capture(frame, transparent, signal) {
+          signal?.throwIfAborted();
+          const id = nextId;
+          const pending = send({ frame, transparent });
+          const abort = () => { child.stdin.write(`${JSON.stringify({ cancelFrame: id })}\n`); };
+          signal?.addEventListener("abort", abort, { once: true });
+          let data: unknown;
+          try { data = await pending; signal?.throwIfAborted(); }
+          finally { signal?.removeEventListener("abort", abort); }
           if (typeof data !== "string") throw new Error("Electron returned no frame image.");
           return Buffer.from(data, "base64");
         },

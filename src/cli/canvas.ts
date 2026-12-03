@@ -17,6 +17,7 @@ type Options = {
   readonly input?: string;
   readonly expectedRevision?: string;
   readonly invocation?: string;
+  readonly basis?: string;
   readonly endpoint?: string;
   readonly noOpen: boolean;
 };
@@ -86,7 +87,8 @@ export async function canvasCommand(
           ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }) };
         if (action === "quote") return { value: await post<CanvasQuoteReceipt>("quote", request) };
         const value = await post<CanvasInvokeReceipt>("invoke", { ...request,
-          ...(options.invocation === undefined ? {} : { invocation: options.invocation }) });
+          ...(options.invocation === undefined ? {} : { invocation: options.invocation }),
+          ...(options.basis === undefined ? {} : { basis: options.basis }) });
         return { value, text: `${value.address.environment}/${value.address.invocation} · ${value.admission}${"issue" in value ? "\n" + value.issue : ""}`,
           failed: value.admission !== "accepted" };
       }

@@ -1,29 +1,46 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { BaseEdge, Position, getBezierPath, type ConnectionLineComponentProps, type Edge, type EdgeProps } from '@xyflow/react';
-import { flowStroke, setFlowEntry } from './FlowLayer.js';
+import { createContext, useContext, useState } from 'react';
+import { BaseEdge, EdgeLabelRenderer, Position, getBezierPath, type ConnectionLineComponentProps, type Edge, type EdgeProps } from '@xyflow/react';
+import { X } from 'lucide-react';
+import { t } from './locale.js';
 
-export type ReferenceEdgeData = { endpointActive?: boolean };
+export type ReferenceEdgeData = {
+  endpointActive?: boolean;
+  dimmed?: boolean;
+  disconnect?: () => void;
+};
 export type ReferenceCanvasEdge = Edge<ReferenceEdgeData, 'reference'>;
 
 /**
- * A reference reads at 16% until it becomes active: selected, attached to a selected node, or hovered.
- * Active references use the accent color; after 200ms of hover they also carry the sweep.
+ * Four-state reference wire:
+ * - Idle: legible neutral stroke (0.28)
+ * - Dimmed: 0.12 when another unrelated node is selected (focus noise reduction)
+ * - Hovered: saturated accent (0.80) indicating interactivity without popping a button
+ * - Active / Selected: solid accent base (0.68) + enhanced layered SVG transmission pulse;
+ *   selecting an edge shows a compact midpoint disconnect button without opening the Composer.
  */
 export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data }: EdgeProps<ReferenceCanvasEdge>) {
-  const [path] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: .25 });
-  const [hovered, setHovered] = useState(false), [hoverSweep, setHoverSweep] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: .25 });
+  const [hovered, setHovered] = useState(false);
   const endpoint = data?.endpointActive === true;
-  const active = selected || endpoint || hovered, sweep = selected || endpoint || hoverSweep;
-  useEffect(() => { setFlowEntry(`edge:${id}`, sweep ? path : undefined); }, [id, sweep, path]);
-  useEffect(() => () => setFlowEntry(`edge:${id}`, undefined), [id]);
-  return <g className={`graph-edge${hovered ? ' hovered' : ''}`}
-    onPointerEnter={() => { setHovered(true); window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setHoverSweep(true), 200); }}
-    onPointerLeave={() => { window.clearTimeout(timer.current); setHovered(false); setHoverSweep(false); }}>
-    <BaseEdge id={id} path={path} interactionWidth={20} className="graph-edge-path"
-      style={{ stroke: active ? flowStroke : 'currentColor', strokeOpacity: active ? 1 : .16 }}/>
-  </g>;
+  const active = Boolean(selected || endpoint);
+  const dimmed = !active && !hovered && data?.dimmed === true;
+  return <>
+    <g className={`graph-edge${hovered ? ' hovered' : ''}${active ? ' active' : ''}${selected ? ' selected' : ''}${dimmed ? ' dimmed' : ''}`}
+      onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+      <BaseEdge id={id} path={path} interactionWidth={20} className="graph-edge-path"/>
+      {['haze', 'tail', 'tail-strong', 'body', 'body-strong', 'core', 'head'].map(layer =>
+        <path key={layer} className={`graph-edge-pulse graph-edge-pulse-${layer}`} pathLength={100} d={path} aria-hidden="true"/>)}
+    </g>
+    {selected && data?.disconnect && <EdgeLabelRenderer>
+      <button type="button" className="graph-edge-disconnect nodrag nopan"
+        style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
+        aria-label={t('Disconnect reference', '断开连线')} title={t('Disconnect reference', '断开连线')}
+        onPointerDown={event => event.stopPropagation()}
+        onClick={event => { event.stopPropagation(); data.disconnect?.(); }}>
+        <X size={12} aria-hidden="true"/>
+      </button>
+    </EdgeLabelRenderer>}
+  </>;
 }
 
 /** While a connection is drawn, its free end is pulled 38% toward the side of the node under the pointer. */
@@ -35,9 +52,7 @@ export function ConnectionPreview({ fromX, fromY, toX, toY, fromPosition }: Conn
   const resolve = useContext(ConnectionPreviewContext);
   const end = resolve(toX, toY);
   const [path] = getBezierPath({ sourceX: fromX, sourceY: fromY, sourcePosition: fromPosition, targetX: end.x, targetY: end.y, targetPosition: opposite[fromPosition], curvature: .25 });
-  useEffect(() => { setFlowEntry('preview', path); }, [path]);
-  useEffect(() => () => setFlowEntry('preview', undefined), []);
-  return <path className="graph-connection-path" d={path} fill="none" stroke={flowStroke}/>;
+  return <path className="graph-connection-path" d={path} fill="none"/>;
 }
 
 /** The line that stays from the anchor to the drop point while the add-node menu is open. */
@@ -45,7 +60,5 @@ export function PendingConnection({ from, to, side }: { from: { x: number; y: nu
   const [path] = side === 'source'
     ? getBezierPath({ sourceX: from.x, sourceY: from.y, sourcePosition: Position.Right, targetX: to.x, targetY: to.y, targetPosition: Position.Left, curvature: .25 })
     : getBezierPath({ sourceX: to.x, sourceY: to.y, sourcePosition: Position.Right, targetX: from.x, targetY: from.y, targetPosition: Position.Left, curvature: .25 });
-  useEffect(() => { setFlowEntry('pending', path); }, [path]);
-  useEffect(() => () => setFlowEntry('pending', undefined), []);
-  return <svg className="graph-pending-connection" aria-hidden="true"><path className="graph-connection-path" d={path} fill="none" stroke={flowStroke}/></svg>;
+  return <svg className="graph-pending-connection" aria-hidden="true"><path className="graph-connection-path" d={path} fill="none"/></svg>;
 }

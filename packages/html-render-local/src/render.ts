@@ -3,16 +3,18 @@ import { once } from "node:events";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HtmlFrameRequest, HtmlRasterRequest, RenderedVisual } from "@hypit/html-program";
+import { diffHtmlProgramState, compileHtmlPictureProgram, type HtmlPictureElement, type HtmlVisual, type HtmlFrameRequest, type HtmlRasterRequest, type RenderedVisual } from "@hypit/html-program";
 import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
 import { OrderedFrameSink } from "./ordered-frame-sink.js";
 import { serveHtmlProgram } from "./server.js";
 import { createPreparedSourceFrames } from "./source-frames.js";
+import { openPreviewStage } from "./preview-stage.js";
+import { PreviewSourceCache } from "./preview-sources.js";
 import { stageHtmlProgram } from "./stage.js";
-import type { HtmlCaptureBackend, LocalHtmlRenderOptions, StagedHtmlProgram } from "./types.js";
+import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions, StagedHtmlProgram } from "./types.js";
 
-async function openStaged(program: HtmlRasterRequest["program"], selection: readonly { startFrame: number; endFrameExclusive: number }[],
-  options: LocalHtmlRenderOptions, lazy = false) {
+export async function openStaged(program: HtmlRasterRequest["program"], selection: readonly { startFrame: number; endFrameExclusive: number }[],
+  options: LocalHtmlRenderOptions, lazy = false, sourceCache?: PreviewSourceCache) {
   const directory = await mkdtemp(join(tmpdir(), "hypit-html-render-"));
   const controller = new AbortController();
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
@@ -30,7 +32,7 @@ async function openStaged(program: HtmlRasterRequest["program"], selection: read
     }
   };
   try {
-    const files = await stageHtmlProgram(program, directory, selection);
+    const files = await stageHtmlProgram(program, directory, selection, lazy ? "reference" : "copy");
     signal.throwIfAborted();
     const sourceFrames = program.videoSources.length === 0 ? undefined : createPreparedSourceFrames({
       program,
@@ -49,10 +51,11 @@ async function openStaged(program: HtmlRasterRequest["program"], selection: read
       void sourceFrames.catch(error => { sourceFailure = { error }; });
       closeSources = async () => { await (await sourceFrames.catch(() => undefined))?.close(); };
     }
+    const read = async (source: string, frame: number, requestSignal?: AbortSignal) =>
+      (await sourceFrames!).read(source, frame, requestSignal);
     server = await serveHtmlProgram(directory, sourceFrames === undefined ? undefined : {
-      read: async (source, frame) => (await sourceFrames).read(source, frame),
-      close: closeSources!,
-    });
+      read: sourceCache === undefined ? read : await sourceCache.bind(program, read), close: closeSources!,
+    }, files.referencedArtifacts);
     signal.throwIfAborted();
     return { ...files, url: server.url, close, diagnostic };
   } catch (error) {
@@ -221,14 +224,44 @@ export async function captureHtmlFrameLocally(input: {
   return frame!;
 }
 
-/** Measure a batch of untransformed programme elements after its fonts are ready. */
-export async function measureHtmlPicturesLocally(backend: HtmlCaptureBackend, program: HtmlRasterRequest["program"],
-  elements: readonly string[], signal?: AbortSignal): Promise<readonly { width: number; height: number }[]> {
+/** Reusable isolated measurement page, with serialized requests and explicit ownership. */
+export function openHtmlPictureMeasurementsLocally(backend: HtmlCaptureBackend) {
   if (backend.mode !== "frame-buffer") throw new Error(`HTML backend ${backend.id} cannot measure pictures.`);
-  const options = signal === undefined ? {} : { signal };
-  return await staged(program, [{ startFrame: 0, endFrameExclusive: 1 }], options, async files => {
-    const worker = await backend.createWorker({ program, frames: [0], picture: { alpha: "straight" } }, files, options);
+  const lifetime = new AbortController(), cache = new PreviewSourceCache(0);
+  let files: Awaited<ReturnType<typeof openPreviewStage>> | undefined;
+  let worker: HtmlFrameCaptureWorker | undefined;
+  let state: import("@hypit/html-program").HtmlProgramState | undefined;
+  let revision = 0;
+  let pending = Promise.resolve();
+  const reset = async () => {
+    const previousWorker = worker, previousFiles = files;
+    worker = undefined; files = undefined; state = undefined; revision = 0;
+    try { await previousWorker?.close(); } finally { await previousFiles?.close(); }
+  };
+  const measure = async (pictures: readonly HtmlVisual[], signal?: AbortSignal): Promise<readonly { width: number; height: number }[]> => {
+    signal?.throwIfAborted(); lifetime.signal.throwIfAborted();
+    if (pictures.length === 0) return [];
+    const spans = [{ startFrame: 0, endFrameExclusive: 1 }];
+    const children: HtmlPictureElement[] = pictures.map(({ setup: _setup, ...program }, index) => ({
+      id: `measure-${index}`, kind: "program", spans, slots: [], program, style: [
+        { name: "display", value: "flow-root" }, { name: "width", value: "max-content" },
+        { name: "height", value: "max-content" }, { name: "min-width", value: "1px" }, { name: "min-height", value: "1px" },
+      ],
+    }));
+    const program = compileHtmlPictureProgram({ id: "picture-measurement", frameCount: 1, frameRate: { numerator: 1, denominator: 1 },
+      canvas: { width: 256, height: 256, background: "transparent" },
+      root: { id: "measure-root", kind: "box", spans, style: [], children } });
+    const elements = children.map(child => child.id);
     try {
+      if (worker === undefined) {
+        files = await openPreviewStage(program, { signal: lifetime.signal }, cache);
+        worker = await backend.createWorker({ program, frames: [0], picture: { alpha: "straight" } }, files, { signal: lifetime.signal });
+        state = files.state;
+      } else {
+        const next = await files!.update(program);
+        await worker.update(diffHtmlProgramState(state!, next.state, revision, revision + 1));
+        revision++; state = next.state;
+      }
       if (worker.measure === undefined) throw new Error(`HTML backend ${backend.id} cannot measure pictures.`);
       const extents = await worker.measure(elements);
       signal?.throwIfAborted();
@@ -237,14 +270,26 @@ export async function measureHtmlPicturesLocally(backend: HtmlCaptureBackend, pr
         throw new Error("HTML backend returned invalid picture dimensions.");
       }
       return extents;
-    } finally {
-      await worker.close();
-    }
-  });
+    } catch (error) { await reset(); throw error; }
+  };
+  return {
+    measure(pictures: readonly HtmlVisual[], signal?: AbortSignal) {
+      const result = pending.then(() => measure(pictures, signal));
+      pending = result.then(() => {}, () => {});
+      return result;
+    },
+    async close() { lifetime.abort(); await pending; try { await reset(); } finally { cache.close(); } },
+  };
+}
+
+export async function measureHtmlPicturesLocally(backend: HtmlCaptureBackend, pictures: readonly HtmlVisual[], signal?: AbortSignal) {
+  const session = openHtmlPictureMeasurementsLocally(backend);
+  try { return await session.measure(pictures, signal); } finally { await session.close(); }
 }
 
 export function htmlPictureMeasurementScript(elements: readonly string[]): string {
-  return `(() => {
+  return `(async () => {
+    await window.__hypitFrameProgram.prepare([{startFrame:0,endFrameExclusive:1}]);
     const byId = new Map(Array.from(document.querySelectorAll('[data-hypit-element-id]'), element => [element.dataset.hypitElementId, element]));
     return ${JSON.stringify(elements)}.map(id => {
       const element = byId.get(id);
@@ -299,7 +344,8 @@ export async function openHtmlFrameCaptureLocally(input: {
     { ...options, signal }, true);
   let worker: Awaited<ReturnType<typeof backend.createWorker>>;
   try {
-    worker = await backend.createWorker({ ...request, quality: "draft" }, files, { ...options, signal });
+    // A reusable page has no requested frame yet. applyFrame loads each frame's inputs on demand.
+    worker = await backend.createWorker({ ...request, frames: [] }, files, { ...options, signal });
   } catch (error) {
     await files.close();
     throw files.diagnostic(error);

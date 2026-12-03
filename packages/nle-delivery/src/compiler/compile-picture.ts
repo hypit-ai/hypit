@@ -1,15 +1,20 @@
-import { fitNlePictureContent, nlePicturePlacement, projectNleTime, sampleNleLayoutSource, type NlePictureLayout } from "@hypit/nle";
+import type { HtmlPictureGeometry } from "@hypit/html-program";
+import { NlePictureSamplingCache } from "./picture-sampling-cache.js";
+import { compilationGraphChanges } from "./graph-changes.js";
+import { projectNleTime } from "@hypit/nle";
 import { occurrenceParentRange } from "./occurrence.js";
 import { pictureFramePositions } from "./output.js";
 import { pictureNodeSpatialDomains } from "./picture.js";
 import { invertSpatialMap, type LocalSpatialDomain, type SpatialMap } from "./spatial.js";
-import type { CompilationGraph, NlePicturePlacementPart, Occurrence, PictureLayoutRead } from "./types.js";
+import type { CompilationGraph, NlePicturePlacementPart, Occurrence } from "./types.js";
 import {
   compileHtmlPictureProgram,
+  HtmlPictureCompilation,
   type HtmlCanvas,
   type HtmlFrameRate,
   type HtmlFrameSpan,
   type HtmlPictureElement,
+  type HtmlPictureProgramInput,
   type HtmlPictureReconstruction,
   type HtmlPictureStyle,
   type HtmlProgram,
@@ -17,18 +22,18 @@ import {
 } from "@hypit/html-program";
 import {
   addRational, compareExactTemporalValues, compareRational, createRationalTemporalMapEvaluator,
-  exactTemporalRational, exactTemporalZero, projectTemporalMapSample, subtractRational,
+  exactTemporalRational, exactTemporalZero, exactTemporalFrameCount, projectTemporalMapSample, subtractRational, subtractExactTemporalValues,
   type ExactTemporalValue, type RationalTemporalMapEvaluation, type TemporalRange,
 } from "@hypit/temporal/algebra";
 import type { ResolvedMedia } from "@hypit/media";
 
-function domainStyle(domain: LocalSpatialDomain, sizedDomain?: string): readonly HtmlPictureStyle[] {
+function domainStyle(domain: LocalSpatialDomain): readonly HtmlPictureStyle[] {
   return [
     { name: "position", value: "absolute" },
     { name: "left", value: "0" },
     { name: "top", value: "0" },
-    { name: "width", value: domain.id === sizedDomain ? `var(--hypit-layout-width,${domain.region.width}px)` : `${domain.region.width}px` },
-    { name: "height", value: domain.id === sizedDomain ? `var(--hypit-layout-height,${domain.region.height}px)` : `${domain.region.height}px` },
+    { name: "width", value: `${domain.region.width}px` },
+    { name: "height", value: `${domain.region.height}px` },
     { name: "transform-origin", value: "0 0" },
   ];
 }
@@ -55,22 +60,178 @@ function activeSpans(active: readonly { readonly frame: number }[]): readonly { 
 
 type SampledFrame = RationalTemporalMapEvaluation & { readonly frame: number };
 
+function intersectSpans(left: readonly HtmlFrameSpan[], right: readonly HtmlFrameSpan[]): readonly HtmlFrameSpan[] {
+  const result: HtmlFrameSpan[] = [];
+  let a = 0, b = 0;
+  while (a < left.length && b < right.length) {
+    const first = left[a]!, second = right[b]!;
+    const startFrame = Math.max(first.startFrame, second.startFrame);
+    const endFrameExclusive = Math.min(first.endFrameExclusive, second.endFrameExclusive);
+    if (startFrame < endFrameExclusive) result.push({ startFrame, endFrameExclusive });
+    if (first.endFrameExclusive <= second.endFrameExclusive) a++;
+    else b++;
+  }
+  return result;
+}
+
+function framesInSpans<T extends { readonly frame: number }>(frames: readonly T[], spans: readonly HtmlFrameSpan[]): T[] {
+  let index = 0;
+  return frames.filter(({ frame }) => {
+    while (index < spans.length && frame >= spans[index]!.endFrameExclusive) index++;
+    return index < spans.length && frame >= spans[index]!.startFrame;
+  });
+}
+
+type PictureBinding = { readonly path: readonly string[]; readonly node: string; readonly occurrence?: string };
+type PictureTemplate = {
+  readonly html: HtmlPictureCompilation;
+  readonly sampling: NlePictureSamplingCache;
+  readonly graph: CompilationGraph;
+  readonly input: HtmlPictureProgramInput;
+  readonly elements: ReadonlyMap<string, { element: HtmlPictureElement; parent?: string }>;
+  readonly dependencies: ReadonlyMap<string, readonly string[]>;
+  readonly bindings: ReadonlyMap<string, PictureBinding>;
+  readonly placements: readonly { readonly part: NlePicturePlacementPart; readonly element: string }[];
+};
+
+/** Retain the exact sampling/layout plan while only contribution values change. */
+export class NlePictureCompilationCache {
+  readonly templates = new Map<string, PictureTemplate>();
+  clear(): void { this.templates.clear(); }
+}
+
+function children(element: HtmlPictureElement): readonly HtmlPictureElement[] {
+  if (element.kind === "box") return element.children;
+  if (element.kind === "alpha-mask") return [element.content, element.matte];
+  if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
+  if (element.kind === "rgb-transfer") return [element.content];
+  if (element.kind === "program") return element.slots.map(slot => slot.element);
+  return [];
+}
+function indexTemplate(graph: CompilationGraph, input: HtmlPictureProgramInput, bindings: ReadonlyMap<string, PictureBinding>,
+  placements: PictureTemplate["placements"], sampling: NlePictureSamplingCache): PictureTemplate {
+  const elements = new Map<string, { element: HtmlPictureElement; parent?: string }>();
+  const visit = (element: HtmlPictureElement, parent?: string) => {
+    elements.set(element.id, { element, ...(parent === undefined ? {} : { parent }) });
+    for (const child of children(element)) visit(child, element.id);
+  };
+  visit(input.root);
+  sampling.retain(new Set(elements.keys()));
+  bindings = new Map([...bindings].filter(([id]) => elements.has(id)));
+  placements = [...new Map(placements.filter(({ element }) => elements.has(element)).map(entry => [JSON.stringify([entry.element, entry.part.kind, entry.part.item]), entry])).values()];
+  const dependencies = new Map<string, string[]>();
+  for (const [id, binding] of bindings) {
+    const key = JSON.stringify([binding.path, binding.occurrence === undefined ? "node" : "occurrence", binding.occurrence ?? binding.node]);
+    const consumers = dependencies.get(key) ?? []; consumers.push(id); dependencies.set(key, consumers);
+  }
+  return { html: new HtmlPictureCompilation(input), sampling, graph, input, bindings, placements, elements, dependencies };
+}
+function shape(value: unknown): string | undefined {
+  return JSON.stringify(value, (key, value: unknown) => {
+    if (key === "visual") return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined, spatial: (value as HtmlVisual | null)?.spatial };
+    if (key === "transfer" || key === "child") return undefined;
+    if (value !== null && typeof value === "object" && "kind" in value && value.kind === "remap") {
+      const node = value as Extract<import("./types.js").PictureNode, { kind: "remap" }>;
+      return { ...node, mapping: { ...node.mapping, transform: { ...node.mapping.transform, tx: 0, ty: 0 } } };
+    }
+    return value;
+  });
+}
+/** Follow the revision journal, checking only changed records and their enclosing Composition edges. */
+function changedBindings(before: CompilationGraph, next: CompilationGraph, path: readonly string[], changed: Set<string>): boolean {
+  if (before === next) return true;
+  const nodes = new Set<string>(), occurrences = new Set<string>();
+  let cursor = next;
+  for (let count = 0; cursor !== before && count < 256; count++) {
+    const delta = compilationGraphChanges(cursor);
+    if (delta === undefined || delta.placements) return false;
+    for (const id of delta.nodes) nodes.add(id);
+    for (const id of delta.occurrences) occurrences.add(id);
+    cursor = delta.previous;
+  }
+  if (cursor !== before) return false;
+  for (const id of nodes) {
+    const old = before.picture?.nodes[id], value = next.picture?.nodes[id];
+    if (shape(old) !== shape(value)) return false;
+    if (old?.kind === "composition" && value?.kind === "composition") {
+      if (!changedBindings(old.child, value.child, [...path, id], changed)) return false;
+    } else changed.add(JSON.stringify([path, "node", id]));
+  }
+  for (const id of occurrences) {
+    if (shape(before.occurrences[id]) !== shape(next.occurrences[id])) return false;
+    changed.add(JSON.stringify([path, "occurrence", id]));
+  }
+  return true;
+}
+function refreshPicture(template: PictureTemplate, graph: CompilationGraph): PictureTemplate | undefined {
+  const changed = new Set<string>();
+  if (!changedBindings(template.graph, graph, [], changed)) return undefined;
+  const replacements = new Map<string, HtmlPictureElement>();
+  const dirty = new Set<string>();
+  for (const key of changed) for (const id of template.dependencies.get(key) ?? []) {
+    const binding = template.bindings.get(id)!;
+    let selected = graph;
+    for (const id of binding.path) selected = (selected.picture!.nodes[id]! as Extract<import("./types.js").PictureNode, { kind: "composition" }>).child;
+    const node = selected.picture!.nodes[binding.node]!;
+    const element = template.elements.get(id)!.element;
+    if (node.kind === "use") {
+      const content = selected.occurrences[node.occurrence]!.content;
+      if (content.kind !== "visual") return undefined;
+      replacements.set(id, { ...element, program: content.visual } as HtmlPictureElement);
+    } else if (node.kind === "rgb-transfer") replacements.set(id, { ...element, transfer: node.transfer } as HtmlPictureElement);
+    else if (node.kind === "apply") replacements.set(id, { ...element, program: node.visual } as HtmlPictureElement);
+    else if (node.kind === "remap") replacements.set(id, { ...element, transform: cssTransform(node.mapping) });
+    let ancestor: string | undefined = id;
+    while (ancestor !== undefined && !dirty.has(ancestor)) { dirty.add(ancestor); ancestor = template.elements.get(ancestor)!.parent; }
+  }
+  const elements = new Map(template.elements);
+  const visit = (element: HtmlPictureElement): HtmlPictureElement => {
+    if (!dirty.has(element.id)) return element;
+    let value = replacements.get(element.id) ?? element;
+    if (value.kind === "box") value = { ...value, children: value.children.map(visit) };
+    else if (value.kind === "alpha-mask") value = { ...value, content: visit(value.content), matte: visit(value.matte) };
+    else if (value.kind === "alpha-mix") value = { ...value, content: visit(value.content), effect: visit(value.effect), matte: visit(value.matte) };
+    else if (value.kind === "rgb-transfer") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "program") value = { ...value, slots: value.slots.map(slot => ({ ...slot, element: visit(slot.element) })) };
+    elements.set(value.id, { ...elements.get(value.id)!, element: value });
+    return value;
+  };
+  const input = { ...template.input, root: visit(template.input.root) };
+  template.html.update(input, replacements);
+  return { ...template, graph, elements, input };
+}
+
 export function compilePicture(
   program: CompilationGraph,
   output: { readonly frameRate: HtmlFrameRate; readonly canvas: HtmlCanvas;
     readonly range?: TemporalRange; readonly frames?: readonly number[];
     readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void },
+  cache?: NlePictureCompilationCache,
 ): HtmlProgram {
   if (program.picture === undefined || program.pictureDomain === undefined) {
     throw new Error("HTML compilation requires Picture output.");
+  }
+  const { onItemPlacement: _callback, ...profile } = output;
+  const key = JSON.stringify([program.id, profile]);
+  const previous = cache?.templates.get(key);
+  const refreshed = previous === undefined ? undefined : refreshPicture(previous, program);
+  if (refreshed !== undefined) {
+    for (const { part, element } of refreshed.placements) output.onItemPlacement?.(part, element);
+    cache!.templates.set(key, refreshed);
+    return refreshed.html.program;
+  }
+  const sampling = previous?.sampling ?? new NlePictureSamplingCache();
+  sampling.begin(program);
+  const bindings = new Map<string, PictureBinding>(previous?.bindings);
+  const placementRecords = new Map<string, { part: NlePicturePlacementPart; element: string }[]>();
+  for (const entry of previous?.placements ?? []) {
+    const values = placementRecords.get(entry.element) ?? []; values.push(entry); placementRecords.set(entry.element, values);
   }
   const outputPositions = pictureFramePositions(program, output.frameRate, output.range, output.frames);
   const frameCount = outputPositions.length;
   if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error("HTML output frame count is invalid.");
   const { width, height } = program.pictureDomain.region;
   const scale = Math.min(output.canvas.width / width, output.canvas.height / height);
-  let serial = 0;
-  const id = (kind: string): string => `${kind}-${++serial}`;
   const whole: readonly HtmlFrameSpan[] = [{ startFrame: 0, endFrameExclusive: frameCount }];
   const spatialDomains = new Map<CompilationGraph, ReturnType<typeof pictureNodeSpatialDomains>>();
   const outputGrid = <T>(samples: readonly SampledFrame[], read: (sample: SampledFrame) => T | null): (T | null)[] => {
@@ -79,7 +240,7 @@ export function compilePicture(
     return frames;
   };
   const sampledClock = (childProgram: CompilationGraph, positions: readonly SampledFrame[],
-    rootScope = false) => {
+    rootScope = false, scope = program.id, path: readonly string[] = []) => {
     const program = childProgram;
     const graph = program.picture!;
     let domains = spatialDomains.get(program);
@@ -89,7 +250,10 @@ export function compilePicture(
     }
     const localDomains = domains;
     const active = rootScope ? whole : activeSpans(positions);
-    const notify = rootScope ? output.onItemPlacement : undefined;
+    const notify = rootScope ? (part: NlePicturePlacementPart, element: string) => {
+      const values = placementRecords.get(element) ?? [];
+      values.push({ part, element }); placementRecords.set(element, values);
+    } : undefined;
     const firstFrameAt = (time: ExactTemporalValue): number => {
       let low = 0;
       let high = frameCount;
@@ -157,13 +321,12 @@ export function compilePicture(
       spans: readonly HtmlFrameSpan[],
       slots: readonly { readonly name: string; readonly element: HtmlPictureElement }[] = [],
       controls?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>,
-      sizedDomain?: string,
     ): HtmlPictureElement => {
       return {
         kind: "program",
         id: elementId,
         spans,
-        style: domainStyle(domain, sizedDomain),
+        style: domainStyle(domain),
         program: visual,
         slots,
         ...(controls === undefined ? {} : { controlPositions: controls }),
@@ -206,28 +369,62 @@ export function compilePicture(
         }),
       };
     };
-    const layouts = new Map<PictureLayoutRead, readonly { frame: number; layout: NlePictureLayout }[]>();
-    const readLayout = (read: PictureLayoutRead) => {
-      const cached = layouts.get(read);
-      if (cached !== undefined) return cached;
-      const evaluate = createRationalTemporalMapEvaluator(read.mapping);
-      const result = positions.flatMap(at => {
-        const sample = evaluate(at.position, at.sourceSide);
-        return sample === undefined ? [] : [{ frame: at.frame, layout: sampleNleLayoutSource(read.source, sample.position, sample.sourceSide) }];
+    const clockKey = JSON.stringify(positions, (_key,value:unknown) => typeof value === "bigint" ? value.toString() : value);
+    const build = (nodeId: string, density: number, snapshots?: ReadonlyMap<string, string>,
+      coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
+      const key = `${scope}/${branch}/${nodeId}`;
+      const context = JSON.stringify([density, [...(snapshots ?? [])], coverage, clockKey]);
+      return sampling.sample(program, nodeId, key, context, () => {
+        const element = buildNode(nodeId, density, snapshots, coverage, branch);
+        const node = graph.nodes[nodeId]!, region = localDomains.get(nodeId)!.region;
+        const reference = { x: 0, y: 0, width: region.width, height: region.height };
+        let geometry: HtmlPictureGeometry = { kind: "leaf", reference };
+        if (element.kind === "program" && node.kind === "apply") geometry = {
+          kind: "effect", reference, inputs: element.slots.map(slot => slot.element.id),
+          ...(node.visual.spatial === undefined ? {} : { spatial: node.visual.spatial }),
+        };
+        else if (element.kind === "program" && node.kind === "use" && element.program.spatial !== undefined) {
+          throw new Error(`Source ${node.occurrence} cannot declare processing geometry.`);
+        }
+        else if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "alpha-mask") geometry = { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
+        else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
+        else if (element.kind === "box") {
+          if (node.kind === "over" || node.kind === "restrict") geometry = { kind: "union", reference, inputs: element.children.map(child => child.id) };
+          else if (node.kind === "crop") {
+            const offset = element.children[0];
+            const source = offset?.kind === "box" ? offset.children[0] : undefined;
+            const input = source?.kind === "box" ? source.children[0] : undefined;
+            if (input) geometry = { kind: "crop", reference, input: input.id,
+              rect: { ...node.region, x: node.region.x - region.x, y: node.region.y - region.y } };
+          } else if (node.kind === "remap") {
+            const wrapper = element.children[0];
+            const input = wrapper?.kind === "box" ? wrapper.children[0] : undefined;
+            const values = cssTransform(node.mapping).slice(7, -1).split(",").map(Number);
+            const [a,b,c,d,x,y] = values as [number,number,number,number,number,number];
+            if (input) geometry = { kind: "map", reference, input: input.id, matrix: [a,b,0,0,c,d,0,0,0,0,1,0,x,y,0,1] };
+          }
+        }
+        return { ...element, geometry };
       });
-      layouts.set(read, result);
-      return result;
     };
-    const build = (nodeId: string, density: number, sizedDomain?: string, snapshots?: ReadonlyMap<string, string>): HtmlPictureElement => {
+    const buildNode = (nodeId: string, density: number, snapshots?: ReadonlyMap<string, string>,
+      coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
       const node = graph.nodes[nodeId]!;
       const domain = localDomains.get(nodeId)!;
-      const elementId = id(`picture-${node.kind}`);
-      const child = (input: string, scale = density, sized = sizedDomain) => build(input, scale, sized, snapshots);
+      const elementId = `${scope}/${branch}/${nodeId}`;
+      bindings.delete(elementId); bindings.delete(`${elementId}:transform`);
+      for (const id of [elementId, `${elementId}:transform`, `${elementId}/crop-offset`]) placementRecords.delete(id);
+      const roleId = (role: string) => `${elementId}/${role}`;
+      // Restrictions constrain all descendant work, including media reads and Component clocks.
+      // Expanding the complete input under every timed branch multiplies the scene at each Adjust.
+      const visible = node.kind === "restrict" ? intersectSpans(coverage, spansForRange(node.range)) : coverage;
+      if (visible.length === 0) return { kind: "box", id: elementId, spans: [], style: [], children: [] };
+      const child = (input: string, scale = density) => build(input, scale, snapshots, visible, node.kind === "restrict" ? `${branch}/${nodeId}` : branch);
       const raster = () => {
         const size = { width: domain.region.width, height: domain.region.height };
         return {
-          id: elementId, spans: active, style: domainStyle(domain, sizedDomain), size,
-          ...(domain.id === sizedDomain ? { rasterDensity: density } : {}),
+          id: elementId, spans: visible, style: domainStyle(domain), size,
           raster: { width: Math.max(1, Math.round(size.width * density)), height: Math.max(1, Math.round(size.height * density)) },
         };
       };
@@ -235,81 +432,68 @@ export function compilePicture(
       if (snapshot !== undefined) return { ...raster(), kind: "raster-reference", snapshot };
       const part = graph.placements?.[nodeId];
       if (part?.kind === "bounds") notify?.(part, elementId);
-      if (node.kind === "transparent") return { kind: "box", id: elementId, spans: [], style: domainStyle(domain, sizedDomain), children: [] };
+      if (node.kind === "transparent") return { kind: "box", id: elementId, spans: [], style: domainStyle(domain), children: [] };
       if (node.kind === "composition") {
         const evaluate = createRationalTemporalMapEvaluator(node.mapping);
         const start = exactTemporalRational(node.start);
-        const samples = positions.flatMap(at => {
+        const samples = framesInSpans(positions, visible).flatMap(at => {
           const sample = evaluate(subtractRational(at.position, start), at.sourceSide);
           return sample === undefined ? [] : [{ ...sample, frame: at.frame }];
         });
         const spans = activeSpans(samples);
         return {
           kind: "box", id: elementId, spans,
-          style: [...domainStyle(domain, sizedDomain), { name: "overflow", value: "hidden" }],
-          children: spans.length === 0 ? [] : [sampledClock(node.child, samples)(density)],
+          style: [...domainStyle(domain), { name: "overflow", value: "hidden" }],
+          children: spans.length === 0 ? [] : [sampledClock(node.child, samples, false, elementId, [...path, nodeId])(density)],
         };
       }
       if (node.kind === "use") {
         const occurrence = program.occurrences[node.occurrence]!;
         const { content, picture } = occurrence;
-        const read = readPicture(occurrence);
+        const fullRead = readPicture(occurrence);
+        const read: PictureFrames = { activeFrames: framesInSpans(fullRead.activeFrames, visible),
+          spans: intersectSpans(fullRead.spans, visible),
+          ...(fullRead.samples === undefined ? {} : { samples: framesInSpans(fullRead.samples, visible) }) };
         if (content.kind === "media") {
           return mediaElement(content.media, elementId, domain, read,
             picture?.kind === "signal" ? picture.reconstruction : undefined);
         }
-        const context = picture?.component;
+        bindings.set(elementId, { path, node: nodeId, occurrence: occurrence.id });
         const element = {
           kind: "program" as const, id: elementId, spans: read.spans, style: domainStyle(domain),
           program: content.visual, slots: [],
         };
         if (content.visual.setup === undefined) return element;
-        if (context === undefined) throw new Error(`Component Picture ${occurrence.id} has no occurrence context.`);
-        const local = occurrenceClock(occurrence);
-        const evaluate = context.clock === undefined ? undefined : createRationalTemporalMapEvaluator(context.clock);
-        const layouts = context.layout === undefined ? undefined : new Map(readLayout(context.layout)
-          .map(({ frame, layout }) => [frame, { width: layout.width, height: layout.height }]));
-        const frames = Object.fromEntries(read.activeFrames.map((at, index) => {
-          const position = local(at);
-          const item = evaluate === undefined ? position : evaluate(position, at.sourceSide)?.position;
-          if (item === undefined) throw new Error(`Component Picture ${occurrence.id} has no Item time at frame ${at.frame}.`);
+        const sourceTimes = Object.fromEntries(read.activeFrames.map((at, index) => {
           const source = read.samples?.[index];
-          const frame = layouts?.get(at.frame);
-          if (layouts !== undefined && frame === undefined) {
-            throw new Error(`Component Picture ${occurrence.id} has no Layout sample at frame ${at.frame}.`);
-          }
-          return [at.frame, {
-            source: source === undefined ? exactTemporalZero() : projectNleTime(source.position),
-            item: projectNleTime(item),
-            ...(frame === undefined ? {} : { frame }),
-          }];
+          return [at.frame, source === undefined ? exactTemporalZero() : projectNleTime(source.position)];
         }));
-        return { ...element, component: { itemDuration: context.itemDuration, frame: context.frame, frames } };
+        return { ...element, sourceTimes };
       }
       if (node.kind === "over") return {
-        kind: "box", id: elementId, spans: active, style: domainStyle(domain, sizedDomain), children: node.inputs.map(input => child(input)),
+        kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: node.inputs.map(input => child(input)),
       };
       if (node.kind === "restrict") return {
-        kind: "box", id: elementId, spans: spansForRange(node.range), style: domainStyle(domain, sizedDomain), children: [child(node.input)],
+        kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: [child(node.input)],
       };
       if (node.kind === "crop") {
         const source = localDomains.get(node.input)!.region;
         const x = node.region.x - source.x;
         const y = node.region.y - source.y;
-        const offset = id("crop-offset");
+        const offset = roleId("crop-offset");
         if (part?.kind === "bounds") notify?.(part, offset);
         return {
-          kind: "box", id: elementId, spans: whole,
-          style: [...domainStyle(domain, sizedDomain), { name: "overflow", value: "hidden" }],
+          kind: "box", id: elementId, spans: visible,
+          style: [...domainStyle(domain), { name: "overflow", value: "hidden" }],
           children: [{
-            kind: "box", id: offset, spans: whole,
+            kind: "box", id: offset, spans: visible,
             style: [
               { name: "position", value: "absolute" }, { name: "left", value: `${x}px` }, { name: "top", value: `${y}px` },
               { name: "width", value: `${node.region.width}px` }, { name: "height", value: `${node.region.height}px` },
               { name: "overflow", value: "hidden" },
             ],
             children: [{
-              kind: "box", id: id("crop-source"), spans: whole,
+              kind: "box", id: roleId("crop-source"), spans: visible,
               style: [
                 { name: "position", value: "absolute" }, { name: "left", value: `${-x}px` }, { name: "top", value: `${-y}px` },
                 { name: "width", value: `${source.width}px` }, { name: "height", value: `${source.height}px` },
@@ -318,100 +502,65 @@ export function compilePicture(
           }],
         };
       }
-      if (node.kind === "layout-fit" || node.kind === "layout-place") {
-        const samples = readLayout(node.read);
-        const from = localDomains.get(node.input)!;
-        const place = node.kind === "layout-place";
-        const changes = (styles: (layout: NlePictureLayout) => readonly HtmlPictureStyle[]) => samples.flatMap(({ frame, layout }, index) => {
-          const previous = samples[index - 1];
-          return previous?.frame === frame - 1 && previous.layout === layout ? [] : [{ frame, style: styles(layout) }];
-        });
-        const transform = changes(layout => {
-          if (node.kind === "layout-place") {
-            const [xx, yx, xy, yy, tx, ty] = nlePicturePlacement(layout);
-            return [
-              { name: "transform", value: `matrix(${xx},${yx},${xy},${yy},${tx - domain.region.x},${ty - domain.region.y})` },
-              { name: "--hypit-layout-width", value: `${layout.width}px` },
-              { name: "--hypit-layout-height", value: `${layout.height}px` },
-            ];
-          }
-          const content = fitNlePictureContent({ ...layout, x: 0, y: 0 }, node.sample);
-          const xScale = content.width / node.sample.width;
-          const yScale = content.height / node.sample.height;
-          const x = content.x - (node.sample.x - from.region.x) * xScale;
-          const y = content.y - (node.sample.y - from.region.y) * yScale;
-          return [{ name: "transform", value: `matrix(${xScale},0,0,${yScale},${x},${y})` }];
-        });
-        const sourceDensity = node.kind === "layout-fit" ? samples.reduce((scale, { layout }) => {
-          const content = fitNlePictureContent({ ...layout, x: 0, y: 0 }, node.sample);
-          return Math.max(scale, density * Math.max(content.width / node.sample.width, content.height / node.sample.height));
-        }, density) : density;
-        return {
-          kind: "box", id: elementId, spans: activeSpans(samples),
-          style: domainStyle(domain, sizedDomain),
-          ...(place ? {} : { frameStyles: changes(layout => [{ name: "overflow", value: layout.fit === "cover" ? "hidden" : "visible" }]) }),
-          children: [{
-            kind: "box", id: id("layout-transform"), spans: whole,
-            style: [{ name: "position", value: "absolute" }, { name: "left", value: "0" },
-              { name: "top", value: "0" }, { name: "transform-origin", value: "0 0" }],
-            frameStyles: transform,
-            children: [build(node.input, sourceDensity, place ? from.id : sizedDomain, snapshots)],
-          }],
-        };
-      }
       if (node.kind === "remap") {
         const transform = `${elementId}:transform`;
+        bindings.set(transform, { path, node: nodeId });
         if (part?.kind === "position" || part?.kind === "fit") notify?.(part, transform);
         if (part?.kind === "fit") notify?.({ item: part.item, kind: "bounds" }, elementId);
         const { xx, xy, yx, yy } = invertSpatialMap(node.mapping).transform;
         const sourceDensity = density * Math.max(Math.hypot(xx, yx), Math.hypot(xy, yy));
         return {
-          kind: "box", id: elementId, spans: active, style: domainStyle(domain, sizedDomain),
+          kind: "box", id: elementId, spans: visible, style: domainStyle(domain),
           children: [{
-            kind: "box", id: transform, spans: whole,
+            kind: "box", id: transform, spans: visible, transform: cssTransform(node.mapping),
             style: [
               { name: "position", value: "absolute" },
               { name: "left", value: "0" },
               { name: "top", value: "0" },
               { name: "transform-origin", value: "0 0" },
-              { name: "transform", value: cssTransform(node.mapping) },
             ],
             children: [child(node.input, sourceDensity)],
           }],
         };
       }
       if (node.kind === "alpha-mask") return {
-        ...raster(), kind: "alpha-mask", content: child(node.content), matte: child(node.matte),
+        ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, snapshots, visible, roleId("matte")),
       };
-      if (node.kind === "rgb-transfer") return {
+      if (node.kind === "rgb-transfer") {
+        bindings.set(elementId, { path, node: nodeId });
+        return {
         ...raster(), kind: "rgb-transfer", content: child(node.input), transfer: node.transfer,
-      };
+        };
+      }
       if (node.kind === "alpha-mix") {
-        const spans = node.ranges.flatMap(spansForRange).sort((left, right) => left.startFrame - right.startFrame);
+        const spans = intersectSpans(visible, node.ranges.flatMap(spansForRange).sort((left, right) => left.startFrame - right.startFrame));
         const content = child(node.input);
         if (spans.length === 0) return content;
         const effectInputs = new Map(snapshots).set(node.input, elementId);
-        const windowed = (element: HtmlPictureElement): HtmlPictureElement => ({
-          kind: "box", id: id("picture-mix-window"), spans, style: domainStyle(domain, sizedDomain), children: [element],
+        const windowed = (role: string, element: HtmlPictureElement): HtmlPictureElement => ({
+          kind: "box", id: roleId(role), spans, style: domainStyle(domain), children: [element],
+          geometry: { kind: "union", reference: { ...domain.region, x: 0, y: 0 }, inputs: [element.id] },
         });
         return {
           ...raster(), kind: "alpha-mix", content,
-          effect: windowed(build(node.effect, density, sizedDomain, effectInputs)), matte: windowed(child(node.matte)),
+          effect: windowed("effect-window", build(node.effect, density, effectInputs, spans, roleId("effect"))),
+          matte: windowed("matte-window", build(node.matte, density, snapshots, spans, roleId("matte"))),
         };
       }
       const controls = Object.entries(node.controlMappings).map(([name, mapping]) => ({
         name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
       }));
       if (controls.length > 0) {
-        for (const at of positions) {
+        for (const at of framesInSpans(positions, visible)) {
           const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
           if (observed.some(position => position === undefined)) continue;
           for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
         }
       }
-      return visualElement(elementId, node.visual, domain, active,
+      bindings.set(elementId, { path, node: nodeId });
+      return visualElement(elementId, node.visual, domain, visible,
         Object.entries(node.inputs).map(([name, input]) => ({ name, element: child(input) })),
-        Object.fromEntries(controls.map(control => [control.name, control.positions])), sizedDomain);
+        Object.fromEntries(controls.map(control => [control.name, control.positions])));
     };
     return (density: number) => build(graph.root, density);
   };
@@ -421,7 +570,7 @@ export function compilePicture(
   const left = (output.canvas.width - width * scale) / 2;
   const top = (output.canvas.height - height * scale) / 2;
   const fitted: HtmlPictureElement = scale === 1 && left === 0 && top === 0 ? root : {
-    kind: "box", id: id("output"), spans: whole,
+    kind: "box", id: `${program.id}/output`, spans: whole,
     style: [
       { name: "position", value: "absolute" },
       { name: "left", value: `${left}px` },
@@ -434,12 +583,23 @@ export function compilePicture(
     ],
     children: [root],
   };
-  return compileHtmlPictureProgram({
+  const input: HtmlPictureProgramInput = {
     id: program.id,
     frameRate: output.frameRate,
     frameCount,
-    ...(output.frames === undefined ? {} : { outputFrames: output.frames }),
+    ...(output.frames === undefined ? {} : { outputFrames: output.frames,
+      outputFrameCount: exactTemporalFrameCount(output.range === undefined ? program.domain.duration
+        : subtractExactTemporalValues(output.range.end, output.range.start), output.frameRate) }),
     canvas: output.canvas,
     root: fitted,
-  });
+  };
+  if (cache !== undefined) {
+    const template = indexTemplate(program, input, bindings, [...placementRecords.values()].flat(), sampling);
+    for (const { part, element } of template.placements) output.onItemPlacement?.(part, element);
+    cache.templates.set(key, template);
+    while (cache.templates.size > 4) cache.templates.delete(cache.templates.keys().next().value!);
+    return template.html.program;
+  }
+  for (const { part, element } of [...placementRecords.values()].flat()) output.onItemPlacement?.(part, element);
+  return compileHtmlPictureProgram(input);
 }

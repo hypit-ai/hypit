@@ -1,7 +1,11 @@
+import { pictureDemandSelection, type NlePictureDemand, type NlePictureSelection } from "./compiler/picture-demand.js";
+export type { NlePictureDemand } from "./compiler/picture-demand.js";
+import { NleIncrementalLowering, type NleLoweringUnit } from "./compiler/incremental-lowering.js";
+import { NleCompilationCache } from "./compilation-cache.js";
+export { NleCompilationCache } from "./compilation-cache.js";
 import { randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/audio-program";
-import { compileHtmlPictureProgram, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest, type HtmlPictureElement } from "@hypit/html-program";
-export type { HtmlComponentSample as NleComponentSample } from "@hypit/html-program";
+import type { HtmlCanvas, HtmlFrameRate, HtmlFrameRequest } from "@hypit/html-program";
 import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
 import { compilePicture } from "./compiler/compile-picture.js";
@@ -16,9 +20,9 @@ export type { NleTextNode, NleTextTypography, ResolveNleTextFont } from "./text.
 import { nleRenderContributionKind, type NleRenderContribution } from "./render-contribution.js";
 export { nleRenderContributionKind } from "./render-contribution.js";
 export type {
-  NleAudioEffect, NleComponentPicture, NleComponentRenderContext,
+  NleAudioEffect, NleComponentPicture, NleComponentPreparation,
   NlePictureEffect, NlePictureProcessEffect, NlePictureReconstructionContext, NleProcessRenderContext, NleRenderContribution,
-  NleRenderContext, NleTransitionRenderContext,
+  NleRenderValue, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
   type HtmlVideoCapabilities,
@@ -31,8 +35,7 @@ import {
   type MeasureHtmlPictures,
 } from "@hypit/html-video";
 import {
-  createNleLayoutSourceReader,
-  observeNleItemLayoutAt,
+  snapshotNleProject,
   readNleProject,
   selectNleCompositionOutputs,
   type NleCompositionOutputs,
@@ -49,7 +52,7 @@ import { prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/n
 
 type ComponentInput = { readonly composition: NleComposition; readonly track: NleTrack; readonly item: NleComponentItem };
 
-function compositionInputs(project: NleProject, entry: string, outputs: NleCompositionOutputs) {
+function compositionInputs(project: NleProject, entry: string, outputs: NleCompositionOutputs, selection?: NlePictureSelection) {
   const compositions = new Map(project.compositions.map(value => [value.id, value] as const));
   const visited = new Set<string>();
   const references: NleMediaReference[] = [];
@@ -59,7 +62,7 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
     if (visited.has(key)) return;
     visited.add(key);
     const composition = compositions.get(id)!;
-    const { located, requiredPicture, requiredAudio } = selectNleCompositionOutputs(project, composition, { picture, audio });
+    const { located, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
     for (const { item, track } of located.values()) {
       if (item.kind !== "present") continue;
       const needsPicture = requiredPicture.has(item.id);
@@ -79,7 +82,6 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
 export type PreparedNleCompilation = {
   readonly duration: ExactTemporalValue;
   readonly transitionPictureRoom: NleTransitionPictureRoom;
-  layoutAt(item: string, at: ExactTemporalValue): ReturnType<typeof observeNleItemLayoutAt>;
   compilePicture(output: { readonly canvas: HtmlCanvas; readonly frameRate: HtmlFrameRate;
     readonly frames?: readonly number[];
     readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void }): HtmlFrameRequest["program"];
@@ -94,7 +96,9 @@ type NleCompilationInput = {
   readonly snapshot?: NleProject;
   readonly composition?: string;
   readonly pictureOnly?: boolean;
+  readonly pictureDemand?: NlePictureDemand;
   readonly fileReads?: ProjectFileReads;
+  readonly cache?: NleCompilationCache;
   readonly signal?: AbortSignal;
   readonly measurePictures?: MeasureHtmlPictures | undefined;
 };
@@ -103,13 +107,19 @@ function readCompilationProject(input: NleCompilationInput, files: ProjectFileRe
   input.signal?.throwIfAborted();
   return input.snapshot === undefined
     ? readNleProject(new TextDecoder().decode(files.read(input.document).bytes))
-    : structuredClone(input.snapshot);
+    : snapshotNleProject(input.snapshot);
 }
 
 async function prepareRenderResolver(input: NleCompilationInput, files: ProjectFileReads, project: NleProject,
-  references: readonly NleMediaReference[], components: readonly ComponentInput[]) {
+  references: readonly NleMediaReference[], components: readonly ComponentInput[], validateProject = true) {
   const definitions = resolveNleComponentDefinitions(input.host.packages);
-  definitions.assertProject(project);
+  if (validateProject) definitions.assertProject(project);
+  else {
+    const referenced = new Set(components.flatMap(({ item }) => item.parameterRefs ?? []));
+    for (const record of project.parameterRecords ?? []) {
+      if (referenced.has(record.id)) definitions.assertParameterRecord(record);
+    }
+  }
   const resolved = new Map<string, ResolvedMedia>();
   for (const reference of references) {
     input.signal?.throwIfAborted();
@@ -126,25 +136,15 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     const value = resolved.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
     return structuredClone(value);
-  }, createProjectFontResolver(input.host.boundary.root, files), createProjectLutResolver(files), createNleLayoutSourceReader(files));
-  const intrinsic = components.flatMap(({ composition, track, item }) => {
-    const { picture } = resolveComponentPicture(project, composition, track, item, resolver);
+  }, (source, weight, style) => createProjectFontResolver(input.host.boundary.root, files)(source, weight, style),
+    path => createProjectLutResolver(files)(path), files, input.cache);
+  const intrinsic = components.flatMap(({ track, item }) => {
+    const { picture } = resolveComponentPicture(project, track, item, resolver);
     return picture.region === "intrinsic" ? [{ id: item.id, visual: picture.visual }] : [];
   });
   if (intrinsic.length === 0) return resolver;
   if (input.measurePictures === undefined) throw new Error(`NLE Item ${intrinsic[0]!.id} requires an HTML picture layout executor.`);
-  const spans = [{ startFrame: 0, endFrameExclusive: 1 }];
-  const children: HtmlPictureElement[] = intrinsic.map(({ visual }, index) => {
-    const { setup: _setup, ...program } = visual;
-    return { id: `measure-${index}`, kind: "program", spans, slots: [], program, style: [
-      { name: "display", value: "flow-root" }, { name: "width", value: "max-content" },
-      { name: "height", value: "max-content" }, { name: "min-width", value: "1px" }, { name: "min-height", value: "1px" },
-    ] };
-  });
-  const program = compileHtmlPictureProgram({ id: "component-measurement", frameCount: 1, frameRate: { numerator: 1, denominator: 1 },
-    canvas: { width: 256, height: 256, background: "transparent" },
-    root: { id: "measure-root", kind: "box", spans, style: [], children } });
-  const extents = await input.measurePictures(program, children.map(child => child.id), input.signal);
+  const extents = await input.measurePictures(intrinsic.map(({ visual }) => visual), input.signal);
   if (extents.length !== intrinsic.length || !extents.every(({ width, height }) =>
     Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0)) {
     throw new Error("NLE picture measurement returned invalid dimensions.");
@@ -173,7 +173,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
     region: program.pictureDomain!.region,
     constant: occurrence.picture?.kind === "constant" && occurrence.content.kind === "visual"
       && occurrence.content.visual.setup === undefined,
-    compilePicture: output => compilePicture(program, output),
+    compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
 
@@ -185,24 +185,67 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
   if (composition === undefined) {
     throw new Error(`NLE Project ${project.id} has no Composition ${selected}.`);
   }
-  const { references, components } = compositionInputs(project, selected, outputs);
+  if (input.pictureDemand !== undefined && (!outputs.picture || outputs.audio)) throw new Error("Picture demand requires Picture-only preparation.");
+  const key = JSON.stringify([input.document, selected, outputs, input.pictureDemand]);
+  const previous = input.cache?.preparations.get(key);
+  if (previous?.environment === input.host && files.inherit(previous.files)) {
+    const affected = previous.lowering.affected(project);
+    if (affected !== undefined) {
+      const located = affected.map(id => previous.lowering.input(project, id));
+      const components = located.filter((value): value is ComponentInput =>
+        value.item.kind === "present" && value.item.source === "component");
+      const references = located.flatMap(({ item }) => item.kind !== "present" ? []
+        : "asset" in item ? [item.asset] : item.source === "component" ? Object.values(item.media ?? {}) : []);
+      const resolver = await prepareRenderResolver(input, files, project, references, components, false);
+      const lowering = previous.lowering.update(project, affected, resolver);
+      input.signal?.throwIfAborted();
+      if (lowering !== undefined && files.isCurrent()) {
+        input.cache!.preparations.set(key, { environment: input.host, files, lowering });
+        return { program: lowering.graph };
+      }
+    }
+  }
+  let selection: NlePictureSelection | undefined;
+  if (input.pictureDemand !== undefined) {
+    const indices = input.cache?.pictureDemandIndices.get(project) ?? new Map();
+    input.cache?.pictureDemandIndices.set(project, indices);
+    selection = pictureDemandSelection(project, composition, input.pictureDemand, indices);
+  }
+  const { references, components } = compositionInputs(project, selected, outputs, selection);
   const resolver = await prepareRenderResolver(input, files, project, references, components);
-  const program = lowerNleProject(project, resolver, composition, outputs);
+  const units = new Map<string, NleLoweringUnit>();
+  const program = lowerNleProject(project, resolver, composition, outputs, (composition, track, item, context, value) => {
+    units.set(item.id, { composition, track, item, context, value });
+  }, selection);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
-  return { program, layoutAt: (item: string, at: ExactTemporalValue) =>
-    observeNleItemLayoutAt(composition, item, at, resolver.resolveLayout) };
+  input.signal?.throwIfAborted();
+  if (input.cache !== undefined && outputs.audio === false) {
+    const lowering = new NleIncrementalLowering(project, program);
+    lowering.install(units);
+    input.cache.preparations.set(key, { environment: input.host, files, lowering });
+    while (input.cache.preparations.size > 4) input.cache.preparations.delete(input.cache.preparations.keys().next().value!);
+  }
+  return { program };
 }
 
 /** Compile a Composition's mix independently of its Picture programme. */
 export async function prepareNleCompositionAudio(input: Omit<NleCompilationInput, "pictureOnly"> & {
   readonly profile: NonNullable<HtmlVideoDeliveryProfile["audio"]>;
 }): Promise<AudioProgram | undefined> {
-  const { program } = await prepareCompositionGraph(input, { picture: false, audio: true });
+  input.signal?.throwIfAborted();
+  const files = input.fileReads ?? new ProjectFileReads(input.host.files);
+  const project = readCompilationProject(input, files);
+  const selected = input.composition ?? project.rootComposition;
+  const composition = project.compositions.find(value => value.id === selected);
+  if (composition === undefined) throw new Error(`NLE Project ${project.id} has no Composition ${selected}.`);
+  // An absent mix is a valid observation, not an empty executable Programme.
+  if (selectNleCompositionOutputs(project, composition, { picture: false, audio: true }).audioOrder.length === 0) return undefined;
+  const { program } = await prepareCompositionGraph({ ...input, snapshot: project, fileReads: files }, { picture: false, audio: true });
   return program.audio === undefined ? undefined : compileAudio({ program, ...input.profile });
 }
 
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
-  const { program, layoutAt } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
+  const { program } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
   function audioProgram(profile?: HtmlVideoDeliveryProfile["audio"]): AudioProgram | undefined {
     return program.audio === undefined ? undefined : compileAudio({
       program,
@@ -213,19 +256,22 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
   return {
     duration: structuredClone(program.domain.duration),
     transitionPictureRoom: program.transitionPictureRoom ?? {},
-    layoutAt,
     compilePicture(output) {
-      return compilePicture(program, output);
+      if (input.pictureDemand !== undefined && (JSON.stringify(output.frameRate) !== JSON.stringify(input.pictureDemand.frameRate)
+        || JSON.stringify(output.frames) !== JSON.stringify(input.pictureDemand.frames))) throw new Error("Picture output must match the prepared demand.");
+      return compilePicture(program, output, input.cache?.picture);
     },
     compileFrame(output) {
+      if (input.pictureDemand !== undefined) throw new Error("Finite Picture demand is consumed through compilePicture.");
       return {
-        program: compilePicture(program, output),
+        program: compilePicture(program, output, input.cache?.picture),
         frames: [0],
         picture: { alpha: "opaque", matte: output.canvas.background },
       };
     },
     compileAudio: audioProgram,
     compileVideo(profile, range, validateAudio) {
+      if (input.pictureDemand !== undefined) throw new Error("Video delivery requires complete preparation.");
       const audio = audioProgram(profile.audio);
       if (audio !== undefined) validateAudio?.(audio, range);
       const { width, height, background, frameRate, quality } = profile.picture;

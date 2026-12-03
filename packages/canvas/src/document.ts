@@ -5,16 +5,23 @@ export type MediaReference = { readonly path: string };
 export type CanvasSource = { readonly node: string; readonly output: string };
 export type CanvasValue =
   | { readonly value: JsonValue }
-  | { readonly from: CanvasSource; readonly personReference?: boolean }
-  | { readonly media: MediaReference; readonly personReference?: boolean };
+  | { readonly from: CanvasSource }
+  | { readonly media: MediaReference };
 export type CanvasBinding = CanvasValue | { readonly items: readonly CanvasValue[] };
-export type CanvasRecipe = { readonly capability: string; readonly inputs: Readonly<Record<string, CanvasBinding>> };
-export type CanvasNode = { readonly id: string; readonly name?: string } & (CanvasRecipe | { readonly media: MediaReference });
+export type CanvasMedia = "image" | "video" | "audio";
+export type CanvasModelReference = { readonly package: string; readonly symbol: string };
+export const modelId = (model: CanvasModelReference) => `${model.package}/${model.symbol}`;
+export type CanvasRecipe = { readonly model: CanvasModelReference; readonly inputs: Readonly<Record<string, CanvasBinding>> };
+type NodeIdentity = { readonly id: string; readonly name?: string };
+export type CanvasRecipeNode = NodeIdentity & { readonly media: CanvasMedia; readonly recipe: CanvasRecipe };
+export type CanvasNode = CanvasRecipeNode | (NodeIdentity & { readonly media: MediaReference });
 export type CanvasPlacement = { readonly x: number; readonly y: number; readonly width?: number; readonly height?: number };
-export type CanvasSelection = { readonly address: InvocationAddress; readonly output: string; readonly resource?: string };
+export type CanvasSelection = { readonly address: InvocationAddress; readonly output: string; readonly resource: string };
+export type CanvasCurrent = { readonly kind: "invocation"; readonly address: InvocationAddress }
+  | ({ readonly kind: "resource" } & CanvasSelection);
 export type CanvasResults = {
   readonly invocations: readonly InvocationAddress[];
-  readonly selected: Readonly<Record<string, CanvasSelection>>;
+  readonly current?: CanvasCurrent;
 };
 export type CanvasDocument = {
   readonly format: "hypit.canvas";
@@ -73,13 +80,9 @@ export function readMediaReference(value: unknown): MediaReference {
 function readValue(value: unknown): CanvasValue {
   const binding = record(value, "Canvas binding");
   if (Object.hasOwn(binding, "value")) return { value: json(record(binding, "Literal binding", ["value"]).value) };
-  if (binding.personReference !== undefined && typeof binding.personReference !== "boolean") {
-    throw new CanvasError("invalid-value", "Person reference must be boolean.");
-  }
-  const policy = binding.personReference === undefined ? {} : { personReference: binding.personReference };
-  if (Object.hasOwn(binding, "media")) return { media: readMediaReference(record(binding, "Media binding", ["media", "personReference"]).media), ...policy };
-  const from = record(record(binding, "Link binding", ["from", "personReference"]).from, "Link source", ["node", "output"]);
-  return { from: { node: identity(from.node, "Source node"), output: identity(from.output, "Source output") }, ...policy };
+  if (Object.hasOwn(binding, "media")) return { media: readMediaReference(record(binding, "Media binding", ["media"]).media) };
+  const from = record(record(binding, "Link binding", ["from"]).from, "Link source", ["node", "output"]);
+  return { from: { node: identity(from.node, "Source node"), output: identity(from.output, "Source output") } };
 }
 
 export function readBinding(value: unknown): CanvasBinding {
@@ -90,24 +93,32 @@ export function readBinding(value: unknown): CanvasBinding {
   return { items: items.map(readValue) };
 }
 
-export function readRecipe(value: unknown): CanvasRecipe {
-  const recipe = record(value, "Canvas recipe", ["capability", "inputs"]);
-  const capability = text(recipe.capability, "Capability");
-  if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(capability)) {
-    throw new CanvasError("invalid-value", "Canvas Capability must include its npm package and model.");
+export function readModelReference(value: unknown): CanvasModelReference {
+  const model = record(value, "Canvas model reference", ["package", "symbol"]);
+  const name = text(model.package, "Model package");
+  const symbol = text(model.symbol, "Model symbol");
+  if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(symbol)) {
+    throw new CanvasError("invalid-value", "Canvas model reference must contain an npm package and model symbol.");
   }
-  return { capability, inputs: map(recipe.inputs, "Canvas inputs", readBinding) };
+  return { package: name, symbol };
+}
+
+export function readRecipe(value: unknown): CanvasRecipe {
+  const recipe = record(value, "Canvas recipe", ["model", "inputs"]);
+  return { model: readModelReference(recipe.model), inputs: map(recipe.inputs, "Canvas inputs", readBinding) };
 }
 
 export function readNode(value: unknown): CanvasNode {
-  const node = record(value, "Canvas node", ["id", "name", "media", "capability", "inputs"]);
+  const node = record(value, "Canvas node", ["id", "name", "media", "recipe"]);
   const id = identity(node.id, "Node id");
   const name = node.name === undefined ? {} : { name: text(node.name, "Node name") };
-  if (Object.hasOwn(node, "media")) {
-    record(node, "Media node", ["id", "name", "media"]);
-    return { id, ...name, media: readMediaReference(node.media) };
+  if (Object.hasOwn(node, "recipe")) {
+    if (node.media !== "image" && node.media !== "video" && node.media !== "audio") {
+      throw new CanvasError("invalid-node", "Recipe media must be image, video or audio.", { node: id });
+    }
+    return { id, ...name, media: node.media, recipe: readRecipe(node.recipe) };
   }
-  return { id, ...name, ...readRecipe({ capability: node.capability, inputs: node.inputs }) };
+  return { id, ...name, media: readMediaReference(node.media) };
 }
 
 export function number(value: unknown, subject: string): number {
@@ -140,22 +151,28 @@ export function sameAddress(a: InvocationAddress, b: InvocationAddress): boolean
 export function readSelection(value: unknown): CanvasSelection {
   const selection = record(value, "Canvas selection", ["address", "output", "resource"]);
   return { address: readAddress(selection.address), output: identity(selection.output, "Publication output"),
-    ...(selection.resource === undefined ? {} : { resource: identity(selection.resource, "Publication resource") }) };
+    resource: identity(selection.resource, "Publication resource") };
 }
 
 function readResults(value: unknown): CanvasResults {
-  const result = record(value, "Canvas results", ["invocations", "selected"]);
+  const result = record(value, "Canvas results", ["invocations", "current"]);
   if (!Array.isArray(result.invocations)) throw new CanvasError("invalid-value", "Attached Invocations must be an array.");
   const invocations = result.invocations.map(readAddress);
   const identities = new Set(invocations.map(({ environment, invocation }) => environment + "/" + invocation));
   if (identities.size !== invocations.length) throw new CanvasError("duplicate-attachment", "Canvas repeats an Invocation attachment.");
-  const selected = map(result.selected, "Canvas selected outputs", readSelection);
-  for (const item of Object.values(selected)) {
-    if (!invocations.some(address => sameAddress(address, item.address))) {
-      throw new CanvasError("missing-attachment", "Selected Publication must belong to an attached Invocation.");
-    }
+  if (result.current === undefined) return { invocations };
+  const valueCurrent = record(result.current, "Canvas current result");
+  let current: CanvasCurrent;
+  if (valueCurrent.kind === "invocation") {
+    current = { kind: "invocation", address: readAddress(record(valueCurrent, "Canvas current invocation", ["kind", "address"]).address) };
+  } else if (valueCurrent.kind === "resource") {
+    const { kind, ...selection } = valueCurrent;
+    current = { kind, ...readSelection(selection) };
+  } else throw new CanvasError("invalid-value", "Canvas current result must be an Invocation or a resource.");
+  if (!identities.has(current.address.environment + "/" + current.address.invocation)) {
+    throw new CanvasError("missing-attachment", "Canvas current result must reference an attached Invocation.");
   }
-  return { invocations, selected };
+  return { invocations, current };
 }
 
 export function bindingValues(binding: CanvasBinding): readonly CanvasValue[] {
@@ -174,11 +191,11 @@ export function readCanvas(value: unknown): CanvasDocument {
     throw new CanvasError("invalid-layout", "Each Canvas node needs one placement.");
   }
   for (const id of Object.keys(results)) {
-    if (!nodes.some(node => node.id === id && "capability" in node)) throw new CanvasError("invalid-results", "Results must reference a recipe node.");
+    if (!nodes.some(node => node.id === id && "recipe" in node)) throw new CanvasError("invalid-results", "Results must reference a recipe node.");
   }
   for (const node of nodes) {
-    if (!("capability" in node)) continue;
-    for (const [input, binding] of Object.entries(node.inputs)) {
+    if (!("recipe" in node)) continue;
+    for (const [input, binding] of Object.entries(node.recipe.inputs)) {
       for (const source of bindingValues(binding)) {
         if ("from" in source && !ids.has(source.from.node)) {
           throw new CanvasError("missing-node", "Link source " + source.from.node + " does not exist.", { node: node.id, input });

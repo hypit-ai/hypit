@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, rename, rm, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import {
   openNleProjectService,
   readNleProject,
   serializeNleProject,
-  NleRevisionConflict,
+  type NleServiceSnapshot,
   NleProjectService,
 } from "../index.js";
 import type {
@@ -77,25 +77,23 @@ async function saveDocument(
   context: ProjectHostContext,
   file: string,
   service: NleProjectService,
-  revision: number,
+  snapshot: NleServiceSnapshot,
   contents: string,
 ): Promise<void> {
   const path = await projectFile(context, file);
   const temporary = resolve(dirname(path), `.${basename(path)}.${randomUUID()}.writing`);
   try {
-    await writeFile(temporary, contents, { encoding: "utf8", flag: "wx" });
+    const output = await open(temporary, "wx");
+    try { await output.writeFile(contents, "utf8"); await output.sync(); }
+    finally { await output.close(); }
     const { mtimeMs } = await stat(temporary);
     const current = await projectFile(context, file);
     if (current !== path || await readFile(current, "utf8") !== savedFile(service).contents) {
       throw new NleDocumentConflict(file);
     }
-    const currentRevision = service.snapshot().revision;
-    if (currentRevision !== revision) {
-      throw new NleRevisionConflict(revision, currentRevision);
-    }
     await rename(temporary, path);
     savedFiles.set(service, { contents, modifiedAt: mtimeMs });
-    service.markSaved(revision);
+    service.markSaved(snapshot);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -118,8 +116,8 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   close() {},
   save(context, path, service) {
     return serializeFileOperation(service, async () => {
-      const snapshot = service.snapshot();
-      await saveDocument(context, path, service, snapshot.revision, serializeNleProject(snapshot.project));
+      const snapshot = service.captureSave();
+      await saveDocument(context, path, service, snapshot, serializeNleProject(snapshot.project));
     });
   },
   reload(context, path, service) {
@@ -136,3 +134,5 @@ export async function openNodeNleProject(project: ProjectHost, document: string)
   const { path } = await resolveNodeProjectFile(project.boundary.root, document, "NLE document");
   return await project.documents.open(nleProjectOwnerProvider, path);
 }
+
+export { acquireNleAutoSave, type NleAutoSaveLease } from "./autosave.js";

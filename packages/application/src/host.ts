@@ -161,6 +161,17 @@ export class ApplicationHost {
     const identified = await this.#projectProvider.identify(input);
     if (identified.key.trim().length === 0) throw new Error("Application Project identity is empty.");
     const entry = await this.#openProject(identified);
+    return this.#leaseProject(entry);
+  }
+
+  retainProject(handle: ApplicationProjectLeaseHandle): ApplicationProjectLease {
+    this.#assertOpen();
+    const entry = this.#projectLeases.get(handle);
+    if (entry === undefined) throw new Error(`Application Project lease ${handle} is not open.`);
+    return this.#leaseProject(entry);
+  }
+
+  #leaseProject(entry: ProjectEntry): ApplicationProjectLease {
     const handle = `project-lease_${randomUUID()}`;
     entry.leases.add(handle);
     this.#projectLeases.set(handle, entry);
