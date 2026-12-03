@@ -47,7 +47,7 @@ author Surface publishes its primary audio Artifact as `<id>.audio`.
 
 - `text`: required Text reference, 1 to 5,000 characters, non-whitespace.
 - `voice-id`: required Noiz voice ID.
-- `model-id`: optional `v1`, `v2`, or `v3`.
+- `model-id`: optional `v1`, `v2`, or `v3`. For `v3`, use a voice ID linked to reference audio.
 - `output-format`: optional `wav` or `mp3` (defaults to `wav`).
 - `speed`, `duration`, `target-lang`, `quality-preset`, `similarity-enh`, `emo`, `trim-silence`: optional synthesis controls.
 
@@ -76,8 +76,7 @@ Use the ID of the desired voice as `voice-id`.
 ## VoiceClone (`noiz-voice-clone`)
 
 - `text`: required Text reference, 1 to 5,000 characters, non-whitespace.
-- `voice-reference`: required audio Resource (`wav`, `mp3`, or `m4a`, at most 25 MB).
-- `denoise`: optional `true` or `false`.
+- `voice-reference`: required WAV, MP3, or M4A audio Resource at least 3 seconds long and at most 25 MB.
 - `model-id`, `output-format`, `speed`, `duration`, `target-lang`, `quality-preset`, `similarity-enh`, `emo`, `trim-silence`: optional synthesis controls matching `Tts`.
 
 ## VoiceDesign (`noiz-voice-design`)
@@ -110,4 +109,4 @@ as `<id>.audio`.
 - `music-description` (Text reference) / `style` (literal): at least one must be provided.
 - `title`, `vocal-gender`, `lyric-timestamps`: optional attributes matching `Music`.
 
-Official API reference: <https://docs.noiz.ai/api-documentation/text-to-speech>
+[Noiz Developer API reference](https://developers.noiz.ai/openapi.yaml)

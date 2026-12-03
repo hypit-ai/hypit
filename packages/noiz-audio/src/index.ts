@@ -258,7 +258,7 @@ const audioPort: readonly SurfacePortVocabulary[] = [
 ];
 
 const sharedTtsAttributes: readonly SurfaceAttributeVocabulary[] = [
-  { name: "model-id", kind: "literal", required: false, values: NOIZ_TTS_MODELS, summary: "Selects the Noiz TTS model (`v1`, `v2`, or `v3`)." },
+  { name: "model-id", kind: "literal", required: false, values: NOIZ_TTS_MODELS, summary: "Selects the Noiz TTS model (`v1`, `v2`, or `v3`). With `v3`, provide reference audio or a voice ID linked to reference audio." },
   { name: "output-format", kind: "literal", required: false, values: NOIZ_SOUND_OUTPUT_FORMATS, summary: "Sets the output audio format (`wav` or `mp3`); defaults to `wav`." },
   { name: "speed", kind: "literal", required: false, summary: "Sets speaking speed multiplier (`0.5` to `2.0`)." },
   { name: "duration", kind: "literal", required: false, summary: "Sets target duration in seconds." },
@@ -329,7 +329,7 @@ export const noizAudioMarkupSurfaces = [
       ...sharedTtsAttributes,
     ],
     ports: audioPort,
-    example: '<noiz:Tts id="line" text={lineText} voice-id="95814add" model-id="v3" output-format="wav"/>',
+    example: '<noiz:Tts id="line" text={lineText} voice-id="95814add" output-format="wav"/>',
     notes: [
       "The text must contain 1 to 5,000 characters, including non-whitespace text.",
       ...noizBuiltinVoices.map(({ id, language, displayName, description }) =>
@@ -342,14 +342,12 @@ export const noizAudioMarkupSurfaces = [
     attributes: [
       { name: "id", kind: "identifier", required: true, summary: "Names the generated speech Artifact." },
       { name: "text", kind: "reference", required: true, accepts: [textTypes.text], summary: "Selects the Text to synthesize (1 to 5,000 characters)." },
-      { name: "voice-reference", kind: "reference", required: true, accepts: [blobTypes.blob], summary: "Selects the reference audio Resource (WAV, MP3, or M4A, at most 25 MB)." },
+      { name: "voice-reference", kind: "reference", required: true, accepts: [blobTypes.blob], summary: "Selects a WAV, MP3, or M4A reference audio Resource at least 3 seconds long and at most 25 MB." },
       ...sharedTtsAttributes,
-      { name: "denoise", kind: "literal", required: false, values: ["true", "false"], summary: "Applies denoising to the reference audio before cloning (`true` or `false`)." },
     ],
     ports: audioPort,
-    example: '<noiz:VoiceClone id="cloned" text={lineText} voice-reference={speakerSample.audio} denoise="true"/>',
+    example: '<noiz:VoiceClone id="cloned" text={lineText} voice-reference={speakerSample.audio}/>',
     notes: [
-      "Reference audio must be WAV, MP3, or M4A and at most 25 MB.",
       "The element is empty.",
     ],
   }),
