@@ -91,7 +91,15 @@ export type PictureCompositorNode =
       readonly slots?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
     }
-  | { readonly kind: "rgb-transfer"; readonly input: string; readonly transfer: number; readonly reference: HtmlPictureRect }
+  | {
+      readonly kind: "rgb-transfer";
+      readonly input: string;
+      readonly transfer: number;
+      readonly evaluate?: number;
+      readonly data?: unknown;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly reference: HtmlPictureRect;
+    }
   | {
       readonly kind: "alpha-mask";
       readonly content: string;

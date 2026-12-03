@@ -29,12 +29,14 @@ import {
   type TemporalRange,
 } from "@hypit/temporal/algebra";
 import {
+  compileNleAnimatedTrack,
   cropNlePictureSource,
   fitNlePictureContent,
   assertIdentity,
   assertNleProject,
   findNleComposition,
   selectNleCompositionOutputs,
+  nleAnimatedEvaluatorHelper,
   nleItemEnd,
   nleCompositionSourceMap,
   nleVisibleCompositionTime,
@@ -68,6 +70,36 @@ import type { NleRenderResolver } from "./resolve.js";
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
+
+const pictureOpacityAnimationEvaluator = `${nleAnimatedEvaluatorHelper}
+return (frame) => {
+  const t = ctrlSec(context, "time", frame);
+  const opacity = Math.max(0, Math.min(1, evalTrack(data.opacity, t)));
+  return { opacity };
+};`;
+
+const pictureSpatialAnimationEvaluator = `${nleAnimatedEvaluatorHelper}
+return (frame) => {
+  const t = ctrlSec(context, "time", frame);
+  const b = data.base, tr = data.tracks;
+  const x = tr.x ? evalTrack(tr.x, t) : b.x;
+  const y = tr.y ? evalTrack(tr.y, t) : b.y;
+  const w = Math.max(1e-4, tr.width ? evalTrack(tr.width, t) : b.width);
+  const h = Math.max(1e-4, tr.height ? evalTrack(tr.height, t) : b.height);
+  const deg = tr.rotationDegrees ? evalTrack(tr.rotationDegrees, t) : b.rotationDegrees;
+  const opacity = Math.max(0, Math.min(1, tr.opacity ? evalTrack(tr.opacity, t) : b.opacity));
+  const sx = w / b.width, sy = h / b.height;
+  const rad = ((deg % 360) * Math.PI) / 180;
+  const cos = Math.cos(rad), sin = Math.sin(rad);
+  const a = b.mirrored ? -cos : cos, m_b = b.mirrored ? -sin : sin;
+  const px = w * b.anchorX, py = h * b.anchorY;
+  const tx = x + px * (1 - a) + py * sin;
+  const ty = y + py * (1 - cos) - px * m_b;
+  return {
+    transform: [a * sx, m_b * sx, 0, 0, -sin * sy, cos * sy, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1],
+    opacity,
+  };
+};`;
 
 function programmeSpace(composition: NleComposition): LocalSpatialDomain {
   return sealLocalSpatialDomain({
@@ -145,8 +177,10 @@ export function resolveComponentPicture(project: NleProject, track: NleTrack,
   const media = Object.fromEntries(Object.entries(item.media ?? {}).map(([input, asset]) => [input, host.resolveMedia(asset)]));
   const bounds = host.componentDefinitions.resolve(project, item, track);
   const requested = nleTimeMappingRequiredDuration(item.sourceTime);
-  const requiredDuration = compareExactTemporalValues(requested, exactTemporalZero()) > 0
-    ? requested : bounds.kind === "timed" && bounds.duration !== undefined ? bounds.duration : item.duration;
+  const declared = item.sourceDuration;
+  const requiredBase = declared !== undefined && compareExactTemporalValues(declared, requested) > 0 ? declared : requested;
+  const requiredDuration = compareExactTemporalValues(requiredBase, exactTemporalZero()) > 0
+    ? requiredBase : bounds.kind === "timed" && bounds.duration !== undefined ? bounds.duration : item.duration;
   const resolved = resolveNleComponentItem(project, item);
   return {
     picture: host.resolveComponent(resolved, { media }),
@@ -283,8 +317,26 @@ function pictureProcessNode(
   let applied: string;
   if ("rgbTransfer" in effect) {
     const { linear, correction, lut, detail } = effect.rgbTransfer;
-    if (linear === undefined && correction === undefined && detail === undefined && (lut === undefined || lut.amount === 0)) return input;
-    nodes[id] = { kind: "rgb-transfer", input, transfer: effect.rgbTransfer };
+    if (effect.evaluate === undefined && linear === undefined && correction === undefined && detail === undefined && (lut === undefined || lut.amount === 0)) {
+      return input;
+    }
+    const controlMappings = effect.controls === undefined || effect.controls.length === 0 ? undefined : (() => {
+      const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
+      return bindControls(process.id, effect.controls, context.controlDuration,
+        control => itemClock === undefined
+          ? operatorControlMapping(mapping, context.scope.item.start, parent, control)
+          : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
+            target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
+          }] })));
+    })();
+    nodes[id] = {
+      kind: "rgb-transfer",
+      input,
+      transfer: effect.rgbTransfer,
+      ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
+      ...(effect.data === undefined ? {} : { data: effect.data }),
+      ...(controlMappings === undefined ? {} : { controlMappings }),
+    };
     applied = id;
   } else {
     const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
@@ -581,19 +633,98 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
       if (applied !== root) placements.set(applied, { kind: "bounds", item: id });
       root = applied;
     }
-    pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
-    placements.set(placed, { kind: "position", item: id });
-    let composed = placed;
-    const opacity = picture.opacity;
+    const animations = picture.animations;
+    const hasSpatialAnim = animations !== undefined && (
+      animations.x !== undefined || animations.y !== undefined || animations.width !== undefined
+      || animations.height !== undefined || animations.rotationDegrees !== undefined
+    );
+    const hasOpacityAnim = animations?.opacity !== undefined;
     const blendMode = picture.blendMode;
-    if ((opacity !== undefined && opacity < 1) || (blendMode !== undefined && blendMode !== "normal")) {
-      composed = `${id}:picture-composite`;
-      pictureNodes[composed] = {
-        kind: "composite",
-        input: placed,
-        ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
-        ...(blendMode !== undefined && blendMode !== "normal" ? { blendMode } : {}),
-      };
+    let composed: string;
+    if (!hasSpatialAnim && !hasOpacityAnim) {
+      pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
+      placements.set(placed, { kind: "position", item: id });
+      composed = placed;
+      const opacity = picture.opacity;
+      if ((opacity !== undefined && opacity < 1) || (blendMode !== undefined && blendMode !== "normal")) {
+        composed = `${id}:picture-composite`;
+        pictureNodes[composed] = {
+          kind: "composite",
+          input: placed,
+          ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
+          ...(blendMode !== undefined && blendMode !== "normal" ? { blendMode } : {}),
+        };
+      }
+    } else {
+      const animMapping = resolveNleProcessTime(undefined, item.duration);
+      const animControls = bindControls(`${id}:picture-animate`, ["time"], item.duration,
+        control => placementClock === undefined
+          ? operatorControlMapping(animMapping, item.start, domain, control)
+          : composeTemporalMaps(placementClock, sealTemporalMap({ stages: [{
+            target: placementClock.stages[0]!.source, source: control, pieces: animMapping.pieces,
+          }] })));
+      if (hasSpatialAnim) {
+        pictureNodes[placed] = {
+          kind: "remap",
+          input: root,
+          mapping: invertSpatialMap({
+            target: localPicture,
+            source: pictureDomain,
+            transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
+          }),
+        };
+        placements.set(placed, { kind: "position", item: id });
+        const animated = `${id}:picture-animate`;
+        pictureNodes[animated] = {
+          kind: "spatial",
+          input: placed,
+          controlMappings: animControls,
+          spatial: {
+            evaluate: pictureSpatialAnimationEvaluator,
+            data: {
+              base: {
+                x: layout!.x,
+                y: layout!.y,
+                width: layout!.width,
+                height: layout!.height,
+                rotationDegrees: layout!.rotationDegrees ?? 0,
+                mirrored: layout!.mirrored === true,
+                anchorX: layout!.anchorX ?? 0.5,
+                anchorY: layout!.anchorY ?? 0.5,
+                opacity: picture.opacity ?? 1,
+              },
+              tracks: {
+                ...(animations?.x === undefined ? {} : { x: compileNleAnimatedTrack(animations.x, item.duration) }),
+                ...(animations?.y === undefined ? {} : { y: compileNleAnimatedTrack(animations.y, item.duration) }),
+                ...(animations?.width === undefined ? {} : { width: compileNleAnimatedTrack(animations.width, item.duration) }),
+                ...(animations?.height === undefined ? {} : { height: compileNleAnimatedTrack(animations.height, item.duration) }),
+                ...(animations?.rotationDegrees === undefined ? {} : { rotationDegrees: compileNleAnimatedTrack(animations.rotationDegrees, item.duration) }),
+                ...(animations?.opacity === undefined ? {} : { opacity: compileNleAnimatedTrack(animations.opacity, item.duration) }),
+              },
+            },
+          },
+        };
+        composed = animated;
+      } else {
+        pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
+        placements.set(placed, { kind: "position", item: id });
+        const animated = `${id}:picture-animate`;
+        pictureNodes[animated] = {
+          kind: "spatial",
+          input: placed,
+          controlMappings: animControls,
+          spatial: {
+            evaluate: pictureOpacityAnimationEvaluator,
+            data: { opacity: compileNleAnimatedTrack(animations!.opacity!, item.duration) },
+          },
+        };
+        composed = animated;
+      }
+      if (blendMode !== undefined && blendMode !== "normal") {
+        const blended = `${id}:picture-composite`;
+        pictureNodes[blended] = { kind: "composite", input: composed, blendMode };
+        composed = blended;
+      }
     }
     pictureNodes[restricted] = { kind: "restrict", input: composed, range: pictureRange };
     itemPictureRoots.set(id, restricted);

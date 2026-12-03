@@ -75,16 +75,22 @@ export function editShape(operation: unknown, parameters: Readonly<Record<string
   throw new Error("Shape edit requires a shape field.");
 }
 
-export function renderShape(parameters: Readonly<Record<string, unknown>>): NleComponentPicture {
+export function renderShape(
+  parameters: Readonly<Record<string, unknown>>,
+  size?: { readonly width: number; readonly height: number },
+): NleComponentPicture {
   const { kind, fill } = readShape(parameters);
-  const center = sourceSize / 2;
+  const width = size?.width ?? sourceSize;
+  const height = size?.height ?? sourceSize;
+  const rx = width / 2;
+  const ry = height / 2;
   const geometry = kind === "circle"
-    ? `<circle cx="${center}" cy="${center}" r="${center}"/>`
-    : `<rect width="${sourceSize}" height="${sourceSize}"/>`;
+    ? `<ellipse cx="${rx}" cy="${ry}" rx="${rx}" ry="${ry}"/>`
+    : `<rect width="${width}" height="${height}"/>`;
   return {
-    region: { x: 0, y: 0, width: sourceSize, height: sourceSize },
+    region: { x: 0, y: 0, width, height },
     visual: {
-      html: `<svg viewBox="0 0 ${sourceSize} ${sourceSize}" preserveAspectRatio="none" fill="${fill.color}" fill-opacity="${fill.opacity}" aria-hidden="true">${geometry}</svg>`,
+      html: `<svg viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" fill="${fill.color}" fill-opacity="${fill.opacity}" aria-hidden="true">${geometry}</svg>`,
       css: ":scope > svg { position:absolute; inset:0; width:100%; height:100%; display:block }",
     },
   };

@@ -72,7 +72,14 @@ export type PictureNode =
   | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
       readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[];
       readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
-  | { readonly kind: "rgb-transfer"; readonly input: PictureNodeId; readonly transfer: HtmlRgbTransfer }
+  | {
+      readonly kind: "rgb-transfer";
+      readonly input: PictureNodeId;
+      readonly transfer: HtmlRgbTransfer;
+      readonly evaluate?: string;
+      readonly data?: unknown;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
   | {
       readonly kind: "spatial";
       readonly input: PictureNodeId;

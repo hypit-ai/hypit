@@ -3,9 +3,16 @@ import {
   type ExactTemporalValue,
   type TemporalMapPiece,
 } from "@hypit/temporal/algebra";
+import {
+  formatNleEasing,
+  parseNleEasing,
+  type NleAnimatedTrack,
+  type NleKeyframe,
+} from "./animated.js";
 import { normalizeNlePictureLayout } from "./picture.js";
 import {
   defaultNleEditRate,
+  nlePictureAnimatedProperties,
   nleProjectFormat,
   isNleComponentTrackRole,
   type NleAudioAppearance,
@@ -15,6 +22,8 @@ import {
   type NleMatte,
   type NleProcess,
   type NleProcessControlTime,
+  type NlePictureAnimatedProperty,
+  type NlePictureAnimations,
   type NlePictureAppearance,
   type NleMediaPictureAppearance,
   type NlePictureCrop,
@@ -431,7 +440,7 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
 }
 
 function readLayout(value: XmlElement): NlePictureLayout {
-  attributes(value, ["x", "y", "width", "height", "fit"], ["content-x", "content-y", "rotation-degrees", "mirrored"]);
+  attributes(value, ["x", "y", "width", "height", "fit"], ["content-x", "content-y", "anchor-x", "anchor-y", "rotation-degrees", "mirrored"]);
   assertChildren(value, []);
   return normalizeNlePictureLayout({
     x: numberAttr(value, "x"),
@@ -441,9 +450,36 @@ function readLayout(value: XmlElement): NlePictureLayout {
     fit: attr(value, "fit") as NlePictureLayout["fit"],
     ...(optionalAttr(value, "content-x") === undefined ? {} : { contentX: numberAttr(value, "content-x") }),
     ...(optionalAttr(value, "content-y") === undefined ? {} : { contentY: numberAttr(value, "content-y") }),
+    ...(optionalAttr(value, "anchor-x") === undefined ? {} : { anchorX: numberAttr(value, "anchor-x") }),
+    ...(optionalAttr(value, "anchor-y") === undefined ? {} : { anchorY: numberAttr(value, "anchor-y") }),
     ...(optionalAttr(value, "rotation-degrees") === undefined ? {} : { rotationDegrees: numberAttr(value, "rotation-degrees") }),
     ...(optionalAttr(value, "mirrored") === undefined ? {} : { mirrored: booleanAttr(value, "mirrored") }),
   });
+}
+
+function readAnimate(value: XmlElement): readonly [NlePictureAnimatedProperty, NleAnimatedTrack] {
+  attributes(value, ["property"]);
+  assertChildren(value, ["keyframe"]);
+  const property = attr(value, "property");
+  if (!nlePictureAnimatedProperties.some(name => name === property)) {
+    fail(`<animate> property ${property} is invalid.`);
+  }
+  const keyframes: NleKeyframe[] = value.children.map((kf, index) => {
+    attributes(kf, ["at", "value"], ["edge", "easing"]);
+    assertChildren(kf, []);
+    const edge = optionalAttr(kf, "edge");
+    if (edge !== undefined && edge !== "start" && edge !== "end") {
+      fail(`<keyframe> edge must be start or end.`);
+    }
+    const easing = optionalAttr(kf, "easing");
+    return {
+      at: time(attr(kf, "at"), `animate ${property} keyframe ${index} at`),
+      value: numberAttr(kf, "value"),
+      ...(edge === undefined || edge === "start" ? {} : { edge }),
+      ...(easing === undefined || easing === "linear" ? {} : { easing: parseNleEasing(easing, `<keyframe> easing`) }),
+    };
+  });
+  return [property as NlePictureAnimatedProperty, { keyframes }];
 }
 
 function readReconstruction(value: XmlElement): NlePictureReconstruction {
@@ -523,16 +559,28 @@ function readProcessTime(value: XmlElement): NleProcessControlTime {
 
 function readPicture(value: XmlElement, media: boolean): NleMediaPictureAppearance {
   attributes(value, [], ["opacity", "blend-mode"]);
-  assertChildren(value, media ? ["crop", "layout", "reconstruction", "process"] : ["crop", "layout", "process"]);
+  assertChildren(value, media ? ["crop", "layout", "animate", "reconstruction", "process"] : ["crop", "layout", "animate", "process"]);
   const crop = optionalChild(value, "crop");
   const sampling = media ? optionalChild(value, "reconstruction") : undefined;
   const opacity = optionalAttr(value, "opacity");
   const blendMode = optionalAttr(value, "blend-mode");
+  const animateElements = value.children.filter(child => child.name === "animate");
+  let animations: NlePictureAnimations | undefined;
+  if (animateElements.length > 0) {
+    const entries: Partial<Record<NlePictureAnimatedProperty, NleAnimatedTrack>> = {};
+    for (const element of animateElements) {
+      const [property, track] = readAnimate(element);
+      if (entries[property] !== undefined) fail(`<picture> repeats <animate property="${property}">.`);
+      entries[property] = track;
+    }
+    animations = entries;
+  }
   return {
     layout: readLayout(onlyChild(value, "layout")),
     ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
     ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
     ...(crop === undefined ? {} : { crop: readCrop(crop) }),
+    ...(animations === undefined ? {} : { animations }),
     ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
     ...(value.children.some((child) => child.name === "process") ? {
       processes: value.children.filter((child) => child.name === "process").map(readProcess),
@@ -591,8 +639,14 @@ function readPresent(value: XmlElement): NlePresentItem {
   if (source === "component") {
     assertChildren(value, ["source-time", "component", "parameters", "parameter-ref", "media-input", "picture"]);
     const component = onlyChild(value, "component");
-    attributes(component, ["package", "symbol"]);
+    attributes(component, ["package", "symbol"], ["source-width", "source-height", "source-duration"]);
     assertChildren(component, []);
+    const sourceWidth = optionalAttr(component, "source-width");
+    const sourceHeight = optionalAttr(component, "source-height");
+    if ((sourceWidth === undefined) !== (sourceHeight === undefined)) {
+      fail(`<component> requires both source-width and source-height.`);
+    }
+    const sourceDuration = optionalAttr(component, "source-duration");
     const media = value.children.filter((child) => child.name === "media-input").map((input) => {
       attributes(input, ["name", "path"]);
       assertChildren(input, []);
@@ -616,6 +670,12 @@ function readPresent(value: XmlElement): NlePresentItem {
       parameters: jsonObject(onlyChild(value, "parameters")),
       ...(refs.length === 0 ? {} : { parameterRefs: refs }),
       ...(media.length === 0 ? {} : { media: Object.fromEntries(media) }),
+      ...(sourceWidth === undefined ? {} : {
+        sourceSize: { width: numberAttr(component, "source-width"), height: numberAttr(component, "source-height") },
+      }),
+      ...(sourceDuration === undefined ? {} : {
+        sourceDuration: time(sourceDuration, `Component ${base.id} source-duration`),
+      }),
     };
   }
   if (source === "composition") {
@@ -818,10 +878,28 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
 
 function layout(value: NlePictureAppearance["layout"], depth: number): string {
   const indent = "  ".repeat(depth);
-  const { x, y, width, height, fit, contentX, contentY, rotationDegrees, mirrored } = normalizeNlePictureLayout(value);
+  const { x, y, width, height, fit, contentX, contentY, anchorX, anchorY, rotationDegrees, mirrored } = normalizeNlePictureLayout(value);
   return `${indent}<layout${a("x", x)}${a("y", y)}${a("width", width)}`
     + `${a("height", height)}${a("fit", fit)}${a("content-x", contentX)}`
-    + `${a("content-y", contentY)}${a("rotation-degrees", rotationDegrees)}${a("mirrored", mirrored)} />\n`;
+    + `${a("content-y", contentY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}${a("rotation-degrees", rotationDegrees)}${a("mirrored", mirrored)} />\n`;
+}
+
+function printAnimations(animations: NlePictureAnimations | undefined, depth: number): string {
+  if (animations === undefined) return "";
+  const indent = "  ".repeat(depth);
+  let result = "";
+  for (const property of nlePictureAnimatedProperties) {
+    const track = animations[property];
+    if (track === undefined) continue;
+    result += `${indent}<animate${a("property", property)}>\n`;
+    for (const kf of track.keyframes) {
+      const edge = kf.edge === "end" ? "end" : undefined;
+      const easing = kf.easing !== undefined && kf.easing !== "linear" ? formatNleEasing(kf.easing) : undefined;
+      result += `${indent}  <keyframe${a("edge", edge)}${a("at", exact(kf.at))}${a("value", kf.value)}${a("easing", easing)} />\n`;
+    }
+    result += `${indent}</animate>\n`;
+  }
+  return result;
 }
 
 function reconstruction(value: NlePictureReconstruction, depth: number): string {
@@ -862,6 +940,7 @@ function picture(value: NleMediaPictureAppearance, depth: number): string {
     result += `${indent}  <crop${a("left", crop.left)}${a("top", crop.top)}${a("right", crop.right)}${a("bottom", crop.bottom)} />\n`;
   }
   result += layout(value.layout, depth + 1);
+  result += printAnimations(value.animations, depth + 1);
   if (value.reconstruction !== undefined) result += reconstruction(value.reconstruction, depth + 1);
   for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
   return `${result}${indent}</picture>\n`;
@@ -880,7 +959,9 @@ function present(value: NlePresentItem, depth: number): string {
     + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}>\n`;
   if ("asset" in value) result += `${indent}  <media${a("path", value.asset.path)} />\n`;
   else if (value.source === "component") {
-    result += `${indent}  <component${a("package", value.component.package)}${a("symbol", value.component.symbol)} />\n`;
+    result += `${indent}  <component${a("package", value.component.package)}${a("symbol", value.component.symbol)}`
+      + `${a("source-width", value.sourceSize?.width)}${a("source-height", value.sourceSize?.height)}`
+      + `${a("source-duration", value.sourceDuration === undefined ? undefined : exact(value.sourceDuration))} />\n`;
     result += json(value.parameters, depth + 1);
     for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
     for (const [name, media] of Object.entries(value.media ?? {})) {

@@ -1,3 +1,4 @@
+import { assertNleAnimatedTrack, type NleAnimatedTrack } from "@hypit/nle";
 import { assertProjectRelativePath } from "@hypit/project";
 
 export const gradeOperator = { package: "@hypit/picture-adjustments", symbol: "grade" } as const;
@@ -80,6 +81,20 @@ export type GradeHslRange = {
 };
 export type GradeWheel = keyof typeof gradeWheels;
 
+export const gradeAnimatedFields = {
+  exposure: gradeControls.light.exposure,
+  contrast: gradeControls.light.contrast,
+  temperature: gradeControls.color.temperature,
+  tint: gradeControls.color.tint,
+  saturation: gradeControls.color.saturation,
+  sharpen: gradeControls.detail.sharpen,
+  clarity: gradeControls.detail.clarity,
+  vignette: gradeControls.detail.vignette,
+  grain: gradeControls.detail.grain,
+  lutAmount: unit("LUT 强度"),
+} as const;
+export type GradeAnimatedField = keyof typeof gradeAnimatedFields;
+
 export type GradeParameters = {
   readonly light: GradeLight;
   readonly color: GradeColor;
@@ -88,6 +103,7 @@ export type GradeParameters = {
   readonly wheels?: Readonly<Partial<Record<GradeWheel, GradeNumbers<"wheels">>>> & { readonly amount?: number };
   readonly detail?: GradeNumbers<"detail">;
   readonly lut?: { readonly path: string; readonly amount: number };
+  readonly animations?: Readonly<Partial<Record<GradeAnimatedField, NleAnimatedTrack>>>;
 };
 
 export function neutralGradeParameters(): GradeParameters {
@@ -169,7 +185,7 @@ function readCurve(value: unknown, name: GradeCurveName): readonly GradeCurvePoi
 }
 
 export function readGradeParameters(value: unknown): GradeParameters {
-  const grade = object(value, ["light", "color", "hsl", "curves", "wheels", "detail", "lut"], "Picture grade");
+  const grade = object(value, ["light", "color", "hsl", "curves", "wheels", "detail", "lut", "animations"], "Picture grade");
   const light = readNumbers(grade.light, gradeControls.light, "Picture grade light");
   const color = readNumbers(grade.color, gradeControls.color, "Picture grade color");
   const hsl = grade.hsl === undefined ? undefined : readHslRanges(grade.hsl);
@@ -181,6 +197,18 @@ export function readGradeParameters(value: unknown): GradeParameters {
       [key, key === "amount" ? number(raw, unit("强度"), "Picture grade wheels.amount")
         : readNumbers(raw, gradeControls.wheels, `Picture grade wheel ${key}`)]));
   const detail = grade.detail === undefined ? undefined : readNumbers(grade.detail, gradeControls.detail, "Picture grade detail");
+  const animations = grade.animations === undefined ? undefined : (() => {
+    const raw = object(grade.animations, Object.keys(gradeAnimatedFields), "Picture grade animations");
+    const result: Partial<Record<GradeAnimatedField, NleAnimatedTrack>> = {};
+    for (const [key, track] of Object.entries(raw)) {
+      if (track === undefined) continue;
+      const field = key as GradeAnimatedField;
+      const range = gradeAnimatedFields[field];
+      assertNleAnimatedTrack(track, `Picture grade animations.${field}`, { min: range.minimum, max: range.maximum });
+      result[field] = track;
+    }
+    return Object.keys(result).length === 0 ? undefined : result;
+  })();
   const base: GradeParameters = {
     light: {
       ...light, exposure: number(light.exposure, gradeControls.light.exposure, "Exposure"),
@@ -195,6 +223,7 @@ export function readGradeParameters(value: unknown): GradeParameters {
     ...(curves === undefined ? {} : { curves }),
     ...(wheels === undefined ? {} : { wheels }),
     ...(detail === undefined ? {} : { detail }),
+    ...(animations === undefined ? {} : { animations }),
   };
   if (grade.lut === undefined) return base;
   const lut = object(grade.lut, ["path", "amount"], "Picture grade LUT");

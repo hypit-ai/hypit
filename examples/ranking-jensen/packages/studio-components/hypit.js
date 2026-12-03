@@ -2,6 +2,7 @@
 const packageName = "@hypit/studio-components";
 const title = { package: packageName, symbol: "Title" };
 const subtitle = { package: packageName, symbol: "Subtitle" };
+const progressBar = { package: packageName, symbol: "ProgressBar" };
 
 function stringParameter(parameters, name, fallback) {
   const value = parameters[name];
@@ -55,6 +56,38 @@ function renderTitle(item, alignment) {
         eyebrow.style.color = data.accent;
         if (data.eyebrow === '') heading.style.color = data.accent;
         return () => {};
+      `,
+    },
+  };
+}
+
+function renderProgressBar(item) {
+  const width = item.sourceSize?.width ?? 600;
+  const height = item.sourceSize?.height ?? 24;
+  const durationSeconds = item.sourceDuration === undefined
+    ? 4
+    : Number(item.sourceDuration.ticks) * item.sourceDuration.timeBase.numerator / item.sourceDuration.timeBase.denominator;
+  const trackColor = stringParameter(item.parameters, "trackColor", "#1f2937");
+  const fillColor = stringParameter(item.parameters, "fillColor", "#22d3ee");
+  const radius = Math.min(height / 2, 12);
+  return {
+    region: { x: 0, y: 0, width, height },
+    visual: {
+      html: '<div data-track><div data-fill></div></div>',
+      css: `:scope > [data-track] {
+        position: absolute; inset: 0; background: ${trackColor}; border-radius: ${radius}px; overflow: hidden;
+      }
+      :scope [data-fill] {
+        position: absolute; left: 0; top: 0; bottom: 0; width: 0%; background: ${fillColor}; border-radius: ${radius}px;
+      }`,
+      data: { durationSeconds },
+      setup: `
+        const fill = root.querySelector('[data-fill]');
+        return (st) => {
+          const t = st ? Number(st.ticks) * st.timeBase.numerator / st.timeBase.denominator : 0;
+          const p = Math.max(0, Math.min(1, t / Math.max(1e-6, data.durationSeconds)));
+          fill.style.width = (p * 100).toFixed(3) + '%';
+        };
       `,
     },
   };
@@ -114,6 +147,7 @@ export const hypitPackage = {
       components: [
         { component: title, role: "text", sourceTime, readText },
         { component: subtitle, role: "subtitle", sourceTime, readText },
+        { component: progressBar, role: "shape", sourceTime: () => ({ kind: "timed" }) },
       ],
     },
   }, {
@@ -139,6 +173,7 @@ export const hypitPackage = {
     value: { components: [
       { symbol: title.symbol, prepare: item => renderTitle(item, "flex-start") },
       { symbol: subtitle.symbol, prepare: item => renderTitle(item, "center") },
+      { symbol: progressBar.symbol, prepare: item => renderProgressBar(item) },
     ] },
   }],
   catalog: [{

@@ -2,7 +2,29 @@ export { snapshotNleProject, nleProjectChanges, type NleProjectPath } from "./pr
 export type * from "./types.js";
 export { resolveNleComponentItem, resolveNleProcess } from "./managed-parameters.js";
 export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
-export { defaultNleEditRate, nlePictureBlendModes, nleProjectFormat } from "./types.js";
+export {
+  assertNleAnimatedNumber,
+  assertNleAnimatedTrack,
+  assertNleEasing,
+  compileNleAnimatedTrack,
+  evaluateNleAnimatedNumber,
+  evaluateNleEasing,
+  formatNleEasing,
+  isNleAnimatedTrack,
+  nleAnimatedEvaluatorHelper,
+  nleEasingNames,
+  parseNleEasing,
+  resolveNleKeyframeTime,
+  sliceNleAnimatedTrack,
+  type CompiledNleAnimatedKeyframe,
+  type NleAnimatedNumber,
+  type NleAnimatedTrack,
+  type NleCubicBezierEasing,
+  type NleEasing,
+  type NleEasingName,
+  type NleKeyframe,
+} from "./animated.js";
+export { defaultNleEditRate, nlePictureAnimatedProperties, nlePictureBlendModes, nleProjectFormat } from "./types.js";
 export {
   acceptsNleAdjustTrackRole,
   assertNleProject,

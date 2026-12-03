@@ -98,7 +98,7 @@ Every Present has one source kind, exact Programme placement and one source-time
 | --- | --- | --- | --- |
 | `present` | `id`, `source`, `start`, `duration`, `enabled` | `name` | one source child, one `source-time`, optional `picture`, optional `audio` |
 | `media` | `path` | none | none |
-| `component` | `package`, `symbol` | none | none |
+| `component` | `package`, `symbol` | `source-width`, `source-height`, `source-duration` | none |
 | `composition` inside a Present | `ref` | none | none |
 
 The `source` attribute selects exactly one shape:
@@ -132,6 +132,11 @@ A Composition occurrence references a sibling definition by id; definitions are 
 
 `parameters` contains the closed local parameters for this occurrence. `media-input` maps one package-owned
 input name to one Media Asset. Input names are unique within an occurrence.
+
+Optional source-side envelope attributes on `<component>`—`source-width` with `source-height` (positive logical source
+dimensions, supplied together) and `source-duration` (positive exact seconds rational)—declare the Component's own
+source canvas and source clock before NLE applies `crop`, `layout` fitting, or `source-time` retiming. They never leak
+retimed Item duration or cropped layout dimensions into the Component.
 
 | Element | Required attributes | Optional attributes | Content |
 | --- | --- | --- | --- |
@@ -181,7 +186,13 @@ pieces and their outward continuations. These joins keep each read's audio proce
 <picture opacity="0.85" blend-mode="screen">
   <crop left="0.25" />
   <layout x="0" y="0" width="1920" height="1080"
-          fit="cover" content-x="0.5" content-y="0.5" rotation-degrees="15" />
+          fit="cover" content-x="0.5" content-y="0.5" anchor-x="0.5" anchor-y="0.5" rotation-degrees="15" />
+  <animate property="opacity">
+    <keyframe at="0/1" value="0" easing="ease-out" />
+    <keyframe at="1/2" value="1" />
+    <keyframe edge="end" at="-1/2" value="1" easing="ease-in" />
+    <keyframe edge="end" at="0/1" value="0" />
+  </animate>
   <reconstruction package="@project/picture" symbol="nearest">
     <parameters>{}</parameters>
   </reconstruction>
@@ -193,7 +204,17 @@ pieces and their outward continuations. These joins keep each read's audio proce
 and `blend-mode` (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `add`, `difference`, `soft-light`,
 `hard-light`; default `normal`). Default values are omitted on canonical serialization.
 
-`layout` stores one static frame with explicit dimensions.
+`<layout>` supports optional transform pivot attributes `anchor-x` and `anchor-y` (finite normalized frame coordinates,
+default `0.5`, omitted on canonical serialization when default).
+
+Optional `<animate property="...">` elements inside `<picture>` define keyframed tracks over `x`, `y`, `width`,
+`height`, `rotationDegrees`, or `opacity`. Each `<keyframe>` carries exact rational `at`, finite numeric `value`,
+optional `edge` (`start` default, or `end` measured relative to Item duration), and optional `easing` (`linear` default,
+`hold`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, or `cubic-bezier(x1,y1,x2,y2)`). `trim` shifts start-anchored
+keyframes while keeping end-anchored keyframes pinned to the end edge; `split` preserves continuity across the cut while
+retaining start-anchoring on the left fragment and end-anchoring on the right fragment.
+
+`layout` stores one base frame with explicit dimensions.
 
 An optional `crop` selects a rectangle from the original displayed Source before `layout` fits it to the frame.
 The `left`, `top`, `right` and `bottom` insets are fractions of the Source width or height. Each defaults to zero,

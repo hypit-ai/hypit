@@ -1,3 +1,4 @@
+import { assertNleAnimatedTrack } from "./animated.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
 import { assertProjectRelativePath } from "@hypit/project";
@@ -20,6 +21,7 @@ import { parseSvml, printSvml } from "./svml.js";
 import { nleTransitionWindow } from "./transition-cut.js";
 import { assertNleParameterReferences } from "./managed-parameters.js";
 import {
+  nlePictureAnimatedProperties,
   nlePictureBlendModes,
   nleProjectFormat,
   defaultNleEditRate,
@@ -30,6 +32,7 @@ import {
   type NleComposition,
   type NleItem,
   type NleProcess,
+  type NlePictureAnimatedProperty,
   type NlePictureBlendMode,
   type NlePictureCrop,
   type NlePictureLayout,
@@ -126,7 +129,7 @@ function assertCanvas(value: unknown): asserts value is NleCanvas {
 
 export function assertNlePictureLayout(value: unknown, label = "NLE Picture layout"): asserts value is NlePictureLayout {
   record(value, label);
-  onlyKeys(value, ["x", "y", "width", "height", "fit", "contentX", "contentY", "rotationDegrees", "mirrored"], label);
+  onlyKeys(value, ["x", "y", "width", "height", "fit", "contentX", "contentY", "anchorX", "anchorY", "rotationDegrees", "mirrored"], label);
   for (const name of ["x", "y", "width", "height"] as const) {
     assert(typeof value[name] === "number" && Number.isFinite(value[name]), `${label}.${name} must be finite.`);
   }
@@ -139,6 +142,11 @@ export function assertNlePictureLayout(value: unknown, label = "NLE Picture layo
     const coordinate = value[name];
     assert(coordinate === undefined || typeof coordinate === "number" && Number.isFinite(coordinate)
       && coordinate >= 0 && coordinate <= 1, `${label}.${name} must lie between zero and one.`);
+  }
+  for (const name of ["anchorX", "anchorY"] as const) {
+    const coordinate = value[name];
+    assert(coordinate === undefined || typeof coordinate === "number" && Number.isFinite(coordinate),
+      `${label}.${name} must be finite.`);
   }
 }
 
@@ -250,8 +258,8 @@ function assertPictureAppearance(
 ): void {
   record(value, label);
   onlyKeys(value, media
-    ? ["crop", "layout", "opacity", "blendMode", "reconstruction", "processes"]
-    : ["crop", "layout", "opacity", "blendMode", "processes"], label);
+    ? ["crop", "layout", "opacity", "blendMode", "animations", "reconstruction", "processes"]
+    : ["crop", "layout", "opacity", "blendMode", "animations", "processes"], label);
   if (value.crop !== undefined) assertNlePictureCrop(value.crop, `${label}.crop`);
   assertNlePictureLayout(value.layout, `${label}.layout`);
   if (value.opacity !== undefined) {
@@ -261,6 +269,20 @@ function assertPictureAppearance(
   if (value.blendMode !== undefined) {
     assert(typeof value.blendMode === "string" && nlePictureBlendModes.includes(value.blendMode as NlePictureBlendMode),
       `${label}.blendMode is invalid.`);
+  }
+  if (value.animations !== undefined) {
+    record(value.animations, `${label}.animations`);
+    onlyKeys(value.animations, nlePictureAnimatedProperties, `${label}.animations`);
+    for (const [prop, track] of Object.entries(value.animations)) {
+      if (track === undefined) continue;
+      const property = prop as NlePictureAnimatedProperty;
+      const bounds = property === "opacity"
+        ? { min: 0, max: 1 }
+        : property === "width" || property === "height"
+          ? { exclusiveMin: 0 }
+          : undefined;
+      assertNleAnimatedTrack(track, `${label}.animations.${property}`, bounds);
+    }
   }
   if (value.reconstruction !== undefined) {
     record(value.reconstruction, `${label}.reconstruction`);
@@ -292,7 +314,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
     onlyKeys(value, value.source === "media"
       ? [...present, "asset", "audio"]
       : value.source === "media-frame" ? [...present, "asset"]
-        : value.source === "component" ? [...present, "component", "parameters", "parameterRefs", "media"]
+        : value.source === "component" ? [...present, "component", "parameters", "parameterRefs", "media", "sourceSize", "sourceDuration"]
           : [...present, "composition", "audio", "sourceWindow"], label);
   }
   if (track.role === "text" || track.role === "subtitle" || track.role === "shape") {
@@ -395,6 +417,17 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
         identity(input, `${label}.media input`);
         assertMediaReference(reference, `${label}.media.${input}`);
       }
+    }
+    if (value.sourceSize !== undefined) {
+      record(value.sourceSize, `${label}.sourceSize`);
+      onlyKeys(value.sourceSize, ["width", "height"], `${label}.sourceSize`);
+      assert(typeof value.sourceSize.width === "number" && Number.isFinite(value.sourceSize.width) && value.sourceSize.width > 0,
+        `${label}.sourceSize.width must be finite and positive.`);
+      assert(typeof value.sourceSize.height === "number" && Number.isFinite(value.sourceSize.height) && value.sourceSize.height > 0,
+        `${label}.sourceSize.height must be finite and positive.`);
+    }
+    if (value.sourceDuration !== undefined) {
+      assertPositiveTime(value.sourceDuration, `${label}.sourceDuration`);
     }
   } else {
     identity(value.composition, `${label}.composition`);

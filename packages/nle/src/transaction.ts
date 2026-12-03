@@ -1,3 +1,4 @@
+import { sliceNleAnimatedTrack, type NleAnimatedTrack } from "./animated.js";
 import { recordNleProjectTransaction } from "./project-changes.js";
 import {
   addExactTemporalValues,
@@ -300,6 +301,13 @@ function sliceOccurrenceOperators(
   };
   sliceList(item.picture as { processes?: NleProcess[] } | undefined);
   sliceList(item.audio as { processes?: NleProcess[] } | undefined);
+  const pictureAnimations = (item.picture as { animations?: Record<string, NleAnimatedTrack | undefined> } | undefined)?.animations;
+  if (pictureAnimations !== undefined) {
+    for (const [property, track] of Object.entries(pictureAnimations)) {
+      if (track === undefined) continue;
+      pictureAnimations[property] = sliceNleAnimatedTrack(track, oldDuration, range, splitFragment);
+    }
+  }
 }
 
 function sliceItemTime(

@@ -79,7 +79,7 @@ const render = {
         },
       };
     } },
-    { symbol: "shape", prepare: item => renderShape(item.parameters) },
+    { symbol: "shape", prepare: item => renderShape(item.parameters, item.sourceSize) },
   ],
 } satisfies NleRenderContribution;
 

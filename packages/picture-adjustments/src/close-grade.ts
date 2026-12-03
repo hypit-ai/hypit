@@ -1,10 +1,51 @@
 import { htmlRgbCurveSamples, type HtmlRgbCurveName } from "@hypit/html-program";
+import { compileNleAnimatedTrack, nleAnimatedEvaluatorHelper } from "@hypit/nle";
 import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { NlePictureProcessEffect } from "@hypit/nle-delivery";
 import {
   gradeCurveDefinitions,
-  type GradeCurveName, type GradeParameters, type GradeWheel,
+  type GradeAnimatedField, type GradeCurveName, type GradeParameters, type GradeWheel,
 } from "./grade.js";
+
+type ExactTemporalValue = Parameters<typeof compileNleAnimatedTrack>[1];
+
+const gradeAnimationEvaluator = `${nleAnimatedEvaluatorHelper}
+return (frame) => {
+  const t = ctrlSec(context, "grade", frame);
+  const b = data.base, tr = data.tracks;
+  const val = (k, lo, hi) => {
+    const v = tr[k] ? evalTrack(tr[k], t) : b[k];
+    return Math.max(lo, Math.min(hi, v));
+  };
+  const out = {};
+  if (tr.exposure || tr.contrast || tr.temperature || tr.tint || tr.saturation) {
+    const exposure = val("exposure", -4, 4);
+    const contrast = val("contrast", -1, 1);
+    const temperature = val("temperature", -1, 1);
+    const tint = val("tint", -1, 1);
+    const saturation = val("saturation", -1, 1);
+    if (exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0) {
+      out.linear = undefined;
+    } else {
+      const red = Math.pow(2, temperature / 2);
+      const green = Math.pow(2, -tint / 2);
+      const blue = Math.pow(2, -temperature / 2);
+      const gain = Math.pow(2, exposure) / (0.2126 * red + 0.7152 * green + 0.0722 * blue);
+      out.linear = { gains: [red * gain, green * gain, blue * gain], contrast: Math.pow(2, contrast), pivot: 0.18, saturation: 1 + saturation };
+    }
+  }
+  if (tr.sharpen || tr.clarity || tr.vignette || tr.grain) {
+    const sharpen = val("sharpen", 0, 1);
+    const clarity = val("clarity", -1, 1);
+    const vignette = val("vignette", -1, 1);
+    const grain = val("grain", 0, 1);
+    out.detail = sharpen || clarity || vignette || grain ? { sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }) } : undefined;
+  }
+  if (tr.lutAmount) {
+    out.lutAmount = val("lutAmount", 0, 1);
+  }
+  return out;
+};`;
 
 function smoothstep(low: number, high: number, value: number): number {
   const t = Math.min(1, Math.max(0, (value - low) / (high - low)));
@@ -90,5 +131,39 @@ export function closeGrade(grade: GradeParameters): RgbTransfer {
     ...(sharpen || clarity || vignette || grain ? { detail: {
       sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }),
     } } : {}),
+  };
+}
+
+export function closeGradeEffect(
+  grade: GradeParameters,
+  controlDuration: ExactTemporalValue,
+): Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }> {
+  const rgbTransfer = closeGrade(grade);
+  const animations = grade.animations;
+  if (animations === undefined || Object.keys(animations).length === 0) return { rgbTransfer };
+  const tracks: Partial<Record<GradeAnimatedField, ReturnType<typeof compileNleAnimatedTrack>>> = {};
+  for (const [key, track] of Object.entries(animations)) {
+    if (track !== undefined) tracks[key as GradeAnimatedField] = compileNleAnimatedTrack(track, controlDuration);
+  }
+  if (Object.keys(tracks).length === 0) return { rgbTransfer };
+  return {
+    rgbTransfer,
+    controls: ["grade"],
+    evaluate: gradeAnimationEvaluator,
+    data: {
+      base: {
+        exposure: grade.light.exposure,
+        contrast: grade.light.contrast,
+        temperature: grade.color.temperature,
+        tint: grade.color.tint,
+        saturation: grade.color.saturation,
+        sharpen: grade.detail?.sharpen ?? 0,
+        clarity: grade.detail?.clarity ?? 0,
+        vignette: grade.detail?.vignette ?? 0,
+        grain: grade.detail?.grain ?? 0,
+        lutAmount: grade.lut?.amount ?? 0,
+      },
+      tracks,
+    },
   };
 }

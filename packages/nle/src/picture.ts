@@ -15,20 +15,26 @@ export function normalizeNleRotation(degrees: number): number {
   return angle === 0 ? 0 : angle < 0 ? (angle + 360) % 360 : angle;
 }
 
-export function normalizeNlePictureLayout({ rotationDegrees, mirrored, ...layout }: NlePictureLayout): NlePictureLayout {
+export function normalizeNlePictureLayout({ rotationDegrees, mirrored, anchorX, anchorY, ...layout }: NlePictureLayout): NlePictureLayout {
   const angle = normalizeNleRotation(rotationDegrees ?? 0);
-  return { ...layout, ...(angle === 0 ? {} : { rotationDegrees: angle }), ...(mirrored === true ? { mirrored } : {}) };
+  return {
+    ...layout,
+    ...(angle === 0 ? {} : { rotationDegrees: angle }),
+    ...(mirrored === true ? { mirrored } : {}),
+    ...(anchorX === undefined || anchorX === 0.5 ? {} : { anchorX }),
+    ...(anchorY === undefined || anchorY === 0.5 ? {} : { anchorY }),
+  };
 }
 
 /** Item-local to parent Composition coordinates, in CSS and SVG matrix order. */
-export function nlePicturePlacement({ x, y, width, height, rotationDegrees = 0, mirrored = false }:
-  NlePictureRect & Pick<NlePictureLayout, "rotationDegrees" | "mirrored">): readonly [number, number, number, number, number, number] {
+export function nlePicturePlacement({ x, y, width, height, rotationDegrees = 0, mirrored = false, anchorX = 0.5, anchorY = 0.5 }:
+  NlePictureRect & Pick<NlePictureLayout, "rotationDegrees" | "mirrored" | "anchorX" | "anchorY">): readonly [number, number, number, number, number, number] {
   const angle = normalizeNleRotation(rotationDegrees) * Math.PI / 180;
   const cos = Math.cos(angle), sin = Math.sin(angle);
   const a = mirrored ? -cos : cos, b = mirrored ? -sin : sin;
-  const halfWidth = width / 2, halfHeight = height / 2;
-  return [a, b, -sin, cos, x + halfWidth * (1 - a) + halfHeight * sin,
-    y + halfHeight * (1 - cos) - halfWidth * b];
+  const px = width * anchorX, py = height * anchorY;
+  return [a, b, -sin, cos, x + px * (1 - a) + py * sin,
+    y + py * (1 - cos) - px * b];
 }
 
 function assertExtent(value: NlePictureExtent, label: string): void {

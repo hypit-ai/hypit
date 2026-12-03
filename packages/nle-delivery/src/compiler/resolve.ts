@@ -85,6 +85,8 @@ export function createNleRenderResolver(
       const implementation = component(item.component, `Item ${item.id}`);
       const inputs = {
         id: item.id, parameters: structuredClone(item.parameters),
+        ...(item.sourceSize === undefined ? {} : { sourceSize: structuredClone(item.sourceSize) }),
+        ...(item.sourceDuration === undefined ? {} : { sourceDuration: structuredClone(item.sourceDuration) }),
         resources: { media: structuredClone(context.media) },
       };
       const picture = evaluate(`component:${item.id}`, implementation.prepare, [item.component, inputs], () => implementation.prepare({
@@ -135,7 +137,15 @@ export function createNleRenderResolver(
             ...(lut === undefined ? {} : { lut: { table: resolveLut(lut.path), amount: lut.amount } }),
           };
           assertHtmlRgbTransfer(rgbTransfer);
-          return { rgbTransfer };
+          if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
+            throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
+          }
+          return {
+            rgbTransfer,
+            ...(effect.controls === undefined ? {} : { controls: effect.controls }),
+            ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
+            ...(effect.data === undefined ? {} : { data: effect.data }),
+          };
         });
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);

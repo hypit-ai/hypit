@@ -1,3 +1,4 @@
+import type { NleAnimatedTrack } from "./animated.js";
 import type { PackageSymbol } from "./implementation.js";
 import type { MediaInterpretation } from "@hypit/media";
 import type { ExactTemporalValue, TemporalMapPiece, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
@@ -28,13 +29,16 @@ export type NlePictureLayout = {
   readonly width: number;
   readonly height: number;
   readonly fit: "fill" | "contain" | "cover";
-  /** Clockwise rotation of the Item frame about its centre in the parent Composition. */
+  /** Clockwise rotation of the Item frame about its anchor in the parent Composition. */
   readonly rotationDegrees?: number;
   /** Reverse the frame's local X axis before rotating it into the Composition. */
   readonly mirrored?: boolean;
   /** Normalized alignment inside the Item frame. Both default to the centre. */
   readonly contentX?: number;
   readonly contentY?: number;
+  /** Normalized transform anchor inside the Item frame. Both default to 0.5 (centre). */
+  readonly anchorX?: number;
+  readonly anchorY?: number;
 };
 
 /** Insets in the interpreted source Picture, normalized independently on each axis. */
@@ -61,15 +65,24 @@ export const nlePictureBlendModes: readonly NlePictureBlendMode[] = [
   "normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light",
 ];
 
+export const nlePictureAnimatedProperties = [
+  "x", "y", "width", "height", "rotationDegrees", "opacity",
+] as const;
+export type NlePictureAnimatedProperty = typeof nlePictureAnimatedProperties[number];
+
+export type NlePictureAnimations = Readonly<Partial<Record<NlePictureAnimatedProperty, NleAnimatedTrack>>>;
+
 export type NlePictureAppearance = {
   /** Occurrence-local selection of the source Picture before fitting. */
   readonly crop?: NlePictureCrop;
-  /** Static occurrence frame and placement. */
+  /** Base occurrence frame and placement. */
   readonly layout: NlePictureLayout;
   /** First-class layer opacity in [0, 1]. Defaults to 1. */
   readonly opacity?: number;
   /** First-class layer compositing blend mode. Defaults to "normal". */
   readonly blendMode?: NlePictureBlendMode;
+  /** Optional keyframed animation tracks overriding base layout/opacity properties in item-local time. */
+  readonly animations?: NlePictureAnimations;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -148,6 +161,10 @@ export type NleComponentItem = NlePresentBase & {
   readonly parameterRefs?: readonly string[];
   /** Package-defined input names mapped to portable project Media Asset references. */
   readonly media?: Readonly<Record<string, NleMediaReference>>;
+  /** Optional source-side logical extent declared before crop and layout fitting. */
+  readonly sourceSize?: NleCanvas;
+  /** Optional source-side clock duration declared before sourceTime remapping. */
+  readonly sourceDuration?: ExactTemporalValue;
 };
 
 export type NleParameterGroup = {

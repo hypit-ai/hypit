@@ -2,7 +2,7 @@ import type { NleRenderContribution } from "@hypit/nle-delivery";
 import {
   createNleAuthoringContribution, createNleInspectorPresentationContribution,
 } from "@hypit/nle/surface";
-import { closeGrade } from "./close-grade.js";
+import { closeGradeEffect } from "./close-grade.js";
 import { editGrade, projectGrade } from "./grade-inspector.js";
 import { gradeOperator, neutralGradeParameters, readGradeParameters } from "./grade.js";
 
@@ -17,8 +17,8 @@ const inspector = createNleInspectorPresentationContribution({
 });
 const render = { pictureProcesses: [{
   symbol: gradeOperator.symbol,
-  render(_process, { parameters }) {
-    return { rgbTransfer: closeGrade(readGradeParameters(parameters)) };
+  render(_process, { parameters, controlDuration }) {
+    return closeGradeEffect(readGradeParameters(parameters), controlDuration);
   },
 }] } satisfies NleRenderContribution;
 

@@ -926,6 +926,10 @@ export function createNleInspectorPresentationHost(
               ...(writable ? { editable: true as const } : {}) },
             { id: "rotationDegrees", label: "旋转", control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
               ...(writable ? { editable: true as const } : {}) },
+            { id: "anchorX", label: "锚点 X", control: "number", value: layout.anchorX ?? 0.5, step: 0.05,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "anchorY", label: "锚点 Y", control: "number", value: layout.anchorY ?? 0.5, step: 0.05,
+              ...(writable ? { editable: true as const } : {}) },
             ...(layout.mirrored === true ? [
               { id: "mirrored", label: "镜像", control: "readout" as const, value: "已镜像" },
             ] : []),
@@ -1002,7 +1006,8 @@ export function createNleInspectorPresentationHost(
           `NLE Item ${id} has no Picture layout.`);
         const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
-          || fieldId === "rotationDegrees" || fieldId === "contentX" || fieldId === "contentY") {
+          || fieldId === "rotationDegrees" || fieldId === "anchorX" || fieldId === "anchorY"
+          || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector layout ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {

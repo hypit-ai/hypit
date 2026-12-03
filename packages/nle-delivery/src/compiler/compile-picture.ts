@@ -566,10 +566,28 @@ export function compilePicture(
         ...(node.mode === undefined ? {} : { mode: node.mode }),
         ...(node.invert ? { invert: true } : {}),
       };
+      const sampleControls = (controlMappings?: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {
+        if (controlMappings === undefined) return undefined;
+        const controls = Object.entries(controlMappings).map(([name, mapping]) => ({
+          name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
+        }));
+        if (controls.length > 0) {
+          for (const at of framesInSpans(positions, visible)) {
+            const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
+            if (observed.some(position => position === undefined)) continue;
+            for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
+          }
+        }
+        return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
+      };
       if (node.kind === "rgb-transfer") {
         bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
         return {
-        ...raster(), kind: "rgb-transfer", content: child(node.input), transfer: node.transfer,
+          ...raster(), kind: "rgb-transfer", content: child(node.input), transfer: node.transfer,
+          ...(node.evaluate === undefined ? {} : { evaluate: node.evaluate }),
+          ...(node.data === undefined ? {} : { data: node.data }),
+          ...(controlPositions === undefined ? {} : { controlPositions }),
         };
       }
       if (node.kind === "alpha-mix") {
@@ -589,19 +607,6 @@ export function compilePicture(
           ...(node.invert ? { invert: true } : {}),
         };
       }
-      const sampleControls = (controlMappings: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {
-        const controls = Object.entries(controlMappings).map(([name, mapping]) => ({
-          name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
-        }));
-        if (controls.length > 0) {
-          for (const at of framesInSpans(positions, visible)) {
-            const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
-            if (observed.some(position => position === undefined)) continue;
-            for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
-          }
-        }
-        return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
-      };
       if (node.kind === "spatial") {
         bindings.set(elementId, { path, node: nodeId });
         const controlPositions = sampleControls(node.controlMappings);

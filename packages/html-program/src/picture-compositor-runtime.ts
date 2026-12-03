@@ -773,11 +773,17 @@ function createPictureCompositor(canvas) {
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  function runRgbTransfer(inputSurf, transferIndex, frame, reference) {
-    const { linear, correction, lut, detail } = rgbTransfers[transferIndex];
+  function runRgbTransfer(inputSurf, transferIndex, frame, reference, override) {
+    const base = rgbTransfers[transferIndex];
+    const linear = override && Object.prototype.hasOwnProperty.call(override, 'linear') ? override.linear : base.linear;
+    const correction = base.correction;
+    const lut = base.lut;
+    const detail = override && Object.prototype.hasOwnProperty.call(override, 'detail') ? override.detail : base.detail;
     const prepared = prepareCorrection(correction);
-    const amount = lut?.amount ?? 0;
-    const table = amount > 0 ? lutTables[lut.table] : undefined;
+    const amount = override && override.lutAmount !== undefined
+      ? Math.max(0, Math.min(1, override.lutAmount))
+      : (lut?.amount ?? 0);
+    const table = amount > 0 && lut ? lutTables[lut.table] : undefined;
     if (typeof table?.rgb === 'string') {
       const bytes = Uint8Array.from(atob(table.rgb), ch => ch.charCodeAt(0));
       const view = new DataView(bytes.buffer);
@@ -822,7 +828,7 @@ function createPictureCompositor(canvas) {
     bindCorrection(prepared);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    if (!detail) {
+    if (!detail || ((detail.sharpen ?? 0) === 0 && (detail.clarity ?? 0) === 0 && (detail.vignette ?? 0) === 0 && (detail.grain ?? 0) === 0)) {
       releaseSurface(inputSurf);
       return graded;
     }
@@ -936,6 +942,9 @@ function createPictureCompositor(canvas) {
           uniforms: { ...(node.uniforms ?? {}), ...(dyn?.uniforms ?? {}) },
           spatial: dyn?.spatial ?? (node.spatial && node.spatial !== 'render' ? node.spatial : undefined),
         };
+      } else if (node.kind === 'rgb-transfer') {
+        const fn = getEvaluator(nodeId, node);
+        result = fn ? fn(pFrame) : null;
       } else if (node.kind === 'html-leaf' && node.spatial === 'render') {
         const record = pictureGeometry.get(nodeId);
         result = record?.state ?? {};
@@ -1063,7 +1072,8 @@ function createPictureCompositor(canvas) {
         const inp = acquireSurface(q.width, q.height, q.region);
         clearTarget(inp.fbo, inp.width, inp.height, [0, 0, 0, 0]);
         await renderIntoTarget(node.input, inp.fbo, inp.region, inp.width, inp.height, mat4Identity(), 1, null, density, false);
-        return runRgbTransfer(inp, node.transfer, frame, node.reference);
+        const override = node.evaluate !== undefined ? (evalDynamic(nodeId, node) ?? null) : null;
+        return runRgbTransfer(inp, node.transfer, frame, node.reference, override);
       }
       if (node.kind === 'alpha-mask') {
         const q = quantizeRegion(target, density);

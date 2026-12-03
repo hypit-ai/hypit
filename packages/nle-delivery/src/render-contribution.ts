@@ -7,7 +7,7 @@ import type {
 } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type {
-  NleMediaReference, NlePictureRect, NlePictureReconstruction,
+  NleCanvas, NleMediaReference, NlePictureRect, NlePictureReconstruction,
 } from "@hypit/nle";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { ResolveNleTextFont } from "./text.js";
@@ -22,6 +22,10 @@ export type NleRenderValue = {
 export type NleComponentPreparation = {
   readonly id: string;
   readonly parameters: Readonly<Record<string, unknown>>;
+  /** Optional source-side logical extent declared on the occurrence before crop and layout fitting. */
+  readonly sourceSize?: NleCanvas;
+  /** Optional source-side clock duration declared on the occurrence before sourceTime remapping. */
+  readonly sourceDuration?: ExactTemporalValue;
   readonly resources: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
     readonly resolveTextFont: ResolveNleTextFont;
@@ -71,6 +75,10 @@ export type NlePictureProcessEffect =
       readonly rgbTransfer: Omit<import("@hypit/html-program").HtmlRgbTransfer, "lut"> & {
         readonly lut?: { readonly path: string; readonly amount: number };
       };
+      readonly controls?: readonly string[];
+      /** Optional synchronous JS evaluator `(data, context) => (frame) => { linear?, lutAmount?, detail? }`. */
+      readonly evaluate?: string;
+      readonly data?: unknown;
     };
 
 export type NlePictureTransitionEffect = NlePictureEffect | NlePictureShaderEffect;

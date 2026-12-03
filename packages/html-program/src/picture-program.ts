@@ -62,7 +62,13 @@ export type HtmlPictureElement =
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
     })
-  | (HtmlRasterPicture & { readonly kind: "rgb-transfer"; readonly transfer: HtmlRgbTransfer })
+  | (HtmlRasterPicture & {
+      readonly kind: "rgb-transfer";
+      readonly transfer: HtmlRgbTransfer;
+      readonly evaluate?: string;
+      readonly data?: unknown;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
   | (HtmlRasterExtent & { readonly kind: "raster-reference"; readonly snapshot: string })
   | (HtmlPictureElementBase & {
       readonly kind: "spatial";
@@ -315,8 +321,12 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
       if (element.kind === "alpha-mix") validate(element.effect);
       if (element.kind === "rgb-transfer") {
-        const { transfer } = element;
+        const { transfer, evaluate, controlPositions } = element;
         assertHtmlRgbTransfer(transfer);
+        if (evaluate !== undefined && (typeof evaluate !== "string" || evaluate.trim().length === 0)) {
+          throw new Error(`HTML Picture ${element.id} rgb-transfer evaluator must be a non-empty string.`);
+        }
+        validateControls(element.id, controlPositions);
         const table = transfer.lut?.table;
         if (table !== undefined && !lutTables.has(table)) {
           assertHtmlLut3d(table);
@@ -497,10 +507,14 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     }
     if (element.kind === "rgb-transfer") {
       const content = render(element.content);
+      const controls = internControls(element.controlPositions);
       compositorNodes[domId] = {
         kind: "rgb-transfer",
         input: htmlPictureElementId(element.content.id),
         transfer: rgbTransfers.get(element.transfer)!,
+        ...(element.evaluate !== undefined ? { evaluate: intern(evaluators, element.evaluate) } : {}),
+        ...(element.data !== undefined ? { data: element.data } : {}),
+        ...(controls !== undefined ? { controls } : {}),
         reference,
       };
       return `<div ${common}>${content}</div>`;
