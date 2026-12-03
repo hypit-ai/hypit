@@ -13,22 +13,35 @@ type LocatedItem = LocatedTrack & {
   readonly item: NleItem;
 };
 
-function locateTrack(project: NleProject, id: string): LocatedTrack {
+function findTrack(project: NleProject, id: string): LocatedTrack | undefined {
   for (const composition of project.compositions) {
     const track = composition.tracks.find((candidate) => candidate.id === id);
     if (track !== undefined) return { composition, track };
   }
-  throw new Error(`Unknown NLE Track: ${id}.`);
+  return undefined;
 }
 
-function locateItem(project: NleProject, id: string): LocatedItem {
+function findItem(project: NleProject, id: string): LocatedItem | undefined {
   for (const composition of project.compositions) {
     for (const track of composition.tracks) {
       const item = track.items.find((candidate) => candidate.id === id);
       if (item !== undefined) return { composition, track, item };
     }
   }
-  throw new Error(`Unknown NLE Item: ${id}.`);
+  return undefined;
+}
+
+function parameterRecordTracks(project: NleProject, id: string): readonly LocatedTrack[] {
+  const result: LocatedTrack[] = [];
+  for (const composition of project.compositions) {
+    for (const track of composition.tracks) {
+      if (track.items.some(item => item.kind === "present" && item.source === "component"
+        && item.parameterRefs?.includes(id) === true)) {
+        result.push({ composition, track });
+      }
+    }
+  }
+  return result;
 }
 
 function relationItems(project: NleProject, kind: "transition" | "matte", id: string): readonly string[] {
@@ -41,18 +54,25 @@ function relationItems(project: NleProject, kind: "transition" | "matte", id: st
       if (relation !== undefined) return [relation.content, relation.matte];
     }
   }
-  throw new Error(`Unknown NLE ${kind === "transition" ? "Transition" : "Matte"}: ${id}.`);
+  return [];
 }
 
 function commandTracks(project: NleProject, command: NleCommand): readonly LocatedTrack[] {
-  const items = (ids: readonly string[]) => ids.map((id) => locateItem(project, id));
-  const tracks = (ids: readonly string[]) => ids.map((id) => locateTrack(project, id));
+  const items = (ids: readonly string[]) => ids.flatMap((id) => {
+    const found = findItem(project, id);
+    return found === undefined ? [] : [found];
+  });
+  const tracks = (ids: readonly string[]) => ids.flatMap((id) => {
+    const found = findTrack(project, id);
+    return found === undefined ? [] : [found];
+  });
   switch (command.kind) {
     case "parameter-record.add":
-    case "parameter-record.update":
-    case "parameter-record.rename":
     case "parameter-record.remove":
       return [];
+    case "parameter-record.update":
+    case "parameter-record.rename":
+      return parameterRecordTracks(project, command.id);
     case "project.update":
     case "composition.add":
     case "composition.move":
@@ -61,8 +81,7 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       return [];
     case "composition.remove": {
       const composition = project.compositions.find((candidate) => candidate.id === command.id);
-      if (composition === undefined) throw new Error(`Unknown NLE Composition: ${command.id}.`);
-      return composition.tracks.map((track) => ({ composition, track }));
+      return composition === undefined ? [] : composition.tracks.map((track) => ({ composition, track }));
     }
     case "track.move":
     case "track.update":
@@ -85,9 +104,10 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "item.ripple-trim":
       return items([command.id, ...command.scope]);
     case "item.split": {
-      const target = locateItem(project, command.id);
+      const target = findItem(project, command.id);
+      if (target === undefined) return [];
       const matte = target.composition.mattes.find(relation => relation.content === command.id);
-      return matte === undefined ? [target] : [target, locateItem(project, matte.matte)];
+      return matte === undefined ? [target] : [target, ...items([matte.matte])];
     }
     case "item.detach-audio":
       return [...items([command.id]), ...tracks([command.track])];
@@ -170,11 +190,7 @@ export function assertNleProjectEditAllowed(
     }
     const touched: LocatedTrack[] = [];
     for (const snapshot of [project, completed]) {
-      try {
-        touched.push(...commandTracks(snapshot, command));
-      } catch {
-        // A command may address a subject created or removed elsewhere in this same atomic transaction.
-      }
+      touched.push(...commandTracks(snapshot, command));
     }
     const seen = new Set<string>();
     for (const { composition, track } of touched) {

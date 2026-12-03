@@ -298,6 +298,7 @@ export class NleStudioProductSession {
       }
       if (event.kind !== "media.catalog") return;
       this.#programmeMediaGeneration = event.generation;
+      this.programme?.invalidateAudio();
       this.#preview?.invalidate();
       this.#emit({
         scope: "project",
@@ -1148,17 +1149,23 @@ export class NleStudioProductSession {
     this.#assertOpen();
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
+    let notify = false;
     try {
       switch (request.kind) {
         case "begin": draft = this.#surface.beginDraft(request.id, request.expectedProjectRevision); break;
-        case "replace": draft = this.#surface.replaceDraft(request.id, request.sequence, request.edits); break;
+        case "replace": draft = this.#surface.replaceDraft(request.id, request.sequence, request.edits); notify = true; break;
         case "commit": receipt = this.#receipt("draft.commit",
           this.#surface.commitDraft(request.id, request.sequence, request.edits, request.operationId)); break;
-        case "cancel": this.#surface.cancelDraft(request.id); break;
+        case "cancel": this.#surface.cancelDraft(request.id); notify = true; break;
       }
       return { ...(draft === undefined ? {} : { draft }), ...(receipt === undefined ? {} : { receipt }), preview: this.#previewProjection() };
+    } catch (error) {
+      if (request.kind === "replace") notify = true;
+      throw error;
     } finally {
-      this.#emit({ scope: "product", kind: "draft.changed", status: this.#status(), invalidated: ["preview"] });
+      if (notify) {
+        this.#emit({ scope: "product", kind: "draft.changed", status: this.#status(), invalidated: ["preview"], draftId: request.id });
+      }
     }
   }
 

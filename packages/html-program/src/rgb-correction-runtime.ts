@@ -304,10 +304,21 @@ function createCorrectionTextures(gl, program) {
   configure();
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2, 1, 0, gl.RGBA, gl.FLOAT, null);
   let boundaryReady = false;
-  const textures = new WeakMap();
-  const rangeTextures = new WeakMap();
+  const maxCachedCorrections = 64;
+  const textures = new Map();
+  const rangeTextures = new Map();
+  const touchTexture = (cache, key, texture) => {
+    cache.delete(key);
+    cache.set(key, texture);
+    while (cache.size > maxCachedCorrections) {
+      const oldest = cache.keys().next().value;
+      const evicted = cache.get(oldest);
+      cache.delete(oldest);
+      if (evicted) gl.deleteTexture(evicted);
+    }
+  };
 
-  return correction => {
+  const bind = correction => {
     gl.uniform1i(useCorrection, correction ? 1 : 0);
     if (!correction) return;
     gl.activeTexture(gl.TEXTURE2);
@@ -322,8 +333,9 @@ function createCorrectionTextures(gl, program) {
         if (row) rows.set(row, index * correctionSamples);
       });
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, correctionSamples, correctionRowNames.length, 0, gl.RED, gl.FLOAT, rows);
-      textures.set(correction, texture);
+      touchTexture(textures, correction, texture);
     } else {
+      touchTexture(textures, correction, texture);
       gl.bindTexture(gl.TEXTURE_2D, texture);
     }
     if ((correction.useSaturationAxis || correction.vibrance) && !boundaryReady) {
@@ -338,8 +350,9 @@ function createCorrectionTextures(gl, program) {
       gl.bindTexture(gl.TEXTURE_2D, rangeTexture);
       configure();
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2, correction.rangeCount, 0, gl.RGBA, gl.FLOAT, correction.packedRanges);
-      rangeTextures.set(correction, rangeTexture);
+      touchTexture(rangeTextures, correction, rangeTexture);
     } else {
+      if (rangeTexture) touchTexture(rangeTextures, correction, rangeTexture);
       gl.bindTexture(gl.TEXTURE_2D, rangeTexture ?? emptyRanges);
     }
     gl.uniform1i(colorRangeCount, correction.rangeCount);
@@ -348,5 +361,12 @@ function createCorrectionTextures(gl, program) {
     gl.uniform1i(useSaturationAxis, correction.useSaturationAxis ? 1 : 0);
     gl.uniform1f(vibrance, correction.vibrance ?? 0);
   };
+  bind.clear = () => {
+    for (const texture of textures.values()) gl.deleteTexture(texture);
+    textures.clear();
+    for (const texture of rangeTextures.values()) gl.deleteTexture(texture);
+    rangeTextures.clear();
+  };
+  return bind;
 }
 `;

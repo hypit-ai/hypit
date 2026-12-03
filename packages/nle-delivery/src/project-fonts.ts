@@ -98,7 +98,10 @@ export function createProjectFontResolver(root: string, files: ProjectFiles): Re
     }
     const key = JSON.stringify([source, weight, style]);
     const previous = cache.get(key);
-    if (previous !== undefined) return previous;
+    if (previous !== undefined) {
+      if (selected.kind === "file") files.resolve(selected.path);
+      return previous;
+    }
     try {
       const face = selected.kind === "file" ? { files: [projectFile(selected.path)], weight: String(weight), style }
         : fontsourceFiles(installed, selected.package, weight, style);

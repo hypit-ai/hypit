@@ -1,6 +1,5 @@
 import { pictureSpaceRuntime } from "./picture-space-runtime.js";
-import { drawablePictureRuntime } from "./drawable-picture-runtime.js";
-import { rgbTransferRuntime } from "./rgb-transfer-runtime.js";
+import { pictureCompositorRuntime } from "./picture-compositor-runtime.js";
 
 export const htmlPictureRuntime = `
 let entries=state.document.entries;
@@ -13,17 +12,15 @@ const grainFrameAt=index=>Number((BigInt(programmeFrameAt(index))*24n*BigInt(sta
 let sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
 let sourcePlans=state.sources;
 const failures=[];
-let drawableVisualAssets=state.document.drawableVisualAssets;
 let rgbTransfers=state.document.transfers;
 let lutTables=structuredClone(state.document.lutTables);
-${rgbTransferRuntime}
-${drawablePictureRuntime}
 ${pictureSpaceRuntime}
+${pictureCompositorRuntime}
 const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
 Object.defineProperty(window,'__hypitUsePreparedSourceFrames',{configurable:false,writable:false,value:base=>{if(typeof base!=='string'||base.length===0)throw new Error('Prepared Source Frame base is invalid.');preparedSourceFrameBase=base.replace(/\\\/$/u,'');}});
-const spans=element=>(element.dataset.hypitSpans||'').split(',').filter(Boolean).map(value=>{const [start,end]=value.split(':').map(Number);return{start,end}});
-let contributions=[...document.querySelectorAll('[data-hypit-spans]')].map(element=>({element,spans:spans(element)}));
+const spans=element=>(element&&state.document.spans[element.id]||[]).map(span=>({start:span.startFrame,end:span.endFrameExclusive}));
+let contributions=[...document.querySelectorAll('[data-hypit-element-id]')].map(element=>({element,spans:spans(element)}));
 // Page-owned interval lookup; preserve declaration order for component callbacks.
 function indexFrameWork(values){
   const build=items=>{
@@ -54,7 +51,7 @@ const prepareRender=entry=>{
     const runtime={...entry};
     const context={
       signal:lifetime.signal,onDispose(release){if(typeof release!=="function")throw new Error("Invalid visual release.");releases.push(release);},
-      resource:id=>drawableImageURLs.get(entry.resources[id])??entry.resources[id]
+      resource:id=>entry.resources[id]
     };
     if(entry.sourceTimes===undefined)Object.defineProperties(context,{
       reference:{value:entry.reference===undefined?undefined:Object.freeze({...entry.reference})},
@@ -80,26 +77,33 @@ const prepareRender=entry=>{
 };
 function createVideo(plan){
   const element=document.querySelector('[data-hypit-video-source="'+plan.id+'"]');
-  const slot=element.parentElement.querySelector(':scope>[data-hypit-decoded-media-slot]');
-  const image=document.createElement('img');image.dataset.hypitSourceFrameImage=plan.id;
-  image.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none;display:none';
-  slot.append(image);return{...plan,element,image};
+  const image=document.createElement('img');
+  image.crossOrigin='anonymous';
+  image.dataset.hypitSourceFrameImage=plan.id;
+  return {...plan,element,image,currentFrameSource:null};
 }
 let videos=sourcePlans.map(createVideo);
-const selected=(element,selection)=>{if(selection===undefined)return true;const values=spans(element.closest('[data-hypit-spans]')||element);return values.some(left=>selection.some(right=>left.start<right.endFrameExclusive&&right.startFrame<left.end));};
+let videosById=new Map(videos.map(entry=>[entry.id,entry]));
+const selected=(element,selection)=>{if(selection===undefined)return true;const values=spans(element.closest('[data-hypit-element-id]')||element);return values.some(left=>selection.some(right=>left.start<right.endFrameExclusive&&right.startFrame<left.end));};
 const activate=selection=>{for(const element of document.querySelectorAll('[data-hypit-artifact-src]')){if(!selected(element,selection)||preparedSourceFrameBase!==undefined&&element.hasAttribute('data-hypit-video-source'))continue;element.src=element.dataset.hypitArtifactSrc;element.removeAttribute('data-hypit-artifact-src');}};
 async function drawSourceFrame(entry,frame,signal){
   signal.throwIfAborted();
   const sample=entry.frames[frame];
-  if(sample==null){entry.element.style.display='none';entry.image.style.display='none';return;}
-  if(preparedSourceFrameBase===undefined){
-    entry.image.style.display='none';entry.element.style.display='block';
-    if(entry.element.hasAttribute('src'))await seekVideo(entry.element,seconds(sample.position),signal);
+  if(sample==null){
+    entry.currentFrameSource=null;
+    if(entry.preparedObjectUrl){entry.image.removeAttribute('src');URL.revokeObjectURL(entry.preparedObjectUrl);entry.preparedObjectUrl=undefined;entry.preparedUrl=undefined;}
     return;
   }
-  entry.element.style.display='none';entry.image.style.display='block';
+  if(preparedSourceFrameBase===undefined){
+    if(entry.element.hasAttribute('src'))await seekVideo(entry.element,seconds(sample.position),signal);
+    entry.currentFrameSource=entry.element;
+    return;
+  }
   const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';
-  if(entry.preparedUrl===url&&entry.image.complete&&entry.image.naturalWidth>0)return;
+  if(entry.preparedUrl===url&&entry.image.complete&&entry.image.naturalWidth>0){
+    entry.currentFrameSource=entry.image;
+    return;
+  }
   const response=await fetch(url,{signal});
   if(!response.ok)throw new Error('Cannot prepare source frame '+entry.id+' at '+frame+'.');
   const blob=await response.blob();
@@ -110,6 +114,7 @@ async function drawSourceFrame(entry,frame,signal){
     await waitForFrame(entry.image.decode(),signal);
     signal.throwIfAborted();
     entry.preparedUrl=url;entry.preparedObjectUrl=objectUrl;
+    entry.currentFrameSource=entry.image;
     if(previous)URL.revokeObjectURL(previous);
   }catch(error){
     if(previous)entry.image.src=previous;else entry.image.removeAttribute('src');
@@ -121,7 +126,6 @@ async function prepare(selection){
   const firstFrame=selection?.[0]?.startFrame??0;
   showFrame(firstFrame);
   activate(selection);
-  if(drawableVisualAssets.length)await prepareDrawableVisuals(element=>selected(element,selection));
   const liveVideos=preparedSourceFrameBase===undefined?videos.filter(({element})=>element.hasAttribute('src')):[];
   await Promise.all([...document.images].filter(image=>image.hasAttribute('src')).map(image=>image.complete?Promise.resolve():image.decode()));
   await Promise.all(liveVideos.map(({element})=>element.readyState>=2?Promise.resolve():new Promise((resolve,reject)=>{
@@ -138,13 +142,6 @@ async function prepare(selection){
   checkVisual();
 }
 const inFrame=(spans,frame)=>spans.some(span=>frame>=span.start&&frame<span.end);
-let drawableCoverage=drawableCanvases.map(canvas=>{
-  const coverage=[];
-  for(let element=canvas;element;element=element.parentElement){
-    if(element.hasAttribute('data-hypit-spans'))coverage.push(spans(element));
-  }
-  return coverage;
-});
 function assertFrame(frame){
   if(!Number.isSafeInteger(frame)||frame<0||frame>=state.frameCount)throw new Error('HTML frame is outside Programme.');
 }
@@ -164,6 +161,7 @@ function renderEntry(entry,frame){
 }
 function waitForFrame(value,signal){
   return new Promise((resolve,reject)=>{
+    if(!signal){Promise.resolve(value).then(resolve,reject);return;}
     const cleanup=()=>signal.removeEventListener('abort',abort);
     const abort=()=>{cleanup();reject(signal.reason);};
     Promise.resolve(value).then(result=>{cleanup();resolve(result);},error=>{cleanup();reject(error);});
@@ -179,7 +177,6 @@ function checkVisual(){
   if(failures.length)throw failures[0];
   if(window.__hypitHtmlVisualError)throw new Error(window.__hypitHtmlVisualError);
 }
-const paint=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 
 const rendersById=new Map();
 let renderEntries=entries.map(entry=>({entry,spans:spans(document.getElementById(entry.id))}));
@@ -195,7 +192,7 @@ function activeRenders(frame){
 }
 function decodeImages(frame,signal){
   const images=[...document.querySelectorAll('img[src]:not([src=""]),img[data-hypit-artifact-src]')];
-  return Promise.all(images.filter(element=>inFrame(spans(element.closest('[data-hypit-spans]')||element),frame))
+  return Promise.all(images.filter(element=>inFrame(spans(element.closest('[data-hypit-element-id]')||element),frame))
     .map(element=>{
       if(!element.hasAttribute('src'))element.src=element.dataset.hypitArtifactSrc;
       if(element.complete&&element.naturalWidth>0)return;
@@ -245,7 +242,6 @@ function seekVideo(element,time,signal){
 }
 function startDecoder(entry){
   if(entry.element.hasAttribute('src'))return;
-  entry.element.style.display='none';
   entry.element.src=entry.element.dataset.hypitArtifactSrc;
 }
 async function prepareSeekSource(entry,frame,options,signal){
@@ -255,7 +251,7 @@ async function prepareSeekSource(entry,frame,options,signal){
     startDecoder(entry);
     try{
       await seekVideo(entry.element,seconds(sample.position),signal);
-      return {entry,source:entry.element,width:entry.element.videoWidth,height:entry.element.videoHeight};
+      return {entry,source:entry.element};
     }catch(error){
       signal.throwIfAborted();
       entry.nativeFailed=true;
@@ -265,21 +261,7 @@ async function prepareSeekSource(entry,frame,options,signal){
   const response=await fetch(options.frameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png',{signal});
   if(!response.ok)throw new Error('Cannot read preview source '+entry.id+' at frame '+frame+'.');
   const source=await createImageBitmap(await response.blob());
-  return {entry,source,width:source.width,height:source.height,release:()=>source.close()};
-}
-function showSeekSource({entry,source,width,height}){
-  if(!entry.canvas){
-    entry.canvas=document.createElement('canvas');
-    entry.canvas.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none';
-    entry.image.parentElement.append(entry.canvas);
-  }
-  if(entry.canvas.width!==width)entry.canvas.width=width;
-  if(entry.canvas.height!==height)entry.canvas.height=height;
-  entry.element.style.display='none';
-  entry.canvas.style.display='block';
-  const context=entry.canvas.getContext('2d');
-  context.clearRect(0,0,width,height);
-  context.drawImage(source,0,0);
+  return {entry,source,release:()=>source.close()};
 }
 // Keep a few previously visible decoders warm for repeated seeks across cuts.
 const idleDecoders=new Set();
@@ -324,7 +306,6 @@ function warmDecoder(frame,options){
       entry.warming=undefined;
       idleDecoders.add(entry);
     }
-    if(entry.canvas){entry.canvas.width=0;entry.canvas.height=0;}
   }
   while(idleDecoders.size>idleDecoderLimit)releaseDecoder(idleDecoders.values().next().value);
 }
@@ -359,25 +340,30 @@ async function preparePlayingSource(entry,frame,options,signal){
   return prepareSeekSource(entry,frame,options,signal);
 }
 function showPlayingSource(value){
-  if(!value.video){showSeekSource(value);return;}
+  if(!value.video){
+    value.entry.currentFrameSource=value.source;
+    return;
+  }
   const {entry,frame,rate}=value;
   const element=entry.element;
-  if(entry.canvas)entry.canvas.style.display='none';
-  element.style.display='block';
+  entry.currentFrameSource=element;
   if(Math.abs(element.playbackRate-rate)>.0001)element.playbackRate=rate;
   entry.liveFrame=frame;
   if(element.paused)void element.play().catch(()=>{
     if(entry.liveFrame!==undefined)entry.nativeFailed=true;
   });
 }
+const presentation=document.getElementById('hypit-presentation');
+let compositor;
+const getCompositor=()=>compositor??(compositor=createPictureCompositor(presentation));
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
   const prepared=[];
   try{
-    if(drawableVisualAssets.length)await prepareDrawableVisuals(element=>inFrame(spans(element),frame));
     const results=await Promise.allSettled([
       decodeImages(frame,signal),
       ...videos.map(async entry=>{
+        if(entry.frames[frame]===null){entry.currentFrameSource=null;return;}
         const value=await (playing ? preparePlayingSource(entry,frame,options,signal) : prepareSeekSource(entry,frame,options,signal));
         if(value)prepared.push(value);
       })
@@ -391,53 +377,14 @@ async function presentFrame(frame,options,signal,playing){
     warmDecoder(frame,options);
     await waitForFrame(Promise.all(frameEvents(frame,signal)),signal);
     await Promise.all([decodeImages(frame,signal),document.fonts.ready]);
-    if(drawableCanvases.length)await paintDrawablePictures(frame,signal);
-    if(!playing)await paint();
     signal.throwIfAborted();
     checkVisual();
-    await publishFrame(signal);
+    await getCompositor().renderFrame(frame,signal);
   }finally{
     for(const value of prepared)value.release?.();
   }
 }
 let installedRevision=0;
-const presentation=document.getElementById('hypit-presentation');
-const workspace=document.getElementById('hypit-workspace');
-const scene=document.getElementById('hypit-scene');
-function publishFrame(signal){
-  signal?.throwIfAborted();
-  const context=workspace.getContext('2d');
-  if(typeof workspace.requestPaint!=='function'||typeof context?.drawElementImage!=='function'){
-    throw new Error('Picture presentation requires HTML-in-Canvas.');
-  }
-  const {width,height,background}=state.canvas;
-  if(workspace.width!==width)workspace.width=width;
-  if(workspace.height!==height)workspace.height=height;
-  return new Promise((resolve,reject)=>{
-    const abort=()=>{workspace.removeEventListener('paint',paint);reject(signal.reason);};
-    const paint=()=>{
-      signal?.removeEventListener('abort',abort);
-      try{
-        signal?.throwIfAborted();
-        context.clearRect(0,0,width,height);
-        context.fillStyle=background;context.fillRect(0,0,width,height);
-        context.drawElementImage(scene,0,0,width,height,{preserveElementGeometry:true});
-        // The working tree and intermediate rasters are never the displayed frame.
-        // Publish only after all asynchronous input and compositing work has succeeded.
-        signal?.throwIfAborted();
-        if(presentation.width!==width)presentation.width=width;
-        if(presentation.height!==height)presentation.height=height;
-        const front=presentation.getContext('2d');
-        front.globalCompositeOperation='copy';front.drawImage(workspace,0,0);
-        front.globalCompositeOperation='source-over';
-        resolve();
-      }catch(error){reject(error);}
-    };
-    workspace.addEventListener('paint',paint,{once:true});
-    signal?.addEventListener('abort',abort,{once:true});
-    workspace.requestPaint();
-  });
-}
 function installTransforms(previous={}){
   for(const id of Object.keys(previous))if(state.document.transforms[id]===undefined)document.getElementById(id)?.style.removeProperty('transform');
   for(const [id,value] of Object.entries(state.document.transforms)){
@@ -449,7 +396,7 @@ function installTransforms(previous={}){
 function installStyles(){
   const {width,height}=state.canvas;
   document.getElementById('hypit-program-style').textContent=
-    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}#hypit-workspace,#hypit-scene{position:relative;width:'+width+'px;height:'+height+'px;overflow:hidden}';
+    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}#hypit-scene{position:fixed;left:-99999px;top:0;width:'+width+'px;height:'+height+'px;overflow:hidden;pointer-events:none}';
   const styles=document.head.querySelectorAll('style[data-hypit-style]');
   for(const element of styles)if(state.document.styles[element.dataset.hypitStyle]===undefined)element.remove();
   for(const [id,css] of Object.entries(state.document.styles)){
@@ -467,6 +414,8 @@ function applyProgramUpdate(update){
   const previousTransforms=state.document.transforms;
   const transforms={...previousTransforms,...update.transforms.upsert};
   for(const id of update.transforms.remove)delete transforms[id];
+  const nodeSpans={...state.document.spans,...update.spans.upsert};
+  for(const id of update.spans.remove)delete nodeSpans[id];
   const transfers=state.document.transfers.slice(0,update.transfers.length);
   for(const change of update.transfers.changes){
     if(!Number.isSafeInteger(change.index)||change.index<0||change.index>=update.transfers.length)throw new Error('Invalid RGB transfer index.');
@@ -479,13 +428,17 @@ function applyProgramUpdate(update){
   const changedSetupStyle=entry=>rendersById.has(entry.id)
     &&(sharedStyleChanged||styleRoots.some(root=>root.contains(document.getElementById(entry.id))));
   if(Object.keys(update.state).length===0&&Object.keys(update.nodes.upsert).length===0&&update.nodes.remove.length===0
-    &&Object.keys(update.document).every(key=>key==='lutTables')&&!entries.some(changedSetupStyle)){
+    &&Object.keys(update.spans.upsert).length===0&&update.spans.remove.length===0
+    &&Object.keys(update.document).every(key=>key==='lutTables'||key==='compositor')&&!entries.some(changedSetupStyle)){
     const styles={...state.document.styles,...update.styles.upsert};
     for(const id of update.styles.remove)delete styles[id];
-    state={...state,document:{...state.document,...update.document,styles,transfers,transforms}};
+    state={...state,document:{...state.document,...update.document,spans:nodeSpans,styles,transfers,transforms}};
     rgbTransfers=state.document.transfers;
-    if(update.document.lutTables!==undefined){pictureRgbRenderer?.clearTables();lutTables=structuredClone(state.document.lutTables);}
-    if(Object.keys(update.styles.upsert).length||update.styles.remove.length)installStyles();
+    if(update.document.lutTables!==undefined){compositor?.clearTables();lutTables=structuredClone(state.document.lutTables);}
+    if(Object.keys(update.styles.upsert).length||update.styles.remove.length){
+      installStyles();
+      for(const id of changedStyles)compositor?.invalidateLeaf(id);
+    }
     installTransforms(previousTransforms);
     installedRevision=update.revision;
     return {revision:installedRevision};
@@ -494,7 +447,7 @@ function applyProgramUpdate(update){
   for(const id of update.nodes.remove)delete nodes[id];
   const styles={...state.document.styles,...update.styles.upsert};
   for(const id of update.styles.remove)delete styles[id];
-  const next={...state,...update.state,document:{...state.document,...update.document,nodes,styles,transfers,transforms}};
+  const next={...state,...update.state,document:{...state.document,...update.document,nodes,spans:nodeSpans,styles,transfers,transforms}};
   const seen=new Set();
   const validate=id=>{if(seen.has(id)||!nodes[id])throw new Error('Invalid HTML node reference '+id);seen.add(id);for(const child of nodes[id].children)validate(child);};
   validate(next.document.root);
@@ -520,6 +473,7 @@ function applyProgramUpdate(update){
     if(!same(slots.map(slot=>slot.dataset.hypitChild),nodes[id].children))throw new Error('Invalid HTML node children '+id);
     shells.set(id,root);
   }
+  failures.length=0;
   for(const [id,entry] of rendersById)if(!seen.has(id)||shells.has(id)){entry?.dispose();rendersById.delete(id);}
   const mount=id=>{
     const root=shells.get(id)??elements.get(id);
@@ -540,28 +494,27 @@ function applyProgramUpdate(update){
   const liveSetups=new Set(setups);
   for(const script of setupFactories.keys())if(!liveSetups.has(script))setupFactories.delete(script);
   outputFrames=state.document.outputFrames;sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
-  sourcePlans=state.sources;drawableVisualAssets=state.document.drawableVisualAssets;
+  sourcePlans=state.sources;
   rgbTransfers=state.document.transfers;
-  if(update.document.lutTables!==undefined){pictureRgbRenderer?.clearTables();lutTables=structuredClone(state.document.lutTables);}
+  if(update.document.lutTables!==undefined){compositor?.clearTables();lutTables=structuredClone(state.document.lutTables);}
   videos=sourcePlans.map(plan=>{
     const old=oldVideos.get(plan.id);
     if(old&&old.element===document.querySelector('[data-hypit-video-source="'+plan.id+'"]')){oldVideos.delete(plan.id);if(!same(old.frames,plan.frames))old.preparedUrl=undefined;return Object.assign(old,plan);}
     return createVideo(plan);
   });
+  videosById=new Map(videos.map(entry=>[entry.id,entry]));
   for(const entry of oldVideos.values()){pauseVideo(entry);releaseDecoder(entry);if(entry.preparedObjectUrl)URL.revokeObjectURL(entry.preparedObjectUrl);}
   installStyles();
   installTransforms(previousTransforms);
-  contributions=[...document.querySelectorAll('[data-hypit-spans]')].map(element=>({element,spans:spans(element)}));
+  contributions=[...document.querySelectorAll('[data-hypit-element-id]')].map(element=>({element,spans:spans(element)}));
   contributionAt=indexFrameWork(contributions);visibleContributions=new Set();
   for(const {element} of contributions)element.style.display='none';
-  refreshDrawableIndex();
   refreshPictureGeometry();
-  drawableCoverage=drawableCanvases.map(canvas=>{const coverage=[];for(let element=canvas;element;element=element.parentElement)if(element.hasAttribute('data-hypit-spans'))coverage.push(spans(element));return coverage;});
   renderEntries=entries.map(entry=>({entry,spans:spans(document.getElementById(entry.id))}));
   renderAt=indexFrameWork(renderEntries);
-  const liveURLs=new Set(drawableVisualAssets.flatMap(entry=>entry.urls));
-  for(const [url,objectURL] of drawableImageURLs)if(!liveURLs.has(url)){URL.revokeObjectURL(objectURL);drawableImageURLs.delete(url);drawableImageLoads.delete(url);}
-  failures.length=0;
+  for(const id of shells.keys())compositor?.invalidateLeaf(id);
+  for(const id of changedStyles)compositor?.invalidateLeaf(id);
+  compositor?.pruneLive(seen,new Set(videos.map(entry=>entry.id)));
   installedRevision=update.revision;
   return {revision:installedRevision};
 }
@@ -580,7 +533,6 @@ window.__hypitFrameProgram={
     const signal=controller.signal;
     try{
       showFrame(frame);
-      if(drawableVisualAssets.length)await prepareDrawableVisuals(element=>inFrame(spans(element),frame));
       signal.throwIfAborted();
       await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
       signal.throwIfAborted();
@@ -593,11 +545,9 @@ window.__hypitFrameProgram={
       const failed=results.find(result=>result.status==='rejected');
       if(failed)throw failed.reason;
       await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
-      if(drawableCanvases.length)await paintDrawablePictures(frame,signal);
-      await waitForFrame(paint(),signal);
       signal.throwIfAborted();
       checkVisual();
-      await publishFrame(signal);
+      await getCompositor().renderFrame(frame,signal);
     }finally{
       if(captureController===controller)captureController=undefined;
     }

@@ -101,55 +101,66 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
     indices.set(composition.id, value);
     return value;
   };
+  const fullVisited = new Set<string>();
+  const visiting: string[] = [];
   const visit = (composition: NleComposition, samples: readonly Sample[] | undefined): void => {
-    const { full, lookup, links } = index(composition);
-    const found = new Set<string>();
-    if (samples === undefined)
-      for (const id of full.pictureOrder)
-        found.add(id);
-    else
-      for (const sample of samples)
-        lookup(sample, found);
-    // Keep a selected transition chain connected; each member retains its original visibility windows.
-    for (const id of found)
-      for (const member of links.get(id) ?? [])
-        found.add(member);
-    for (const id of found) {
-      const matte = full.matteByContent.get(id);
-      if (matte !== undefined)
-        found.add(matte.matte);
-    }
-    const handles = new Set([...found].filter(id => links.has(id)));
-    for (const id of handles) {
-      const matte = full.matteByContent.get(id);
-      if (matte !== undefined)
-        handles.add(matte.matte);
-    }
-    const accumulated = selected.get(composition.id) ?? new Set<string>();
-    for (const id of found)
-      accumulated.add(id);
-    selected.set(composition.id, accumulated);
-    for (const id of found) {
-      const item = full.located.get(id)!.item;
-      if (item.kind !== 'present' || item.source !== 'composition')
-        continue;
-      const child = compositions.get(item.composition)!;
-      // Transition handles can read outside the authored placement. Preserve their full child dependency closure.
-      if (samples === undefined || handles.has(id)) {
-        visit(child, undefined);
-        continue;
+    const cycleAt = visiting.indexOf(composition.id);
+    if (cycleAt >= 0) throw new Error(`NLE Composition reference cycle: ${[...visiting.slice(cycleAt), composition.id].join(" -> ")}.`);
+    if (samples === undefined && fullVisited.has(composition.id)) return;
+    visiting.push(composition.id);
+    try {
+      if (samples === undefined) fullVisited.add(composition.id);
+      const { full, lookup, links } = index(composition);
+      const found = new Set<string>();
+      if (samples === undefined)
+        for (const id of full.pictureOrder)
+          found.add(id);
+      else
+        for (const sample of samples)
+          lookup(sample, found);
+      // Keep a selected transition chain connected; each member retains its original visibility windows.
+      for (const id of found)
+        for (const member of links.get(id) ?? [])
+          found.add(member);
+      for (const id of found) {
+        const matte = full.matteByContent.get(id);
+        if (matte !== undefined)
+          found.add(matte.matte);
       }
-      const duration = index(child).full.programmeEnd;
-      const evaluate = createRationalTemporalMapEvaluator(nleCompositionSourceMap(item, sealLocalTemporalDomain({ id: `${child.id}:time`, duration })));
-      const start = exactTemporalRational(item.start), end = exactTemporalRational(nleItemEnd(item));
-      const mapped = samples.flatMap(sample => {
-        const a = compareRational(sample.position, start), b = compareRational(sample.position, end);
-        if (sample.sourceSide === 'before' ? a <= 0 || b > 0 : a < 0 || b >= 0)
-          return [];
-        const value = evaluate(subtractRational(sample.position, start), sample.sourceSide);
-        return value === undefined ? [] : [value];
-      });
-      visit(child, mapped);
+      const handles = new Set([...found].filter(id => links.has(id)));
+      for (const id of handles) {
+        const matte = full.matteByContent.get(id);
+        if (matte !== undefined)
+          handles.add(matte.matte);
+      }
+      const accumulated = selected.get(composition.id) ?? new Set<string>();
+      for (const id of found)
+        accumulated.add(id);
+      selected.set(composition.id, accumulated);
+      for (const id of found) {
+        const item = full.located.get(id)!.item;
+        if (item.kind !== 'present' || item.source !== 'composition')
+          continue;
+        const child = compositions.get(item.composition)!;
+        // Transition handles can read outside the authored placement. Preserve their full child dependency closure.
+        if (samples === undefined || handles.has(id)) {
+          visit(child, undefined);
+          continue;
+        }
+        const duration = index(child).full.programmeEnd;
+        const evaluate = createRationalTemporalMapEvaluator(nleCompositionSourceMap(item, sealLocalTemporalDomain({ id: `${child.id}:time`, duration })));
+        const start = exactTemporalRational(item.start), end = exactTemporalRational(nleItemEnd(item));
+        const mapped = samples.flatMap(sample => {
+          const a = compareRational(sample.position, start), b = compareRational(sample.position, end);
+          if (sample.sourceSide === 'before' ? a <= 0 || b > 0 : a < 0 || b >= 0)
+            return [];
+          const value = evaluate(subtractRational(sample.position, start), sample.sourceSide);
+          return value === undefined ? [] : [value];
+        });
+        visit(child, mapped);
+      }
+    } finally {
+      visiting.pop();
     }
   };
   visit(entry, frames.map(frame => ({ position: exactTemporalRational({ ticks: String(BigInt(frame) * BigInt(rate.denominator)), timeBase: { numerator: 1, denominator: rate.numerator } }), sourceSide: 'after' })));

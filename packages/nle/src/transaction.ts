@@ -400,6 +400,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       case "track.move": {
         const { composition, track } = mutableTrackLocation(next, command.id);
+        if (command.before === track.id) break;
         const remaining = composition.tracks.filter((candidate) => candidate.id !== command.id);
         composition.tracks = insert(remaining, track, command.before);
         break;
@@ -437,7 +438,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         if (ids.length === 0) throw new Error("NLE Item move requires at least one Item.");
         const selected = new Set(ids);
         assertCompleteGroupMove(next, selected);
-        const destinations = new Map<string, MutableTrack>();
+        const destinations = new Map<string, { composition: MutableComposition; track: MutableTrack }>();
         for (const destination of command.destinations ?? []) {
           if (!selected.has(destination.item)) {
             throw new Error(`NLE Item move destination references unselected Item ${destination.item}.`);
@@ -445,18 +446,21 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           if (destinations.has(destination.item)) {
             throw new Error(`NLE Item move repeats destination for Item ${destination.item}.`);
           }
-          destinations.set(destination.item, mutableTrack(next, destination.track));
+          destinations.set(destination.item, mutableTrackLocation(next, destination.track));
         }
         for (const id of ids) {
-          const { track, item } = mutableItem(next, id);
+          const { composition, track, item } = mutableItem(next, id);
           item.start = addExactTemporalValues(item.start, command.delta);
           const destination = destinations.get(id);
-          if (destination !== undefined && destination.id !== track.id) {
-            if (destination.kind !== track.kind || destination.role !== track.role) {
+          if (destination !== undefined && destination.track.id !== track.id) {
+            if (destination.composition.id !== composition.id) {
+              throw new Error(`NLE Item ${id} cannot move across Compositions.`);
+            }
+            if (destination.track.kind !== track.kind || destination.track.role !== track.role) {
               throw new Error(`NLE Item ${id} requires a ${track.kind} Track with role ${track.role}.`);
             }
             track.items = track.items.filter((candidate) => candidate.id !== id);
-            destination.items.push(item);
+            destination.track.items.push(item);
           }
         }
         break;
@@ -526,14 +530,18 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       }
       case "item.ripple-trim": {
         assertExactTemporalValue(command.at, "NLE ripple-trim position");
+        const targetLocation = mutableItem(next, command.id);
         const scope = new Set<string>();
         for (const id of command.scope) {
           if (id === command.id) throw new Error("NLE ripple-trim scope cannot contain its target Item.");
           if (scope.has(id)) throw new Error(`NLE ripple-trim scope repeats Item ${id}.`);
-          mutableItem(next, id);
+          const scoped = mutableItem(next, id);
+          if (scoped.composition.id !== targetLocation.composition.id) {
+            throw new Error(`NLE ripple-trim scope Item ${id} must belong to Composition ${targetLocation.composition.id}.`);
+          }
           scope.add(id);
         }
-        const target = mutableItem(next, command.id).item;
+        const target = targetLocation.item;
         const before = command.edge === "start" ? target.start : itemEnd(target);
         trimItem(target, command.edge, command.at);
         const after = command.edge === "start" ? target.start : itemEnd(target);
@@ -591,8 +599,12 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       }
       case "item.detach-audio": {
-        const { track, item } = mutableItem(next, command.id);
-        const destination = mutableTrack(next, command.track);
+        const { composition, track, item } = mutableItem(next, command.id);
+        const destinationLocation = mutableTrackLocation(next, command.track);
+        const destination = destinationLocation.track;
+        if (destinationLocation.composition.id !== composition.id) {
+          throw new Error(`NLE audio detachment requires an Audio Track in Composition ${composition.id}.`);
+        }
         if (item.kind !== "present" || item.source !== "media") {
           throw new Error(`NLE Item ${item.id} requires a Media Present for audio detachment.`);
         }
@@ -620,6 +632,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         const processes = mutableProcesses(next, command.item, command.medium);
         const process = processes.find((candidate) => candidate.id === command.id);
         if (process === undefined) throw new Error(`Unknown NLE Process: ${command.id}.`);
+        if (command.before === process.id) break;
         const moved = insert(
           processes.filter((candidate) => candidate.id !== command.id),
           process,

@@ -15,13 +15,24 @@ function intersectPicture(a,b){
   const x=Math.max(a.x,b.x),y=Math.max(a.y,b.y);
   return {x,y,width:Math.max(0,Math.min(a.x+a.width,b.x+b.width)-x),height:Math.max(0,Math.min(a.y+a.height,b.y+b.height)-y)};
 }
+function clipNearPlane(points,eps){
+  const out=[];
+  for(let i=0;i<points.length;i++){
+    const a=points[i],b=points[(i+1)%points.length];
+    const inA=a.w>=eps,inB=b.w>=eps;
+    if(inA&&inB)out.push(b);
+    else if(inA&&!inB){const t=(eps-a.w)/(b.w-a.w);out.push({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,w:eps});}
+    else if(!inA&&inB){const t=(eps-a.w)/(b.w-a.w);out.push({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,w:eps},b);}
+  }
+  return out;
+}
 function projectPicture(rect,m){
   if(rect.width<=0||rect.height<=0)return emptyPicture();
   const points=[[rect.x,rect.y],[rect.x+rect.width,rect.y],[rect.x+rect.width,rect.y+rect.height],[rect.x,rect.y+rect.height]]
     .map(([x,y])=>({x:m[0]*x+m[4]*y+m[12],y:m[1]*x+m[5]*y+m[13],w:m[3]*x+m[7]*y+m[15]}));
-  if(points.every(p=>p.w<0))return emptyPicture();
-  if(points.some(p=>p.w<=0))throw new Error('Picture projection crosses the perspective near plane. Keep its finite input in front of the plane.');
-  const xs=points.map(p=>p.x/p.w),ys=points.map(p=>p.y/p.w),x=Math.min(...xs),y=Math.min(...ys);
+  const clipped=clipNearPlane(points,1e-4);
+  if(clipped.length<3)return emptyPicture();
+  const xs=clipped.map(p=>p.x/p.w),ys=clipped.map(p=>p.y/p.w),x=Math.min(...xs),y=Math.min(...ys);
   return {x,y,width:Math.max(...xs)-x,height:Math.max(...ys)-y};
 }
 function applySpatialState(record,value){
@@ -102,6 +113,16 @@ function preparePictureGeometry(frame,canvases){
         density*=pictureMagnification(input,ancestor.state.transform);
       }
     }
+    if(rect.width<=0||rect.height<=0){
+      canvas.hypitRasterRegion=emptyPicture();
+      canvas.style.left='0px';canvas.style.top='0px';canvas.style.width='0px';canvas.style.height='0px';
+      if(canvas.dataset.hypitDrawable==='alpha-mix'){
+        const snapshot=canvas.children[0].querySelector('canvas[data-hypit-drawable="snapshot"]');
+        snapshot.hypitRasterRegion=emptyPicture();
+        snapshot.style.cssText='position:absolute;left:0px;top:0px;width:0px;height:0px';
+      }
+      continue;
+    }
     const x=Math.floor(rect.x*density)/density,y=Math.floor(rect.y*density)/density;
     const width=Math.max(1,Math.ceil((rect.x+rect.width-x)*density)),height=Math.max(1,Math.ceil((rect.y+rect.height-y)*density));
     if(width>16384||height>16384||width*height>67108864)throw new Error('Picture raster exceeds the local renderer capacity. Reduce effect extent or output scale.');
@@ -117,7 +138,8 @@ function preparePictureGeometry(frame,canvases){
     // The mix's shared snapshot is captured in the exact same coordinate window.
     if(canvas.dataset.hypitDrawable==='alpha-mix'){
       const snapshot=canvas.children[0].querySelector('canvas[data-hypit-drawable="snapshot"]');
-      snapshot.hypitRasterRegion=size;snapshot.width=width;snapshot.height=height;
+      snapshot.hypitRasterRegion=size;
+      if(snapshot.width!==width)snapshot.width=width;if(snapshot.height!==height)snapshot.height=height;
       snapshot.style.cssText='position:absolute;left:'+x+'px;top:'+y+'px;width:'+size.width+'px;height:'+size.height+'px';
       const wrapper=snapshot.children[0];wrapper.style.width=size.width+'px';wrapper.style.height=size.height+'px';
       wrapper.firstElementChild.style.transform='translate('+(-x)+'px,'+(-y)+'px)';

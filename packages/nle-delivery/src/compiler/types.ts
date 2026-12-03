@@ -1,5 +1,11 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlPictureReconstruction, HtmlRgbTransfer, HtmlVisual } from "@hypit/html-program";
+import type {
+  HtmlPictureReconstruction,
+  HtmlPictureShaderProgram,
+  HtmlPictureSpatialProgram,
+  HtmlRgbTransfer,
+  HtmlVisual,
+} from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type { NlePictureRect } from "@hypit/nle";
 import type {
@@ -63,6 +69,18 @@ export type PictureNode =
   | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
       readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[] }
   | { readonly kind: "rgb-transfer"; readonly input: PictureNodeId; readonly transfer: HtmlRgbTransfer }
+  | {
+      readonly kind: "spatial";
+      readonly input: PictureNodeId;
+      readonly spatial: HtmlPictureSpatialProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "shader";
+      readonly inputs: Readonly<Record<string, PictureNodeId>>;
+      readonly shader: HtmlPictureShaderProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+    }
   | {
       readonly kind: "apply";
       readonly visual: HtmlVisual;

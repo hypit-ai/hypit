@@ -11,12 +11,18 @@ type RecordValue = {
   readonly value: unknown;
 };
 
+type MeasurementValue = {
+  readonly dependencies: ReadonlyMap<string, string | undefined>;
+  readonly extent: { readonly width: number; readonly height: number };
+};
+
 /** Bounded, disposable contribution records owned by one project's compilation session. */
 export class NleCompilationCache {
   pictureDemandIndices = new WeakMap<NleProject, NlePictureDemandIndex>();
   readonly preparations = new Map<string, { readonly environment: object; readonly files: ProjectFileReads; readonly lowering: NleIncrementalLowering }>();
   readonly picture = new NlePictureCompilationCache();
   readonly #records = new Map<string, RecordValue>();
+  readonly #measurements = new Map<string, MeasurementValue>();
 
   evaluate<T>(key: string, implementation: object, inputs: unknown, files: ProjectFileReads, operation: () => T): T {
     const fingerprint = JSON.stringify(inputs);
@@ -33,5 +39,23 @@ export class NleCompilationCache {
     return value;
   }
 
-  clear(): void { this.#records.clear(); this.picture.clear(); this.preparations.clear(); this.pictureDemandIndices = new WeakMap(); }
+  readMeasurement(key: string, files: ProjectFileReads): { readonly width: number; readonly height: number } | undefined {
+    const previous = this.#measurements.get(key);
+    if (previous === undefined || !files.reuse(previous.dependencies)) return undefined;
+    this.#measurements.delete(key);
+    this.#measurements.set(key, previous);
+    return previous.extent;
+  }
+
+  writeMeasurement(
+    key: string,
+    dependencies: ReadonlyMap<string, string | undefined>,
+    extent: { readonly width: number; readonly height: number },
+  ): void {
+    this.#measurements.delete(key);
+    this.#measurements.set(key, { dependencies, extent: { width: extent.width, height: extent.height } });
+    while (this.#measurements.size > 512) this.#measurements.delete(this.#measurements.keys().next().value!);
+  }
+
+  clear(): void { this.#records.clear(); this.#measurements.clear(); this.picture.clear(); this.preparations.clear(); this.pictureDemandIndices = new WeakMap(); }
 }

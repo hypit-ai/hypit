@@ -1,6 +1,13 @@
 import type { ProjectFileReads } from "@hypit/project";
 import type { NleCompilationCache } from "../compilation-cache.js";
-import { assertHtmlPictureReconstruction, assertHtmlRgbTransfer, assertHtmlVisual, type HtmlLut3d } from "@hypit/html-program";
+import {
+  assertHtmlPictureReconstruction,
+  assertHtmlPictureShaderProgram,
+  assertHtmlPictureSpatialProgram,
+  assertHtmlRgbTransfer,
+  assertHtmlVisual,
+  type HtmlLut3d,
+} from "@hypit/html-program";
 import {
   assertPackageSymbol,
   type NleComponentItem, type NleProcess, type NlePictureReconstruction,
@@ -100,11 +107,19 @@ export function createNleRenderResolver(
       if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
       rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
     },
-    resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext) {
+    resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
-        return evaluate(`picture:${process.id}`, implementation.render, [process.operator, process.parameters, context.parameters, context.controlDuration], () => {
+        return evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration], () => {
           const effect = implementation.render({ id: process.id, parameters: structuredClone(process.parameters) }, { parameters: structuredClone(context.parameters), controlDuration: structuredClone(context.controlDuration) });
+          if ("spatial" in effect) {
+            assertHtmlPictureSpatialProgram(effect.spatial);
+            return effect;
+          }
+          if ("shader" in effect) {
+            assertHtmlPictureShaderProgram(effect.shader);
+            return effect;
+          }
           if (!("rgbTransfer" in effect)) return effect;
           const { lut, ...stages } = effect.rgbTransfer;
           const rgbTransfer = {
@@ -120,9 +135,9 @@ export function createNleRenderResolver(
         throw new Error(`NLE ${subject} (${process.operator.package}#${process.operator.symbol}): ${message}`, { cause });
       }
     },
-    resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext) {
+    resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = audioProcess(process.operator, `Process ${process.id}`);
-      const effect = evaluate(`audio:${process.id}`, implementation.render, [process.operator, process.parameters, context.parameters, context.controlDuration], () => implementation.render({ id: process.id, parameters: structuredClone(process.parameters) }, { parameters: structuredClone(context.parameters), controlDuration: structuredClone(context.controlDuration) }));
+      const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration], () => implementation.render({ id: process.id, parameters: structuredClone(process.parameters) }, { parameters: structuredClone(context.parameters), controlDuration: structuredClone(context.controlDuration) }));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
         throw new Error(`NLE Audio Process ${process.id} requires a filter expression.`);
       }
@@ -130,8 +145,11 @@ export function createNleRenderResolver(
     },
     resolveTransition(value: NleTransition, context: NleTransitionRenderContext) {
       const implementation = transition(value.operator, `Transition ${value.id}`);
-      return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context],
-        () => implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context)));
+      return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
+        const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context));
+        if ("shader" in effect) assertHtmlPictureShaderProgram(effect.shader);
+        return effect;
+      });
     },
     resolvePictureReconstruction(value: NlePictureReconstruction,
       context: NlePictureReconstructionContext) {

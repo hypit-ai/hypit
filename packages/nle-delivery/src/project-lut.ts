@@ -66,7 +66,10 @@ export function createProjectLutResolver(files: ProjectFiles): (path: string) =>
     try {
       if (!/\.cube$/iu.test(path)) throw new Error("a .cube file is required.");
       const cached = tables.get(path);
-      if (cached !== undefined) return cached;
+      if (cached !== undefined) {
+        files.resolve(path);
+        return cached;
+      }
       const table = readCube(new TextDecoder().decode(files.read(path, 32 * 1024 * 1024).bytes));
       tables.set(path, table);
       return table;

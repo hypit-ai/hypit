@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { WeightedCapacity } from "./weighted-capacity.js";
 import type { CapacityLease } from "./weighted-capacity.js";
 
@@ -43,7 +44,9 @@ export class SourceFrameStore {
   readonly #bytes: WeightedCapacity;
   readonly #signal: AbortSignal | undefined;
   readonly #abort: () => void;
-  #pump: Promise<void> | undefined;
+  readonly #maxConcurrency: number;
+  readonly #pumps = new Set<Promise<void>>();
+  readonly #inFlight = new Map<string, Set<number>>();
   #activeLeases = 0;
   #clock = 0;
   #overflowOwner: Waiter | undefined;
@@ -62,6 +65,7 @@ export class SourceFrameStore {
     "Decoded source window must contain a positive number of frames.");
     this.#bytes = new WeightedCapacity(args.maxBytes);
     this.#maxDecodeFrames = args.maxDecodeFrames ?? defaultDecodeWindowFrames;
+    this.#maxConcurrency = Math.min(4, Math.max(1, Math.floor(availableParallelism() / 2)));
     this.#decode = args.decode;
     this.#remove = args.remove;
     this.#signal = args.signal;
@@ -113,57 +117,80 @@ export class SourceFrameStore {
     const error = new Error("Decoded source frame store is closed.");
     for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
     this.#notify();
-    await this.#pump?.catch(() => {});
+    await Promise.allSettled([...this.#pumps]);
     const frames = [...this.#resident.values()].flatMap((source) => [...source.values()]);
     this.#resident.clear();
+    this.#inFlight.clear();
     this.#activePreferred.clear();
     for (const frame of frames) frame.capacity.release();
     await Promise.all(frames.map((frame) => this.#remove(frame.path)));
   }
 
   #startPump(): void {
-    if (this.#pump !== undefined || this.#closed || this.#failure !== undefined) return;
-    const pump = Promise.resolve().then(() => this.#run()).catch((error: unknown) => { this.fail(error); }).finally(() => {
-      if (this.#pump === pump) this.#pump = undefined;
-      if (this.#waiters.length > 0) this.#startPump();
-    });
-    this.#pump = pump;
+    if (this.#closed || this.#failure !== undefined) return;
+    while (this.#pumps.size < this.#maxConcurrency) {
+      const next = this.#pickJob();
+      if (next === undefined) break;
+      const { target, job } = next;
+      const active = this.#inFlight.get(job.source) ?? new Set<number>();
+      for (let f = job.startFrame; f < job.endFrameExclusive; f += 1) active.add(f);
+      this.#inFlight.set(job.source, active);
+      const pump = Promise.resolve().then(() => this.#runJob(target, job))
+        .catch((error: unknown) => { this.fail(error); })
+        .finally(() => {
+          const set = this.#inFlight.get(job.source);
+          if (set !== undefined) {
+            for (let f = job.startFrame; f < job.endFrameExclusive; f += 1) set.delete(f);
+            if (set.size === 0) this.#inFlight.delete(job.source);
+          }
+          this.#pumps.delete(pump);
+          if (!this.#closed && this.#failure === undefined) {
+            this.#grantReady();
+            if (this.#waiters.length > 0) this.#startPump();
+          }
+        });
+      this.#pumps.add(pump);
+    }
   }
 
-  async #run(): Promise<void> {
-    while (true) {
-      this.#throwIfStopped();
-      this.#grantReady();
-      const target = this.#waiters[0];
-      if (target === undefined) return;
-      const job = this.#decodeWindow(target, this.#missing(target.required));
-      let expected = job.startFrame;
-      for await (const frame of this.#decode(job.source, job)) {
-        let retained = false;
-        try {
-          this.#throwIfStopped();
-          if (target.signal?.aborted) break;
-          assert(frame.frame === expected, `Prepared Source decoder returned frame ${frame.frame}, expected ${expected}.`);
-          expected += 1;
-          assert(Number.isSafeInteger(frame.bytes) && frame.bytes > 0, "Prepared Source decoder emitted an empty frame.");
-          assert(!this.#resident.get(job.source)?.has(frame.frame),
-            `Prepared Source decoder emitted resident frame ${frame.frame} twice.`);
-          const hard = target.required.get(job.source)?.has(frame.frame) === true;
-          retained = await this.#admit(job.source, frame, this.#requiredDemand(target),
-            this.#preferredDemand(target), target, hard);
-          if (!retained) break;
-          this.#grantReady();
-        } finally {
-          if (!retained) await this.#remove(frame.path);
-        }
+  #pickJob(): { readonly target: Waiter; readonly job: SourceFrameWindow } | undefined {
+    this.#grantReady();
+    for (const target of this.#waiters) {
+      const missing = this.#missing(target.required);
+      for (const [source, frames] of missing) {
+        const busy = this.#inFlight.get(source);
+        const available = [...frames].filter(frame => !busy?.has(frame));
+        if (available.length === 0) continue;
+        return { target, job: this.#decodeWindow(target, source, available) };
+      }
+    }
+    return undefined;
+  }
+
+  async #runJob(target: Waiter, job: SourceFrameWindow): Promise<void> {
+    this.#throwIfStopped();
+    let expected = job.startFrame;
+    for await (const frame of this.#decode(job.source, job)) {
+      let retained = false;
+      try {
+        this.#throwIfStopped();
+        if (target.signal?.aborted) break;
+        assert(frame.frame === expected, `Prepared Source decoder returned frame ${frame.frame}, expected ${expected}.`);
+        expected += 1;
+        assert(Number.isSafeInteger(frame.bytes) && frame.bytes > 0, "Prepared Source decoder emitted an empty frame.");
+        if (this.#resident.get(job.source)?.has(frame.frame)) continue;
+        const hard = target.required.get(job.source)?.has(frame.frame) === true;
+        retained = await this.#admit(job.source, frame, this.#requiredDemand(target),
+          this.#preferredDemand(target), target, hard);
+        if (!retained) break;
+        this.#grantReady();
+      } finally {
+        if (!retained) await this.#remove(frame.path);
       }
     }
   }
 
-  #decodeWindow(target: Waiter, missing: FrameSets): SourceFrameWindow {
-    const first = missing.entries().next().value as [string, Set<number>] | undefined;
-    assert(first !== undefined, "Prepared Source waiter has no missing frame.");
-    const [source, missingFrames] = first;
+  #decodeWindow(target: Waiter, source: string, missingFrames: readonly number[]): SourceFrameWindow {
     const startFrame = Math.min(...missingFrames);
     const desired = new Set<number>(target.required.get(source));
     for (const frame of target.preferred.get(source) ?? []) desired.add(frame);
@@ -172,9 +199,11 @@ export class SourceFrameStore {
       for (const frame of waiter.preferred.get(source) ?? []) desired.add(frame);
     }
     for (const preferred of this.#activePreferred) for (const frame of preferred.get(source) ?? []) desired.add(frame);
+    const busy = this.#inFlight.get(source);
     let endFrameExclusive = startFrame + 1;
     while (endFrameExclusive - startFrame < this.#maxDecodeFrames
       && desired.has(endFrameExclusive)
+      && !busy?.has(endFrameExclusive)
       && !this.#resident.get(source)?.has(endFrameExclusive)) endFrameExclusive += 1;
     return { source, startFrame, endFrameExclusive };
   }

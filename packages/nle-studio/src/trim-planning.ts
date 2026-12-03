@@ -5,6 +5,7 @@ import {
   nleCompositionSourceMap,
   nleItemEnd,
   nleLinearTimeMapping,
+  nleTransitionWindow,
   sliceNleCompositionTime,
   sliceNleProcessTime,
   sliceNleTimeMapping,
@@ -19,11 +20,13 @@ import {
   addExactTemporalValues,
   assertTemporalMapPieces,
   compareExactTemporalValues,
+  exactTemporalValue,
   exactTemporalZero,
   exactTemporalRational,
   sealLocalTemporalDomain,
   subtractExactTemporalValues,
   type ExactTemporalValue,
+  type Rational,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
 import { studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
@@ -136,6 +139,112 @@ function minimumDuration(item: NleItem): ExactTemporalValue {
   return compare(item.duration, minimumPointerDuration) < 0 ? item.duration : minimumPointerDuration;
 }
 
+const maxTime = (left: ExactTemporalValue, right: ExactTemporalValue) => compare(left, right) >= 0 ? left : right;
+const minTime = (left: ExactTemporalValue, right: ExactTemporalValue) => compare(left, right) <= 0 ? left : right;
+
+function floorPointerTime(rational: Rational): ExactTemporalValue {
+  const num = rational.numerator * BigInt(studioPointerTimeBase);
+  const ticks = num >= 0n ? num / rational.denominator : -((-num + rational.denominator - 1n) / rational.denominator);
+  return { ticks: String(ticks), timeBase: minimumPointerDuration.timeBase };
+}
+
+function ceilPointerTime(rational: Rational): ExactTemporalValue {
+  const num = rational.numerator * BigInt(studioPointerTimeBase);
+  const ticks = num >= 0n ? (num + rational.denominator - 1n) / rational.denominator : -((-num) / rational.denominator);
+  return { ticks: String(ticks), timeBase: minimumPointerDuration.timeBase };
+}
+
+function rationalToExact(rational: Rational, direction: "floor" | "ceil"): ExactTemporalValue {
+  try {
+    return exactTemporalValue(rational);
+  } catch {
+    return direction === "floor" ? floorPointerTime(rational) : ceilPointerTime(rational);
+  }
+}
+
+/** Exact analytical outward limit for affine source-time boundaries, avoiding 50+ binary-search steps. */
+function analyticalSourceLimit(
+  item: NleItem, edge: TrimEdge, source: NleSourceTimeBounds | undefined,
+): ExactTemporalValue | undefined {
+  if (item.kind === "adjust" || item.source === "media-frame") return undefined;
+  const current = edge === "start" ? item.start : nleItemEnd(item);
+  if (source === undefined) return current;
+  if (source.kind === "constant" || source.duration === undefined) return undefined;
+  if (item.source === "composition") return undefined;
+  const zero = exactTemporalZero();
+  const pieces = item.sourceTime.pieces;
+  const piece = edge === "start"
+    ? (pieces[0] !== undefined && compare(pieces[0].target.start, zero) === 0 ? pieces[0] : undefined)
+    : (pieces.at(-1) !== undefined && compare(pieces.at(-1)!.target.end, item.duration) === 0 ? pieces.at(-1) : undefined);
+  if (piece === undefined) return current;
+  if (!("rate" in piece)) return undefined;
+  if (piece.wrap !== undefined || piece.rate.numerator === 0) return undefined;
+  const rNum = BigInt(piece.rate.numerator);
+  const rDen = BigInt(piece.rate.denominator);
+  const d = exactTemporalRational(source.duration);
+  const s0 = exactTemporalRational(piece.sourceAtStart);
+  if (edge === "start") {
+    // Moving start earlier by dt changes source at start by -r * dt.
+    const headroomNum = rNum > 0n
+      ? s0.numerator * rDen
+      : (d.numerator * s0.denominator - s0.numerator * d.denominator) * rDen;
+    const headroomDen = (rNum > 0n ? s0.denominator : d.denominator * s0.denominator) * (rNum > 0n ? rNum : -rNum);
+    if (headroomNum <= 0n) return current;
+    const startR = exactTemporalRational(item.start);
+    const limitNum = startR.numerator * headroomDen - headroomNum * startR.denominator;
+    const limitDen = startR.denominator * headroomDen;
+    if (limitNum <= 0n) return zero;
+    return rationalToExact({ numerator: limitNum, denominator: limitDen }, "ceil");
+  }
+  const span = exactTemporalRational(subtractExactTemporalValues(piece.target.end, piece.target.start));
+  const sEndNum = s0.numerator * span.denominator * rDen + rNum * span.numerator * s0.denominator;
+  const sEndDen = s0.denominator * span.denominator * rDen;
+  const headroomNum = rNum > 0n
+    ? (d.numerator * sEndDen - sEndNum * d.denominator) * rDen
+    : sEndNum * rDen;
+  const headroomDen = (rNum > 0n ? d.denominator * sEndDen : sEndDen) * (rNum > 0n ? rNum : -rNum);
+  if (headroomNum <= 0n) return current;
+  const endR = exactTemporalRational(current);
+  const limitNum = endR.numerator * headroomDen + headroomNum * endR.denominator;
+  const limitDen = endR.denominator * headroomDen;
+  return rationalToExact({ numerator: limitNum, denominator: limitDen }, "floor");
+}
+
+function halfDuration(duration: ExactTemporalValue): ExactTemporalValue {
+  const r = exactTemporalRational(duration);
+  return rationalToExact({ numerator: r.numerator, denominator: r.denominator * 2n }, "ceil");
+}
+
+function tightenRelationBounds(
+  composition: NleComposition, item: NleItem, edge: TrimEdge,
+  minimum: ExactTemporalValue, maximum: ExactTemporalValue,
+): { minimum: ExactTemporalValue; maximum: ExactTemporalValue } {
+  const index = indexNleComposition(composition);
+  if (edge === "start") {
+    const outgoing = composition.transitions.find(t => t.outgoing === item.id);
+    if (outgoing !== undefined) {
+      maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
+    }
+  } else {
+    const incoming = composition.transitions.find(t => t.incoming === item.id);
+    if (incoming !== undefined) {
+      minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
+    }
+  }
+  for (const matte of composition.mattes) {
+    if (matte.content === item.id) {
+      const sourceItem = index.item(matte.matte)!.item;
+      if (edge === "start") minimum = maxTime(minimum, sourceItem.start);
+      else maximum = minTime(maximum, nleItemEnd(sourceItem));
+    } else if (matte.matte === item.id) {
+      const contentItem = index.item(matte.content)!.item;
+      if (edge === "start") maximum = minTime(maximum, contentItem.start);
+      else minimum = maxTime(minimum, nleItemEnd(contentItem));
+    }
+  }
+  return { minimum, maximum };
+}
+
 /** Exact authored limits win; unknown source limits are located to pointer precision. */
 function farthestTime(anchor: ExactTemporalValue, limit: ExactTemporalValue,
   accepts: (at: ExactTemporalValue) => boolean): ExactTemporalValue {
@@ -181,9 +290,33 @@ export function projectRollRange(
   project: NleProject, left: NleItem, right: NleItem,
   sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
 ): NleStudioTimeRange | undefined {
-  const minimum = addExactTemporalValues(left.start, minimumDuration(left));
-  const maximum = subtractExactTemporalValues(nleItemEnd(right), minimumDuration(right));
+  let minimum = addExactTemporalValues(left.start, minimumDuration(left));
+  let maximum = subtractExactTemporalValues(nleItemEnd(right), minimumDuration(right));
   const current = right.start;
+  const composition = project.compositions.find(comp =>
+    comp.tracks.some(track => track.items.some(candidate => candidate.id === left.id)));
+  if (composition !== undefined) {
+    const cutTransition = composition.transitions.find(t => t.outgoing === left.id && t.incoming === right.id);
+    const half = cutTransition === undefined ? exactTemporalZero() : halfDuration(cutTransition.duration);
+    minimum = maxTime(minimum, addExactTemporalValues(left.start, half));
+    maximum = minTime(maximum, subtractExactTemporalValues(nleItemEnd(right), half));
+    const beforeLeft = composition.transitions.find(t => t.incoming === left.id);
+    if (beforeLeft !== undefined) {
+      minimum = maxTime(minimum, addExactTemporalValues(nleTransitionWindow(left.start, beforeLeft.duration).end, half));
+    }
+    const afterRight = composition.transitions.find(t => t.outgoing === right.id);
+    if (afterRight !== undefined) {
+      maximum = minTime(maximum, subtractExactTemporalValues(nleTransitionWindow(nleItemEnd(right), afterRight.duration).start, half));
+    }
+    const leftRel = tightenRelationBounds(composition, left, "end", minimum, maximum);
+    const rightRel = tightenRelationBounds(composition, right, "start", leftRel.minimum, leftRel.maximum);
+    minimum = rightRel.minimum;
+    maximum = rightRel.maximum;
+  }
+  const leftSourceMax = analyticalSourceLimit(left, "end", sourceForItem(left));
+  if (leftSourceMax !== undefined) maximum = minTime(maximum, leftSourceMax);
+  const rightSourceMin = analyticalSourceLimit(right, "start", sourceForItem(right));
+  if (rightSourceMin !== undefined) minimum = maxTime(minimum, rightSourceMin);
   return projectEdgeRange(current, minimum, maximum, at => {
     if (compare(at, current) === 0) return true;
     try {
@@ -202,21 +335,27 @@ export function projectTrimRange(
 ): NleStudioTimeRange | undefined {
   if (transitionOwnsEdge(composition, item, edge)) return;
   const end = nleItemEnd(item);
-  const minimum = edge === "start" ? neighbor ?? exactTemporalZero()
+  let minimum = edge === "start" ? neighbor ?? exactTemporalZero()
     : addExactTemporalValues(item.start, minimumDuration(item));
-  const maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate)
+  let maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate)
     : subtractExactTemporalValues(end, minimumDuration(item));
   const current = edge === "start" ? item.start : end;
-  const related = composition.transitions.some(value => value.outgoing === item.id || value.incoming === item.id)
-    || composition.mattes.some(value => value.content === item.id || value.matte === item.id)
-    || (edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
-      && project.compositions.some(value => value.tracks.some(track => track.items.some(candidate =>
-        candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id))));
+  const relationBounds = tightenRelationBounds(composition, item, edge, minimum, maximum);
+  minimum = relationBounds.minimum;
+  maximum = relationBounds.maximum;
+  const sourceLimit = analyticalSourceLimit(item, edge, source);
+  if (sourceLimit !== undefined) {
+    if (edge === "start") minimum = maxTime(minimum, sourceLimit);
+    else maximum = minTime(maximum, sourceLimit);
+  }
+  const nestedTail = edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
+    && project.compositions.some(value => value.tracks.some(track => track.items.some(candidate =>
+      candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
   const accepts = (at: ExactTemporalValue): boolean => {
     try {
       if (compare(at, current) === 0) return true;
       const prepare = planTrimEdge(item, edge, at, source);
-      if (related) applyNleTransaction(project, { commands: [
+      if (nestedTail) applyNleTransaction(project, { commands: [
         ...(prepare === undefined ? [] : [prepare]), { kind: "item.trim", id: item.id, edge, at },
       ] });
       return true;

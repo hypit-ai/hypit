@@ -304,6 +304,7 @@ export type NleStudioProjectionEvent = {
   readonly status: NleStudioStatus;
   readonly invalidated: readonly NleStudioInvalidation[];
   readonly generation?: number;
+  readonly draftId?: string;
 };
 
 export type NleStudioDraftResponse = {

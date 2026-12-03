@@ -44,7 +44,6 @@ async function run() {
     webPreferences: {
       offscreen: true,
       backgroundThrottling: false,
-      enableBlinkFeatures: "CanvasDrawElement",
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -73,13 +72,14 @@ async function run() {
 
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let chain = Promise.resolve();
-  let activeCapture, cancelledCapture, completedRequest = 0;
+  let activeCapture, completedRequest = 0;
+  const cancelledCaptures = new Set();
   lines.on("line", (line) => {
     const trimmed = line.trim();
     if (!trimmed) return;
     const request = JSON.parse(trimmed);
     if (request.cancelFrame) {
-      if (request.cancelFrame > completedRequest) cancelledCapture = request.cancelFrame;
+      if (request.cancelFrame > completedRequest) cancelledCaptures.add(request.cancelFrame);
       if (activeCapture === request.cancelFrame) void evaluate(dbg, "window.__hypitFrameProgram.cancelFrame()").catch(fail);
       return;
     }
@@ -108,7 +108,7 @@ async function run() {
           return;
         }
         stage = `at program frame ${request.frame}`;
-        if (cancelledCapture === request.id) throw new Error("HTML preview frame was cancelled.");
+        if (cancelledCaptures.has(request.id)) throw new Error("HTML preview frame was cancelled.");
         activeCapture = request.id;
         await evaluate(dbg, `window.__hypitFrameProgram.applyFrame(${request.frame})`);
         await dbg.sendCommand(
@@ -128,7 +128,7 @@ async function run() {
       } finally {
         activeCapture = undefined;
         completedRequest = request.id;
-        if (cancelledCapture === request.id) cancelledCapture = undefined;
+        cancelledCaptures.delete(request.id);
       }
     });
   });

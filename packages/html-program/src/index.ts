@@ -14,3 +14,4 @@ export { HtmlPictureCompilation } from "./picture-program.js";
 export { HtmlProgramMaterializer } from "./program.js";
 
 export * from "./picture-space.js";
+export * from "./gpu-compositor.js";

@@ -36,12 +36,14 @@ export class ChromiumHtmlPage {
   readonly #sessionId: string;
   readonly #pending = new Map<number, PendingCall>();
   readonly #events = new Map<string, PendingCall[]>();
+  readonly #onMessage: (event: MessageEvent) => void;
+  readonly #onClose: () => void;
   #nextId = 1;
 
   private constructor(process: ChildProcessByStdio<null, Readable, Readable>, socket: WebSocket,
     directory: string, sessionId: string) {
     this.#process = process; this.#socket = socket; this.#directory = directory; this.#sessionId = sessionId;
-    socket.addEventListener("message", (event) => {
+    this.#onMessage = (event) => {
       const message = JSON.parse(String(event.data)) as ProtocolMessage;
       if (message.id !== undefined) {
         const pending = this.#pending.get(message.id);
@@ -54,14 +56,23 @@ export class ChromiumHtmlPage {
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
         this.#events.delete(key);
       }
-    });
-    socket.addEventListener("close", () => {
+    };
+    this.#onClose = () => {
       const error = new Error("Chromium DevTools connection closed.");
       for (const call of this.#pending.values()) call.reject(error);
       this.#pending.clear();
       for (const calls of this.#events.values()) for (const call of calls) call.reject(error);
       this.#events.clear();
-    }, { once: true });
+    };
+    socket.addEventListener("message", this.#onMessage);
+    socket.addEventListener("close", this.#onClose, { once: true });
+  }
+
+  #detach(): void {
+    this.#socket.removeEventListener("message", this.#onMessage);
+    this.#socket.removeEventListener("close", this.#onClose);
+    this.#pending.clear();
+    this.#events.clear();
   }
 
   static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
@@ -72,9 +83,10 @@ export class ChromiumHtmlPage {
     // The browser window needs a paintable surface. DevTools sets the exact capture viewport below.
     const windowWidth = Math.max(256, input.width);
     const windowHeight = Math.max(256, input.height);
-    const process = spawn(input.executable, ["--headless=new", "--hide-scrollbars", "--no-first-run",
-      "--no-default-browser-check", "--allow-file-access-from-files", "--remote-debugging-port=0",
-      `--user-data-dir=${join(directory, "profile")}`, `--window-size=${windowWidth},${windowHeight}`, "about:blank"],
+    const process = spawn(input.executable, ["--headless=new",
+      "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--allow-file-access-from-files",
+      "--remote-debugging-port=0", `--user-data-dir=${join(directory, "profile")}`,
+      `--window-size=${windowWidth},${windowHeight}`, "about:blank"],
     { detached: globalThis.process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let socket: WebSocket | undefined;
     let stage = "opening DevTools";
@@ -107,7 +119,7 @@ export class ChromiumHtmlPage {
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
       const page = new ChromiumHtmlPage(process, socket, directory, attached.sessionId);
-      provisional.#pending.clear();
+      provisional.#detach();
       await page.#call("Page.enable", {}, true);
       await page.#call("Runtime.enable", {}, true);
       await page.#call("Emulation.setDeviceMetricsOverride", { width: input.width, height: input.height,

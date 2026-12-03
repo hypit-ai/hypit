@@ -5,7 +5,7 @@ import { NleCompilationCache } from "./compilation-cache.js";
 export { NleCompilationCache } from "./compilation-cache.js";
 import { randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/audio-program";
-import type { HtmlCanvas, HtmlFrameRate, HtmlFrameRequest } from "@hypit/html-program";
+import type { HtmlCanvas, HtmlFrameRate, HtmlFrameRequest, HtmlVisual } from "@hypit/html-program";
 import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
 import { compilePicture } from "./compiler/compile-picture.js";
@@ -132,24 +132,38 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     return { package: entry.package, value: entry.value as NleRenderContribution };
   });
   input.signal?.throwIfAborted();
+  const resolveFont = createProjectFontResolver(input.host.boundary.root, files);
+  const resolveLut = createProjectLutResolver(files);
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
     const value = resolved.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
     return structuredClone(value);
-  }, (source, weight, style) => createProjectFontResolver(input.host.boundary.root, files)(source, weight, style),
-    path => createProjectLutResolver(files)(path), files, input.cache);
+  }, resolveFont, resolveLut, files, input.cache);
   const intrinsic = components.flatMap(({ track, item }) => {
-    const { picture } = resolveComponentPicture(project, track, item, resolver);
-    return picture.region === "intrinsic" ? [{ id: item.id, visual: picture.visual }] : [];
+    const { value: { picture }, dependencies } = files.capture(() => resolveComponentPicture(project, track, item, resolver));
+    return picture.region === "intrinsic" ? [{ id: item.id, visual: picture.visual, dependencies }] : [];
   });
   if (intrinsic.length === 0) return resolver;
-  if (input.measurePictures === undefined) throw new Error(`NLE Item ${intrinsic[0]!.id} requires an HTML picture layout executor.`);
-  const extents = await input.measurePictures(intrinsic.map(({ visual }) => visual), input.signal);
-  if (extents.length !== intrinsic.length || !extents.every(({ width, height }) =>
+  const pending: { readonly id: string; readonly visual: HtmlVisual; readonly key: string;
+    readonly dependencies: ReadonlyMap<string, string | undefined> }[] = [];
+  for (const entry of intrinsic) {
+    const key = JSON.stringify(entry.visual);
+    const cached = input.cache?.readMeasurement(key, files);
+    if (cached !== undefined) resolver.closeComponentRegion(entry.id, cached);
+    else pending.push({ ...entry, key });
+  }
+  if (pending.length === 0) return resolver;
+  if (input.measurePictures === undefined) throw new Error(`NLE Item ${pending[0]!.id} requires an HTML picture layout executor.`);
+  const extents = await input.measurePictures(pending.map(({ visual }) => visual), input.signal);
+  if (extents.length !== pending.length || !extents.every(({ width, height }) =>
     Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0)) {
     throw new Error("NLE picture measurement returned invalid dimensions.");
   }
-  intrinsic.forEach(({ id }, index) => resolver.closeComponentRegion(id, extents[index]!));
+  pending.forEach(({ id, key, dependencies }, index) => {
+    const extent = extents[index]!;
+    input.cache?.writeMeasurement(key, dependencies, extent);
+    resolver.closeComponentRegion(id, extent);
+  });
   return resolver;
 }
 
@@ -200,6 +214,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
       const lowering = previous.lowering.update(project, affected, resolver);
       input.signal?.throwIfAborted();
       if (lowering !== undefined && files.isCurrent()) {
+        input.cache!.preparations.delete(key);
         input.cache!.preparations.set(key, { environment: input.host, files, lowering });
         return { program: lowering.graph };
       }
@@ -222,8 +237,9 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
   if (input.cache !== undefined && outputs.audio === false) {
     const lowering = new NleIncrementalLowering(project, program);
     lowering.install(units);
+    input.cache.preparations.delete(key);
     input.cache.preparations.set(key, { environment: input.host, files, lowering });
-    while (input.cache.preparations.size > 4) input.cache.preparations.delete(input.cache.preparations.keys().next().value!);
+    while (input.cache.preparations.size > 8) input.cache.preparations.delete(input.cache.preparations.keys().next().value!);
   }
   return { program };
 }

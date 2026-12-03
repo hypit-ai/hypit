@@ -66,8 +66,15 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         return;
       }
       if (data?.kind === "programme-install-error" && shared !== undefined) {
+        const failed = typeof data.target === "string" ? data.target : data.generation;
+        if (updating.current !== undefined && failed !== undefined && failed !== updating.current) return;
         updating.current = undefined;
-        mounted.current.clear(); setSurface(current.current.programme === undefined ? undefined : { ...current.current.programme, document: `${current.current.programme.document}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        const latest = current.current.programme;
+        if (latest !== undefined && failed !== undefined && latest.generation !== failed) {
+          setInstallation(value => value + 1);
+          return;
+        }
+        mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${latest.document}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
         return;
       }
       if (data?.kind !== "programme-presented" && data?.kind !== "programme-error") return;
@@ -121,7 +128,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     }
   }, [programme, surface]);
   useEffect(() => {
-    if (programme === undefined || surface === undefined || programme.composition !== surface.composition || updating.current !== undefined) return;
+    if (programme === undefined || surface === undefined || programme.composition !== surface.composition || updating.current === programme.generation) return;
     const page = [...mounted.current.values()].find(value => value.element.isConnected);
     if (page === undefined || page.generation === programme.generation) return;
     updating.current = programme.generation;

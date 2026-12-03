@@ -1,5 +1,10 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
-import type { HtmlPictureReconstruction, HtmlVisual } from "@hypit/html-program";
+import type {
+  HtmlPictureReconstruction,
+  HtmlPictureShaderProgram,
+  HtmlPictureSpatialProgram,
+  HtmlVisual,
+} from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type {
   NleMediaReference, NlePictureRect, NlePictureReconstruction,
@@ -45,11 +50,27 @@ export type NlePictureEffect = {
   readonly controls?: readonly string[];
 };
 
-export type NlePictureProcessEffect = NlePictureEffect | {
-  readonly rgbTransfer: Omit<import("@hypit/html-program").HtmlRgbTransfer, "lut"> & {
-    readonly lut?: { readonly path: string; readonly amount: number };
-  };
+export type NlePictureSpatialEffect = {
+  readonly spatial: HtmlPictureSpatialProgram;
+  readonly controls?: readonly string[];
 };
+
+export type NlePictureShaderEffect = {
+  readonly shader: HtmlPictureShaderProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureProcessEffect =
+  | NlePictureEffect
+  | NlePictureSpatialEffect
+  | NlePictureShaderEffect
+  | {
+      readonly rgbTransfer: Omit<import("@hypit/html-program").HtmlRgbTransfer, "lut"> & {
+        readonly lut?: { readonly path: string; readonly amount: number };
+      };
+    };
+
+export type NlePictureTransitionEffect = NlePictureEffect | NlePictureShaderEffect;
 
 export type NleAudioEffect = {
   readonly filter: AudioFilterProgram["filter"];
@@ -70,7 +91,7 @@ export type NleRenderContribution = {
   }[];
   readonly pictureProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect>[];
   readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
-  readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureEffect>[];
+  readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect>[];
   readonly pictureReconstructions?: readonly RenderImplementation<
     NlePictureReconstruction, NlePictureReconstructionContext, HtmlPictureReconstruction
   >[];

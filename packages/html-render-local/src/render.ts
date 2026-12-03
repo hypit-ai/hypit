@@ -370,19 +370,17 @@ export async function openHtmlFrameCaptureLocally(input: {
         batchSignal?.throwIfAborted();
         if (requested.length === 0 || requested.some(frame => !Number.isSafeInteger(frame)
           || frame < 0 || frame >= request.program.frameCount)) throw new Error("HTML capture requires frames inside the Programme.");
-        batchSignal?.addEventListener("abort", abort, { once: true });
+        const callSignal = batchSignal === undefined ? signal : AbortSignal.any([signal, batchSignal]);
         try {
           const images: Uint8Array[] = [];
           for (const frame of requested) {
-            signal.throwIfAborted();
-            images.push(await worker.capture(frame, request.picture.alpha === "straight"));
+            callSignal.throwIfAborted();
+            images.push(await worker.capture(frame, request.picture.alpha === "straight", callSignal));
           }
-          signal.throwIfAborted();
+          callSignal.throwIfAborted();
           return images;
         } catch (error) {
           throw files.diagnostic(error);
-        } finally {
-          batchSignal?.removeEventListener("abort", abort);
         }
       });
       queue = task.then(() => undefined, () => undefined);

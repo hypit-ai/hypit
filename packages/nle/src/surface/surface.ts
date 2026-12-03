@@ -72,6 +72,10 @@ export class NleEditingSurface {
       options.inspectorPresentations ?? [], options.authoring, options.componentDefinitions, options.packageMessage,
     );
     this.#unsubscribeProject = projectService.subscribe((change) => {
+      if (this.#draft !== undefined && this.#draft.baseRevision !== this.#projectService.snapshot().revision) {
+        this.#closeDraftId(this.#draft.id);
+        this.#draft = undefined;
+      }
       this.#emit({ kind: change.kind, status: this.status() });
     });
   }
@@ -230,6 +234,9 @@ export class NleEditingSurface {
       }
     }
 
+    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
+      return { project, commands: [] };
+    }
     const completed = assertNleProjectEditAllowed(editing, project, transaction, command.kind === "project.transact"
       ? resolveNleTimelineItemCapabilities(project, editing) : undefined);
     this.#options.componentDefinitions?.assertProject(completed);
@@ -303,7 +310,18 @@ export class NleEditingSurface {
       const planned = this.#plan(project, this.#context(project), edit);
       project = planned.project; commands.push(...planned.commands);
     }
-    draft.project = project; draft.commands = commands;
+    if (commands.length === 0) {
+      draft.project = draft.base;
+      draft.commands = [];
+    } else if (edits.length > 1) {
+      const completed = assertNleProjectEditAllowed(this.#context(draft.base), draft.base, { commands });
+      this.#options.componentDefinitions?.assertProject(completed);
+      draft.project = completed;
+      draft.commands = commands;
+    } else {
+      draft.project = project;
+      draft.commands = commands;
+    }
     return this.#draftProjection();
   }
 

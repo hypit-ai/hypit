@@ -77,14 +77,35 @@ function editWarmFilm(operation) {
   return next;
 }
 
-function warmFilmVisual(parameters) {
+const warmFilmFragment = `
+uniform sampler2D u_signal;
+uniform float u_strength;
+void main() {
+  vec4 px = texture(u_signal, v_uv);
+  if (u_strength <= 0.0 || px.a <= 1e-6) { fragColor = px; return; }
+  vec3 c = clamp(px.rgb / px.a, 0.0, 1.0);
+  float brightness = 1.0 + 0.025 * u_strength;
+  float contrast = 1.0 + 0.055 * u_strength;
+  float saturate = 1.0 - 0.1 * u_strength;
+  float sepia = 0.12 * u_strength;
+  c *= brightness;
+  c = (c - 0.5) * contrast + 0.5;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(lum), c, saturate);
+  vec3 sep = vec3(
+    dot(c, vec3(0.393, 0.769, 0.189)),
+    dot(c, vec3(0.349, 0.686, 0.168)),
+    dot(c, vec3(0.272, 0.534, 0.131))
+  );
+  c = mix(c, sep, sepia);
+  fragColor = vec4(clamp(c, 0.0, 1.0) * px.a, px.a);
+}`;
+
+function warmFilmShader(parameters) {
   const strength = warmFilmStrength(parameters);
-  const amount = full => 1 + (full - 1) * strength;
-  const filter = strength === 0 ? "none"
-    : `brightness(${amount(1.025)}) contrast(${amount(1.055)}) saturate(${amount(0.9)}) sepia(${0.12 * strength})`;
   return {
-    html: '<div data-warm-film>{{input:signal}}</div>',
-    css: `:scope > [data-warm-film] { position: absolute; inset: 0; filter: ${filter}; }`,
+    passes: [{ id: "warm-film", fragment: warmFilmFragment, inputs: { u_signal: "signal" } }],
+    uniforms: { u_strength: strength },
   };
 }
 
@@ -198,18 +219,127 @@ const valueAt=(p,frame)=>{
  return frames[frames.length-1].state;
 };`;
 
-const transformVisual = parameters => ({spatial:'render',html:'<div data-transform>{{input:signal}}</div>',data:parameters,css:':scope>[data-transform]{position:absolute;inset:0;transform-origin:0 0}',setup:helpers+`
-return frame=>{const s=valueAt(data,frame),ox=(s.originX??.5)*context.reference.width,oy=(s.originY??.5)*context.reference.height;return { transform: Array.from(new DOMMatrix().translate(ox+(s.translateX||0),oy+(s.translateY||0)).rotate(s.rotationDegrees||0).scale(s.scaleX??1,s.scaleY??1).translate(-ox,-oy).toFloat64Array()) };};`});
-const filterVisual = parameters => ({spatial:'render',html:'<div data-filter>{{input:signal}}</div>',data:parameters,css:':scope>[data-filter]{position:absolute;inset:0}',setup:helpers+`
-const element=root.querySelector('[data-filter]');return frame=>{const s=valueAt(data,frame);element.style.opacity=String(s.opacity??1);element.style.filter='blur('+(s.blurRadius||0)+'px) brightness('+(s.brightness??1)+') contrast('+(s.contrast??1)+') saturate('+(s.saturation??1)+') hue-rotate('+(s.hue||0)+'deg) grayscale('+(s.grayscale||0)+') sepia('+(s.sepia||0)+') invert('+(s.invert||0)+')';const radius=4*(s.blurRadius||0);return {outset:{left:radius,right:radius,top:radius,bottom:radius}};};`});
-const transitionVisual = (parameters, duration) => ({
-  html: '<div data-dissolve><div data-outgoing>{{input:outgoing}}</div><div data-incoming>{{input:incoming}}</div></div>',
+const filterBlurXFragment = `
+uniform sampler2D u_signal;
+uniform float u_blur;
+void main() {
+  if (u_blur <= 0.01) { fragColor = texture(u_signal, v_uv); return; }
+  float stepX = (u_blur * 0.5) / u_region.z;
+  float weights[5] = float[](0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
+  vec4 acc = texture(u_signal, v_uv) * weights[0];
+  for (int i = 1; i < 5; i++) {
+    float off = stepX * float(i);
+    vec4 s1 = (v_uv.x + off <= 1.0) ? texture(u_signal, vec2(v_uv.x + off, v_uv.y)) : vec4(0.0);
+    vec4 s2 = (v_uv.x - off >= 0.0) ? texture(u_signal, vec2(v_uv.x - off, v_uv.y)) : vec4(0.0);
+    acc += (s1 + s2) * weights[i];
+  }
+  fragColor = acc;
+}`;
+
+const filterBlurYFragment = `
+uniform sampler2D u_blurX;
+uniform float u_blur;
+void main() {
+  if (u_blur <= 0.01) { fragColor = texture(u_blurX, v_uv); return; }
+  float stepY = (u_blur * 0.5) / u_region.w;
+  float weights[5] = float[](0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
+  vec4 acc = texture(u_blurX, v_uv) * weights[0];
+  for (int i = 1; i < 5; i++) {
+    float off = stepY * float(i);
+    vec4 s1 = (v_uv.y + off <= 1.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y + off)) : vec4(0.0);
+    vec4 s2 = (v_uv.y - off >= 0.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y - off)) : vec4(0.0);
+    acc += (s1 + s2) * weights[i];
+  }
+  fragColor = acc;
+}`;
+
+const filterColorFragment = `
+uniform sampler2D u_blurY;
+uniform float u_opacity;
+uniform float u_brightness;
+uniform float u_contrast;
+uniform float u_saturation;
+uniform float u_hue;
+uniform float u_grayscale;
+uniform float u_sepia;
+uniform float u_invert;
+void main() {
+  vec4 px = texture(u_blurY, v_uv);
+  if (px.a <= 1e-6) { fragColor = vec4(0.0); return; }
+  vec3 c = clamp(px.rgb / px.a, 0.0, 1.0);
+  c *= u_brightness;
+  c = (c - 0.5) * u_contrast + 0.5;
+  float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(lum), c, u_saturation);
+  if (abs(u_hue) > 1e-4) {
+    float rad = radians(u_hue);
+    float cs = cos(rad), sn = sin(rad);
+    mat3 m = mat3(
+      0.213 + cs * 0.787 - sn * 0.213, 0.213 - cs * 0.213 + sn * 0.143, 0.213 - cs * 0.213 - sn * 0.787,
+      0.715 - cs * 0.715 - sn * 0.715, 0.715 + cs * 0.285 + sn * 0.140, 0.715 - cs * 0.715 + sn * 0.715,
+      0.072 - cs * 0.072 + sn * 0.928, 0.072 - cs * 0.072 - sn * 0.283, 0.072 + cs * 0.928 + sn * 0.072
+    );
+    c = m * c;
+  }
+  if (u_grayscale > 0.0) {
+    float g = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = mix(c, vec3(g), clamp(u_grayscale, 0.0, 1.0));
+  }
+  if (u_sepia > 0.0) {
+    vec3 sep = vec3(
+      dot(c, vec3(0.393, 0.769, 0.189)),
+      dot(c, vec3(0.349, 0.686, 0.168)),
+      dot(c, vec3(0.272, 0.534, 0.131))
+    );
+    c = mix(c, sep, clamp(u_sepia, 0.0, 1.0));
+  }
+  if (u_invert > 0.0) {
+    c = mix(c, 1.0 - c, clamp(u_invert, 0.0, 1.0));
+  }
+  float a = px.a * clamp(u_opacity, 0.0, 1.0);
+  fragColor = vec4(clamp(c, 0.0, 1.0) * a, a);
+}`;
+
+const dissolveFragment = `
+uniform sampler2D u_outgoing;
+uniform sampler2D u_incoming;
+uniform float u_progress;
+void main() {
+  vec4 outPx = texture(u_outgoing, v_uv);
+  vec4 inPx = texture(u_incoming, v_uv);
+  fragColor = outPx * (1.0 - u_progress) + inPx * u_progress;
+}`;
+
+const transformSpatial = parameters => ({
+  data: parameters,
+  evaluate: helpers + `
+return frame=>{const s=valueAt(data,frame),ox=(s.originX??.5)*context.reference.width,oy=(s.originY??.5)*context.reference.height;return { transform: Array.from(new DOMMatrix().translate(ox+(s.translateX||0),oy+(s.translateY||0)).rotate(s.rotationDegrees||0).scale(s.scaleX??1,s.scaleY??1).translate(-ox,-oy).toFloat64Array()) };};`,
+});
+
+const filterShader = parameters => ({
+  passes: [
+    { id: "blurX", fragment: filterBlurXFragment, inputs: { u_signal: "signal" } },
+    { id: "blurY", fragment: filterBlurYFragment, inputs: { u_blurX: "blurX" } },
+    { id: "color", fragment: filterColorFragment, inputs: { u_blurY: "blurY" } },
+  ],
+  data: parameters,
+  spatial: "render",
+  evaluate: helpers + `
+return frame=>{const s=valueAt(data,frame);const blur=s.blurRadius||0;const radius=3*blur;return {
+  uniforms: {
+    u_opacity: s.opacity??1, u_blur: blur, u_brightness: s.brightness??1, u_contrast: s.contrast??1,
+    u_saturation: s.saturation??1, u_hue: s.hue||0, u_grayscale: s.grayscale||0, u_sepia: s.sepia||0, u_invert: s.invert||0,
+  },
+  spatial: radius > 0 ? { outset: { left: radius, right: radius, top: radius, bottom: radius } } : {},
+};};`,
+});
+
+const transitionShader = (parameters, duration) => ({
+  passes: [{ id: "dissolve", fragment: dissolveFragment, inputs: { u_outgoing: "outgoing", u_incoming: "incoming" } }],
   data: { ...parameters, domainDuration: duration },
-  css: `:scope > [data-dissolve] { position: absolute; inset: 0; isolation: isolate; }
-    :scope [data-outgoing], :scope [data-incoming] { position: absolute; inset: 0; }
-    :scope [data-incoming] { mix-blend-mode: plus-lighter; }`,
-  setup: helpers+`
-const outgoing=root.querySelector('[data-outgoing]'),incoming=root.querySelector('[data-incoming]'),duration=seconds(data.domainDuration);return frame=>{let p=Math.max(0,Math.min(1,control('progress',frame)/Math.max(.000001,duration)));p=ease(p,data.easing);outgoing.style.opacity=String(1-p);incoming.style.opacity=String(p);};`});
+  evaluate: helpers + `
+const duration=seconds(data.domainDuration);return frame=>{let p=Math.max(0,Math.min(1,control('progress',frame)/Math.max(.000001,duration)));p=ease(p,data.easing);return { uniforms: { u_progress: p } };};`,
+});
 
 function transitionInspector({ transition }, text) {
   return { fields: [{
@@ -290,16 +420,16 @@ export const hypitPackage = {
       pictureProcesses: [
         ...spatialProcesses.map(process => ({ symbol: process.name, render: process.render })),
         ...clipProcesses.map(process => ({ symbol: process.name, render: process.render })),
-        { symbol: "warm-film", render: (_process, { parameters }) => ({ visual: warmFilmVisual(parameters) }) },
+        { symbol: "warm-film", render: (_process, { parameters }) => ({ shader: warmFilmShader(parameters) }) },
         { symbol: "transform", render: (_process, { parameters }) => ({
-          controls: ["control"], visual: transformVisual(parameters),
+          controls: ["control"], spatial: transformSpatial(parameters),
         }) },
         { symbol: "filter", render: (_process, { parameters }) => ({
-          controls: ["control"], visual: filterVisual(parameters),
+          controls: ["control"], shader: filterShader(parameters),
         }) },
       ],
       transitions: [{ symbol: "transition", render: (transition, { domain }) => ({
-        controls: ["progress"], visual: transitionVisual(transition.parameters, domain.duration),
+        controls: ["progress"], shader: transitionShader(transition.parameters, domain.duration),
       }) }],
     } },
   ],

@@ -1,6 +1,15 @@
 import { assertHtmlPictureGeometry, type HtmlPictureGeometry, type HtmlPictureRect } from "./picture-space.js";
 import type { MediaResource, PictureInterpretation } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  assertHtmlPictureShaderProgram,
+  assertHtmlPictureSpatialProgram,
+  type HtmlPictureBlendMode,
+  type HtmlPictureShaderProgram,
+  type HtmlPictureSpatialProgram,
+  type PictureCompositorDocument,
+  type PictureCompositorNode,
+} from "./gpu-compositor.js";
 import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
 import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
@@ -8,6 +17,7 @@ import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
 import { assertHtmlVisual, placeHtmlVisualInputs } from "./visual.js";
 import type {
   HtmlArtifact,
+  HtmlCanvas,
   HtmlFrameSpan,
   HtmlProgram,
   HtmlVideoSource,
@@ -33,11 +43,39 @@ type HtmlRasterExtent = HtmlPictureElementBase & {
 type HtmlRasterPicture = HtmlRasterExtent & { readonly content: HtmlPictureElement };
 
 export type HtmlPictureElement =
-  | (HtmlPictureElementBase & { readonly kind: "box"; readonly children: readonly HtmlPictureElement[] })
-  | (HtmlRasterPicture & { readonly kind: "alpha-mask"; readonly matte: HtmlPictureElement })
-  | (HtmlRasterPicture & { readonly kind: "alpha-mix"; readonly effect: HtmlPictureElement; readonly matte: HtmlPictureElement })
+  | (HtmlPictureElementBase & {
+      readonly kind: "box";
+      readonly children: readonly HtmlPictureElement[];
+      readonly blendMode?: HtmlPictureBlendMode;
+      readonly opacity?: number;
+    })
+  | (HtmlRasterPicture & {
+      readonly kind: "alpha-mask";
+      readonly matte: HtmlPictureElement;
+      readonly mode?: "alpha" | "luma";
+      readonly invert?: boolean;
+    })
+  | (HtmlRasterPicture & {
+      readonly kind: "alpha-mix";
+      readonly effect: HtmlPictureElement;
+      readonly matte: HtmlPictureElement;
+      readonly mode?: "alpha" | "luma";
+      readonly invert?: boolean;
+    })
   | (HtmlRasterPicture & { readonly kind: "rgb-transfer"; readonly transfer: HtmlRgbTransfer })
   | (HtmlRasterExtent & { readonly kind: "raster-reference"; readonly snapshot: string })
+  | (HtmlPictureElementBase & {
+      readonly kind: "spatial";
+      readonly content: HtmlPictureElement;
+      readonly spatial: HtmlPictureSpatialProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "shader";
+      readonly inputs: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
+      readonly shader: HtmlPictureShaderProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
   | (HtmlPictureElementBase & {
       readonly kind: "program";
       readonly program: HtmlVisual;
@@ -69,7 +107,7 @@ export type HtmlPictureProgramInput = {
   readonly outputFrames?: readonly number[];
   /** Duration of the logical output clock, independent of this batch's sample count. */
   readonly outputFrameCount?: number;
-  readonly canvas: { readonly width: number; readonly height: number; readonly background: string };
+  readonly canvas: HtmlCanvas;
   readonly root: HtmlPictureElement;
 };
 
@@ -77,8 +115,10 @@ export type HtmlDocumentNode = { readonly html: string; readonly children: reado
 export type HtmlPictureDocument = {
   readonly root: string;
   readonly nodes: Readonly<Record<string, HtmlDocumentNode>>;
+  readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
   readonly styles: Readonly<Record<string, string>>;
   readonly transforms: Readonly<Record<string, string>>;
+  readonly compositor: PictureCompositorDocument;
   readonly entries: readonly {
     readonly id: string;
     readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
@@ -138,6 +178,33 @@ function cssStyle(value: readonly HtmlPictureStyle[], label: string): string {
   }).join(";");
 }
 
+function parsePx(style: readonly HtmlPictureStyle[], name: string, fallback: number): number {
+  const entry = style.find(item => item.name === name);
+  if (entry === undefined) return fallback;
+  if (typeof entry.value === "number") return entry.value;
+  const match = entry.value.match(/^(-?[\d.]+)(?:px)?$/u);
+  return match ? Number(match[1]) : fallback;
+}
+
+function parseTransform(value: string | undefined): { readonly scale?: number; readonly matrix?: readonly number[] } {
+  if (value === undefined) return {};
+  const scaleMatch = value.match(/^scale\(\s*(-?[\d.eE+-]+)\s*\)$/u);
+  if (scaleMatch) return { scale: Number(scaleMatch[1]) };
+  const matMatch = value.match(/^matrix\(\s*([^)]+)\s*\)$/u);
+  if (matMatch) {
+    const nums = matMatch[1]!.split(",").map(v => Number(v.trim()));
+    if (nums.length === 6 && nums.every(Number.isFinite)) {
+      return { matrix: [nums[0]!, nums[1]!, 0, 0, nums[2]!, nums[3]!, 0, 0, 0, 0, 1, 0, nums[4]!, nums[5]!, 0, 1] };
+    }
+  }
+  const mat3dMatch = value.match(/^matrix3d\(\s*([^)]+)\s*\)$/u);
+  if (mat3dMatch) {
+    const nums = mat3dMatch[1]!.split(",").map(v => Number(v.trim()));
+    if (nums.length === 16 && nums.every(Number.isFinite)) return { matrix: nums };
+  }
+  return {};
+}
+
 type ArtifactPlan = {
   readonly resource: MediaResource;
   picture?: PictureInterpretation;
@@ -173,7 +240,8 @@ function collectArtifacts(root: HtmlPictureElement): {
     if (element.kind === "box") element.children.forEach(visit);
     else if (element.kind === "alpha-mask") { visit(element.content); visit(element.matte); }
     else if (element.kind === "alpha-mix") { visit(element.content); visit(element.effect); visit(element.matte); }
-    else if (element.kind === "rgb-transfer") visit(element.content);
+    else if (element.kind === "rgb-transfer" || element.kind === "spatial") visit(element.content);
+    else if (element.kind === "shader") element.inputs.forEach(input => visit(input.element));
     else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       for (const dependency of element.program.dependencies ?? []) {
@@ -201,7 +269,7 @@ function collectArtifacts(root: HtmlPictureElement): {
   return { artifacts, ids };
 }
 
-/** Compile an already-lowered Picture tree to one stable, frame-addressed DOM. */
+/** Compile an already-lowered Picture tree to one stable, frame-addressed GPU compositor + HTML leaf document. */
 export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlProgram {
   assert(input.id.length > 0, "HTML Picture Programme id is empty.");
   assert(Number.isSafeInteger(input.frameRate.numerator) && input.frameRate.numerator > 0
@@ -220,6 +288,12 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   "HTML Picture Programme logical duration is invalid.");
   const lutTables = new Map<HtmlLut3d, number>();
   const rgbTransfers = new Map<HtmlRgbTransfer, number>();
+  const validateControls = (id: string, controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>) => {
+    for (const [name, positions] of Object.entries(controlPositions ?? {})) {
+      assert(name.length > 0 && positions.length === input.frameCount,
+        `HTML Picture ${id} Control ${name} has the wrong length.`);
+    }
+  };
   const validate = (element: HtmlPictureElement): void => {
     if (element.geometry !== undefined) assertHtmlPictureGeometry(element.geometry);
     if (element.transform !== undefined) cssStyle([{ name: "transform", value: element.transform }], `HTML Picture ${element.id}`);
@@ -250,8 +324,15 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         }
         if (!rgbTransfers.has(transfer)) rgbTransfers.set(transfer, rgbTransfers.size);
       }
-    }
-    else if (element.kind === "program") {
+    } else if (element.kind === "spatial") {
+      assertHtmlPictureSpatialProgram(element.spatial);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "shader") {
+      assertHtmlPictureShaderProgram(element.shader);
+      element.inputs.forEach(entry => validate(entry.element));
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       if (element.program.spatial !== undefined) assert(element.sourceTimes === undefined && element.geometry?.kind === "effect"
         && JSON.stringify(element.geometry.spatial) === JSON.stringify(element.program.spatial),
@@ -262,10 +343,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           `HTML Picture ${element.id} source sampling index is invalid.`);
         assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
       }
-      for (const [name, positions] of Object.entries(element.controlPositions ?? {})) {
-        assert(name.length > 0 && positions.length === input.frameCount,
-          `HTML Picture ${element.id} Control ${name} has the wrong length.`);
-      }
+      validateControls(element.id, element.controlPositions);
     } else if (element.kind === "video") {
       assert(Number.isSafeInteger(element.streamIndex) && element.streamIndex >= 0
         && element.sourceFrames.length === input.frameCount,
@@ -281,6 +359,8 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   };
   const videoSources: HtmlVideoSource[] = [];
   const setups = new Map<string, number>();
+  const shaders = new Map<string, number>();
+  const evaluators = new Map<string, number>();
   const controlPlans = new Map<string, number>();
   const intern = (table: Map<string, number>, value: string): number => {
     const existing = table.get(value);
@@ -288,6 +368,12 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     const index = table.size;
     table.set(value, index);
     return index;
+  };
+  const internControls = (controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>) => {
+    if (controlPositions === undefined) return undefined;
+    const entries = Object.entries(controlPositions);
+    if (entries.length === 0) return undefined;
+    return Object.fromEntries(entries.map(([name, positions]) => [name, intern(controlPlans, JSON.stringify(positions))]));
   };
   const drawableVisualAssets: { readonly id: string; readonly urls: readonly string[] }[] = [];
   const programs: {
@@ -301,9 +387,20 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   }[] = [];
   const styles: Record<string, string> = Object.create(null);
   const transforms: Record<string, string> = Object.create(null);
+  const spans: Record<string, readonly HtmlFrameSpan[]> = Object.create(null);
+  const compositorNodes: Record<string, PictureCompositorNode> = Object.create(null);
   const fontRules = new Set<string>();
   const rasterSnapshots = new Map<string, string>();
   const nodes: Record<string, HtmlDocumentNode> = Object.create(null);
+  const elementReference = (element: HtmlPictureElement): HtmlPictureRect => {
+    if (element.geometry !== undefined) return element.geometry.reference;
+    if ("size" in element) return { x: 0, y: 0, width: element.size.width, height: element.size.height };
+    return {
+      x: 0, y: 0,
+      width: parsePx(element.style, "width", input.canvas.width),
+      height: parsePx(element.style, "height", input.canvas.height),
+    };
+  };
   const render = (element: HtmlPictureElement): string => {
     const domId = htmlPictureElementId(element.id);
     assert(nodes[domId] === undefined, `HTML Picture repeats identity ${element.id}.`);
@@ -313,37 +410,136 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   };
   const renderNode = (element: HtmlPictureElement): string => {
     const domId = htmlPictureElementId(element.id);
-    const encodedSpans = element.spans.map((span) => `${span.startFrame}:${span.endFrameExclusive}`).join(",");
+    const reference = elementReference(element);
+    spans[domId] = element.spans.map((span) => ({ startFrame: span.startFrame, endFrameExclusive: span.endFrameExclusive }));
     if (element.transform !== undefined) transforms[domId] = element.transform;
     const geometry = element.geometry === undefined ? "" : ` data-hypit-geometry="${escapeHtml(JSON.stringify({ ...element.geometry,
       ...("input" in element.geometry ? { input: htmlPictureElementId(element.geometry.input) } : {}),
       ...("inputs" in element.geometry ? { inputs: element.geometry.inputs.map(htmlPictureElementId) } : {}),
     }))}"`;
-    const common = `${geometry} id="${domId}" data-hypit-element-id="${escapeHtml(element.id)}" data-hypit-spans="${encodedSpans}" style="${escapeHtml(cssStyle(element.style, `HTML Picture ${element.id}`))}"`;
-    if (element.spans.length === 0) return `<div ${common}></div>`;
-    if (element.kind === "box") return `<div ${common}>${element.children.map(child => render(child)).join("")}</div>`;
-    if (element.kind === "alpha-mask" || element.kind === "alpha-mix" || element.kind === "rgb-transfer" || element.kind === "raster-reference") {
-      const width = `${element.size.width}px`;
-      const height = `${element.size.height}px`;
-      const drawable = (markup: string) => `<div drawable aria-hidden="true" style="position:relative;overflow:hidden;width:${width};height:${height}"><div data-hypit-raster-origin style="position:absolute;left:0;top:0;width:${width};height:${height}">${markup}</div></div>`;
-      const extent = `width="${element.raster.width}" height="${element.raster.height}"`;
-      const canvas = (attributes: string, children = "") => `<canvas ${common} data-hypit-drawable="${element.kind}" data-hypit-density="${element.raster.width / element.size.width}" ${extent}${attributes}>${children}</canvas>`;
-      if (element.kind === "raster-reference") {
-        const snapshot = rasterSnapshots.get(element.snapshot);
-        assert(snapshot !== undefined, `HTML Picture ${element.id} references an unavailable snapshot ${element.snapshot}.`);
-        return canvas(` data-hypit-snapshot="${snapshot}"`);
+    const common = `${geometry} id="${domId}" data-hypit-element-id="${escapeHtml(element.id)}" style="${escapeHtml(cssStyle(element.style, `HTML Picture ${element.id}`))}"`;
+    if (element.spans.length === 0) {
+      compositorNodes[domId] = { kind: "box", children: [], reference };
+      return `<div ${common}></div>`;
+    }
+    if (element.kind === "box") {
+      const childMarkup = element.children.map(child => render(child)).join("");
+      if (element.geometry?.kind === "crop") {
+        compositorNodes[domId] = {
+          kind: "crop",
+          input: htmlPictureElementId(element.geometry.input),
+          rect: element.geometry.rect,
+          reference,
+        };
+      } else if (element.geometry?.kind === "map") {
+        compositorNodes[domId] = {
+          kind: "remap",
+          input: htmlPictureElementId(element.geometry.input),
+          matrix: element.geometry.matrix,
+          reference,
+        };
+      } else {
+        const clip = element.style.some(item => item.name === "overflow" && item.value === "hidden");
+        const left = parsePx(element.style, "left", 0);
+        const top = parsePx(element.style, "top", 0);
+        const rawTransform = element.transform ?? (typeof element.style.find(item => item.name === "transform")?.value === "string"
+          ? String(element.style.find(item => item.name === "transform")!.value) : undefined);
+        const parsed = parseTransform(rawTransform);
+        compositorNodes[domId] = {
+          kind: "box",
+          children: element.children.map(child => htmlPictureElementId(child.id)),
+          reference,
+          ...(clip ? { clip: true } : {}),
+          ...(left !== 0 || top !== 0 ? { offset: [left, top] as const } : {}),
+          ...(parsed.scale !== undefined ? { scale: parsed.scale } : {}),
+          ...(parsed.matrix !== undefined ? { matrix: parsed.matrix } : {}),
+          ...(element.blendMode !== undefined ? { blendMode: element.blendMode } : {}),
+          ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+        };
       }
-      const content = drawable(render(element.content));
-      if (element.kind === "alpha-mix") {
-        const snapshot = `${domId}-snapshot`;
-        const base = `<canvas id="${snapshot}" data-hypit-drawable="snapshot" style="width:${width};height:${height}" ${extent} content="drawable">${content}</canvas>`;
-        rasterSnapshots.set(element.id, snapshot);
-        const effect = drawable(render(element.effect));
-        rasterSnapshots.delete(element.id);
-        return canvas(' content="drawable"', drawable(base) + effect + drawable(render(element.matte)));
-      }
-      if (element.kind === "alpha-mask") return canvas(' content="drawable"', content + drawable(render(element.matte)));
-      return canvas(` content="drawable" data-transfer="${rgbTransfers.get(element.transfer)}"`, content);
+      return `<div ${common}>${childMarkup}</div>`;
+    }
+    if (element.kind === "raster-reference") {
+      const snapshot = rasterSnapshots.get(element.snapshot);
+      assert(snapshot !== undefined, `HTML Picture ${element.id} references an unavailable snapshot ${element.snapshot}.`);
+      compositorNodes[domId] = { kind: "raster-reference", snapshot, reference };
+      return `<div ${common}></div>`;
+    }
+    if (element.kind === "alpha-mask") {
+      const content = render(element.content);
+      const matte = render(element.matte);
+      compositorNodes[domId] = {
+        kind: "alpha-mask",
+        content: htmlPictureElementId(element.content.id),
+        matte: htmlPictureElementId(element.matte.id),
+        ...(element.mode !== undefined ? { mode: element.mode } : {}),
+        ...(element.invert ? { invert: true } : {}),
+        reference,
+      };
+      return `<div ${common}>${content}${matte}</div>`;
+    }
+    if (element.kind === "alpha-mix") {
+      const content = render(element.content);
+      rasterSnapshots.set(element.id, domId);
+      const effect = render(element.effect);
+      rasterSnapshots.delete(element.id);
+      const matte = render(element.matte);
+      compositorNodes[domId] = {
+        kind: "alpha-mix",
+        content: htmlPictureElementId(element.content.id),
+        effect: htmlPictureElementId(element.effect.id),
+        matte: htmlPictureElementId(element.matte.id),
+        ...(element.mode !== undefined ? { mode: element.mode } : {}),
+        ...(element.invert ? { invert: true } : {}),
+        reference,
+      };
+      return `<div ${common}>${content}${effect}${matte}</div>`;
+    }
+    if (element.kind === "rgb-transfer") {
+      const content = render(element.content);
+      compositorNodes[domId] = {
+        kind: "rgb-transfer",
+        input: htmlPictureElementId(element.content.id),
+        transfer: rgbTransfers.get(element.transfer)!,
+        reference,
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "spatial") {
+      const content = render(element.content);
+      const controls = internControls(element.controlPositions);
+      compositorNodes[domId] = {
+        kind: "spatial",
+        input: htmlPictureElementId(element.content.id),
+        ...(element.spatial.state !== undefined ? { state: element.spatial.state } : {}),
+        ...(element.spatial.evaluate !== undefined ? { evaluate: intern(evaluators, element.spatial.evaluate) } : {}),
+        ...(element.spatial.data !== undefined ? { data: element.spatial.data } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        reference,
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "shader") {
+      const childMarkup = element.inputs.map(entry => render(entry.element)).join("");
+      const controls = internControls(element.controlPositions);
+      compositorNodes[domId] = {
+        kind: "shader",
+        inputs: Object.fromEntries(element.inputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
+        passes: element.shader.passes.map(pass => ({
+          id: pass.id,
+          shader: intern(shaders, pass.fragment),
+          inputs: pass.inputs,
+          ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
+          ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
+        })),
+        ...(element.shader.uniforms !== undefined ? { uniforms: element.shader.uniforms } : {}),
+        ...(element.shader.evaluate !== undefined ? { evaluate: intern(evaluators, element.shader.evaluate) } : {}),
+        ...(element.shader.data !== undefined ? { data: element.shader.data } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.shader.spatial !== undefined ? { spatial: element.shader.spatial } : {}),
+        reference,
+      };
+      return `<div ${common}>${childMarkup}</div>`;
     }
     if (element.kind === "program") {
       const slots = Object.fromEntries(element.slots.map((slot) => [slot.name, render(slot.element)]));
@@ -358,18 +554,27 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
         fontRules.add(fontRule(dependency, artifactUrl(dependency.resource)));
       }
-      if (element.program.setup !== undefined) programs.push({
-        id: domId,
-        ...(element.geometry === undefined ? {} : { reference: element.geometry.reference }),
-        ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
-        ...(element.controlPositions === undefined ? {} : { controls: Object.fromEntries(
-          Object.entries(element.controlPositions).map(([name, positions]) =>
-            [name, intern(controlPlans, JSON.stringify(positions))]),
-        ) }),
-        ...(element.program.data === undefined ? {} : { data: element.program.data }),
-        setup: intern(setups, element.program.setup),
-        resources,
-      });
+      if (element.program.setup !== undefined) {
+        const controls = internControls(element.controlPositions);
+        programs.push({
+          id: domId,
+          ...(element.geometry === undefined ? {} : { reference: element.geometry.reference }),
+          ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
+          ...(controls === undefined ? {} : { controls }),
+          ...(element.program.data === undefined ? {} : { data: element.program.data }),
+          setup: intern(setups, element.program.setup),
+          resources,
+        });
+      }
+      compositorNodes[domId] = {
+        kind: "html-leaf",
+        reference,
+        hasSetup: element.program.setup !== undefined,
+        ...(element.slots.length > 0 ? {
+          slots: Object.fromEntries(element.slots.map(slot => [slot.name, htmlPictureElementId(slot.element.id)])),
+        } : {}),
+        ...(element.program.spatial !== undefined ? { spatial: element.program.spatial } : {}),
+      };
       const fragment = placeHtmlVisualInputs(element.program, slots).replace(
         /hypit-dependency:\/\/([^\s"'<>]+)/gu,
         (_value, dependencyId: string) => {
@@ -381,9 +586,14 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       return `<div ${common}>${fragment}</div>`;
     }
     const cors = ' crossorigin="anonymous"';
-    if (element.kind === "image") return `<img ${common}${cors} data-hypit-artifact-src="${artifactUrl(element.resource)}"/>`;
+    if (element.kind === "image") {
+      const url = artifactUrl(element.resource);
+      compositorNodes[domId] = { kind: "image", url, reference };
+      return `<img ${common}${cors} data-hypit-artifact-src="${url}"/>`;
+    }
+    const sourceId = `source-${domId}`;
     videoSources.push({
-      id: `source-${domId}`,
+      id: sourceId,
       elementId: domId,
       resource: structuredClone(element.resource),
       streamIndex: element.streamIndex,
@@ -395,7 +605,8 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         reconstruction: structuredClone(element.reconstruction),
       }),
     });
-    return `<span ${common} data-hypit-media-display-plane><span data-hypit-media-payload-host style="position:relative;display:block;width:100%;height:100%;object-fit:inherit;object-position:inherit"><video${cors} data-hypit-video-source="${videoSources.at(-1)!.id}" data-hypit-artifact-src="${artifactUrl(element.resource)}" muted playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none"></video><span data-hypit-decoded-media-slot style="position:absolute;inset:0;overflow:hidden;object-fit:inherit;object-position:inherit;pointer-events:none"></span></span></span>`;
+    compositorNodes[domId] = { kind: "video", sourceId, reference };
+    return `<span ${common} data-hypit-media-display-plane><span data-hypit-media-payload-host style="position:relative;display:block;width:100%;height:100%;object-fit:inherit;object-position:inherit"><video${cors} data-hypit-video-source="${sourceId}" data-hypit-artifact-src="${artifactUrl(element.resource)}" muted playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none"></video><span data-hypit-decoded-media-slot style="position:absolute;inset:0;overflow:hidden;object-fit:inherit;object-position:inherit;pointer-events:none"></span></span></span>`;
   };
   render(input.root);
   const rootId = htmlPictureElementId(input.root.id);
@@ -403,7 +614,15 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     ...stages, lut: lut === undefined ? undefined : { table: lutTables.get(lut.table)!, amount: lut.amount },
   }));
   const document: HtmlPictureDocument = {
-    root: rootId, nodes, transforms, styles: { ...Object.fromEntries([...fontRules].map(rule => [htmlPictureElementId(rule), rule])), ...styles }, entries: programs,
+    root: rootId, nodes, spans, transforms,
+    compositor: {
+      root: rootId,
+      nodes: compositorNodes,
+      shaders: [...shaders.keys()],
+      evaluators: [...evaluators.keys()],
+    },
+    styles: { ...Object.fromEntries([...fontRules].map(rule => [htmlPictureElementId(rule), rule])), ...styles },
+    entries: programs,
     setups: [...setups.keys()], controlPlans: [...controlPlans.keys()].map(value => JSON.parse(value)),
     outputFrames: input.outputFrames ?? null, outputFrameCount, drawableVisualAssets,
     transfers, lutTables: [...lutTables.keys()].map(packHtmlLut3d),
@@ -421,7 +640,8 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
   if (element.kind === "program") return element.slots.map(slot => slot.element);
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial") return [element.content];
+  if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   return [];
 }
 
@@ -430,7 +650,8 @@ function ownElement(element: HtmlPictureElement): HtmlPictureElement {
   const placeholder = (child: HtmlPictureElement): HtmlPictureElement => ({ kind: "box", id: child.id, spans: [], style: [], children: [] });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
   if (element.kind === "program") return { ...element, slots: element.slots.map(slot => ({ ...slot, element: placeholder(slot.element) })) };
-  if (element.kind === "rgb-transfer") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "rgb-transfer" || element.kind === "spatial") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
   return element;
 }
 
@@ -452,9 +673,11 @@ export class HtmlPictureCompilation {
     const visit = (element: HtmlPictureElement) => {
       this.#elements.set(element.id, { element });
       if (element.kind === "rgb-transfer") {
-        const index = Number(this.#program.document.nodes[htmlPictureElementId(element.id)]?.html.match(/data-transfer="(\d+)"/u)?.[1]);
-        if (Number.isSafeInteger(index)) {
-          const users = this.#transferUsers.get(index) ?? new Set<string>(); users.add(element.id); this.#transferUsers.set(index, users);
+        const compNode = this.#program.document.compositor.nodes[htmlPictureElementId(element.id)];
+        if (compNode?.kind === "rgb-transfer") {
+          const users = this.#transferUsers.get(compNode.transfer) ?? new Set<string>();
+          users.add(element.id);
+          this.#transferUsers.set(compNode.transfer, users);
         }
       }
       this.#own(element, true);
@@ -494,7 +717,8 @@ export class HtmlPictureCompilation {
     // Interned execution tables are compacted at a bounded maintenance boundary.
     if (this.#program.document.transfers.length + this.#program.document.lutTables.length > this.#tableCeiling) return this.#reset(input);
     const old = this.#program;
-    let nodes = old.document.nodes, styles = old.document.styles, transforms = old.document.transforms;
+    let nodes = old.document.nodes, spans = old.document.spans, styles = old.document.styles, transforms = old.document.transforms;
+    let compositorNodes = old.document.compositor.nodes;
     let entries = old.document.entries, transfers = old.document.transfers, lutTables = old.document.lutTables;
     let drawableVisualAssets = old.document.drawableVisualAssets;
     const artifacts = new Map(old.artifacts.map(value => [value.id, value]));
@@ -502,19 +726,27 @@ export class HtmlPictureCompilation {
     const compiled: { element: HtmlPictureElement; previous: HtmlPictureElement; fragment: HtmlProgram }[] = [];
     for (const [id, element] of replacements) {
       const record = this.#elements.get(id);
-      if (record === undefined || !["box", "program", "rgb-transfer"].includes(element.kind)
+      if (record === undefined || !["box", "program", "rgb-transfer", "spatial", "shader"].includes(element.kind)
         || record.element.kind !== element.kind
         || JSON.stringify(elementChildren(record.element).map(child => child.id)) !== JSON.stringify(elementChildren(element).map(child => child.id))) return this.#reset(input);
       if (element.kind === "program" && record.element.kind === "program"
         && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+      if (element.kind === "spatial" && record.element.kind === "spatial"
+        && (element.spatial.evaluate !== record.element.spatial.evaluate
+          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+      if (element.kind === "shader" && record.element.kind === "shader"
+        && (element.shader.evaluate !== record.element.shader.evaluate
+          || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.shader.passes.map(p => p.fragment)) !== JSON.stringify(record.element.shader.passes.map(p => p.fragment)))) return this.#reset(input);
       const fragment = compileHtmlPictureProgram({ ...input, root: ownElement(element) });
       compiled.push({ element, previous: record.element, fragment });
     }
     for (const { element, previous, fragment } of compiled) {
       const id = htmlPictureElementId(element.id);
-      let node = fragment.document.nodes[id]!;
-      if (element.kind === "rgb-transfer") {
+      const node = fragment.document.nodes[id]!;
+      let compNode = fragment.document.compositor.nodes[id]!;
+      if (element.kind === "rgb-transfer" && compNode.kind === "rgb-transfer") {
         const local = fragment.document.transfers[0]!;
         let lut = local.lut;
         if (lut !== undefined) {
@@ -524,21 +756,48 @@ export class HtmlPictureCompilation {
           lut = { ...lut, table: index };
         }
         const transfer = { ...local, lut };
-        const priorIndex = Number(old.document.nodes[id]?.html.match(/data-transfer="(\d+)"/u)?.[1]);
+        const priorComp = old.document.compositor.nodes[id];
+        const priorIndex = priorComp?.kind === "rgb-transfer" ? priorComp.transfer : -1;
         const users = this.#transferUsers.get(priorIndex);
-        const reusable = users !== undefined && [...users].every(id => {
-          const update = replacements.get(id);
+        const reusable = users !== undefined && [...users].every(userId => {
+          const update = replacements.get(userId);
           return update?.kind === "rgb-transfer" && update.transfer === element.transfer;
         });
         let index = reusable ? priorIndex : transfers.findIndex(value => JSON.stringify(value) === JSON.stringify(transfer));
         if (reusable) { const next = [...transfers]; next[index] = transfer; transfers = next; }
         if (index < 0) { index = transfers.length; transfers = [...transfers, transfer]; }
-        node = { ...node, html: node.html.replace(/data-transfer="\d+"/u, `data-transfer="${index}"`) };
+        compNode = { ...compNode, transfer: index };
         users?.delete(element.id);
         const nextUsers = this.#transferUsers.get(index) ?? new Set<string>();
         nextUsers.add(element.id); this.#transferUsers.set(index, nextUsers);
+      } else if (element.kind === "spatial" && compNode.kind === "spatial") {
+        const priorComp = old.document.compositor.nodes[id];
+        if (priorComp?.kind === "spatial") {
+          compNode = {
+            ...compNode,
+            ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
+            ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
+          };
+        }
+      } else if (element.kind === "shader" && compNode.kind === "shader") {
+        const priorComp = old.document.compositor.nodes[id];
+        if (priorComp?.kind === "shader") {
+          compNode = {
+            ...compNode,
+            passes: compNode.passes.map((pass, idx) => ({ ...pass, shader: priorComp.passes[idx]!.shader })),
+            ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
+            ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
+          };
+        }
+      }
+      if (JSON.stringify(compNode) !== JSON.stringify(compositorNodes[id])) {
+        compositorNodes = { ...compositorNodes, [id]: compNode };
       }
       if (node.html !== nodes[id]?.html) nodes = { ...nodes, [id]: node };
+      const nodeSpans = fragment.document.spans[id];
+      if (nodeSpans !== undefined && JSON.stringify(nodeSpans) !== JSON.stringify(spans[id])) {
+        spans = { ...spans, [id]: nodeSpans };
+      }
       const transform = fragment.document.transforms[id];
       if (transform !== transforms[id]) {
         const next = { ...transforms }; if (transform === undefined) delete next[id]; else next[id] = transform; transforms = next;
@@ -556,9 +815,13 @@ export class HtmlPictureCompilation {
       const entry = fragment.document.entries.find(value => value.id === id);
       if (entry !== undefined) {
         const index = entries.findIndex(value => value.id === id);
-        const prior = entries[index]!;
-        const replacement = { ...entry, setup: prior.setup, ...(prior.controls === undefined ? {} : { controls: prior.controls }) };
-        const next = [...entries]; next[index] = replacement; entries = next;
+        if (index >= 0) {
+          const prior = entries[index]!;
+          const replacement = { ...entry, setup: prior.setup, ...(prior.controls === undefined ? {} : { controls: prior.controls }) };
+          const next = [...entries]; next[index] = replacement; entries = next;
+        } else entries = [...entries, entry];
+      } else if (entries.some(value => value.id === id)) {
+        entries = entries.filter(value => value.id !== id);
       }
       const visual = fragment.document.drawableVisualAssets.find(value => value.id === id);
       if (visual !== undefined || drawableVisualAssets.some(value => value.id === id)) {
@@ -586,7 +849,10 @@ export class HtmlPictureCompilation {
     }
     this.#program = { ...old,
       artifacts: dirtyArtifacts.size ? [...artifacts.values()].sort((a, b) => resourceKey(a.resource).localeCompare(resourceKey(b.resource))) : old.artifacts,
-      document: { ...old.document, nodes, styles, transforms, entries, transfers, lutTables, drawableVisualAssets },
+      document: {
+        ...old.document, nodes, spans, styles, transforms, entries, transfers, lutTables, drawableVisualAssets,
+        compositor: { ...old.document.compositor, nodes: compositorNodes },
+      },
     };
     recordHtmlProgramSuccessor(old, this.#program);
     return this.#program;

@@ -738,7 +738,7 @@ async function sendProgramme(
     }
     return true;
   }
-  const picture = /^windows\/([0-9]+-[0-9]+)\/(?:source\/([a-zA-Z0-9._:-]+)\/|frame\/)([0-9]+)\.png$/u.exec(route);
+  const picture = /^windows\/([0-9]+-[0-9]+)\/source\/([a-zA-Z0-9._:-]+)\/([0-9]+)\.png$/u.exec(route);
   if (request.method === "GET" && picture !== null) {
     response.setHeader("access-control-allow-origin", "*");
     const frame = Number(picture[3]);
@@ -747,9 +747,7 @@ async function sendProgramme(
     const abort = () => controller.abort();
     response.once("close", abort);
     try {
-      const bytes = picture[2] === undefined
-        ? await programme.renderedFrame(generation, picture[1]!, frame, controller.signal)
-        : await programme.sourceFrame(generation, picture[1]!, picture[2], frame, controller.signal);
+      const bytes = await programme.sourceFrame(generation, picture[1]!, picture[2]!, frame, controller.signal);
       response.writeHead(200, {
         "content-type": "image/png", "content-length": bytes.byteLength,
         "cache-control": "no-store", "access-control-allow-origin": "*",

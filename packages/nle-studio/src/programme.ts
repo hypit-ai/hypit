@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/html-program";
-import type { HtmlFrameExecutor, HtmlPreviewSession, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/html-video";
+import type { HtmlFrameExecutor, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/html-video";
 import type { MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/media-local";
@@ -36,9 +36,53 @@ type Programme = {
   readonly windows: Map<string, PictureWindow>;
   compilation?: Promise<PreparedNleCompilation>;
   inputsChanged?: boolean;
-  audio?: ReturnType<typeof prepareNleCompositionAudio>;
-  audioBuffer?: LocalAudioProgramBuffer;
 };
+
+type SharedAudio = {
+  readonly signature: string;
+  readonly files: ProjectFileReads;
+  readonly controller: AbortController;
+  readonly audio: ReturnType<typeof prepareNleCompositionAudio>;
+  buffer?: LocalAudioProgramBuffer;
+};
+
+const programmeRecentLimit = 8;
+
+function audioSignature(project: NleProject, compositionId: string, rate: TemporalRate): string {
+  const seen = new Set<string>();
+  const visit = (id: string): unknown => {
+    if (seen.has(id)) return id;
+    seen.add(id);
+    const composition = project.compositions.find(entry => entry.id === id);
+    if (composition === undefined) return null;
+    const tracks = composition.tracks.flatMap(track => {
+      if (!track.audioEnabled) return [];
+      const items = track.items.flatMap<unknown>(item => {
+        if (!item.enabled) return [];
+        if (item.kind === "adjust") {
+          return track.kind === "audio" ? [{
+            kind: "adjust", id: item.id, start: item.start, duration: item.duration,
+            operator: item.operator, parameters: item.parameters, controlTime: item.controlTime,
+          }] : [];
+        }
+        if (item.audio === undefined) return [];
+        const processes = (item.audio.processes ?? []).filter(p => p.enabled).map(p => ({
+          id: p.id, operator: p.operator, parameters: p.parameters, controlTime: p.controlTime,
+        }));
+        return [{
+          kind: "present", id: item.id, source: item.source, start: item.start, duration: item.duration,
+          sourceTime: item.sourceTime,
+          ...(item.source === "media" ? { asset: item.asset } : {}),
+          ...(item.source === "composition" ? { sourceWindow: item.sourceWindow, child: visit(item.composition) } : {}),
+          processes,
+        }];
+      });
+      return items.length === 0 ? [] : [{ id: track.id, kind: track.kind, items }];
+    });
+    return { id, duration: nleCompositionDuration(project, composition), tracks };
+  };
+  return JSON.stringify([rate, visit(compositionId)]);
+}
 
 export function previewCanvas(source: { readonly width: number; readonly height: number }, maximumEdge = 960) {
   const scale = Math.min(1, maximumEdge / Math.max(source.width, source.height));
@@ -74,12 +118,8 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
   let base='./',coverage=${JSON.stringify({ key: window.key, start: window.start, end: window.end, frameCount: window.frameCount })};
   let options={nativeSources:${JSON.stringify(nativeSources)},lookAhead:${lookAhead},frameBase:'./windows/'+coverage.key+'/source'};
   let width=${width},height=${height},samples=${JSON.stringify(samples).replaceAll('<', '\\u003c')};
-  let hostFrameBase='./windows/'+coverage.key+'/frame';
   const root=document.getElementById('hypit-program');
   const player=window.__hypitFrameProgram;
-  const canDrawPicture=typeof globalThis.HTMLCanvasElement?.prototype.requestPaint==='function'
-    &&typeof globalThis.CanvasRenderingContext2D?.prototype.drawElementImage==='function';
-  let rendered;
   for(const element of [document.documentElement,document.body]){
     element.style.width='100%';element.style.height='100%';
   }
@@ -88,36 +128,8 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
     const scale=Math.min(innerWidth/width,innerHeight/height);
     const x=(innerWidth-width*scale)/2,y=(innerHeight-height*scale)/2;
     root.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
-    if(rendered)rendered.style.transform=root.style.transform;
   };
   fit();addEventListener('resize',fit);
-  async function presentHostFrame(frame,signal){
-    const response=await fetch(hostFrameBase+'/'+frame+'.png',{signal});
-    if(!response.ok){
-      const issue=await response.json().catch(()=>undefined);
-      throw new Error(typeof issue?.error==='string'?issue.error:'无法准备节目画面。');
-    }
-    const url=URL.createObjectURL(await response.blob());
-    const image=new Image();
-    try{
-      image.src=url;
-      await image.decode();
-      signal.throwIfAborted();
-      image.alt='';
-      image.style.cssText='position:absolute;left:0;top:0;width:'+width+'px;height:'+height+'px;transform-origin:0 0';
-      image.style.transform=root.style.transform;
-      root.after(image);
-      root.style.display='none';
-      releaseHostFrame();
-      rendered=image;
-    }catch(error){URL.revokeObjectURL(url);throw error;}
-  }
-  function releaseHostFrame(){
-    if(!rendered)return;
-    URL.revokeObjectURL(rendered.src);
-    rendered.remove();
-    rendered=undefined;
-  }
   let pending, active, pendingUpdate, sequence=0, reportedSamples=false, prefetched, prefetchController;
   const report=value=>parent.postMessage({...value,generation},location.origin);
   let installationConfirmed=false;
@@ -139,7 +151,7 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
     width=presentation.width;height=presentation.height;samples=presentation.samples;
     coverage={key:presentation.window,start:presentation.start,end:presentation.end,frameCount:presentation.frameCount};
     options={nativeSources:presentation.nativeSources,lookAhead:presentation.lookAhead,frameBase:base+'windows/'+coverage.key+'/source'};
-    hostFrameBase=base+'windows/'+coverage.key+'/frame';reportedSamples=false;
+    reportedSamples=false;
     prefetchController?.abort();prefetched=undefined;
     root.style.width=width+'px';root.style.height=height+'px';fit();
     installationConfirmed=false;await confirmInstallation(signal);
@@ -164,16 +176,8 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
       const frame=Math.max(0,Math.min(request.frame,coverage.frameCount-1));
       if(frame<coverage.start||frame>=coverage.end)await install(generation,base,frame,controller.signal);
       const localFrame=frame-coverage.start;
-      let painted=false;
-      if(canDrawPicture){
-        const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(2500)]);
-        try{
-          const present=request.kind==='programme-play'?player.playFrame:player.seekFrame;
-          await present(localFrame,options,signal);painted=true;
-        }catch(error){if(controller.signal.aborted)throw error;}
-      }
-      if(painted)releaseHostFrame();
-      else{player.pausePlayback();await presentHostFrame(localFrame,controller.signal);}
+      const present=request.kind==='programme-play'?player.playFrame:player.seekFrame;
+      await present(localFrame,options,controller.signal);
       if(request.kind==='programme-seek'&&!controller.signal.aborted){
         report({kind:'programme-presented',sequence:request.sequence,frame,frameCount:coverage.frameCount,
           transport:request.transport,samples:reportedSamples?undefined:samples});reportedSamples=true;
@@ -215,12 +219,13 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
 /** One Studio session's Picture documents and their handoff to the browser. */
 export class NleStudioProgramme {
   #current: Programme | undefined;
-  #previous: Programme | undefined;
+  readonly #recent = new Map<string, Programme>();
   #active: Programme | undefined;
   #installed: Programme | undefined;
   #installing: Programme | undefined;
   #installedWindow: PictureWindow | undefined;
   #installingWindow: PictureWindow | undefined;
+  #sharedAudio: SharedAudio | undefined;
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
   readonly #compilationCache = new NleCompilationCache();
@@ -228,10 +233,39 @@ export class NleStudioProgramme {
   #measurements: Promise<HtmlPictureMeasurements> | undefined;
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
   readonly #retiring = new Set<Promise<unknown>>();
-  #preview: { readonly session: Promise<HtmlPreviewSession>; requestedRevision: number; acceptedRevision: number; acceptedKey: string; sequence: number } | undefined;
 
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: HtmlFrameExecutor,
     readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void) {}
+
+  #remember(value: Programme | undefined): void {
+    if (value === undefined) return;
+    const id = value.projection.generation;
+    this.#recent.delete(id);
+    this.#recent.set(id, value);
+    while (this.#recent.size > programmeRecentLimit) {
+      const oldest = [...this.#recent.values()].find(candidate => candidate !== this.#current
+        && candidate !== this.#active && candidate !== this.#installed && candidate !== this.#installing);
+      if (oldest === undefined) break;
+      this.#recent.delete(oldest.projection.generation);
+      this.#retire(oldest);
+    }
+  }
+
+  invalidateAudio(): void {
+    this.#retireAudio(this.#sharedAudio);
+    this.#sharedAudio = undefined;
+  }
+
+  #retireAudio(value: SharedAudio | undefined): void {
+    if (value === undefined) return;
+    value.controller.abort();
+    const closed = (async () => {
+      await Promise.allSettled([value.audio]);
+      await value.buffer?.close();
+    })();
+    this.#retiring.add(closed);
+    void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
+  }
 
   select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number, draft?: import("@hypit/nle/surface").NleDraftProjection): NleStudioProgrammeProjection {
     if (this.#current?.key === key && !this.#current.inputsChanged) {
@@ -240,10 +274,7 @@ export class NleStudioProgramme {
       this.onInputsChanged?.();
     }
     this.#stopFileCheck();
-    if (this.#current !== undefined && this.#current !== this.#active) {
-      this.#retire(this.#previous);
-      this.#previous = this.#current;
-    }
+    if (this.#current !== undefined) this.#remember(this.#current);
     const generation = randomUUID();
     const projection = { generation, composition, projectRevision, contentRevision: ++this.#revision,
       ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/index.html` };
@@ -255,27 +286,21 @@ export class NleStudioProgramme {
     this.#stopFileCheck();
     this.#compilationCache.clear();
     this.#materializer = new HtmlProgramMaterializer();
+    this.invalidateAudio();
     const measurements = this.#measurements; this.#measurements = undefined;
     if (measurements !== undefined) {
       const closed = measurements.then(session => session.close());
       this.#retiring.add(closed);
       void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
     }
-    const retiring = new Set([this.#current, this.#previous, this.#active, this.#installed, this.#installing]);
+    const retiring = new Set([this.#current, ...this.#recent.values(), this.#active, this.#installed, this.#installing]);
     this.#installed = undefined; this.#installing = undefined;
     this.#installedWindow = undefined; this.#installingWindow = undefined;
+    this.#recent.clear();
     for (const value of retiring) this.#retire(value);
     this.#resources.clear();
     this.#current = undefined;
-    this.#previous = undefined;
     this.#active = undefined;
-    const preview = this.#preview;
-    this.#preview = undefined;
-    if (preview !== undefined) {
-      const closed = preview.session.then(session => session.close());
-      this.#retiring.add(closed);
-      void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
-    }
   }
 
   async close(): Promise<void> {
@@ -284,28 +309,36 @@ export class NleStudioProgramme {
   }
 
   #retire(value: Programme | undefined): void {
-    if (value === undefined || value === this.#installed || value === this.#installing) return;
+    if (value === undefined || value === this.#installed || value === this.#installing
+      || value === this.#current || value === this.#active) return;
+    this.#recent.delete(value.projection.generation);
     value.controller.abort();
     const closed = (async () => {
-      await Promise.allSettled([value.compilation, value.audio]);
+      await Promise.allSettled([value.compilation]);
       await Promise.all([...value.windows.values()].map(window => this.#closeWindow(window)));
-      await value.audioBuffer?.close();
     })();
     this.#retiring.add(closed);
     void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
   }
 
   activate(generation: string): void {
-    const next = [this.#current, this.#previous, this.#installed, this.#installing].find(value => value?.projection.generation === generation);
+    const next = this.#findOptional(generation);
     if (next === undefined || next.revision <= (this.#active?.revision ?? 0)) return;
-    this.#retire(this.#active);
+    const previousActive = this.#active;
     this.#active = next;
-    if (this.#previous !== next) this.#retire(this.#previous);
-    this.#previous = undefined;
+    if (previousActive !== next) this.#retire(previousActive);
+    for (const candidate of [...this.#recent.values()]) {
+      if (candidate.revision < next.revision) this.#retire(candidate);
+    }
+  }
+
+  #findOptional(generation: string): Programme | undefined {
+    return [this.#current, this.#active, this.#installed, this.#installing].find(entry => entry?.projection.generation === generation)
+      ?? this.#recent.get(generation);
   }
 
   #find(generation: string): Programme {
-    const value = [this.#current, this.#previous, this.#active, this.#installed, this.#installing].find(entry => entry?.projection.generation === generation);
+    const value = this.#findOptional(generation);
     if (value === undefined) throw new Error("Studio Programme preview is no longer available.");
     return value;
   }
@@ -487,18 +520,32 @@ export class NleStudioProgramme {
 
   async audioBuffer(generation: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array | undefined> {
     const value = this.#find(generation);
-    const signal = AbortSignal.any([value.controller.signal, requestSignal]);
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
     const duration = nleCompositionDuration(value.snapshot, composition);
+    const signature = audioSignature(value.snapshot, value.projection.composition, value.rate);
+    let shared = this.#sharedAudio;
+    if (shared === undefined || shared.signature !== signature || !shared.files.isCurrent() || shared.controller.signal.aborted) {
+      this.#retireAudio(shared);
+      const files = new ProjectFileReads(this.host.files);
+      const controller = new AbortController();
+      shared = {
+        signature,
+        files,
+        controller,
+        audio: prepareNleCompositionAudio({
+          host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
+          fileReads: files, signal: controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
+        }).then(program => {
+          if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
+          return program;
+        }),
+      };
+      this.#sharedAudio = shared;
+    }
+    const signal = AbortSignal.any([value.controller.signal, shared.controller.signal, requestSignal]);
     signal.throwIfAborted();
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= exactTemporalFrameCount(duration, value.rate)) throw new Error("Studio Programme audio frame is outside the Programme.");
-    const audio = await (value.audio ??= prepareNleCompositionAudio({
-      host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
-      fileReads: value.files, signal: value.controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
-    }).then(program => {
-      if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
-      return program;
-    }));
+    const audio = await shared.audio;
     signal.throwIfAborted();
     if (audio === undefined) return undefined;
     if (this.mediaTools === undefined) throw new Error("Studio Programme audio playback is unavailable.");
@@ -506,7 +553,7 @@ export class NleStudioProgramme {
     const start = studioFrameTime(frame, rate);
     const desired = studioFrameTime(frame + programmeAudioFrames(rate.numerator / rate.denominator), rate);
     const end = compareExactTemporalValues(desired, duration) > 0 ? duration : desired;
-    const buffer = value.audioBuffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
+    const buffer = shared.buffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
     return await buffer.read({ start, end }, signal);
   }
 
@@ -524,33 +571,5 @@ export class NleStudioProgramme {
     if (open === undefined) throw new Error("Studio Programme exact source frames are unavailable.");
     const reader = await (window.sources ??= open.call(this.executor, program, AbortSignal.any([value.controller.signal, window.controller.signal])));
     return await reader.read(source, frame, signal);
-  }
-
-  async renderedFrame(generation: string, key: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array> {
-    const value = this.#find(generation);
-    const signal = AbortSignal.any([value.controller.signal, requestSignal]);
-    signal.throwIfAborted();
-    if (this.executor.openPreview === undefined) throw new Error("Studio requires an HTML preview session executor.");
-    const preview = this.#preview ??= {
-      session: this.executor.openPreview(), requestedRevision: -1, acceptedRevision: 0, acceptedKey: "", sequence: 0,
-    };
-    if (value.revision < preview.requestedRevision) throw new DOMException("Studio preview content was superseded.", "AbortError");
-    preview.requestedRevision = value.revision;
-    const sequence = ++preview.sequence;
-    const window = value.windows.get(key);
-    if (window === undefined) throw new Error("Requested preview window is no longer available.");
-    const program = await this.#prepare(value, window);
-    const session = await preview.session;
-    signal.throwIfAborted();
-    if (preview !== this.#preview || sequence !== preview.sequence || value.revision !== preview.requestedRevision) {
-      throw new DOMException("Studio preview demand was superseded.", "AbortError");
-    }
-    if (preview.acceptedKey !== `${generation}/${key}`) {
-      await session.update({ revision: ++preview.acceptedRevision, program, picture: { alpha: "opaque", matte: program.canvas.background } });
-      preview.acceptedKey = `${generation}/${key}`;
-    }
-    const result = await session.render({ revision: preview.acceptedRevision, sequence, frame }, signal);
-    signal.throwIfAborted();
-    return result.bytes;
   }
 }

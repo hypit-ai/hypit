@@ -71,7 +71,15 @@ export function sliceNleProcessTime(
   if ("edge" in time && (splitFragment === undefined || splitFragment === time.edge)) return time;
   const authored = "pieces" in time ? time : resolveNleProcessTime(time, itemDuration);
   const end = authored.pieces.at(-1)?.target.end;
-  const duration = end !== undefined && compareExactTemporalValues(end, itemDuration) > 0 ? end : itemDuration;
-  const mapping = sliceNleTimeMapping({ pieces: authored.pieces }, duration, range, time.controlDuration !== undefined);
+  if (end === undefined) {
+    return time.controlDuration === undefined ? { pieces: [] } : { pieces: [], controlDuration: time.controlDuration };
+  }
+  const duration = compareExactTemporalValues(end, itemDuration) > 0 ? end : itemDuration;
+  const effectiveRange = compareExactTemporalValues(range.end, end) > 0 && compareExactTemporalValues(end, itemDuration) < 0
+    ? { start: range.start, end } : range;
+  if (compareExactTemporalValues(effectiveRange.start, effectiveRange.end) >= 0) {
+    return time.controlDuration === undefined ? { pieces: [] } : { pieces: [], controlDuration: time.controlDuration };
+  }
+  const mapping = sliceNleTimeMapping({ pieces: authored.pieces }, duration, effectiveRange, time.controlDuration !== undefined);
   return time.controlDuration === undefined ? mapping : { ...mapping, controlDuration: time.controlDuration };
 }

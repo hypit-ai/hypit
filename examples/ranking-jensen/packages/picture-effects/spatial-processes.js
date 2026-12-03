@@ -94,6 +94,6 @@ export const spatialProcesses = [motionPath,perspectiveFlight].map(definition=>(
   render(_process,{parameters,controlDuration}) {
     definition.validate(parameters);
     if(!(seconds(controlDuration)>0))throw new Error('Spatial animation requires positive Control duration.');
-    return {controls:['control'],visual:{html:'{{input:signal}}',spatial:'render',data:{...parameters,controlDuration},setup:setup+definition.renderBody}};
+    return {controls:['control'],spatial:{data:{...parameters,controlDuration},evaluate:setup+definition.renderBody}};
   },
 }));

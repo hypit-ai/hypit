@@ -150,7 +150,7 @@ export type HtmlProgramUpdate = {
   readonly baseRevision: number;
   readonly revision: number;
   readonly state: Partial<Omit<HtmlProgramState, "document">>;
-  readonly document: Partial<Omit<HtmlPictureDocument, "nodes" | "styles" | "transfers" | "transforms">>;
+  readonly document: Partial<Omit<HtmlPictureDocument, "nodes" | "spans" | "styles" | "transfers" | "transforms">>;
   readonly transfers: {
     readonly length: number;
     readonly changes: readonly {
@@ -159,6 +159,7 @@ export type HtmlProgramUpdate = {
       readonly remove: readonly (keyof HtmlPictureDocument["transfers"][number])[];
     }[];
   };
+  readonly spans: { readonly upsert: Readonly<Record<string, readonly HtmlFrameSpan[]>>; readonly remove: readonly string[] };
   readonly transforms: { readonly upsert: Readonly<Record<string, string>>; readonly remove: readonly string[] };
   readonly styles: { readonly upsert: Readonly<Record<string, string>>; readonly remove: readonly string[] };
   readonly nodes: { readonly upsert: HtmlPictureDocument["nodes"]; readonly remove: readonly string[] };
@@ -191,7 +192,7 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
     baseRevision, revision,
     state: Object.fromEntries(Object.entries(next).filter(([key, value]) => key !== "document"
       && changed(previous[key as keyof HtmlProgramState], value))),
-    document: Object.fromEntries(Object.entries(next.document).filter(([key, value]) => key !== "nodes" && key !== "styles" && key !== "transfers" && key !== "transforms"
+    document: Object.fromEntries(Object.entries(next.document).filter(([key, value]) => key !== "nodes" && key !== "spans" && key !== "styles" && key !== "transfers" && key !== "transforms"
       && changed(previous.document[key as keyof HtmlPictureDocument], value))),
     transfers: {
       length: next.document.transfers.length,
@@ -203,6 +204,10 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
           remove: Object.keys(before ?? {}).filter(key => value[key as keyof typeof value] === undefined) as (keyof typeof value)[],
         }];
       }),
+    },
+    spans: {
+      upsert: Object.fromEntries(Object.entries(next.document.spans).filter(([id, value]) => changed(previous.document.spans[id], value))),
+      remove: Object.keys(previous.document.spans).filter(id => next.document.spans[id] === undefined),
     },
     transforms: {
       upsert: Object.fromEntries(Object.entries(next.document.transforms).filter(([id, value]) => previous.document.transforms[id] !== value)),
@@ -218,16 +223,30 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
 
 /** Resource bindings and unchanged execution records survive author revisions within one origin. */
 export class HtmlProgramMaterializer {
-  #previous: HtmlProgram | undefined;
-  #state: HtmlProgramState | undefined;
+  readonly #validated = new WeakSet<HtmlProgram>();
+  readonly #sources = new WeakMap<HtmlProgram["videoSources"], HtmlProgramState["sources"]>();
   #addresses = new Map<string, string>();
   #records = new WeakMap<object, unknown>();
   materialize(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): HtmlProgramState {
-    if (this.#previous === undefined || program !== this.#previous && incrementalPrograms.get(program)?.deref() !== this.#previous) assertHtmlProgram(program);
+    if (!this.#validated.has(program)) {
+      const predecessor = incrementalPrograms.get(program)?.deref();
+      if (predecessor === undefined || !this.#validated.has(predecessor)) assertHtmlProgram(program);
+      this.#validated.add(program);
+    }
     const addresses = new Map(program.artifacts.map(artifact => [artifact.id, resolve(artifact.resource, artifact.id)
       .replace(/[\s"'<>\\]/gu, char => [...new TextEncoder().encode(char)]
         .map(byte => `%${byte.toString(16).padStart(2, "0").toUpperCase()}`).join(""))]));
-    if ([...this.#addresses].some(([id, address]) => addresses.get(id) !== address)) this.#records = new WeakMap();
+    let addressChanged = false;
+    for (const [id, address] of addresses) {
+      const prior = this.#addresses.get(id);
+      if (prior !== undefined && prior !== address) { addressChanged = true; break; }
+    }
+    if (addressChanged) {
+      this.#records = new WeakMap();
+      this.#addresses = new Map(addresses);
+    } else {
+      for (const [id, address] of addresses) this.#addresses.set(id, address);
+    }
     const replace = (value: unknown, markup = false): unknown => {
       if (typeof value === "string") return value.replace(ARTIFACT_URI, (_value, id: string) => {
         const address = addresses.get(id);
@@ -244,14 +263,16 @@ export class HtmlProgramMaterializer {
       }
       return value;
     };
-    const state = {
+    let sources = this.#sources.get(program.videoSources);
+    if (sources === undefined) {
+      sources = program.videoSources.map(source => ({ id: source.id, frames: source.sourceFrames }));
+      this.#sources.set(program.videoSources, sources);
+    }
+    return {
       frameRate: program.frameRate, frameCount: program.frameCount, canvas: program.canvas,
       document: replace(program.document) as HtmlPictureDocument,
-      sources: program.videoSources === this.#previous?.videoSources ? this.#state!.sources
-        : program.videoSources.map(source => ({ id: source.id, frames: source.sourceFrames })),
+      sources,
     };
-    this.#previous = program; this.#state = state; this.#addresses = addresses;
-    return state;
   }
 }
 
@@ -262,7 +283,7 @@ export function materializeHtmlProgramState(program: HtmlProgram, resolve: (reso
 export function htmlProgramDocument(state: HtmlProgramState): string {
   const expand = (id: string): string => state.document.nodes[id]!.html.replace(
     /<template data-hypit-child="([^"]+)"><\/template>/gu, (_match, child: string) => expand(child));
-  return `<!doctype html><html><head><meta charset="utf-8"><style id="hypit-program-style"></style></head><body><div id="hypit-program"><canvas id="hypit-presentation" content="drawable" width="${state.canvas.width}" height="${state.canvas.height}"><canvas id="hypit-workspace" content="drawable" width="${state.canvas.width}" height="${state.canvas.height}"><div id="hypit-scene" drawable>${expand(state.document.root)}</div></canvas></canvas></div><script>let state=${JSON.stringify(state).replaceAll("<", "\\u003c")};${htmlPictureRuntime}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style id="hypit-program-style"></style></head><body><div id="hypit-program"><canvas id="hypit-presentation" width="${state.canvas.width}" height="${state.canvas.height}"></canvas><div id="hypit-scene" aria-hidden="true">${expand(state.document.root)}</div></div><script>let state=${JSON.stringify(state).replaceAll("<", "\\u003c")};${htmlPictureRuntime}</script></body></html>`;
 }
 
 export function materializeHtmlProgram(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): string {

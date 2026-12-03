@@ -38,14 +38,23 @@ function domainStyle(domain: LocalSpatialDomain): readonly HtmlPictureStyle[] {
   ];
 }
 
-function cssTransform(value: SpatialMap): string {
-  const inverted = invertSpatialMap(value);
-  const transform = inverted.transform;
+function remapComponents(value: SpatialMap): readonly [number, number, number, number, number, number] {
+  const transform = invertSpatialMap(value).transform;
   const source = value.source.region;
   const target = value.target.region;
   const x = transform.xx * source.x + transform.xy * source.y + transform.tx - target.x;
   const y = transform.yx * source.x + transform.yy * source.y + transform.ty - target.y;
-  return `matrix(${transform.xx},${transform.yx},${transform.xy},${transform.yy},${x},${y})`;
+  return [transform.xx, transform.yx, transform.xy, transform.yy, x, y];
+}
+
+function cssTransform(value: SpatialMap): string {
+  const [a, b, c, d, x, y] = remapComponents(value);
+  return `matrix(${a},${b},${c},${d},${x},${y})`;
+}
+
+function remapMatrix(value: SpatialMap): readonly [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number] {
+  const [a, b, c, d, x, y] = remapComponents(value);
+  return [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, x, y, 0, 1];
 }
 
 function activeSpans(active: readonly { readonly frame: number }[]): readonly { readonly startFrame: number; readonly endFrameExclusive: number }[] {
@@ -104,7 +113,8 @@ function children(element: HtmlPictureElement): readonly HtmlPictureElement[] {
   if (element.kind === "box") return element.children;
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial") return [element.content];
+  if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   if (element.kind === "program") return element.slots.map(slot => slot.element);
   return [];
 }
@@ -129,6 +139,14 @@ function indexTemplate(graph: CompilationGraph, input: HtmlPictureProgramInput, 
 function shape(value: unknown): string | undefined {
   return JSON.stringify(value, (key, value: unknown) => {
     if (key === "visual") return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined, spatial: (value as HtmlVisual | null)?.spatial };
+    if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "state" in value)) {
+      const s = value as { evaluate?: string };
+      return { evaluate: s.evaluate };
+    }
+    if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
+      const s = value as { evaluate?: string; passes: readonly { id: string; fragment: string }[]; spatial?: unknown };
+      return { evaluate: s.evaluate, passes: s.passes.map(p => [p.id, p.fragment]), spatial: s.spatial };
+    }
     if (key === "transfer" || key === "child") return undefined;
     if (value !== null && typeof value === "object" && "kind" in value && value.kind === "remap") {
       const node = value as Extract<import("./types.js").PictureNode, { kind: "remap" }>;
@@ -179,8 +197,13 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
       if (content.kind !== "visual") return undefined;
       replacements.set(id, { ...element, program: content.visual } as HtmlPictureElement);
     } else if (node.kind === "rgb-transfer") replacements.set(id, { ...element, transfer: node.transfer } as HtmlPictureElement);
+    else if (node.kind === "spatial") replacements.set(id, { ...element, spatial: node.spatial } as HtmlPictureElement);
+    else if (node.kind === "shader") replacements.set(id, { ...element, shader: node.shader } as HtmlPictureElement);
     else if (node.kind === "apply") replacements.set(id, { ...element, program: node.visual } as HtmlPictureElement);
-    else if (node.kind === "remap") replacements.set(id, { ...element, transform: cssTransform(node.mapping) });
+    else if (node.kind === "remap") {
+      if (element.transform !== undefined) replacements.set(id, { ...element, transform: cssTransform(node.mapping) });
+      else if (element.geometry?.kind === "map") replacements.set(id, { ...element, geometry: { ...element.geometry, matrix: remapMatrix(node.mapping) } });
+    }
     let ancestor: string | undefined = id;
     while (ancestor !== undefined && !dirty.has(ancestor)) { dirty.add(ancestor); ancestor = template.elements.get(ancestor)!.parent; }
   }
@@ -191,13 +214,15 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     if (value.kind === "box") value = { ...value, children: value.children.map(visit) };
     else if (value.kind === "alpha-mask") value = { ...value, content: visit(value.content), matte: visit(value.matte) };
     else if (value.kind === "alpha-mix") value = { ...value, content: visit(value.content), effect: visit(value.effect), matte: visit(value.matte) };
-    else if (value.kind === "rgb-transfer") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "rgb-transfer" || value.kind === "spatial") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "shader") value = { ...value, inputs: value.inputs.map(entry => ({ ...entry, element: visit(entry.element) })) };
     else if (value.kind === "program") value = { ...value, slots: value.slots.map(slot => ({ ...slot, element: visit(slot.element) })) };
     elements.set(value.id, { ...elements.get(value.id)!, element: value });
     return value;
   };
   const input = { ...template.input, root: visit(template.input.root) };
   template.html.update(input, replacements);
+  template.sampling.begin(graph);
   return { ...template, graph, elements, input };
 }
 
@@ -217,6 +242,7 @@ export function compilePicture(
   const refreshed = previous === undefined ? undefined : refreshPicture(previous, program);
   if (refreshed !== undefined) {
     for (const { part, element } of refreshed.placements) output.onItemPlacement?.(part, element);
+    cache!.templates.delete(key);
     cache!.templates.set(key, refreshed);
     return refreshed.html.program;
   }
@@ -387,10 +413,14 @@ export function compilePicture(
           throw new Error(`Source ${node.occurrence} cannot declare processing geometry.`);
         }
         else if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "spatial") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "shader") geometry = { kind: "union", reference, inputs: element.inputs.map(entry => entry.element.id) };
         else if (element.kind === "alpha-mask") geometry = { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
         else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
         else if (element.kind === "box") {
-          if (node.kind === "over" || node.kind === "restrict") geometry = { kind: "union", reference, inputs: element.children.map(child => child.id) };
+          if ((node.kind === "over" || node.kind === "restrict") && element.children.length > 0) {
+            geometry = { kind: "union", reference, inputs: element.children.map(child => child.id) };
+          }
           else if (node.kind === "crop") {
             const offset = element.children[0];
             const source = offset?.kind === "box" ? offset.children[0] : undefined;
@@ -400,9 +430,7 @@ export function compilePicture(
           } else if (node.kind === "remap") {
             const wrapper = element.children[0];
             const input = wrapper?.kind === "box" ? wrapper.children[0] : undefined;
-            const values = cssTransform(node.mapping).slice(7, -1).split(",").map(Number);
-            const [a,b,c,d,x,y] = values as [number,number,number,number,number,number];
-            if (input) geometry = { kind: "map", reference, input: input.id, matrix: [a,b,0,0,c,d,0,0,0,0,1,0,x,y,0,1] };
+            if (input) geometry = { kind: "map", reference, input: input.id, matrix: remapMatrix(node.mapping) };
           }
         }
         return { ...element, geometry };
@@ -504,6 +532,7 @@ export function compilePicture(
       }
       if (node.kind === "remap") {
         const transform = `${elementId}:transform`;
+        bindings.set(elementId, { path, node: nodeId });
         bindings.set(transform, { path, node: nodeId });
         if (part?.kind === "position" || part?.kind === "fit") notify?.(part, transform);
         if (part?.kind === "fit") notify?.({ item: part.item, kind: "bounds" }, elementId);
@@ -547,20 +576,43 @@ export function compilePicture(
           matte: windowed("matte-window", build(node.matte, density, snapshots, spans, roleId("matte"))),
         };
       }
-      const controls = Object.entries(node.controlMappings).map(([name, mapping]) => ({
-        name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
-      }));
-      if (controls.length > 0) {
-        for (const at of framesInSpans(positions, visible)) {
-          const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
-          if (observed.some(position => position === undefined)) continue;
-          for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
+      const sampleControls = (controlMappings: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {
+        const controls = Object.entries(controlMappings).map(([name, mapping]) => ({
+          name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
+        }));
+        if (controls.length > 0) {
+          for (const at of framesInSpans(positions, visible)) {
+            const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
+            if (observed.some(position => position === undefined)) continue;
+            for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
+          }
         }
+        return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
+      };
+      if (node.kind === "spatial") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "spatial", id: elementId, spans: visible, style: domainStyle(domain),
+          content: child(node.input), spatial: node.spatial,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
       }
+      if (node.kind === "shader") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "shader", id: elementId, spans: visible, style: domainStyle(domain),
+          inputs: Object.entries(node.inputs).map(([name, input]) => ({ name, element: child(input) })),
+          shader: node.shader,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
+      const controlPositions = sampleControls(node.controlMappings);
       bindings.set(elementId, { path, node: nodeId });
       return visualElement(elementId, node.visual, domain, visible,
         Object.entries(node.inputs).map(([name, input]) => ({ name, element: child(input) })),
-        Object.fromEntries(controls.map(control => [control.name, control.positions])));
+        controlPositions);
     };
     return (density: number) => build(graph.root, density);
   };
@@ -596,8 +648,9 @@ export function compilePicture(
   if (cache !== undefined) {
     const template = indexTemplate(program, input, bindings, [...placementRecords.values()].flat(), sampling);
     for (const { part, element } of template.placements) output.onItemPlacement?.(part, element);
+    cache.templates.delete(key);
     cache.templates.set(key, template);
-    while (cache.templates.size > 4) cache.templates.delete(cache.templates.keys().next().value!);
+    while (cache.templates.size > 8) cache.templates.delete(cache.templates.keys().next().value!);
     return template.html.program;
   }
   for (const { part, element } of [...placementRecords.values()].flat()) output.onItemPlacement?.(part, element);

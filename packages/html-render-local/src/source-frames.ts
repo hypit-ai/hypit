@@ -65,25 +65,65 @@ type PreparedSource = {
 };
 
 class PngFrameParser {
-  #buffer = Buffer.alloc(0);
+  readonly #chunks: Buffer[] = [];
+  #totalLength = 0;
+
+  #byteAt(offset: number): number {
+    let remaining = offset;
+    for (const chunk of this.#chunks) {
+      if (remaining < chunk.length) return chunk[remaining]!;
+      remaining -= chunk.length;
+    }
+    return 0;
+  }
+
+  #readUInt32BE(offset: number): number {
+    return ((this.#byteAt(offset) << 24) | (this.#byteAt(offset + 1) << 16)
+      | (this.#byteAt(offset + 2) << 8) | this.#byteAt(offset + 3)) >>> 0;
+  }
+
+  #matchesBytes(offset: number, expected: Uint8Array): boolean {
+    for (let i = 0; i < expected.length; i += 1) {
+      if (this.#byteAt(offset + i) !== expected[i]) return false;
+    }
+    return true;
+  }
+
+  #consume(count: number): Buffer {
+    const out = Buffer.allocUnsafe(count);
+    let written = 0;
+    while (written < count && this.#chunks.length > 0) {
+      const head = this.#chunks[0]!;
+      const take = Math.min(head.length, count - written);
+      head.copy(out, written, 0, take);
+      written += take;
+      if (take === head.length) this.#chunks.shift();
+      else this.#chunks[0] = head.subarray(take);
+    }
+    this.#totalLength -= count;
+    return out;
+  }
 
   push(chunk: Uint8Array): Buffer[] {
-    this.#buffer = Buffer.concat([this.#buffer, chunk]);
+    if (chunk.byteLength > 0) {
+      this.#chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+      this.#totalLength += chunk.byteLength;
+    }
     const frames: Buffer[] = [];
-    while (this.#buffer.length >= pngSignature.length) {
-      assert(this.#buffer.subarray(0, pngSignature.length).equals(pngSignature),
+    while (this.#totalLength >= pngSignature.length) {
+      assert(this.#matchesBytes(0, pngSignature),
         "Prepared Source decoder emitted invalid PNG data.");
       let cursor = pngSignature.length;
       let complete = false;
-      while (this.#buffer.length - cursor >= 12) {
-        const length = this.#buffer.readUInt32BE(cursor);
+      while (this.#totalLength - cursor >= 12) {
+        const length = this.#readUInt32BE(cursor);
         const end = cursor + 12 + length;
-        if (this.#buffer.length < end) break;
-        const type = this.#buffer.toString("ascii", cursor + 4, cursor + 8);
+        if (this.#totalLength < end) break;
+        const isEnd = this.#byteAt(cursor + 4) === 0x49 && this.#byteAt(cursor + 5) === 0x45
+          && this.#byteAt(cursor + 6) === 0x4e && this.#byteAt(cursor + 7) === 0x44;
         cursor = end;
-        if (type !== "IEND") continue;
-        frames.push(Buffer.from(this.#buffer.subarray(0, cursor)));
-        this.#buffer = this.#buffer.subarray(cursor);
+        if (!isEnd) continue;
+        frames.push(this.#consume(cursor));
         complete = true;
         break;
       }
@@ -93,7 +133,7 @@ class PngFrameParser {
   }
 
   finish(): void {
-    assert(this.#buffer.length === 0, "Prepared Source decoder ended inside a PNG frame.");
+    assert(this.#totalLength === 0, "Prepared Source decoder ended inside a PNG frame.");
   }
 }
 

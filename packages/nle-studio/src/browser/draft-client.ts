@@ -14,8 +14,19 @@ export class NleDraftClient {
   #draft: Draft | undefined;
   #barrier: Promise<unknown> = Promise.resolve();
   #pendingCommit: Promise<NleStudioOperationReceipt> | undefined;
+  readonly #owned = new Set<string>();
   constructor(readonly revision: () => number, readonly present: (preview: NleStudioPreviewProjection) => void,
     readonly error: (error: unknown) => void) {}
+
+  #track(id: string): void {
+    this.#owned.delete(id);
+    this.#owned.add(id);
+    while (this.#owned.size > 64) this.#owned.delete(this.#owned.keys().next().value!);
+  }
+
+  owns(id: string | undefined): boolean {
+    return id !== undefined && this.#owned.has(id);
+  }
 
   #open(edit: NleDraftEdit, revision?: number): Draft {
     const key = target(edit);
@@ -23,7 +34,9 @@ export class NleDraftClient {
     const ownCommit = revision === undefined ? this.#pendingCommit : undefined;
     const requestedRevision = revision ?? this.revision();
     this.cancel();
-    const draft: Draft = { id: crypto.randomUUID(), target: key, sequence: 0, base: -1, sealed: false,
+    const id = crypto.randomUUID();
+    this.#track(id);
+    const draft: Draft = { id, target: key, sequence: 0, base: -1, sealed: false,
       begin: Promise.resolve() };
     draft.begin = this.#barrier.then(async () => {
       draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).status.projectRevision;
@@ -78,6 +91,7 @@ export class NleDraftClient {
 
   async discardUnclaimed(id: string): Promise<void> {
     if (this.#draft !== undefined) return;
+    this.#track(id);
     const operation = this.#barrier.then(() => send({ kind: "cancel", id }));
     this.#barrier = operation.catch(error => this.error(error));
     const result = await operation;
@@ -90,7 +104,12 @@ export class NleDraftClient {
       return await sendCommand(command);
     }
     const { expectedProjectRevision: _revision, ...edit } = command;
-    const draft = this.#open(edit, command.expectedProjectRevision);
+    const key = target(edit);
+    if (this.#draft?.target !== key || this.#draft.sealed) {
+      this.cancel(); await this.#barrier;
+      return await sendCommand(command);
+    }
+    const draft = this.#draft;
     draft.sealed = true; delete draft.pending; this.#draft = undefined;
     const operation = (async () => {
       await draft.begin;

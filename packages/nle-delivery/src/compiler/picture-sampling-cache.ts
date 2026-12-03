@@ -99,6 +99,9 @@ export class NlePictureSamplingCache {
       for (const id of dirty)
         for (const parent of index.parents.get(id) ?? [])
           dirty.add(parent);
+      for (const [key, record] of this.#records)
+        if (record.graph === next.id && dirty.has(record.node))
+          this.#records.delete(key);
       this.#dirty.set(next.id, dirty);
       index.graph = next;
       return true;

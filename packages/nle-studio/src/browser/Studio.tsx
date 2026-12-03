@@ -476,6 +476,7 @@ export function Studio() {
     let active = true;
     let scheduled = false;
     let open = false;
+    let latestStatus: NleStudioOpenProjection["status"] | undefined;
     const pending = new Set<NleStudioInvalidation>();
     const schedule = () => {
       if (scheduled) return;
@@ -484,11 +485,13 @@ export function Studio() {
         scheduled = false;
         if (!active) return;
         const invalidated = [...pending];
+        const status = latestStatus;
         pending.clear();
+        latestStatus = undefined;
         const previous = sessionRef.current;
         const reread = open || previous === undefined;
         open = false;
-        let projection = reread ? await readOpen() : await refreshOpen(previous!, { invalidated });
+        let projection = reread ? await readOpen() : await refreshOpen(previous!, { ...(status === undefined ? {} : { status }), invalidated });
         if (previous === undefined && projection.status.draft !== undefined) {
           await drafts.discardUnclaimed(projection.status.draft.id);
           projection = await readOpen();
@@ -506,6 +509,8 @@ export function Studio() {
       ready: () => { setFailure(undefined); open = true; schedule(); },
       change: event => {
         if (event.scope === "action") return;
+        if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
+        latestStatus = event.status;
         for (const projection of event.invalidated) pending.add(projection);
         schedule();
       },

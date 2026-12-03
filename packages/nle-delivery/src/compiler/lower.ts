@@ -264,7 +264,7 @@ function pictureProcessNode(
   parent: LocalTemporalDomain,
   itemClock?: TemporalMap,
 ): string {
-  const effect = host.resolvePictureOperator(process, context);
+  const effect = host.resolvePictureOperator(process, context, context.scope.item.id);
   const id = `${context.scope.item.id}:picture-operator:${process.id}`;
   if ("rgbTransfer" in effect) {
     const { linear, correction, lut, detail } = effect.rgbTransfer;
@@ -273,16 +273,25 @@ function pictureProcessNode(
     return id;
   }
   const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
+  const controlMappings = bindControls(process.id, effect.controls, context.controlDuration,
+    control => itemClock === undefined
+      ? operatorControlMapping(mapping, context.scope.item.start, parent, control)
+      : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
+        target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
+      }] })));
+  if ("spatial" in effect) {
+    nodes[id] = { kind: "spatial", input, spatial: effect.spatial, controlMappings };
+    return id;
+  }
+  if ("shader" in effect) {
+    nodes[id] = { kind: "shader", inputs: { signal: input }, shader: effect.shader, controlMappings };
+    return id;
+  }
   nodes[id] = {
     kind: "apply",
     visual: effect.visual,
     inputs: { signal: input },
-    controlMappings: bindControls(process.id, effect.controls, context.controlDuration,
-      control => itemClock === undefined
-        ? operatorControlMapping(mapping, context.scope.item.start, parent, control)
-        : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
-          target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
-        }] }))),
+    controlMappings,
   };
   return id;
 }
@@ -295,7 +304,7 @@ function audioProcessNode(
   host: NleRenderResolver,
   parent: LocalTemporalDomain,
 ): string {
-  const effect = host.resolveAudioOperator(process, context);
+  const effect = host.resolveAudioOperator(process, context, context.scope.item.id);
   const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
   const id = `${context.scope.item.id}:audio-operator:${process.id}`;
   nodes[id] = {
@@ -407,8 +416,14 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
   const finish = () => ({ occurrences, pictureNodes, audioNodes, itemPictureRoots, itemAudioRoots, placements, movingRoom });
   const range = { start: item.start, end: nleItemEnd(item) };
   const pictureRange = limitProgrammeRange(pictureWindow ?? range, duration);
+  const activePicture = needsPicture && compareExactTemporalValues(pictureRange.start, pictureRange.end) < 0;
+  if (needsPicture && !activePicture) {
+    pictureNodes[id] = { kind: "transparent", spatialDomain: pictureDomain };
+    itemPictureRoots.set(id, id);
+    if (!needsAudio) return finish();
+  }
   const authoredTime = sealLocalTemporalDomain({ id: `${id}:time`, duration: item.duration });
-  const localRange = pictureRange === range ? undefined : {
+  const localRange = !activePicture || pictureRange === range ? undefined : {
     start: subtractExactTemporalValues(pictureRange.start, item.start),
     end: subtractExactTemporalValues(pictureRange.end, item.start),
   };
@@ -418,7 +433,7 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
   const itemClock = localRange === undefined ? undefined : { pieces: pictureItemClock(item.duration, localRange) };
   const placementClock = itemClock === undefined ? undefined
     : operatorControlMapping(itemClock, pictureRange.start, domain, authoredTime);
-  const layout = needsPicture ? resolveNlePictureLayout(item.picture!.layout) : undefined;
+  const layout = activePicture ? resolveNlePictureLayout(item.picture!.layout) : undefined;
   const extendedSource = (source: LocalTemporalDomain, readable?: readonly TemporalRange[]) => localRange === undefined
     ? item.sourceTime : selectItemPictureSource(item.sourceTime, authoredTime, source, localRange, readable, (edge, observation) => {
       const room = movingRoom.get(id) ?? {};
@@ -459,15 +474,15 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
 
   if (item.source === "composition") {
     const source = findNleComposition(project, item.composition);
-    const key = JSON.stringify([source.id, needsPicture, needsAudio]);
+    const key = JSON.stringify([source.id, activePicture, needsAudio]);
     let child = children.get(key);
     if (child === undefined) {
-      const lowered = lowerComposition(project, source, host, { picture: needsPicture, audio: needsAudio }, children, record, context.selection);
+      const lowered = lowerComposition(project, source, host, { picture: activePicture, audio: needsAudio }, children, record, context.selection);
       child = lowered.picture === undefined && lowered.audio === undefined ? lowered : sealCompilationGraph(lowered, false);
       children.set(key, child);
     }
     const mapping = nleCompositionSourceMap(item, child.domain);
-    if (needsPicture) {
+    if (activePicture) {
       const body = `${id}:composition-picture`;
       pictureNodes[body] = { kind: "composition", child, start: item.start, mapping };
       let input = body;
@@ -506,9 +521,9 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
   }
 
   const resolved = resolveItem(project, track, item, host);
-  const picture = needsPicture ? resolved.picture : undefined;
+  const picture = activePicture ? resolved.picture : undefined;
   const audio = needsAudio ? resolved.audio : undefined;
-  assert(!needsPicture || picture !== undefined, `NLE Item ${id} requires a Picture source.`);
+  assert(!activePicture || picture !== undefined, `NLE Item ${id} requires a Picture source.`);
   assert(!needsAudio || audio !== undefined, `NLE Item ${id} requires an Audio source.`);
   const reconstruction = "asset" in item ? item.picture?.reconstruction : undefined;
   const member = resolved.content.kind === "media" ? resolved.content.media.interpretation.picture : undefined;
@@ -682,15 +697,14 @@ function lowerComposition(
     });
     const applied = `${value.id}:apply`;
     const restricted = `${value.id}:range`;
-    pictureNodes[applied] = {
-      kind: "apply",
-      visual: effect.visual,
-      inputs: {
-        outgoing: resolveMatteRoot(value.outgoing),
-        incoming: resolveMatteRoot(value.incoming),
-      },
-      controlMappings: linearControlMappings(value.id, effect.controls, start, transitionDomain.duration),
+    const inputs = {
+      outgoing: resolveMatteRoot(value.outgoing),
+      incoming: resolveMatteRoot(value.incoming),
     };
+    const controlMappings = linearControlMappings(value.id, effect.controls, start, transitionDomain.duration);
+    pictureNodes[applied] = "shader" in effect
+      ? { kind: "shader", shader: effect.shader, inputs, controlMappings }
+      : { kind: "apply", visual: effect.visual, inputs, controlMappings };
     pictureNodes[restricted] = {
       kind: "restrict",
       input: applied,

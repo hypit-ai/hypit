@@ -11,6 +11,7 @@ export type HtmlCanvas = {
   readonly width: number;
   readonly height: number;
   readonly background: string;
+  readonly alpha?: "opaque" | "straight";
 };
 
 export type HtmlFrameSpan = {
