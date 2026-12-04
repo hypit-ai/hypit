@@ -134,8 +134,8 @@ function normalizeHypiHubRequest(
     return { model: request.model, input: canonicalize(input) };
   }
 
-  // Audio mappings already use HypiHub's public /audio/speech vocabulary.
   if (mapping.result === "audio") {
+    if (mapping.capability.name === "noiz-voice-clone") delete input.denoise;
     return { model: request.model, input: canonicalize(input) };
   }
 

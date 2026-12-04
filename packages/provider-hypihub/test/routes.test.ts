@@ -315,7 +315,6 @@ test("Noiz audio routes map text-to-sound immediately and YuE2 music/cover async
   assert.deepEqual((await vcPrepared.compile(resolveAudio)).input, {
     input: "Cloned line",
     reference_audio: ["data:audio/wav;base64,AQID"],
-    denoise: true,
   });
 
   const music = hypiHubRoutes.find((item) => item.capability.name === "noiz-yue2-music")!;

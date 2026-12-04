@@ -61,10 +61,13 @@ placing it on `audio:Track`.
 | --- | --- | --- |
 | `<noiz:Tts/>` | Text-to-speech with a Noiz voice ID (optional `v1`–`v3`, speed, emotion) | `text` (Text, ≤5000 chars), `voice-id`, optional `model-id`, `output-format`, `speed`, `target-lang` |
 | `<noiz:VoiceDesign/>` | Create a reusable voice preview | `description` (Text), `picture` (image Resource), or both |
-| `<noiz:VoiceClone/>` | Zero-shot voice cloning from a reference audio sample | `text` (Text, ≤5000 chars), `voice-reference` (WAV/MP3/M4A Blob ≤25 MB), optional `denoise`, `model-id`, `speed` |
+| `<noiz:VoiceClone/>` | One-shot voice cloning from a reference audio sample | `text` (Text, ≤5000 chars), `voice-reference` (WAV/MP3/M4A Blob, ≥3 seconds, ≤25 MB), optional `model-id`, `speed` |
 | `<noiz:SoundEffect/>` | Short foley, transitions, UI/reveal hits, room ambience (1–30s) | `prompt` (Text, ≤500 chars), optional `duration`, `output-format` (`wav`\|`mp3`) |
 | `<noiz:Music/>` | Original vocal songs/themes (YuE2; requires lyrics, no instrumental-only mode) | `prompt` (Text), one of `lyrics` or `lyrics-prompt`, optional `abc`, `cot`, `vocal-gender` |
 | `<noiz:MusicCover/>` | Re-arranging or re-singing an existing audio track with new lyrics/style | `source-audio` (audio Blob ≤100 MB), `lyrics`, `melody-adherence` (`high`\|`main_melody`), `music-description` or `style` |
+
+Choose a built-in `voice-id` from the [Noiz model package catalogue](https://github.com/hypit-ai/hypit/blob/main/packages/noiz-audio/README.md#tts-noiz-tts).
+For a designed voice, pass the Voice Design `.audio` output to Voice Clone as `voice-reference`.
 
 ```svml
 <import as="noiz" from="@hypit/noiz-audio@1"/>
