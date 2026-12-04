@@ -11,7 +11,7 @@ import {
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
 import { NodeProjectMediaService } from "@hypit/media-asset/service/node";
 import { mediaFileExtension } from "@hypit/media-local";
-import type { ProjectHostContext } from "@hypit/project";
+import { errorCategory, type ProjectHostContext } from "@hypit/project";
 import {
   CanvasError, bindingValues, identity, readAddress, readModelId, readMediaReference, readSelection, record, sameAddress, text,
   type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasRecipeNode,
@@ -100,6 +100,14 @@ function restrictionsOf(endpoint: ExecutionEndpointProjection | undefined): read
 }
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+/** Wrap a lower owner's failure for this input: its code, message and category stay, the node and input are added. */
+function inputFailure(error: unknown, node: string, input: string): CanvasError {
+  const lower = error !== null && typeof error === "object" ? error as { code?: unknown; category?: unknown } : {};
+  const code = error instanceof CanvasError ? error.code
+    : typeof lower.code === "string" && lower.code.length > 0 ? lower.code : "input-unavailable";
+  const category = error instanceof CanvasError ? error.category : errorCategory(lower.category);
+  return new CanvasError(code, errorMessage(error), { node, input }, category);
+}
 function get<T>(map: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
   return map !== undefined && Object.hasOwn(map, key) ? map[key] : undefined;
 }
@@ -812,7 +820,7 @@ export class CanvasOperations {
           }
           sources.push(source);
         } catch (error) {
-          throw new CanvasError(error instanceof CanvasError ? error.code : "input-unavailable", errorMessage(error), { node: node.id, input: name });
+          throw inputFailure(error, node.id, name);
         }
       }
       entries.push([name, "items" in binding ? values : values[0]!]);
@@ -930,7 +938,8 @@ export class CanvasOperations {
             }
           }
         } catch (error) {
-          recordMissing({ code: error instanceof CanvasError ? error.code : "input-unavailable", message: errorMessage(error), input: name });
+          const failure = inputFailure(error, node.id, name);
+          recordMissing({ code: failure.code, message: failure.message, input: name });
           synthesized.add(name);
           values.push(stageDraft(field.media));
         }

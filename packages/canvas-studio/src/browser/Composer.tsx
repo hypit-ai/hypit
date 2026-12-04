@@ -126,9 +126,9 @@ type ResolvedMediaSlot = {
   readonly activates?: Readonly<Record<string, JsonValue>> | undefined;
 };
 
-function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pick, busy }: {
+function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pick, busy, missing }: {
   node: Recipe; slot: ResolvedMediaSlot; board: CanvasDocument; catalog: Catalog; revision: string;
-  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
+  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; missing: boolean;
 }) {
   const { field, label, activates } = slot;
   const [dragging, setDragging] = useState<number>();
@@ -156,7 +156,7 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
     writeList(next);
   };
 
-  return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}`}>
+  return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}${missing ? " is-missing" : ""}`}>
     <span className="generation-reference-label">
       <span>{label}</span>
       {list && <span className="canvas-reference-capacity" role="status">{uploading ? t("Importing…", "导入中…")
@@ -219,14 +219,14 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
   </div>;
 }
 
-function SurfaceMediaBar({ node, slots, board, catalog, revision, locate, pick, busy }: {
+function SurfaceMediaBar({ node, slots, board, catalog, revision, locate, pick, busy, missingInputs }: {
   node: Recipe; slots: readonly ResolvedMediaSlot[]; board: CanvasDocument; catalog: Catalog; revision: string;
-  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
+  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; missingInputs: ReadonlySet<string>;
 }) {
   if (!slots.length) return null;
   return <div className="generation-reference-groups">
     {slots.map(slot => <ReferenceFieldGroup key={slot.field.name} node={node} slot={slot}
-      board={board} catalog={catalog} revision={revision}
+      board={board} catalog={catalog} revision={revision} missing={missingInputs.has(slot.field.name)}
       locate={locate} pick={pick} busy={busy}/>)}
   </div>;
 }
@@ -537,7 +537,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     </div>
     <div className="generation-composer-scroll">
       <div className="generation-compose-form">
-        <SurfaceMediaBar node={node} slots={mediaSlots} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy}/>
+        <SurfaceMediaBar node={node} slots={mediaSlots} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy} missingInputs={missingInputs}/>
 
         {contentBlocks.length > 0 && <div className={`generation-text-blocks${namedContent ? " is-multi" : ""}${mediaSlots.length === 0 ? " no-media" : ""}`}>
           {contentBlocks.map(({ block, field, toggleField }) => {

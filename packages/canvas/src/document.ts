@@ -50,9 +50,11 @@ const categories: Readonly<Record<string, ErrorCategory>> = {
 
 export class CanvasError extends Error {
   readonly category: ErrorCategory;
-  constructor(readonly code: string, message: string, readonly subject?: { readonly node?: string; readonly input?: string }) {
+  /** `category` carries a lower owner's classification when Canvas wraps its failure; otherwise the code decides. */
+  constructor(readonly code: string, message: string, readonly subject?: { readonly node?: string; readonly input?: string },
+    category?: ErrorCategory) {
     super(message);
-    this.category = categories[code] ?? "internal";
+    this.category = category ?? categories[code] ?? "internal";
   }
 }
 

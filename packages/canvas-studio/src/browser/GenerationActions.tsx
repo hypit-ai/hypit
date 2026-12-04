@@ -62,6 +62,23 @@ function readinessSummary(receipt: CanvasQuoteReceipt, model?: CanvasModel): str
 
 type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string };
 
+/** Media assets this card names; a quote stands on them, so their availability joins its key. */
+function referencedMedia(node: Recipe): readonly string[] {
+  const paths = new Set<string>();
+  const walk = (value: unknown): void => {
+    if (value === null || typeof value !== "object") return;
+    const media = (value as { media?: unknown }).media;
+    if (media !== null && typeof media === "object" && typeof (media as { path?: unknown }).path === "string") {
+      paths.add((media as { path: string }).path);
+      return;
+    }
+    const items = (value as { items?: unknown }).items;
+    if (Array.isArray(items)) for (const item of items) walk(item);
+  };
+  for (const value of Object.values(node.recipe.inputs)) walk(value);
+  return [...paths].sort();
+}
+
 export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   node: Recipe;
   catalog: Catalog;
@@ -81,9 +98,11 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   const chosen = target?.chosen ? target : undefined;
   const listed = listing(target?.environment);
   const endpoints = listed.filter(item => item.support.status !== "unavailable" || item.id === target?.endpoint);
-  // The Host announces when this card's request changes; Environment listings arrive with the catalog.
+  // The Host announces when this card's request changes; Environment listings and Media availability arrive with the catalog.
   const reachable = environments.map(item => [item.id, listing(item.id).map(endpoint => [endpoint.id, endpoint.support.status])]);
-  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint]);
+  const availability = new Map(catalog.media.entries.map(entry => [entry.reference.path, entry.state]));
+  const media = referencedMedia(node).map(path => [path, availability.get(path) ?? "absent"]);
+  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint, media]);
   const charge = quoted?.key === quoteKey ? quoted : undefined;
   const receipt = charge && "receipt" in charge ? charge.receipt : undefined;
   const submittable = receipt !== undefined && receipt.needs.length === 0 && receipt.target !== undefined;

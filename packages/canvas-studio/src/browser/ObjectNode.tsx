@@ -11,7 +11,7 @@ import { softEase, toolbarMotion } from "./motion.js";
 import { cardIcon, fieldLabel, MediaPreview, usePreview } from "./presentation.js";
 import { activePhases, type MediaCandidate, type RunEntries } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
-import { t } from "./ui.js";
+import { IconButton, t } from "./ui.js";
 import { nodeTitle, type Catalog } from "./wiring.js";
 
 type CardData = {
@@ -307,14 +307,14 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {issue && <p className="canvas-card-problem-reason" title={issue}>{issue}</p>}
         </div>
         <div className="canvas-card-problem-actions">
-          {data.onRetry && <button type="button" className="button" disabled={data.busy}
+          {data.onRetry && <IconButton label={isNeutralProblem ? t("Generate again", "重新生成") : t("Retry", "重试")} disabled={data.busy}
             onClick={event => { event.stopPropagation(); data.onRetry?.(); }}>
-            <RotateCw size={12}/>{isNeutralProblem ? t("Generate", "重新生成") : t("Retry", "重试")}
-          </button>}
-          {hasHistory && <button type="button" className="button"
+            <RotateCw size={14}/>
+          </IconButton>}
+          {hasHistory && <IconButton label={t("History", "查看历史")} aria-pressed={data.historyOpen}
             onClick={event => { event.stopPropagation(); data.onToggleHistory(); }}>
-            {t("History", "查看历史")}
-          </button>}
+            <History size={14}/>
+          </IconButton>}
         </div>
       </motion.div>}</AnimatePresence>
     </div>

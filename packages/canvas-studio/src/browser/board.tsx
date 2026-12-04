@@ -50,7 +50,7 @@ const multiSelection = ["Meta", "Control", "Shift"];
 const modelDragType = "application/x-hypit-canvas-model";
 const mediaDragType = "application/x-hypit-canvas-media";
 
-type BoardView = { viewport?: Viewport | undefined; trace?: string | undefined; snap?: boolean };
+type BoardView = { viewport?: Viewport | undefined; snap?: boolean };
 type Anchor = { id: string; side: ConnectorSide };
 type CreationMenu = { category?: Category; x: number; y: number; at: XYPosition; connector?: Anchor; start?: XYPosition; centred?: boolean };
 type ChoiceMenu = { x: number; y: number; title: string; items: AddNodeItem[]; cancelled?: (() => void) | undefined };
@@ -116,7 +116,7 @@ export function CanvasBoard(props: BoardProps) {
 function Canvas({ board, catalog, revision, busy }: BoardProps) {
   const reduced = useReducedMotion();
   const [initial] = useState(() => readView(board.id));
-  const [trace, setTrace] = useState(initial.trace);
+  const [trace, setTrace] = useState<string>();
   const [snap, setSnap] = useState(initial.snap ?? true);
   const [picked, setPicked] = useState<string[]>([]);
   const [inspecting, setInspecting] = useState<string>();
@@ -200,14 +200,14 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   }, [catalogKey]);
 
   function storeView(nextViewport = viewport.current) {
-    persist(board.id, { viewport: nextViewport, trace, snap });
+    persist(board.id, { viewport: nextViewport, snap });
   }
   useEffect(() => {
     storeView();
     const flush = () => { window.clearTimeout(saveViewport.current); storeView(flow.current?.getViewport() ?? viewport.current); };
     window.addEventListener("pagehide", flush);
     return () => { window.clearTimeout(saveViewport.current); window.removeEventListener("pagehide", flush); };
-  }, [board.id, trace, snap]);
+  }, [board.id, snap]);
 
   function mayPick(node: CanvasNode) {
     if (!pick || node.id === pick.node) return false;
@@ -866,6 +866,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     const run = (id: string) => { const action = zoomCommands.find(command => command.id === id); if (action && !action.disabled) { event.preventDefault(); action.run(); } };
     if (key === "escape") {
       if (historyNode) { setHistoryNode(undefined); return; }
+      if (trace) { setTrace(undefined); return; }
       setPick(undefined); setRail(undefined); setLibrary(undefined);
       if (!menu && !choices) clear();
     }
@@ -1022,6 +1023,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
               if (hand) return;
               if (pick) { chooseOnCanvas(node.data.node); return; }
               setWire(undefined);
+              setTrace(undefined);
               if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
                 setPicked([node.id]);
                 setInspecting(node.id);
@@ -1039,7 +1041,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
               event.preventDefault();
               if (!pick && !hand) openNodeMenu(node.data.node, event.clientX, event.clientY);
             }}
-            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) clear(); }}
+            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
             onMoveEnd={(_event, next) => {
               viewport.current = next;
               window.clearTimeout(saveViewport.current);

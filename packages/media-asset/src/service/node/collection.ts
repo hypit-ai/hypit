@@ -17,6 +17,18 @@ import type {
 } from "../index.js";
 import { nodeMediaLibraryFile } from "./library-file.js";
 
+/** A Media Asset whose manifest names a file the Project Boundary no longer holds. */
+export class ProjectMediaFileMissing extends Error {
+  readonly code = "media-file-missing";
+  readonly category = "precondition";
+  readonly subject: Readonly<{ media: string; file: string }>;
+  constructor(reference: MediaAssetReference, file: string) {
+    super(`Primary media file ${file} is missing.`);
+    this.name = "ProjectMediaFileMissing";
+    this.subject = { media: reference.path, file };
+  }
+}
+
 function portable(path: string): string {
   return path.split(sep).join("/");
 }
@@ -197,7 +209,14 @@ export function createNodeProjectMediaCollection(
       const target = manifest(reference);
       const { document, path } = readDocument(files, portable(relative(root, target)));
       return await resolveMediaAssetMedia(document, ({ mediaType }) => {
-        const { address, size } = files.resolve(primaryPath(path, document));
+        let resolved: ReturnType<ProjectMediaFiles["resolve"]>;
+        try { resolved = files.resolve(primaryPath(path, document)); }
+        catch (error) {
+          // A vanished file is authored state that is not ready, not a broken invariant.
+          if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") throw new ProjectMediaFileMissing(reference, document.media.file.path);
+          throw error;
+        }
+        const { address, size } = resolved;
         return { address, size, mediaType };
       });
     },

@@ -2085,7 +2085,8 @@
 
 /* The input a quote names as missing carries the same mark as the readiness text. */
 .generation-prompt.is-missing,
-.canvas-extended-field.is-missing {
+.canvas-extended-field.is-missing,
+.generation-reference-group.is-missing {
   border-radius: var(--radius-md);
   box-shadow: 0 0 0 1px var(--accent-glow);
 }
