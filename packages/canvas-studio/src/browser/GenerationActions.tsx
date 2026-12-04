@@ -62,11 +62,12 @@ function readinessSummary(receipt: CanvasQuoteReceipt, model?: CanvasModel): str
 
 type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string };
 
-export function GenerationActions({ node, catalog, busy, refresh }: {
+export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   node: Recipe;
   catalog: Catalog;
   busy: boolean;
   refresh: () => void;
+  onNeeds?: (fields: readonly string[]) => void;
 }) {
   const { targets, epochs } = useCanvasSession();
   const [quoted, setQuoted] = useState<Quote>();
@@ -123,10 +124,13 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
 
   const priced = receipt ? priceDisplay(receipt) : undefined;
   const readinessHint = receipt !== undefined && receipt.needs.length > 0 ? readinessSummary(receipt, model) : undefined;
-  const fallbackText = environments.length === 0 ? t("No target", "无执行目标")
+  const statusText = environments.length === 0 ? t("No target", "无执行目标")
     : busy ? t("Saving…", "保存中…")
-    : t("Quoting…", "报价中…");
-  const submitLabel = working ? t("Submitting…", "提交中…") : readinessHint ?? t("Generate", "生成");
+    : receipt === undefined ? t("Quoting…", "报价中…") : undefined;
+  const submitLabel = working ? t("Submitting…", "提交中…") : t("Generate", "生成");
+  useEffect(() => {
+    onNeeds?.(receipt?.needs.flatMap(item => item.input === undefined ? [] : [item.input]) ?? []);
+  }, [receipt, onNeeds]);
 
   return <>
     <div className="generation-run-controls">
@@ -136,11 +140,12 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
       {endpoints.length > 1 && target && <Picker label={t("Endpoint", "执行端点")} value={target.endpoint} disabled={busy || working}
         options={endpoints.map(item => ({ value: item.id, label: item.title }))}
         onChange={id => choose(target.environment, id)}/>}
-      <span className={`generation-cost${priced?.coin ? " is-credits" : ""}`} role="status">
-        {priced?.coin && <Coins size={13} aria-hidden="true"/>}
-        {(priced !== undefined || receipt === undefined || environments.length === 0 || busy)
-          && <span>{priced === undefined ? fallbackText : priced.free ? t("Free", "免费") : priced.value}</span>}
-      </span>
+      {priced !== undefined && <span className={`generation-cost${priced.coin ? " is-credits" : ""}`} role="status">
+        {priced.coin && <Coins size={13} aria-hidden="true"/>}
+        <span>{priced.free ? t("Free", "免费") : priced.value}</span>
+      </span>}
+      {(readinessHint !== undefined || statusText !== undefined)
+        && <span className="generation-needs" title={readinessHint}>{readinessHint ?? statusText}</span>}
       <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !submittable}
         onClick={() => { if (submittable) void submit(receipt!); }}>
         {working ? <LoaderCircle size={15} className="spinning"/> : <ArrowUp size={16}/>}

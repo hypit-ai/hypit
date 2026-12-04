@@ -2072,6 +2072,24 @@
 .generation-cost.is-credits { color: var(--text-secondary); }
 .generation-cost svg { color: var(--muted); }
 
+/* Readiness is its own line of text: what still prevents submission, never a price. */
+.generation-needs {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--font-size-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The input a quote names as missing carries the same mark as the readiness text. */
+.generation-prompt.is-missing,
+.canvas-extended-field.is-missing {
+  border-radius: var(--radius-md);
+  box-shadow: 0 0 0 1px var(--accent-glow);
+}
+
 .generation-composer .generation-submit {
   width: 32px;
   height: 32px;

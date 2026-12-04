@@ -8,6 +8,9 @@ import { popupMotion } from './motion.js';
 export type ReferenceEdgeData = {
   endpointActive?: boolean;
   dimmed?: boolean;
+  /** Which of several wires between the same pair of cards this is, and how many there are. */
+  lane?: number;
+  lanes?: number;
   disconnect?: () => void;
 };
 export type ReferenceCanvasEdge = Edge<ReferenceEdgeData, 'reference'>;
@@ -21,7 +24,10 @@ export type ReferenceCanvasEdge = Edge<ReferenceEdgeData, 'reference'>;
  *   selecting an edge shows a compact midpoint disconnect button without opening the Composer.
  */
 export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data }: EdgeProps<ReferenceCanvasEdge>) {
-  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: .25 });
+  // Duplicate wires between the same cards fan out symmetrically instead of drawing the same curve twice.
+  const lane = data?.lane ?? 0, lanes = data?.lanes ?? 1;
+  const curvature = .25 + (lanes > 1 ? (lane - (lanes - 1) / 2) * .3 : 0);
+  const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature });
   const [hovered, setHovered] = useState(false);
   const reduced = useReducedMotion();
   const endpoint = data?.endpointActive === true;

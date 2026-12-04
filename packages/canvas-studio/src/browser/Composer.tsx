@@ -285,6 +285,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   expanded: boolean; setExpanded: (next: boolean) => void;
 }) {
   const [advanced, setAdvanced] = useState(false);
+  // Inputs the latest quote reports as missing; editing them highlights the field itself.
+  const [missingInputs, setMissingInputs] = useState<ReadonlySet<string>>(() => new Set());
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
   const { targets } = useCanvasSession();
@@ -509,7 +511,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         placeholder={spec.placeholder} onSave={(next, at) => write(field, next, at)}/>;
     })();
 
-    return <div key={field.name} className="canvas-extended-field">
+    return <div key={field.name} className={`canvas-extended-field${missingInputs.has(field.name) ? " is-missing" : ""}`}>
       <span className="canvas-extended-label">{label}</span>
       {body}
     </div>;
@@ -540,7 +542,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
             const placeholder = block.placeholder;
             const emphasis = block.emphasis ?? (contentBlocks.length === 1 ? "primary" : "secondary");
             const linked = renderLinked(field);
-            return <div className={`generation-prompt ${emphasis}${namedContent ? " is-named" : ""}${disabledInput ? " is-disabled" : ""}${collapsedByToggle ? " is-collapsed" : ""}`} key={field.name}>
+            return <div className={`generation-prompt ${emphasis}${namedContent ? " is-named" : ""}${disabledInput ? " is-disabled" : ""}${collapsedByToggle ? " is-collapsed" : ""}${missingInputs.has(field.name) ? " is-missing" : ""}`} key={field.name}>
               {(namedContent || toggleField) && <div className="generation-prompt-label">
                 <span className="generation-prompt-heading">
                   <span>{heading}</span>
@@ -602,7 +604,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         {extendedSections.length > 0 && <IconButton label={t("More settings", "更多设置")} aria-expanded={advanced}
           onClick={() => setAdvanced(value => !value)}><Settings2 size={15}/></IconButton>}
       </div>
-      {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}/>}
+      {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
+        onNeeds={fields => setMissingInputs(new Set(fields))}/>}
     </footer>
 
     {switching && <Dialog title={t("Switch model", "切换模型")} close={() => setSwitching(undefined)}>

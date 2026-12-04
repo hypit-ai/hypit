@@ -399,8 +399,19 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects]);
 
   const hasFocus = picked.length > 0 || wire !== undefined;
+  // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
+  const lanes = new Map<string, number>();
+  for (const link of links) {
+    const pair = `${link.source.node}→${link.target}`;
+    lanes.set(pair, (lanes.get(pair) ?? 0) + 1);
+  }
+  const laneOf = new Map<string, number>();
   const edges: ReferenceCanvasEdge[] = links.map(link => {
     const id = wireId(link);
+    const pair = `${link.source.node}→${link.target}`;
+    const lane = laneOf.get(pair) ?? 0;
+    laneOf.set(pair, lane + 1);
+    const lanesIn = lanes.get(pair) ?? 1;
     const endpointActive = picked.includes(link.source.node) || picked.includes(link.target) || Boolean(tracing?.edges.has(id));
     const isSelected = wire === id;
     return {
@@ -410,6 +421,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
       data: {
         endpointActive,
         dimmed: hasFocus && !endpointActive && !isSelected,
+        ...(lanesIn > 1 ? { lane, lanes: lanesIn } : {}),
         disconnect: () => disconnectWire(link),
       },
       className: tracing ? tracing.edges.has(id) ? "graph-trace-edge" : "graph-trace-ghost" : "",
@@ -825,6 +837,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     void commit(commands, revision).then(() => {
       const ids = [...copies.values()];
       setPicked(ids); setInspecting(ids.length === 1 ? ids[0] : undefined);
+      setWire(undefined); setHistoryNode(undefined); setRenamingNode(undefined);
       setLocating({ ids, origin, fresh: true });
     }).catch(() => {});
   }

@@ -68,6 +68,17 @@ export function requestedTarget(node: string): { readonly environment?: string; 
 export function notify(message: string, problem = false) { update({ notice: { message, problem } }); }
 export function report(error: unknown) { notify(error instanceof Error ? error.message : String(error), true); }
 
+/** A Host that cannot serve a request now is retried quietly; reads are safe to repeat. */
+let retryTimer: number | undefined;
+function retryReads() {
+  if (retryTimer !== undefined) return;
+  retryTimer = window.setTimeout(() => {
+    retryTimer = undefined;
+    void refreshBoard().catch(report);
+    void refreshCatalog().catch(report);
+  }, 3000);
+}
+
 export const requestEpoch = (epochs: Epochs, node: string) => `${epochs.all}:${epochs.request[node] ?? 0}`;
 export const runsEpoch = (epochs: Epochs, node: string) => `${epochs.all}:${epochs.runs[node] ?? 0}`;
 
@@ -126,8 +137,17 @@ function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
   const result = queue.then(async () => {
     try { return await run(); }
     catch (error) {
-      if (error instanceof RequestError && (error.category === "conflict" || error.category === "precondition")) {
-        await refreshBoard().catch(report);
+      if (error instanceof RequestError) {
+        if (error.category === "conflict" || error.category === "precondition") await refreshBoard().catch(report);
+        if (error.category === "unauthorized") {
+          notify(t("Authorization expired. Reopen the canvas with hypit open.", "授权已过期，请用 hypit open 重新打开画布。"), true);
+          throw error;
+        }
+        if (error.category === "unavailable") {
+          notify(t("The Host is temporarily unavailable. Retrying shortly.", "服务暂时不可用，稍后自动重试。"), true);
+          retryReads();
+          throw error;
+        }
       }
       report(error);
       throw error;
