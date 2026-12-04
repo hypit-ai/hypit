@@ -1,7 +1,9 @@
 import { createContext, useContext, useState } from 'react';
 import { BaseEdge, EdgeLabelRenderer, Position, getBezierPath, type ConnectionLineComponentProps, type Edge, type EdgeProps } from '@xyflow/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { X } from 'lucide-react';
 import { t } from './locale.js';
+import { popupMotion } from './motion.js';
 
 export type ReferenceEdgeData = {
   endpointActive?: boolean;
@@ -21,6 +23,7 @@ export type ReferenceCanvasEdge = Edge<ReferenceEdgeData, 'reference'>;
 export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data }: EdgeProps<ReferenceCanvasEdge>) {
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition, curvature: .25 });
   const [hovered, setHovered] = useState(false);
+  const reduced = useReducedMotion();
   const endpoint = data?.endpointActive === true;
   const active = Boolean(selected || endpoint);
   const dimmed = !active && !hovered && data?.dimmed === true;
@@ -31,15 +34,19 @@ export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePo
       {['haze', 'tail', 'tail-strong', 'body', 'body-strong', 'core', 'head'].map(layer =>
         <path key={layer} className={`graph-edge-pulse graph-edge-pulse-${layer}`} pathLength={100} d={path} aria-hidden="true"/>)}
     </g>
-    {selected && data?.disconnect && <EdgeLabelRenderer>
-      <button type="button" className="graph-edge-disconnect nodrag nopan"
-        style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}
-        aria-label={t('Disconnect reference', '断开连线')} title={t('Disconnect reference', '断开连线')}
-        onPointerDown={event => event.stopPropagation()}
-        onClick={event => { event.stopPropagation(); data.disconnect?.(); }}>
-        <X size={12} aria-hidden="true"/>
-      </button>
-    </EdgeLabelRenderer>}
+    <EdgeLabelRenderer>
+      <div className="graph-edge-disconnect-anchor nodrag nopan"
+        style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)` }}>
+        <AnimatePresence>{selected && data?.disconnect && <motion.button key="disconnect" type="button"
+          className="graph-edge-disconnect"
+          {...popupMotion(reduced, .6)}
+          aria-label={t('Disconnect reference', '断开连线')} title={t('Disconnect reference', '断开连线')}
+          onPointerDown={event => event.stopPropagation()}
+          onClick={event => { event.stopPropagation(); data.disconnect?.(); }}>
+          <X size={12} aria-hidden="true"/>
+        </motion.button>}</AnimatePresence>
+      </div>
+    </EdgeLabelRenderer>
   </>;
 }
 

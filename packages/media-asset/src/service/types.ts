@@ -4,8 +4,11 @@ import type { MediaAssetDocument, MediaAssetReference } from "../index.js";
 
 export interface ProjectMediaFiles {
   resolve(path: string): { readonly path: string; readonly address: string; readonly size: number; readonly version: string };
-  read(path: string): { readonly path: string; readonly bytes: Uint8Array };
+  read(path: string): { readonly path: string; readonly version: string; readonly bytes: Uint8Array };
 }
+
+/** What an entry presents: a constant Picture, a signal Picture, or Audio alone. */
+export type ProjectMediaFamily = "image" | "video" | "audio";
 
 export type ProjectMediaCatalogPicture = {
   readonly kind: "constant" | "signal";
@@ -23,6 +26,7 @@ export type ProjectMediaCatalogEntry =
       readonly mediaType: string;
       readonly adoptedAt: string;
       readonly displayName: string;
+      readonly family: ProjectMediaFamily;
       readonly fileExtension?: string;
       readonly duration?: ExactTemporalValue;
       readonly picture?: ProjectMediaCatalogPicture;

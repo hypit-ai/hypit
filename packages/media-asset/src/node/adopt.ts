@@ -1,6 +1,6 @@
 import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { createMediaAssetDocument } from "../index.js";
+import { createMediaAssetDocument, normalizeMediaAssetDisplayName } from "../index.js";
 import type {
   MediaAdoptionContext,
   MediaAssetDocument,
@@ -15,6 +15,7 @@ export type AdoptMediaFileRequest = {
   readonly mediaType: string;
   readonly filePolicy?: "copy" | "link";
   readonly mediaFile?: string;
+  readonly displayName?: string;
 };
 
 export type AdoptMediaFileHost = {
@@ -109,7 +110,8 @@ export async function adoptMediaFile(
     }
     checkCancelled(context);
     report(context, "publish", source, asset);
-    document = createMediaAssetDocument({ file, interpretation, adoptedAt: new Date().toISOString() });
+    document = createMediaAssetDocument({ file, interpretation, adoptedAt: new Date().toISOString(),
+      ...(request.displayName === undefined ? {} : { displayName: normalizeMediaAssetDisplayName(request.displayName) }) });
     await writeMediaAssetDocumentFile(asset, document);
   } catch (error) {
     if (createdMedia) await rm(mediaPath, { force: true });

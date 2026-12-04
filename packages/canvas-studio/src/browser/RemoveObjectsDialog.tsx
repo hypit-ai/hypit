@@ -1,4 +1,3 @@
-import { modelId } from "@hypit/canvas";
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
@@ -60,7 +59,7 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
       links.every(link => {
         const target = nodes.get(link.target);
         if (!target || !("recipe" in target)) return false;
-        const model = catalog.models.find(model => model.id === modelId(target.recipe.model));
+        const model = catalog.models.find(model => model.id === target.recipe.model);
         const field = model && activeFields(target, model).find(field => field.name === link.input);
         return field && supplies(node, output, field, catalog) && !dependsOn(kept, node.id, link.target);
       }) ? [{ source: { node: node.id, output }, value: portKey({ node: node.id, output }),

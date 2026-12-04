@@ -22,6 +22,8 @@ export function readProjectMediaAssetEdit(value: unknown): ProjectMediaAssetEdit
 }
 
 export class ProjectMediaAssetRevisionConflict extends Error {
+  readonly category = "conflict";
+  readonly code = "media-catalog-changed";
   constructor(expected: number, actual: number) {
     super(`Project Media Catalog changed: expected generation ${expected}, found ${actual}.`);
     this.name = "ProjectMediaAssetRevisionConflict";

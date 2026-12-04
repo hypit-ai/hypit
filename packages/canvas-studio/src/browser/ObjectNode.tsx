@@ -1,11 +1,13 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Handle, NodeResizeControl, Position, useStore, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ChevronLeft, ChevronRight, CircleAlert, Clock3, Expand, FileWarning, History, LoaderCircle, MoreHorizontal, Plus, RotateCw, Square,
 } from "lucide-react";
 import type { CanvasNode, CanvasPlacement, CanvasSelection } from "@hypit/canvas";
 import { followConnector, releaseConnector, type ConnectorSide } from "./connectorGlyph.js";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
+import { softEase, toolbarMotion } from "./motion.js";
 import { cardIcon, fieldLabel, MediaPreview, usePreview } from "./presentation.js";
 import { activePhases, type MediaCandidate, type RunEntries } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
@@ -24,7 +26,6 @@ type CardData = {
   selection?: CanvasSelection | undefined;
   specHint?: string | undefined;
   audioCaption?: string | undefined;
-  waitingUpstream: boolean;
   mediaMissing?: { readonly name: string; readonly reason?: string } | undefined;
   awaiting: boolean;
   singleSelected: boolean;
@@ -162,6 +163,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
   const media = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const reduced = useReducedMotion();
 
   useEffect(() => {
     if (!media.current) return;
@@ -210,7 +212,8 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
       </span>}
     </header>
 
-    {showToolbar && <div className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("Node actions", "节点操作")}
+    <AnimatePresence>{showToolbar && <motion.div key="toolbar" className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("Node actions", "节点操作")}
+      {...toolbarMotion(reduced)}
       onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       {hasHistory && <div className="graph-node-history-pill">
@@ -232,7 +235,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           const rect = event.currentTarget.getBoundingClientRect();
           data.onOpenContextMenu(rect.left, rect.bottom + 6);
         }}><MoreHorizontal size={14}/></button>
-    </div>}
+    </motion.div>}</AnimatePresence>
 
     <div className="canvas-object-content" ref={media}>
       {resource ? <div className={`graph-object-media${isImage ? " is-image" : ""}${data.manualSize ? " is-manual" : ""}`}>
@@ -260,20 +263,19 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           <div className="canvas-empty-wave" aria-hidden="true">
             {emptyAudioBars.map((height, index) => <i key={index} style={{ height: `${Math.round(height * 100)}%` }}/>)}
           </div>
-          {(data.audioCaption || data.specHint || data.waitingUpstream) && <div className="canvas-empty-audio-meta">
+          {(data.audioCaption || data.specHint) && <div className="canvas-empty-audio-meta">
             <span className="canvas-empty-spec">{data.audioCaption || data.specHint}</span>
-            {data.waitingUpstream && <span className="canvas-empty-status">{t("Waiting for upstream", "等待上游")}</span>}
           </div>}
         </> : <>
           <Icon size={22} className="canvas-empty-icon" aria-hidden="true"/>
           {data.specHint && <span className="canvas-empty-spec">{data.specHint}</span>}
-          {data.waitingUpstream && <span className="canvas-empty-status">
-            <Clock3 size={11} aria-hidden="true"/>{t("Waiting for upstream", "等待上游")}
-          </span>}
         </>}
       </div> : null}
 
-      {active && <div className={`canvas-card-generating${isQueued ? " is-queued" : " is-running"}${isAudio ? " is-audio" : ""}`}>
+      <AnimatePresence>{active && <motion.div key="generating"
+        className={`canvas-card-generating${isQueued ? " is-queued" : " is-running"}${isAudio ? " is-audio" : ""}`}
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        transition={{ duration: reduced ? 0 : .18, ease: softEase }}>
         {!isAudio && <div className="canvas-card-sheen" aria-hidden="true"/>}
         {isAudio && <div className="canvas-generating-eq" aria-hidden="true">
           {generatingAudioBars.map((height, index) => <i key={index}
@@ -283,15 +285,18 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {PhaseIcon && <PhaseIcon size={13} className={!isQueued ? "spinning" : undefined} aria-hidden="true"/>}
           <span>{data.awaiting ? t("Saving result…", "正在保存结果…") : run ? fieldLabel(run.phase) : t("Generating…", "生成中…")}</span>
           {progress && <span className="canvas-card-progress">{progress}</span>}
-          {run && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
-            aria-label={t("Cancel run", "取消生成")} title={t("Cancel run", "取消生成")}
+          {run?.phase === "queued" && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
+            aria-label={t("Cancel queued run", "取消排队")} title={t("Cancel queued run", "取消排队")}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); data.onCancelRun?.(); }}>
             <Square size={10}/>
           </button>}
         </div>
-      </div>}
+      </motion.div>}</AnimatePresence>
 
-      {problem && !active && <div className={`canvas-card-problem nodrag nopan${isNeutralProblem ? " is-neutral" : ""}${isAudio ? " is-audio" : ""}`}
+      <AnimatePresence>{problem && !active && <motion.div key="problem"
+        className={`canvas-card-problem nodrag nopan${isNeutralProblem ? " is-neutral" : ""}${isAudio ? " is-audio" : ""}`}
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        transition={{ duration: reduced ? 0 : .18, ease: softEase }}
         onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}>
         <div className="canvas-card-problem-copy">
           <div className="canvas-card-problem-head">
@@ -310,7 +315,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
             {t("History", "查看历史")}
           </button>}
         </div>
-      </div>}
+      </motion.div>}</AnimatePresence>
     </div>
 
     {data.accepts && <Connector id={id} side="target"/>}

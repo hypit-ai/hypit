@@ -1,4 +1,3 @@
-import { modelId } from "@hypit/canvas";
 import {
   applyNodeChanges, ReactFlow, ReactFlowProvider, SelectionMode, useNodesInitialized, ViewportPortal,
   type NodeChange, type ReactFlowInstance, type Viewport, type XYPosition,
@@ -26,13 +25,13 @@ import type { ConnectorSide } from "./connectorGlyph.js";
 import { enterMotion, popupMotion } from "./motion.js";
 import { cardSize, pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
 import { cardIcon, categories, fieldLabel, mediaName, modelCategory, type Category } from "./presentation.js";
-import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, selectionIs, type Recipe } from "./session.js";
+import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
 import { resolveSnap, type SnapGuide, type SnapState } from "./snapping.js";
 import { IconButton, t } from "./ui.js";
 import { maxZoom, minZoom, viewportCommands, zoomAround, zoomStep, type Rect } from "./viewport.js";
 import {
   activeFields, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeSize, nodeSpecHint, nodeTitle,
-  nodeWaitingUpstream, outputsFor, resourceField, supplies, wires, type Catalog, type Wire,
+  outputsFor, resourceField, supplies, wires, type Catalog, type Wire,
 } from "./wiring.js";
 import "@xyflow/react/dist/style.css";
 import "./canvas.css";
@@ -81,7 +80,7 @@ function bounds(boxes: Area[]): Area | undefined {
   return { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x, height: Math.max(...boxes.map(box => box.y + box.height)) - y };
 }
 
-function modelFor(node: Recipe, catalog: Catalog) { return catalog.models.find(model => model.id === modelId(node.recipe.model)); }
+function modelFor(node: Recipe, catalog: Catalog) { return catalog.models.find(model => model.id === node.recipe.model); }
 function inputsFor(node: CanvasNode, catalog: Catalog) {
   const model = "recipe" in node ? modelFor(node, catalog) : undefined;
   return model && "recipe" in node ? activeFields(node, model).filter(resourceField) : [];
@@ -167,7 +166,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   const object = byId.get(inspecting ?? "");
   const selectedWire = links.find(link => wireId(link) === wire);
   const hand = spacePan || (tool === "hand" && !pick);
-  const { entries, refresh: refreshRuns } = useRunEntries(board, revision, inspecting ?? historyNode ?? lightbox?.nodeId);
+  const { entries, refresh: refreshRuns } = useRunEntries(board, inspecting ?? historyNode ?? lightbox?.nodeId);
 
   useEffect(() => {
     const sole = picked.length === 1 ? picked[0] : undefined;
@@ -227,22 +226,18 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     return field && { node, field };
   }
 
+  /** Retry through the node's chosen target, or the Host default: the Environment and Endpoint of its latest run. */
   async function retryNode(node: Recipe) {
     if (busy) return;
-    const environments = catalog.environments.filter(item =>
-      item.capabilities.some(capability => capability.capability === modelId(node.recipe.model)));
-    const env = environments.length === 1 ? environments[0] : undefined;
-    const endpoints = env?.capabilities.find(item => item.capability === modelId(node.recipe.model))?.endpoints ?? [];
-    const endpoint = endpoints.length === 1 ? endpoints[0] : undefined;
-    if (!env || !endpoint) {
-      focus(node.id);
-      notify(t("Choose an execution target in the editor to retry.", "请在下方参数框中选择执行环境后再重试。"));
-      return;
-    }
     try {
-      const receipt = await quote({ node: node.id, environment: env.id, endpoint, expectedRevision: revision });
+      const receipt = await quote({ node: node.id, ...requestedTarget(node.id) });
+      if (!receipt.ready) {
+        focus(node.id);
+        notify(receipt.missing[0]?.message ?? t("Complete required inputs before retrying.", "请先补全必填输入后再重试。"), true);
+        return;
+      }
       const result = await invoke({ node: node.id, environment: receipt.quote.environment,
-        endpoint: receipt.quote.endpoint, expectedRevision: receipt.revision, basis: receipt.basis });
+        endpoint: receipt.quote.endpoint, expectedRevision: receipt.revision });
       if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
       refreshRuns();
     } catch (error) { report(error); }
@@ -361,7 +356,6 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           node, catalog, run, runsCount: history.runs.length, backgroundRunning, files: history.files, selection,
           specHint: nodeSpecHint(node, catalog),
           audioCaption: nodeAudioCaption(node, catalog),
-          waitingUpstream: nodeWaitingUpstream(node, board),
           mediaMissing: nodeMediaMissing(node, catalog),
           awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
           singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
@@ -385,7 +379,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           onOpenLightbox: () => setLightbox({ nodeId: node.id }),
           onOpenContextMenu: (x, y) => openNodeMenu(node, x, y),
           ...("recipe" in node ? { onRetry: () => void retryNode(node) } : {}),
-          ...(run ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
+          ...(run?.phase === "queued" ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
           resizeStart: beginLayout,
           resizeFinish: ({ width, height }) => finishLayout(width === undefined || height === undefined
             ? [] : [{ kind: "node.resize", node: node.id, width, height }]),
@@ -540,7 +534,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
       return;
     }
     gesture.placements = new Map(commands.map(command => [command.node, command.kind === "node.move"
-      ? { x: command.x, y: command.y } : { width: command.width, height: command.height }]));
+      ? { x: command.x, y: command.y } : command.width === undefined ? {} : { width: command.width, height: command.height! }]));
     setLayoutPhase("saving");
     void commit(commands, gesture.revision).catch(() => {}).finally(() => {
       layoutGesture.current = undefined;
@@ -563,7 +557,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   const selectedIds = picked.filter(id => byId.has(id));
 
   const recipeNode = (model: Catalog["models"][number], mode?: string): Recipe => ({
-    id: newId(), media: model.media, recipe: { model: model.reference, inputs: mode === undefined ? {} : { mode: { value: mode } } },
+    id: newId(), media: model.media, recipe: { model: model.id, inputs: mode === undefined ? {} : { mode: { value: mode } } },
   });
   function candidateMedia() {
     return catalog.media.entries.flatMap(entry => entry.state !== "available" ? [] : [{
@@ -1086,13 +1080,13 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
 
         {/* Consistent bottom Node Composer — never hidden by the side History Strip */}
         <AnimatePresence>{!pick && !connecting && object && selectedIds.length <= 1 && <Composer key={object.id}
-          node={object} catalog={catalog} board={board} revision={revision} entries={(entries[object.id] ?? emptyHistory).runs} refresh={refreshRuns} busy={busy}
+          node={object} catalog={catalog} board={board} revision={revision} refresh={refreshRuns} busy={busy}
           suspended={layoutPhase !== undefined} sidePanelOpen={historyNode === object.id} close={() => setInspecting(undefined)} locate={focus} pick={setPick}/>}</AnimatePresence>
       </div>
 
-      {lightboxNode && <MediaLightbox node={lightboxNode} catalog={catalog} document={board}
+      <AnimatePresence>{lightboxNode && <MediaLightbox key={lightboxNode.id} node={lightboxNode} catalog={catalog} document={board}
         files={(entries[lightboxNode.id] ?? emptyHistory).files} initialKey={lightbox?.initialKey}
-        revision={revision} busy={busy} close={() => setLightbox(undefined)}/>}
+        revision={revision} busy={busy} close={() => setLightbox(undefined)}/>}</AnimatePresence>
       {removing && <RemoveObjectsDialog ids={removing} board={board} catalog={catalog} revision={revision} busy={busy}
         close={() => setRemoving(undefined)} onRemoved={() => { clear(); setRemoving(undefined); }}/>}
     </section>

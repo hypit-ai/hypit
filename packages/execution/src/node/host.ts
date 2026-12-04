@@ -25,6 +25,14 @@ function send(response: ServerResponse, status: number, value: unknown): void {
   response.end(JSON.stringify(value) + "\n");
 }
 
+/** An Execution Host failure in the system envelope: the category decides the HTTP status. */
+function envelope(category: string, code: string, message: string) {
+  return { error: message, category, code, owner: "execution", message };
+}
+function reply(status: number, category: string, code: string, message: string): Reply {
+  return { status, value: envelope(category, code, message) };
+}
+
 export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
   const deployments = new Map<string, NodeExecutionDeployment>();
   for (const deployment of options.environments) {
@@ -41,22 +49,21 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
     const { method } = request;
     if (url.pathname === "/" && method === "GET") return { status: 200, value: { service: "hypit.execution", instance } };
     if (request.headers.authorization !== `Bearer ${token}`) {
-      return { status: 401, value: { error: "Execution Host authorization is required." } };
+      return reply(401, "unauthorized", "authorization-required", "Execution Host authorization is required.");
     }
     if (url.pathname === "/api/execution" && method === "GET") {
       return { status: 200, value: [...deployments.values()].map(({ environment }) => environment.projection) };
     }
     const prefix = "/api/execution/";
-    if (!url.pathname.startsWith(prefix)) return { status: 404, value: { error: "Unknown Execution route." } };
+    if (!url.pathname.startsWith(prefix)) return reply(404, "not-found", "route-unavailable", "Unknown Execution route.");
     const [idPath, operation, detail, action, output, resource, ...extra] = url.pathname.slice(prefix.length).split("/");
     if (!idPath || extra.length > 0 || ((output !== undefined || resource !== undefined) && action !== "resources")) {
-      return { status: 404, value: { error: "Unknown Execution route." } };
+      return reply(404, "not-found", "route-unavailable", "Unknown Execution route.");
     }
     const id = decodeURIComponent(idPath);
     const deployment = deployments.get(id);
-    if (deployment === undefined) return { status: 404, value: {
-      code: "environment-unavailable", error: `Execution Environment ${id} is unavailable on this deployment.`,
-    } };
+    if (deployment === undefined) return reply(503, "unavailable", "environment-unavailable",
+      `Execution Environment ${id} is unavailable on this deployment.`);
     const { environment } = deployment;
     const body = async () => {
       if (request.headers["content-type"] !== "application/json") throw new Error("Execution request requires application/json.");
@@ -88,7 +95,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
           return { status: 200, value: await auth.complete(attempt, proof) };
         }
       }
-      return { status: 404, value: { error: "Unknown Execution authorization route." } };
+      return reply(404, "not-found", "route-unavailable", "Unknown Execution authorization route.");
     }
 
     if (operation === "doctor" && detail === undefined && method === "GET") {
@@ -101,7 +108,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
     try {
       const { client } = lease;
       if (operation === undefined && method === "GET") {
-        return { status: 200, value: { projection: environment.projection, capabilities: client.capabilities() } };
+        return { status: 200, value: { projection: environment.projection, capabilities: await client.capabilities({ signal }) } };
       }
       if (operation === "quote" && detail === undefined && method === "POST") {
         const payload = object(await body(), "Execution quote", ["request", "inputs"]);
@@ -123,7 +130,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
         if (action === "cancel" && method === "POST") return { status: 200, value: await client.cancel(address) };
         if ((action === "publication" || action === undefined) && method === "GET") {
           const result = action === "publication" ? await client.publication(address) : await client.get(address);
-          return result === undefined ? { status: 404, value: { error: "Requested Invocation or Publication is unavailable." } }
+          return result === undefined ? reply(404, "not-found", "invocation-unavailable", "Requested Invocation or Publication is unavailable.")
             : { status: 200, value: result };
         }
         if (action === "resources" && output !== undefined && resource !== undefined && (method === "GET" || method === "HEAD")) {
@@ -132,7 +139,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
           const namedResource = identity(decodeURIComponent(resource), "Publication resource");
           if (!publication || !Object.hasOwn(publication.outputs, namedOutput)
             || !Object.hasOwn(publication.outputs[namedOutput]!.resources, namedResource)) {
-            return { status: 404, value: { error: "Requested Publication resource is unavailable." } };
+            return reply(404, "not-found", "resource-unavailable", "Requested Publication resource is unavailable.");
           }
           const source = await client.openResource(address, namedOutput, namedResource);
           response.writeHead(200, { "content-type": source.mediaType, "cache-control": "no-store",
@@ -143,7 +150,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
           return undefined;
         }
       }
-      return { status: 404, value: { error: "Unknown Execution route." } };
+      return reply(404, "not-found", "route-unavailable", "Unknown Execution route.");
     } finally {
       await lease.close();
     }
@@ -158,9 +165,9 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
     } catch (error) {
       if (response.destroyed) return;
       if (response.headersSent) response.destroy();
-      else if (error instanceof InvocationIdentityConflict) send(response, 409, { error: error.message, code: "invocation-conflict" });
-      else if (error instanceof InvocationRejected) send(response, 400, { error: error.message, code: "invocation-rejected" });
-      else send(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      else if (error instanceof InvocationIdentityConflict) send(response, 409, envelope("conflict", "invocation-conflict", error.message));
+      else if (error instanceof InvocationRejected) send(response, 422, envelope("rejected", "invocation-rejected", error.message));
+      else send(response, 500, envelope("internal", "failed", error instanceof Error ? error.message : String(error)));
     } finally {
       request.resume();
     }

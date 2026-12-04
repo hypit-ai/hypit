@@ -1,9 +1,9 @@
 import type { InvocationAddress } from "@hypit/execution";
 import {
-  CanvasError, bindingValues, identity, number, readAddress, readBinding, readCanvas, readMediaReference, readModelReference, readNode, readPlacement,
+  CanvasError, bindingValues, identity, number, readAddress, readBinding, readCanvas, readMediaReference, readModelId, readNode, readPlacement,
   readRecipe, readSelection, record, sameAddress, text,
   type CanvasBinding, type CanvasDocument, type CanvasNode, type CanvasPlacement, type CanvasRecipe, type CanvasResults,
-  type CanvasSelection, type CanvasModelReference, type MediaReference,
+  type CanvasSelection, type MediaReference,
 } from "./document.js";
 
 type Subject = { readonly node: string };
@@ -13,11 +13,11 @@ type Address = Subject & { readonly address: InvocationAddress };
 export type CanvasCommand =
   | { readonly kind: "node.add"; readonly node: CanvasNode; readonly placement: CanvasPlacement }
   | (Subject & { readonly kind: "node.remove" })
-  | (Subject & { readonly kind: "node.rename"; readonly name: string })
+  | (Subject & { readonly kind: "node.rename"; readonly name?: string })
   | (Subject & { readonly kind: "node.move"; readonly x: number; readonly y: number })
-  | (Subject & { readonly kind: "node.resize"; readonly width: number; readonly height: number })
+  | (Subject & { readonly kind: "node.resize"; readonly width?: number; readonly height?: number })
   | (Subject & { readonly kind: "node.set-recipe"; readonly recipe: CanvasRecipe })
-  | (Subject & { readonly kind: "node.set-model"; readonly model: CanvasModelReference })
+  | (Subject & { readonly kind: "node.set-model"; readonly model: string })
   | (Subject & { readonly kind: "node.set-media"; readonly media: MediaReference })
   | (Input & { readonly kind: "input.set"; readonly binding: CanvasBinding })
   | (Input & { readonly kind: "input.clear" })
@@ -38,11 +38,17 @@ function readCommand(value: unknown): CanvasCommand {
   const node = identity(command.node, "Node id");
   switch (kind) {
     case "node.remove": exact(); return { kind, node };
-    case "node.rename": exact("name"); return { kind, node, name: text(command.name, "Node name") };
+    case "node.rename":
+      exact("name");
+      return { kind, node, ...(command.name === undefined ? {} : { name: text(command.name, "Node name") }) };
     case "node.move": exact("x", "y"); return { kind, node, x: number(command.x, "Position x"), y: number(command.y, "Position y") };
-    case "node.resize": exact("width", "height"); return { kind, node, width: number(command.width, "Width"), height: number(command.height, "Height") };
+    case "node.resize":
+      exact("width", "height");
+      if ((command.width === undefined) !== (command.height === undefined)) throw new CanvasError("invalid-command", "Resize names both width and height, or neither.");
+      return command.width === undefined ? { kind, node }
+        : { kind, node, width: number(command.width, "Width"), height: number(command.height, "Height") };
     case "node.set-media": exact("media"); return { kind, node, media: readMediaReference(command.media) };
-    case "node.set-model": exact("model"); return { kind, node, model: readModelReference(command.model) };
+    case "node.set-model": exact("model"); return { kind, node, model: readModelId(command.model) };
     case "node.set-recipe": exact("recipe"); return { kind, node, recipe: readRecipe(command.recipe) };
     case "input.set":
       exact("input", "binding");
@@ -102,9 +108,17 @@ export function applyCanvasCommands(document: CanvasDocument, commands: readonly
           nodes.set(key, { ...item, recipe: { ...item.recipe, inputs } });
         }
         break;
-      case "node.rename": nodes.set(id, { ...node, name: command.name }); break;
+      case "node.rename": {
+        const { name: _name, ...rest } = node;
+        nodes.set(id, command.name === undefined ? rest : { ...rest, name: command.name });
+        break;
+      }
       case "node.move": layout.set(id, { ...layout.get(id)!, x: command.x, y: command.y }); break;
-      case "node.resize": layout.set(id, { ...layout.get(id)!, width: command.width, height: command.height }); break;
+      case "node.resize": {
+        const { x, y } = layout.get(id)!;
+        layout.set(id, command.width === undefined ? { x, y } : { x, y, width: command.width, height: command.height! });
+        break;
+      }
       case "node.set-media":
         if ("recipe" in node) throw new CanvasError("invalid-node", "This command needs a Media node.", { node: id });
         nodes.set(id, { ...node, media: command.media });

@@ -1,7 +1,15 @@
-import { realpath, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, readdir, realpath, stat } from "node:fs/promises";
+import { basename, resolve } from "node:path";
 import type { ApplicationProjectProvider, IdentifiedApplicationProject } from "../index.js";
-import { openNodeProjectHost, readNodeProjectManifest, type OpenNodeProjectHostOptions } from "@hypit/project/node";
+import { createProjectManifest } from "@hypit/project";
+import {
+  assertNodeProjectBoundaryNotNested,
+  openNodeProjectHost,
+  readNodeProjectManifest,
+  resolveNodeProjectBoundary,
+  writeNodeProjectManifest,
+  type OpenNodeProjectHostOptions,
+} from "@hypit/project/node";
 
 type NodeApplicationProjectInput = {
   readonly root: string;
@@ -17,10 +25,7 @@ function input(value: unknown): NodeApplicationProjectInput {
 
 async function identifyNodeApplicationProject(value: unknown): Promise<IdentifiedApplicationProject> {
   const selected = input(value);
-  const requested = resolve(selected.root);
-  const information = await stat(requested);
-  if (!information.isDirectory()) throw new Error(`Project Boundary ${requested} is not a directory.`);
-  const root = await realpath(requested);
+  const root = await resolveNodeProjectBoundary(selected.root);
   const manifest = await readNodeProjectManifest(root);
   return {
     key: root,
@@ -29,13 +34,69 @@ async function identifyNodeApplicationProject(value: unknown): Promise<Identifie
   };
 }
 
-export function createNodeApplicationProjectProvider(options: Pick<OpenNodeProjectHostOptions, "mediaViewExecutor"> = {}): ApplicationProjectProvider {
+async function createBlankNodeApplicationProject(
+  options: { readonly root: string; readonly name: string },
+): Promise<IdentifiedApplicationProject> {
+  const target = resolve(options.root);
+  await assertNodeProjectBoundaryNotNested(target);
+  const existing = await stat(target).catch(() => undefined);
+  if (existing !== undefined) {
+    if (!existing.isDirectory()) throw new Error(`Destination ${target} already exists and is not a directory.`);
+    const entries = await readdir(target);
+    if (entries.length > 0) throw new Error(`Destination ${target} already exists and is not empty.`);
+  }
+  await mkdir(target, { recursive: true });
+  const root = await realpath(target);
+  const manifest = createProjectManifest({ name: options.name.trim(), standardLibrary: "default", packages: [] });
+  await writeNodeProjectManifest(root, manifest);
+  return {
+    key: root,
+    input: { root } satisfies NodeApplicationProjectInput,
+    boundary: { root, manifest },
+  };
+}
+
+async function initializeNodeApplicationDirectory(
+  options: { readonly root: string; readonly name?: string },
+): Promise<IdentifiedApplicationProject> {
+  const requested = resolve(options.root);
+  const info = await stat(requested);
+  if (!info.isDirectory()) throw new Error(`Directory ${requested} does not exist.`);
+  const root = await realpath(requested);
+  const existing = await readNodeProjectManifest(root).catch(() => undefined);
+  if (existing !== undefined) {
+    return {
+      key: root,
+      input: { root } satisfies NodeApplicationProjectInput,
+      boundary: { root, manifest: existing },
+    };
+  }
+  await assertNodeProjectBoundaryNotNested(root);
+  const projectName = options.name?.trim() || basename(root) || "Untitled Project";
+  const manifest = createProjectManifest({ name: projectName, standardLibrary: "default", packages: [] });
+  await writeNodeProjectManifest(root, manifest);
+  return {
+    key: root,
+    input: { root } satisfies NodeApplicationProjectInput,
+    boundary: { root, manifest },
+  };
+}
+
+export function createNodeApplicationProjectProvider(
+  options: Pick<OpenNodeProjectHostOptions, "mediaViewExecutor" | "mediaInspector" | "bundledPackages" | "documentKinds"> = {},
+): ApplicationProjectProvider {
   return {
     identify: identifyNodeApplicationProject,
     open: async (value, executionClients, discoverExecutionClients) => {
       const selected = input(value);
-      return await openNodeProjectHost({ ...options, root: selected.root, executionClients,
-        ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }) });
+      return await openNodeProjectHost({
+        ...options,
+        root: selected.root,
+        executionClients,
+        ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
+      });
     },
+    createBlank: createBlankNodeApplicationProject,
+    initializeDirectory: initializeNodeApplicationDirectory,
   };
 }

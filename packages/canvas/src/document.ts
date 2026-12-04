@@ -1,5 +1,7 @@
 import type { InvocationAddress, JsonValue } from "@hypit/execution";
 import { verifyMediaAssetReference } from "@hypit/media-asset";
+import { isCapabilityId } from "@hypit/execution/model";
+import type { ErrorCategory } from "@hypit/project";
 
 export type MediaReference = { readonly path: string };
 export type CanvasSource = { readonly node: string; readonly output: string };
@@ -9,9 +11,8 @@ export type CanvasValue =
   | { readonly media: MediaReference };
 export type CanvasBinding = CanvasValue | { readonly items: readonly CanvasValue[] };
 export type CanvasMedia = "image" | "video" | "audio";
-export type CanvasModelReference = { readonly package: string; readonly symbol: string };
-export const modelId = (model: CanvasModelReference) => `${model.package}/${model.symbol}`;
-export type CanvasRecipe = { readonly model: CanvasModelReference; readonly inputs: Readonly<Record<string, CanvasBinding>> };
+/** A recipe names its model by Capability Catalog id; Execution Environments decide where it runs. */
+export type CanvasRecipe = { readonly model: string; readonly inputs: Readonly<Record<string, CanvasBinding>> };
 type NodeIdentity = { readonly id: string; readonly name?: string };
 export type CanvasRecipeNode = NodeIdentity & { readonly media: CanvasMedia; readonly recipe: CanvasRecipe };
 export type CanvasNode = CanvasRecipeNode | (NodeIdentity & { readonly media: MediaReference });
@@ -32,9 +33,26 @@ export type CanvasDocument = {
   readonly results: Readonly<Record<string, CanvasResults>>;
 };
 
+/** What kind of failure a Canvas error is, for the Host to map without reading Canvas codes. */
+const categories: Readonly<Record<string, ErrorCategory>> = {
+  "invalid-value": "invalid-request", "invalid-command": "invalid-request", "invalid-document": "invalid-request",
+  "invalid-layout": "invalid-request", "invalid-results": "invalid-request", "invalid-path": "invalid-request",
+  "invalid-node": "invalid-request", "invalid-observation": "invalid-request", "invalid-media-reference": "invalid-request",
+  "invalid-model": "invalid-request", "invalid-input": "invalid-request", "invalid-binding": "invalid-request",
+  "invalid-request": "invalid-request", "duplicate-node": "invalid-request", "duplicate-attachment": "invalid-request",
+  "link-cycle": "invalid-request", "missing-node": "not-found", "missing-media": "not-found",
+  "missing-resource": "not-found", "missing-publication": "not-found", "missing-recipe": "not-found",
+  "missing-attachment": "not-found", "revision-conflict": "conflict", "destination-exists": "conflict",
+  "invocation-conflict": "conflict", "missing-selection": "precondition", "missing-model": "precondition",
+  "upstream-pending": "precondition", "input-unavailable": "precondition", "missing-environment": "unavailable",
+  "unavailable-capability": "unavailable", "unavailable-owner": "unavailable",
+};
+
 export class CanvasError extends Error {
+  readonly category: ErrorCategory;
   constructor(readonly code: string, message: string, readonly subject?: { readonly node?: string; readonly input?: string }) {
     super(message);
+    this.category = categories[code] ?? "internal";
   }
 }
 
@@ -93,19 +111,14 @@ export function readBinding(value: unknown): CanvasBinding {
   return { items: items.map(readValue) };
 }
 
-export function readModelReference(value: unknown): CanvasModelReference {
-  const model = record(value, "Canvas model reference", ["package", "symbol"]);
-  const name = text(model.package, "Model package");
-  const symbol = text(model.symbol, "Model symbol");
-  if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(name) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(symbol)) {
-    throw new CanvasError("invalid-value", "Canvas model reference must contain an npm package and model symbol.");
-  }
-  return { package: name, symbol };
+export function readModelId(value: unknown): string {
+  if (!isCapabilityId(value)) throw new CanvasError("invalid-value", "Canvas model must be a vendor/model Capability id.");
+  return value;
 }
 
 export function readRecipe(value: unknown): CanvasRecipe {
   const recipe = record(value, "Canvas recipe", ["model", "inputs"]);
-  return { model: readModelReference(recipe.model), inputs: map(recipe.inputs, "Canvas inputs", readBinding) };
+  return { model: readModelId(recipe.model), inputs: map(recipe.inputs, "Canvas inputs", readBinding) };
 }
 
 export function readNode(value: unknown): CanvasNode {
@@ -203,6 +216,18 @@ export function readCanvas(value: unknown): CanvasDocument {
       }
     }
   }
+  const sources = new Map(nodes.map(node => [node.id, "recipe" in node
+    ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => "from" in value ? [value.from.node] : []) : []]));
+  const visiting = new Set<string>(), visited = new Set<string>();
+  const visit = (id: string): void => {
+    if (visited.has(id)) return;
+    if (visiting.has(id)) throw new CanvasError("link-cycle", "Canvas links cannot form a cycle.", { node: id });
+    visiting.add(id);
+    for (const source of sources.get(id) ?? []) visit(source);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const node of nodes) visit(node.id);
   return { format: "hypit.canvas", id: identity(document.id, "Canvas id"), name: text(document.name, "Canvas name"), nodes, layout, results };
 }
 

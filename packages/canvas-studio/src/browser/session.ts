@@ -1,29 +1,32 @@
 import { useSyncExternalStore } from "react";
-import type { CanvasCommand, CanvasCurrent, CanvasDocument, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
+import type { CanvasChange, CanvasCommand, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import type {
-  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
+  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
   CanvasMediaLibraryProjection, CanvasMediaSourcePreviewRequest, CanvasMediaSourcePreviewResponse,
   CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "../protocol.js";
 import { t } from "./locale.js";
-import { nodeSize, nodeTitle } from "./wiring.js";
 
 type Board = Extract<CanvasStudioObservation, { kind: "board" }>;
 export type History = Extract<CanvasStudioObservation, { kind: "history" }>;
+/** Where a node's request runs: the author's choice for this session, or the Host default its last quote reported. */
+export type ExecutionTarget = { readonly environment: string; readonly endpoint: string; readonly chosen: boolean };
+/** Per-card counters of changes the Host announced: what a card's quote and run history were last read against. */
+export type Epochs = { readonly all: number; readonly request: Readonly<Record<string, number>>; readonly runs: Readonly<Record<string, number>> };
 export type LocalSnapshot = {
   board?: Board;
+  epochs: Epochs;
   catalog?: CanvasStudioCatalog;
+  targets: Readonly<Record<string, ExecutionTarget>>;
   busy: boolean;
   notice: { message: string; problem: boolean };
 };
-type Edit = { before: CanvasDocument; after: CanvasDocument };
 
 const listeners = new Set<() => void>();
-let state: LocalSnapshot = { busy: false, notice: { message: "", problem: false } };
+let state: LocalSnapshot = { epochs: { all: 0, request: {}, runs: {} }, targets: {}, busy: false, notice: { message: "", problem: false } };
 let queue: Promise<unknown> = Promise.resolve();
-let undo: Edit[] = [], redo: Edit[] = [];
 let pending = 0, boardRead = 0, catalogRead = 0;
 
 function update(next: Partial<LocalSnapshot>) {
@@ -35,39 +38,63 @@ function subscribe(receive: () => void) { listeners.add(receive); return () => {
 export function useCanvasSession() { return useSyncExternalStore(subscribe, () => state); }
 
 export class RequestError extends Error {
-  constructor(message: string, readonly code?: string) { super(message); }
+  constructor(message: string, readonly code?: string, readonly category?: string) { super(message); }
 }
 
 async function request<Result>(route: string, body: unknown, signal?: AbortSignal): Promise<Result> {
   const response = await fetch("api/" + route, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}),
   });
-  const value = await response.json() as Result & { error?: string; code?: string };
-  if (!response.ok) throw new RequestError(value.error ?? t("Canvas request failed.", "画布请求失败。"), value.code);
+  const value = await response.json() as Result & { error?: string; code?: string; category?: string };
+  if (!response.ok) throw new RequestError(value.error ?? t("Canvas request failed.", "画布请求失败。"), value.code, value.category);
   return value;
 }
 
 export function observe(input: CanvasObservationRequest) { return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: navigator.language }), input); }
 
+export function setTarget(node: string, target: ExecutionTarget | undefined) {
+  const current = state.targets[node];
+  if (current?.environment === target?.environment && current?.endpoint === target?.endpoint && current?.chosen === target?.chosen) return;
+  const { [node]: _previous, ...targets } = state.targets;
+  update({ targets: target === undefined ? targets : { ...targets, [node]: target } });
+}
+
+/** The target a request for this node names: the author's choice, or none so the Host applies its default rule. */
+export function requestedTarget(node: string): { readonly environment?: string; readonly endpoint?: string } {
+  const target = state.targets[node];
+  return target?.chosen ? { environment: target.environment, endpoint: target.endpoint } : {};
+}
+
 export function notify(message: string, problem = false) { update({ notice: { message, problem } }); }
 export function report(error: unknown) { notify(error instanceof Error ? error.message : String(error), true); }
 
-function resetHistory() { undo = []; redo = []; }
+export const requestEpoch = (epochs: Epochs, node: string) => `${epochs.all}:${epochs.request[node] ?? 0}`;
+export const runsEpoch = (epochs: Epochs, node: string) => `${epochs.all}:${epochs.runs[node] ?? 0}`;
 
-async function refreshBoard(expected?: string) {
+function announce(change: CanvasChange) {
+  const { epochs } = state;
+  if (change.nodes === "all") { update({ epochs: { ...epochs, all: epochs.all + 1 } }); return; }
+  const request = { ...epochs.request }, runs = { ...epochs.runs };
+  for (const [node, facets] of Object.entries(change.nodes)) {
+    if (facets.includes("request")) request[node] = (request[node] ?? 0) + 1;
+    if (facets.includes("runs")) runs[node] = (runs[node] ?? 0) + 1;
+  }
+  update({ epochs: { all: epochs.all, request, runs } });
+}
+
+async function refreshBoard() {
   const sequence = ++boardRead;
   const value = await observe({ kind: "board" });
   if (value.kind !== "board" || sequence !== boardRead) return;
   if (state.board?.revision === value.revision) return value;
-  if (state.board && expected !== value.revision) resetHistory();
   update({ board: value });
   document.title = value.document.name + " / Hypit Canvas";
   return value;
 }
 
-export async function refreshCatalog() {
+export async function refreshCatalog(readFreshMedia = false) {
   const sequence = ++catalogRead;
-  const value = await observe({ kind: "catalog" });
+  const value = await observe({ kind: "catalog", ...(readFreshMedia ? { refresh: true } : {}) });
   if (value.kind === "catalog" && sequence === catalogRead) update({ catalog: value });
 }
 
@@ -81,12 +108,16 @@ export function startSession() {
   const events = new EventSource("api/events");
   events.addEventListener("change", (event: MessageEvent<string>) => {
     const change = JSON.parse(event.data) as CanvasStudioEvent;
-    if (change.kind === "media" || change.kind === "media-library") void refreshCatalog().catch(report);
-    else if (pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
+    if (change.kind === "media" || change.kind === "media-library") { void refreshCatalog().catch(report); return; }
+    announce(change);
+    const authored = change.nodes === "all" || Object.values(change.nodes).some(facets => facets.includes("document"));
+    if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
   });
   events.addEventListener("ready", () => { if (!pending) void refreshBoard().catch(report); });
   window.addEventListener("pagehide", () => events.close(), { once: true });
-  void refresh();
+  // A Product Session reads the current Project Media files when it attaches.
+  void refreshCatalog(true).catch(report);
+  void refreshBoard().catch(report);
 }
 
 function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
@@ -95,7 +126,7 @@ function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
   const result = queue.then(async () => {
     try { return await run(); }
     catch (error) {
-      if (error instanceof RequestError && error.code === "revision-conflict") {
+      if (error instanceof RequestError && (error.category === "conflict" || error.category === "precondition")) {
         await refreshBoard().catch(report);
       }
       report(error);
@@ -124,85 +155,17 @@ function transact(commands: CanvasCommand[], expectedRevision: string) {
 export function commit(commands: CanvasCommand[], revision?: string) {
   if (!commands.length) return Promise.resolve();
   return serialized(async () => {
-    const before = boardNow();
-    const result = await transact(commands, revision ?? before.revision);
-    const after = await refreshBoard(result.revision);
-    if (after?.revision === result.revision && before.revision !== after.revision) {
-      undo.push({ before: before.document, after: after.document });
-      redo = [];
-    }
+    await transact(commands, revision ?? boardNow().revision);
+    await refreshBoard();
     notify("");
   });
 }
 
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const addressKey = (address: InvocationAddress) => `${address.environment}/${address.invocation}`;
-
-function restoreCommands(from: CanvasDocument, to: CanvasDocument, edited: CanvasDocument): CanvasCommand[] {
-  const current = new Map(from.nodes.map(node => [node.id, node]));
-  const target = new Map(to.nodes.map(node => [node.id, node]));
-  const commands: CanvasCommand[] = [];
-  for (const node of to.nodes) {
-    if (!current.has(node.id)) commands.push({ kind: "node.add", node, placement: to.layout[node.id]! });
-  }
-  for (const node of to.nodes) {
-    const prior = current.get(node.id);
-    const position = to.layout[node.id]!;
-    if (prior) {
-      const oldPosition = from.layout[node.id]!;
-      const size = nodeSize(node, state.catalog);
-      if (position.x !== oldPosition.x || position.y !== oldPosition.y) commands.push({ kind: "node.move", node: node.id, x: position.x, y: position.y });
-      if (position.width !== oldPosition.width || position.height !== oldPosition.height) commands.push({
-        kind: "node.resize", node: node.id, width: position.width ?? size.width, height: position.height ?? size.height,
-      });
-      if (node.name !== prior.name) commands.push({ kind: "node.rename", node: node.id,
-        name: nodeTitle(node, state.catalog?.models ?? []) });
-      if (!("recipe" in node) && !("recipe" in prior) && !equal(prior.media, node.media)) {
-        commands.push({ kind: "node.set-media", node: node.id, media: node.media });
-      }
-      if ("recipe" in node && "recipe" in prior && !equal(prior.recipe, node.recipe)) {
-        commands.push({ kind: "node.set-recipe", node: node.id, recipe: node.recipe });
-      }
-    }
-    if (!("recipe" in node)) continue;
-    const previous = from.results[node.id], next = to.results[node.id], written = edited.results[node.id];
-    if (equal(next, written)) continue;
-    const keep = new Set(next?.invocations.map(addressKey));
-    const changed = new Set(written?.invocations.map(addressKey));
-    const existing = new Set(previous?.invocations.map(addressKey));
-    for (const address of previous?.invocations ?? []) {
-      if (changed.has(addressKey(address)) && !keep.has(addressKey(address))) commands.push({ kind: "result.detach", node: node.id, address });
-    }
-    for (const address of next?.invocations ?? []) {
-      if (!existing.has(addressKey(address)) && !changed.has(addressKey(address))) commands.push({ kind: "result.attach", node: node.id, address });
-    }
-    const desired = next?.current;
-    if (!equal(desired, written?.current) && equal(previous?.current, written?.current)) {
-      if (desired?.kind === "invocation") commands.push({ kind: "result.follow", node: node.id, address: desired.address });
-      else if (desired?.kind === "resource") commands.push({ kind: "result.select", node: node.id, selection: currentSelection(desired)! });
-      else commands.push({ kind: "result.clear", node: node.id });
-    }
-  }
-  for (const node of from.nodes) {
-    if (!target.has(node.id)) commands.push({ kind: "node.remove", node: node.id });
-  }
-  return commands;
-}
-
+/** Undo and redo belong to this window's Canvas session on the Host; another caller's later edit blocks the step. */
 export function editHistory(direction: "undo" | "redo") {
   return serialized(async () => {
-    const previous = direction === "undo" ? undo : redo, next = direction === "undo" ? redo : undo;
-    const edit = previous.at(-1);
-    if (!edit) return;
-    const current = boardNow();
-    const commands = restoreCommands(current.document, direction === "undo" ? edit.before : edit.after, direction === "undo" ? edit.after : edit.before);
-    if (commands.length) {
-      const result = await transact(commands, current.revision);
-      const snapshot = await refreshBoard(result.revision);
-      if (snapshot?.revision !== result.revision) return;
-    }
-    previous.pop();
-    next.push(edit);
+    const result = await request<CanvasHistoryReceipt>("history/" + direction, {});
+    if (result.nodes.length > 0) await refreshBoard();
   });
 }
 
@@ -210,8 +173,8 @@ export async function importMedia(file: File, folder?: string | null): Promise<M
   const params = new URLSearchParams({ name: file.name });
   if (folder) params.set("folder", folder);
   const response = await fetch("api/media/import?" + params, { method: "POST", body: file });
-  const value = await response.json() as { reference: MediaReference; error?: string; code?: string };
-  if (!response.ok) throw new RequestError(value.error ?? t("Media import failed.", "素材导入失败。"), value.code);
+  const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };
+  if (!response.ok) throw new RequestError(value.error ?? t("Media import failed.", "素材导入失败。"), value.code, value.category);
   return value.reference;
 }
 
@@ -237,7 +200,7 @@ export async function preview(input: CanvasPreviewRequest) {
 
 export async function quote(input: CanvasQuoteRequest, signal?: AbortSignal) {
   await queue;
-  return request<CanvasQuoteReceipt>("quote", { ...input, expectedRevision: input.expectedRevision ?? boardNow().revision }, signal);
+  return request<CanvasQuoteReceipt>("quote", input, signal);
 }
 
 export function invoke(input: Omit<CanvasInvokeRequest, "expectedRevision"> & { readonly expectedRevision?: string }) {
@@ -245,8 +208,7 @@ export function invoke(input: Omit<CanvasInvokeRequest, "expectedRevision"> & { 
     const result = await request<CanvasInvokeReceipt>("invocations", {
       ...input, expectedRevision: input.expectedRevision ?? boardNow().revision, invocation: input.invocation ?? crypto.randomUUID(),
     });
-    if (state.board?.revision !== result.revision) resetHistory();
-    await refreshBoard(result.revision);
+    await refreshBoard();
     return result;
   });
 }

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft, ArrowRight, AudioLines, Check, CircleAlert, CircleOff, Clock3, Download, Expand, Film,
   FolderPlus, Image, LoaderCircle, RotateCw, Square, X,
@@ -7,9 +7,10 @@ import {
 import type { CanvasCommand, CanvasDocument, CanvasNode } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import { CardAudio } from "./MediaPlayer.js";
-import { popupMotion } from "./motion.js";
+import { expandMotion, sidePanelMotion, softEase } from "./motion.js";
+import { useSidePanelSide } from "./NodePanel.js";
 import { fieldLabel, MediaPreview, usePreview } from "./presentation.js";
-import { adopt, cancel, commit, currentSelection, observe, preview, report, selectionIs, type History, type Recipe } from "./session.js";
+import { adopt, cancel, commit, currentSelection, observe, preview, report, runsEpoch, selectionIs, useCanvasSession, type History, type Recipe } from "./session.js";
 import { Dialog, IconButton, t } from "./ui.js";
 import { nodeTitle, type Catalog } from "./wiring.js";
 
@@ -22,31 +23,64 @@ const sameAddress = (a: InvocationAddress | undefined, b: InvocationAddress | un
   a !== undefined && b !== undefined && a.environment === b.environment && a.invocation === b.invocation;
 export const candidateKey = (entry: MediaCandidate) => JSON.stringify(entry.selection);
 
-export function useRunEntries(board: CanvasDocument, revision: string, selected?: string) {
+/**
+ * Run history per card. A card is read again when the Host announces a change to its runs, and polled only while one of
+ * its runs is still active or its followed run has not settled.
+ */
+export function useRunEntries(board: CanvasDocument, selected?: string) {
+  const { epochs } = useCanvasSession();
   const [entries, setEntries] = useState<Readonly<Record<string, Pick<History, "runs" | "files">>>>({});
   const [poll, setPoll] = useState(0);
   const refresh = useCallback(() => setPoll(value => value + 1), []);
+  const read = useRef(new Map<string, string>());
+  const polling = useRef(new Set<string>());
   const attached = Object.keys(board.results).filter(id => board.results[id]?.invocations.length);
-  const ids = JSON.stringify([...new Set(selected ? [...attached, selected] : attached)].filter(id =>
-    board.nodes.some(node => node.id === id && "recipe" in node)));
+  const nodes = [...new Set(selected ? [...attached, selected] : attached)].filter(id =>
+    board.nodes.some(node => node.id === id && "recipe" in node));
+  const readKey = JSON.stringify([poll, nodes.map(id => [id, runsEpoch(epochs, id)])]);
+  const followingIds = JSON.stringify(Object.keys(board.results).filter(id => board.results[id]?.current?.kind === "invocation"));
   useEffect(() => {
-    const nodes = JSON.parse(ids) as string[];
-    if (!nodes.length) { setEntries({}); return; }
+    const [, keyed] = JSON.parse(readKey) as [number, [string, string][]];
+    const following = new Set(JSON.parse(followingIds) as string[]);
+    if (!keyed.length) { setEntries({}); read.current.clear(); polling.current.clear(); return; }
+    const ids = new Set(keyed.map(([id]) => id));
+    for (const id of [...read.current.keys()]) if (!ids.has(id)) read.current.delete(id);
     let active = true, timer: number | undefined;
-    const read = async () => {
-      const values = await Promise.all(nodes.map(async id => {
+    const loading = new Set<string>();
+    const needsPoll = (id: string, history: Pick<History, "runs" | "files"> | undefined) => {
+      if (history === undefined) return true;
+      if (history.runs.some(run => activePhases.has(run.phase))) return true;
+      return following.has(id) && !history.runs.some(run => run.phase === "failed" || run.phase === "cancelled" || run.phase === "empty");
+    };
+    const load = async (targets: readonly string[]) => {
+      for (const id of targets) loading.add(id);
+      const values = await Promise.all(targets.map(async id => {
         try {
           const value = await observe({ kind: "history", node: id });
           return [id, value.kind === "history" ? value : emptyHistory] as const;
         } catch { return [id, undefined] as const; }
       }));
       if (!active) return;
-      setEntries(previous => Object.fromEntries(values.map(([id, history]) => [id, history ?? previous[id] ?? emptyHistory])));
-      timer = window.setTimeout(read, document.visibilityState === "visible" ? 3000 : 12000);
+      loading.clear();
+      setEntries(previous => {
+        const next: Record<string, Pick<History, "runs" | "files">> = {};
+        for (const id of ids) next[id] = previous[id] ?? emptyHistory;
+        for (const [id, history] of values) if (history !== undefined) next[id] = history;
+        return next;
+      });
+      polling.current = new Set(values.filter(([id, history]) => needsPoll(id, history)).map(([id]) => id));
+      if (polling.current.size > 0) {
+        timer = window.setTimeout(() => void load([...polling.current]), document.visibilityState === "visible" ? 3000 : 12000);
+      }
     };
-    void read();
-    return () => { active = false; clearTimeout(timer); };
-  }, [ids, revision, poll]);
+    const fresh = keyed.filter(([id, key]) => read.current.get(id) !== key || polling.current.has(id)).map(([id, key]) => {
+      read.current.set(id, key);
+      return id;
+    });
+    if (fresh.length > 0) void load(fresh);
+    // A read cut short by a newer change is read again by the next pass.
+    return () => { active = false; clearTimeout(timer); for (const id of loading) read.current.delete(id); };
+  }, [readKey, followingIds]);
   return { entries, refresh };
 }
 
@@ -88,6 +122,7 @@ export function MediaLightbox({ node, catalog, document: board, files, initialKe
     : 0;
   const [index, setIndex] = useState(defaultIndex);
   const [adoption, setAdoption] = useState<MediaCandidate>();
+  const reduced = useReducedMotion();
   const entry = isRecipe ? files[Math.min(index, Math.max(0, files.length - 1))] : undefined;
   const { resource: directMedia, error: mediaError } = usePreview(node.id, undefined, !isRecipe, !isRecipe ? node.media.path : "");
   const title = entry?.name ?? nodeTitle(node, catalog.models);
@@ -117,7 +152,15 @@ export function MediaLightbox({ node, catalog, document: board, files, initialKe
           ? <IconButton label={t("Previous result", "上一个结果")} disabled={index <= 0} onClick={() => setIndex(value => value - 1)}><ArrowLeft size={18}/></IconButton>
           : <span/>}
         <div className="candidate-stage-media">
-          {isRecipe && entry ? <CandidatePreview key={candidateKey(entry)} node={node.id} entry={entry}/>
+          {isRecipe && entry ? <AnimatePresence mode="wait" initial={false}>
+            <motion.div key={candidateKey(entry)} className="candidate-stage-frame"
+              initial={{ opacity: 0, scale: reduced ? 1 : .985 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: reduced ? 1 : .985 }}
+              transition={{ duration: reduced ? 0 : .14, ease: softEase }}>
+              <CandidatePreview node={node.id} entry={entry}/>
+            </motion.div>
+          </AnimatePresence>
             : !isRecipe && directMedia
               ? (directMedia.mediaType.startsWith("audio/")
                 ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.url} title={title}/></div>
@@ -158,11 +201,14 @@ function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: Med
   return <Dialog title={t("Add to Project Media", "加入项目素材")} close={close}>
     <form className="canvas-dialog-form" onSubmit={event => {
       event.preventDefault();
-      const path = String(new FormData(event.currentTarget).get("asset")).trim();
-      void adopt({ node: nodeId, selection: entry.selection, target: { kind: "media", ...(path ? { path } : {}) } })
-        .then(close).catch(report);
+      const fields = new FormData(event.currentTarget);
+      const folder = String(fields.get("folder") ?? "").trim();
+      const displayName = String(fields.get("displayName") ?? "").trim();
+      void adopt({ node: nodeId, selection: entry.selection, target: { kind: "media",
+        ...(folder ? { folder } : {}), ...(displayName ? { displayName } : {}) } }).then(close).catch(report);
     }}>
-      <label>{t("Project media path", "项目素材路径")}<input name="asset" placeholder={t("Automatic", "自动选择")}/></label>
+      <label>{t("Name", "名称")}<input name="displayName" defaultValue={entry.name} placeholder={t("Source name", "源文件名称")}/></label>
+      <label>{t("Folder", "文件夹")}<input name="folder" placeholder={t("Library root", "素材库根目录")}/></label>
       <div className="canvas-dialog-actions">
         <button type="button" className="button" onClick={close}>{t("Cancel", "取消")}</button>
         <button type="submit" className="button neutral-primary">{t("Add", "加入")}</button>
@@ -183,6 +229,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, revisi
 }) {
   const [adoption, setAdoption] = useState<MediaCandidate>();
   const reduced = useReducedMotion();
+  const side = useSidePanelSide();
   const currentResult = board.results[node.id]?.current;
   const current = currentSelection(currentResult);
   const followedAddress = currentResult?.kind === "invocation" ? currentResult.address : undefined;
@@ -208,7 +255,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, revisi
   };
 
   return <motion.section className="node-history-strip" aria-label={t("Generation history", "生成历史")}
-    style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, 0.94)} initial={false}>
+    style={{ transformOrigin: "var(--node-panel-origin)" }} {...sidePanelMotion(reduced, side)}>
     <header className="node-history-header">
       <div className="node-history-title">
         {activeRuns.length > 0 && <span className="history-live-dot" aria-hidden="true"/>}
@@ -230,56 +277,59 @@ export function NodeHistoryStrip({ node, document: board, entries, files, revisi
         <button type="button" className="button" disabled={busy} onClick={clearSelection}>{t("Clear", "清空")}</button>
       </div>}
 
-      {(activeRuns.length > 0 || problemRuns.length > 0) && <div className="history-runs-stack">
-        {activeRuns.map(run => {
+      <AnimatePresence initial={false}>{(activeRuns.length > 0 || problemRuns.length > 0) && <motion.div key="runs" className="history-runs-stack" {...expandMotion(reduced)}>
+        <AnimatePresence initial={false}>{activeRuns.map(run => {
           const followed = sameAddress(followedAddress, run.address);
           const Icon = run.phase === "queued" ? Clock3 : LoaderCircle;
-          return <div key={runKey(run.address)}
-            className={`history-run-tile is-active${followed ? " is-followed" : ""}`}
-            role="button" tabIndex={0} aria-pressed={followed}
-            title={followed ? t("Currently shown on card", "当前正在卡片中展示") : t("Click to watch on card", "点击切回此运行中任务")}
-            onClick={() => followRun(run.address)}
-            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.address); } }}>
-            <div className="history-run-sheen" aria-hidden="true"/>
-            <div className="history-run-row">
-              <Icon size={13} className={run.phase !== "queued" ? "spinning" : undefined} aria-hidden="true"/>
-              <strong className="history-run-phase">{fieldLabel(run.phase)}</strong>
-              {run.observation?.progress && <span className="history-run-progress">{run.observation.progress}</span>}
-              <button type="button" className="history-run-action" aria-label={t("Cancel run", "取消生成")} title={t("Cancel run", "取消生成")}
-                onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
-                <Square size={10}/>
-              </button>
+          return <motion.div key={runKey(run.address)} className="history-run-item" {...expandMotion(reduced)}>
+            <div className={`history-run-tile is-active${followed ? " is-followed" : ""}`}
+              role="button" tabIndex={0} aria-pressed={followed}
+              title={followed ? t("Currently shown on card", "当前正在卡片中展示") : t("Click to watch on card", "点击切回此运行中任务")}
+              onClick={() => followRun(run.address)}
+              onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.address); } }}>
+              <div className="history-run-sheen" aria-hidden="true"/>
+              <div className="history-run-row">
+                <Icon size={13} className={run.phase !== "queued" ? "spinning" : undefined} aria-hidden="true"/>
+                <strong className="history-run-phase">{fieldLabel(run.phase)}</strong>
+                {run.observation?.progress && <span className="history-run-progress">{run.observation.progress}</span>}
+                {run.phase === "queued" && <button type="button" className="history-run-action" aria-label={t("Cancel queued run", "取消排队")} title={t("Cancel queued run", "取消排队")}
+                  onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
+                  <Square size={10}/>
+                </button>}
+              </div>
+              {!followed && <span className="history-run-hint">{t("Click to follow on card", "点击在卡片中查看进度")}</span>}
             </div>
-            {!followed && <span className="history-run-hint">{t("Click to follow on card", "点击在卡片中查看进度")}</span>}
-          </div>;
+          </motion.div>;
         })}
 
         {problemRuns.map(run => {
           const followed = sameAddress(followedAddress, run.address);
-          return <div key={runKey(run.address)} className={`history-run-tile is-problem${followed ? " is-followed" : ""}`}>
-            <div className="history-run-row">
-              <CircleAlert size={13} className="canvas-error-text" aria-hidden="true"/>
-              <strong className="history-run-phase canvas-error-text">{fieldLabel(run.phase)}</strong>
-              <div className="history-run-controls">
-                {onRetry && <button type="button" className="history-run-action" disabled={busy}
-                  aria-label={t("Retry", "重试")} title={t("Retry", "重试")}
-                  onClick={event => { event.stopPropagation(); onRetry(); }}>
-                  <RotateCw size={11}/>
-                </button>}
-                <button type="button" className="history-run-action" disabled={busy}
-                  aria-label={t("Remove from history", "移除记录")} title={t("Remove from history", "移除记录")}
-                  onClick={event => {
-                    event.stopPropagation();
-                    void commit([{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {});
-                  }}>
-                  <X size={12}/>
-                </button>
+          return <motion.div key={runKey(run.address)} className="history-run-item" {...expandMotion(reduced)}>
+            <div className={`history-run-tile is-problem${followed ? " is-followed" : ""}`}>
+              <div className="history-run-row">
+                <CircleAlert size={13} className="canvas-error-text" aria-hidden="true"/>
+                <strong className="history-run-phase canvas-error-text">{fieldLabel(run.phase)}</strong>
+                <div className="history-run-controls">
+                  {onRetry && <button type="button" className="history-run-action" disabled={busy}
+                    aria-label={t("Retry", "重试")} title={t("Retry", "重试")}
+                    onClick={event => { event.stopPropagation(); onRetry(); }}>
+                    <RotateCw size={11}/>
+                  </button>}
+                  <button type="button" className="history-run-action" disabled={busy}
+                    aria-label={t("Remove from history", "移除记录")} title={t("Remove from history", "移除记录")}
+                    onClick={event => {
+                      event.stopPropagation();
+                      void commit([{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {});
+                    }}>
+                    <X size={12}/>
+                  </button>
+                </div>
               </div>
+              {run.issue && <p className="history-run-issue" title={run.issue}>{run.issue}</p>}
             </div>
-            {run.issue && <p className="history-run-issue" title={run.issue}>{run.issue}</p>}
-          </div>;
-        })}
-      </div>}
+          </motion.div>;
+        })}</AnimatePresence>
+      </motion.div>}</AnimatePresence>
 
       {!nonCompleteRuns.length && !files.length && <p className="candidate-empty">{t("Generated results appear here.", "生成后的结果会平铺在这里。")}</p>}
 

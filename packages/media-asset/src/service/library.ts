@@ -32,6 +32,8 @@ export type ProjectMediaLibraryChange =
 export type ProjectMediaLibraryEdit = { readonly expectedRevision: string } & ProjectMediaLibraryChange;
 
 export class ProjectMediaLibraryRevisionConflict extends Error {
+  readonly category = "conflict";
+  readonly code = "library-revision-conflict";
   constructor() {
     super("The project media library changed. Refresh it and retry the edit.");
     this.name = "ProjectMediaLibraryRevisionConflict";

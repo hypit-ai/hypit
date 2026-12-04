@@ -276,7 +276,7 @@ const sharedTerms: Readonly<Record<string, readonly [zh: string, en: string]>> =
   background: ["背景", "Background"],
   outputFormat: ["输出格式", "Output format"],
   format: ["输出格式", "Format"],
-  n: ["数量", "Count"],
+  n: ["组图张数", "Group images"],
   seed: ["随机种子", "Seed"],
   webSearch: ["联网搜索", "Web search"],
   generateAudio: ["生成音频", "Generate audio"],
@@ -421,4 +421,20 @@ export function localizePresentationModel(
   };
 
   return { authoring: localizedAuthoring, presentation: localizedPresentation };
+}
+
+/** Presentation for a Catalog model whose descriptor states none: media slots, text blocks and a control bar by field kind. */
+export function defaultModelPresentation(authoring: readonly ModelField[]): JsonValue {
+  const texts = authoring.filter(field => field.kind === "text");
+  const colors = authoring.filter(field => field.kind === "color");
+  return {
+    surface: {
+      media: authoring.filter(field => field.kind === "resource" || field.kind === "resources").map(field => ({ field: field.name })),
+      content: texts.map((field, index) => ({ field: field.name, control: "textarea", ...(index === 0 ? { emphasis: "primary" } : {}) })),
+      bar: authoring.flatMap(field => field.kind === "boolean" ? [{ field: field.name, control: "toggle" }]
+        : field.kind === "choice" || field.kind === "number" && field.numberChoices !== undefined ? [{ field: field.name, control: "select" }]
+        : field.kind === "number" ? [{ field: field.name, control: "number" }] : []),
+    },
+    extended: colors.length === 0 ? [] : [{ id: "advanced", items: colors.map(field => ({ field: field.name, control: "color" })) }],
+  };
 }

@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, open, rename, rm, stat, type FileHandle } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/node";
 import { CanvasError, decodeCanvas, encodeCanvas, type CanvasDocument } from "./document.js";
@@ -23,7 +24,7 @@ function temporary(path: string): string {
 export async function writeNewDocument(path: string, contents: string): Promise<void> {
   const staging = temporary(path);
   try {
-    await writeFile(staging, contents, { flag: "wx" });
+    await writeNew(staging, contents);
     await link(staging, path);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "EEXIST") {
@@ -33,35 +34,47 @@ export async function writeNewDocument(path: string, contents: string): Promise<
   } finally { await rm(staging, { force: true }); }
 }
 
-function revision(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
+/** The saved file as the operating system identifies it: modification time, size and file node. */
+function identityOf(stats: BigIntStats): string {
+  return `${stats.mtimeNs}-${stats.size}-${stats.ino}`;
+}
+
+async function writeNew(path: string, contents: string): Promise<string> {
+  const handle: FileHandle = await open(path, "wx");
+  try {
+    await handle.writeFile(contents, "utf8");
+    await handle.sync();
+    return identityOf(await handle.stat({ bigint: true }));
+  } finally { await handle.close(); }
 }
 
 export function canvasFileStore(root: string, path: string): CanvasStore {
+  const target = resolve(root, path);
   async function checkPath(): Promise<void> {
     if (await canvasPath(root, path) !== path) throw new CanvasError("invalid-path", "The Canvas file changed location. Reopen it.");
   }
-  async function currentFile(): Promise<string> {
+  async function revision(): Promise<string> {
     await checkPath();
-    return await readFile(resolve(root, path), "utf8");
+    return identityOf(await stat(target, { bigint: true }));
   }
   async function read(): Promise<CanvasSnapshot> {
-    const contents = await currentFile();
-    return { revision: revision(contents), document: decodeCanvas(contents) };
+    await checkPath();
+    const handle = await open(target, "r");
+    try {
+      const contents = await handle.readFile("utf8");
+      return { revision: identityOf(await handle.stat({ bigint: true })), document: decodeCanvas(contents) };
+    } finally { await handle.close(); }
   }
   async function write(expected: string, document: CanvasDocument): Promise<CanvasSnapshot> {
-    const target = resolve(root, path);
     const staging = temporary(target);
-    const contents = encodeCanvas(document);
-    await checkPath();
     try {
-      await writeFile(staging, contents, { flag: "wx" });
-      if (revision(await currentFile()) !== expected) {
-        throw new CanvasError("revision-conflict", "The Canvas file changed. Inspect the current revision and retry.");
+      const saved = await writeNew(staging, encodeCanvas(document));
+      if (await revision() !== expected) {
+        throw new CanvasError("revision-conflict", "The Canvas file changed on disk. Read the current revision and retry.");
       }
       await rename(staging, target);
+      return { revision: saved, document };
     } finally { await rm(staging, { force: true }); }
-    return { revision: revision(contents), document };
   }
-  return { read, write };
+  return { revision, read, write };
 }

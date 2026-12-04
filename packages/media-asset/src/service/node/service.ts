@@ -1,15 +1,12 @@
 import { stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { defaultMediaSelection, type MediaInspection } from "@hypit/media";
 import {
   type MediaAdoptionContext,
   type MediaAssetReference,
   verifyMediaAssetReference,
 } from "../../index.js";
-import {
-  adoptMediaFile,
-  type AdoptMediaFileHost,
-  type AdoptMediaFileResult,
-} from "../../node/index.js";
+import { adoptMediaFile, type AdoptMediaFileResult } from "../../node/index.js";
 import {
   ProjectMediaService,
   type ProjectMediaCatalog,
@@ -23,21 +20,36 @@ import {
 } from "./collection.js";
 import { NodeProjectMediaViews } from "./views.js";
 
+/** A source a caller named that the Media Executor could not inspect as the declared media type. */
+class MediaAdoptionRejected extends Error {
+  readonly category = "invalid-request";
+  readonly code = "media-rejected";
+  constructor(message: string) { super(message); }
+}
+
+/** The Media Executor step a ProjectHost binds for adoption: inspect a local file of a declared media type. */
+export type ProjectMediaInspector = (path: string, mediaType: string, signal?: AbortSignal) => Promise<MediaInspection>;
+
 type NodeProjectMediaServiceOptions = NodeProjectMediaCollectionOptions & {
   readonly previews?: ProjectMediaViewExecutor;
+  readonly inspect?: ProjectMediaInspector;
 };
 
-export type AdoptProjectMediaFileRequest = {
+/**
+ * Adopt a local file into Project Media. The caller names the source and its media type, and either a library folder and
+ * display name or a manifest path. The display name defaults to the source name as given.
+ */
+export type AdoptProjectMediaRequest = {
   readonly sourcePath: string;
   readonly sourceName?: string;
   readonly mediaType: string;
+  readonly folder?: string;
+  readonly displayName?: string;
   readonly target?: MediaAssetReference;
   readonly filePolicy?: "copy" | "link";
-  readonly mediaFile?: string;
-  readonly folder?: string;
 };
 
-export type AdoptProjectMediaFileResult = AdoptMediaFileResult & {
+export type AdoptProjectMediaResult = AdoptMediaFileResult & {
   readonly reference: MediaAssetReference;
   readonly catalog: ProjectMediaCatalog;
 };
@@ -54,7 +66,7 @@ function inside(root: string, target: string, subject: string): string {
   return target;
 }
 
-function sourceFileName(request: AdoptProjectMediaFileRequest): string {
+function sourceFileName(request: AdoptProjectMediaRequest): string {
   const requested = request.sourceName ?? basename(request.sourcePath);
   const name = requested.replaceAll("\\", "/").split("/").at(-1) ?? "";
   if (name.length === 0 || name === "." || name === "..") {
@@ -85,16 +97,18 @@ export class NodeProjectMediaService extends ProjectMediaService {
   override readonly views: ProjectMediaViews | undefined;
   readonly #root: string;
   readonly #directory: string;
+  readonly #inspect: ProjectMediaInspector | undefined;
 
   constructor(options: NodeProjectMediaServiceOptions) {
     super(createNodeProjectMediaCollection(options));
     this.#root = resolve(options.root);
     this.#directory = inside(this.#root, resolve(this.#root, options.directory ?? "media"), "Project Media collection");
+    this.#inspect = options.inspect;
     this.views = options.previews === undefined ? undefined
       : new NodeProjectMediaViews(this, options.previews);
   }
 
-  async #target(request: AdoptProjectMediaFileRequest, sourceName: string): Promise<MediaAssetReference> {
+  async #target(request: AdoptProjectMediaRequest, sourceName: string): Promise<MediaAssetReference> {
     if (request.target !== undefined) {
       verifyMediaAssetReference(request.target);
       const path = resolve(this.#root, request.target.path);
@@ -111,11 +125,9 @@ export class NodeProjectMediaService extends ProjectMediaService {
     }
   }
 
-  adoptFile(
-    request: AdoptProjectMediaFileRequest,
-    host: AdoptMediaFileHost,
-    context: MediaAdoptionContext = {},
-  ): Promise<AdoptProjectMediaFileResult> {
+  adopt(request: AdoptProjectMediaRequest, context: MediaAdoptionContext = {}): Promise<AdoptProjectMediaResult> {
+    const inspect = this.#inspect;
+    if (inspect === undefined) return Promise.reject(new Error("This Project has no Media Executor for adoption."));
     return this.serializeWrite(async () => {
       context.signal?.throwIfAborted();
       const placement = request.folder === undefined ? undefined : { folder: request.folder, library: await this.readLibrary() };
@@ -127,8 +139,15 @@ export class NodeProjectMediaService extends ProjectMediaService {
         assetPath: resolve(this.#root, reference.path),
         mediaType: request.mediaType,
         filePolicy: request.filePolicy ?? "copy",
-        mediaFile: request.mediaFile ?? safeMediaFile(sourceName),
-      }, host, context);
+        mediaFile: safeMediaFile(sourceName),
+        displayName: request.displayName ?? request.sourceName ?? sourceName,
+      }, {
+        inspect: async (path, step) => {
+          try { return await inspect(path, request.mediaType, step.signal); }
+          catch (error) { throw new MediaAdoptionRejected(error instanceof Error ? error.message : String(error)); }
+        },
+        select: inspection => defaultMediaSelection(inspection, request.mediaType),
+      }, context);
       let revision: string | undefined;
       if (placement !== undefined) {
         const { library, folder } = placement;

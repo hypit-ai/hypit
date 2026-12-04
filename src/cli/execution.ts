@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionAuthorizationAttempt, ExecutionAuthorizationStatus, NodeExecutionHostClient } from "@hypit/execution/node";
 import type { InvocationObservation, JsonValue } from "@hypit/execution";
-import { readJsonInput, writeNewFile, type CliResult } from "./io.js";
+import { CliUsageError, readJsonInput, writeNewFile, type CliResult } from "./io.js";
 import { openBrowser, readProof } from "./terminal.js";
 
 export async function authCommand(
@@ -40,7 +40,7 @@ export async function authCommand(
             { method: "POST", body: { proof: update.value }, signal });
           continue;
         }
-        if (options.manual) throw new Error("Manual authorization requires code#state on stdin.");
+        if (options.manual) throw new CliUsageError("Manual authorization requires code#state on stdin.");
         proof = new Promise(() => {});
       }
       attempt = await host.request<ExecutionAuthorizationAttempt>(attemptPath, { signal });
@@ -55,7 +55,7 @@ export async function authCommand(
 
 async function resourceMap(path: string) {
   const value = await readJsonInput(path);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Resource input must be a JSON object.");
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new CliUsageError("Resource input must be a JSON object.");
   const base = path === "-" ? process.cwd() : dirname(resolve(path));
   return await Promise.all(Object.entries(value).map(async ([name, raw]) => {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)
@@ -63,11 +63,11 @@ async function resourceMap(path: string) {
       || typeof raw.path !== "string" || typeof raw.mediaType !== "string" || !raw.mediaType.includes("/")
       || (raw.durationSeconds !== undefined && (typeof raw.durationSeconds !== "number"
         || !Number.isFinite(raw.durationSeconds) || raw.durationSeconds <= 0))) {
-      throw new Error(`Resource ${name} requires a file path and media type, with an optional positive duration.`);
+      throw new CliUsageError(`Resource ${name} requires a file path and media type, with an optional positive duration.`);
     }
     const file = resolve(base, raw.path);
     const info = await stat(file);
-    if (!info.isFile()) throw new Error(`Resource ${name} must be a regular file.`);
+    if (!info.isFile()) throw new CliUsageError(`Resource ${name} must be a regular file.`);
     return { name, file, mediaType: raw.mediaType, size: info.size,
       ...(raw.durationSeconds === undefined ? {} : { durationSeconds: raw.durationSeconds as number }) };
   }));
@@ -89,10 +89,10 @@ export async function executionCommand(
         text: findings.map(({ severity, code, message }) => `${severity} ${code}  ${message}`).join("\n"),
         failed: findings.some(finding => finding.severity === "error") };
     }
-    if (action === "capabilities") return { value: client.capabilities() };
+    if (action === "capabilities") return { value: await client.capabilities() };
     if (action === "quote" || action === "submit") {
-      if (subject === undefined || options.input === undefined) throw new Error(`execution ${action} requires a Capability and --input.`);
-      if (options.input === "-" && options.resources === "-") throw new Error("Choose a file for either --input or --resources.");
+      if (subject === undefined || options.input === undefined) throw new CliUsageError(`execution ${action} requires a Capability and --input.`);
+      if (options.input === "-" && options.resources === "-") throw new CliUsageError("Choose a file for either --input or --resources.");
       const request = { capability: subject, input: await readJsonInput(options.input) as JsonValue,
         ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }) };
       const files = options.resources === undefined ? [] : await resourceMap(options.resources);
@@ -100,9 +100,14 @@ export async function executionCommand(
         const inputs = Object.fromEntries(files.map(({ name, mediaType, size, durationSeconds }) =>
           [name, { mediaType, size, ...(durationSeconds === undefined ? {} : { durationSeconds }) }]));
         const result = await client.quote(request, { inputs, signal });
-        const text = result.kind === "estimate" ? `${result.model}  ${result.estimatedCredits} credits  USD ${result.estimatedUSD}`
-          : result.kind === "unavailable" ? result.reason
-            : `${result.model}\nMissing metering inputs: ${result.missing.join(", ")}\n${JSON.stringify(result.pricing, null, 2)}`;
+        const money = (item: { amount: number; currency: string }) => `${item.amount} ${item.currency}`;
+        const rates = result.kind === "unavailable" ? "" : result.rates.map(rate => `${money(rate)} per ${rate.per}`).join("  ");
+        const notes = result.kind === "unavailable" ? [] : result.notes;
+        const text = [`${result.capability} via ${result.endpoint}`,
+          result.kind === "estimate" ? `Estimate: ${result.cost.map(money).join("  ")}`
+            : result.kind === "unavailable" ? result.reason
+              : `Missing metering inputs: ${result.missing.join(", ")}`,
+          ...(rates === "" ? [] : [`Rates: ${rates}`]), ...notes].join("\n");
         return { value: result, text, failed: result.kind === "unavailable" };
       }
       const inputs = Object.fromEntries(files.map(({ name, mediaType, size, file }) => [name,
@@ -111,7 +116,7 @@ export async function executionCommand(
         ...(options.invocation === undefined ? {} : { invocation: options.invocation }) }) };
     }
 
-    if (subject === undefined) throw new Error(`execution ${action} requires an Invocation id.`);
+    if (subject === undefined) throw new CliUsageError(`execution ${action} requires an Invocation id.`);
     const address = { environment: client.environment, invocation: subject };
     if (action === "cancel") return { value: await client.cancel(address) };
     if (action === "publication") {
@@ -121,7 +126,7 @@ export async function executionCommand(
     }
     if (action === "resource") {
       if (options.output === undefined || options.resource === undefined || options.to === undefined) {
-        throw new Error("execution resource requires --output, --resource and --to.");
+        throw new CliUsageError("execution resource requires --output, --resource and --to.");
       }
       const destination = resolve(options.to);
       const source = await client.openResource(address, options.output, options.resource);

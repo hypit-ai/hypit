@@ -22,3 +22,14 @@ export function popupMotion(reduced: boolean | null, scaleFrom = .5) {
   const hidden = { opacity: 0, scale: reduced ? 1 : scaleFrom };
   return { initial: hidden, animate: { opacity: 1, scale: 1 }, exit: hidden, transition: { duration: reduced ? 0 : .2, ease: softEase } };
 }
+
+export function sidePanelMotion(reduced: boolean | null, side: "left" | "right" = "right") {
+  const offset = reduced ? 0 : side === "left" ? 10 : -10;
+  const hidden = { opacity: 0, x: offset, scale: reduced ? 1 : .96 };
+  return { initial: hidden, animate: { opacity: 1, x: 0, scale: 1 }, exit: hidden, transition: { duration: reduced ? 0 : .18, ease: softEase } };
+}
+
+export function toolbarMotion(reduced: boolean | null) {
+  const hidden = { opacity: 0, y: reduced ? 0 : 4, scale: reduced ? 1 : .95 };
+  return { initial: hidden, animate: { opacity: 1, y: 0, scale: 1 }, exit: hidden, transition: { duration: reduced ? 0 : .15, ease: softEase } };
+}

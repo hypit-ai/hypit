@@ -24,7 +24,10 @@ type EnvironmentDescription = {
 };
 
 export class ExecutionHostError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) { super(message); }
+  constructor(
+    message: string, readonly status: number, readonly code?: string,
+    readonly category?: string, readonly owner?: string, readonly retryAfterMs?: number,
+  ) { super(message); }
 }
 
 export class NodeExecutionHostClient {
@@ -49,8 +52,10 @@ export class NodeExecutionHostClient {
     const response = await fetch(url, { method: options.method ?? "GET", redirect: "error", headers,
       ...body, ...(options.signal === undefined ? {} : { signal: options.signal }) });
     if (!response.ok) {
-      const error = await response.json().catch(() => undefined) as { error?: string; code?: string } | undefined;
-      throw new ExecutionHostError(error?.error ?? `Execution Host returned HTTP ${response.status}.`, response.status, error?.code);
+      const error = await response.json().catch(() => undefined) as
+        { error?: string; code?: string; category?: string; owner?: string; retryAfterMs?: number } | undefined;
+      throw new ExecutionHostError(error?.error ?? `Execution Host returned HTTP ${response.status}.`, response.status,
+        error?.code, error?.category, error?.owner, error?.retryAfterMs);
     }
     return response;
   }
@@ -72,7 +77,7 @@ export class NodeExecutionHostClient {
 
   async environment(id: string, signal?: AbortSignal): Promise<ExecutionEnvironment> {
     const base = this.path(id);
-    const { projection, capabilities } = await this.request<EnvironmentDescription>(base, signal === undefined ? {} : { signal });
+    const { projection } = await this.request<EnvironmentDescription>(base, signal === undefined ? {} : { signal });
     if (projection.id !== id) throw new Error(`Execution Host returned a different Environment for ${id}.`);
     const deployment = new AbortController();
     const path = (address: InvocationAddress) => {
@@ -95,13 +100,13 @@ export class NodeExecutionHostClient {
         const read = async <Result>(url: string, signal = lifetime): Promise<Result | undefined> => {
           try { return await this.request<Result>(url, { signal }); }
           catch (error) {
-            if (error instanceof ExecutionHostError && error.status === 404 && error.code !== "environment-unavailable") return undefined;
+            if (error instanceof ExecutionHostError && error.status === 404) return undefined;
             throw error;
           }
         };
         const client: ExecutionClient = {
           environment: id,
-          capabilities: () => { lifetime.throwIfAborted(); return structuredClone(capabilities); },
+          capabilities: async options => (await this.request<EnvironmentDescription>(base, { signal: scoped(options?.signal) })).capabilities,
           quote: (request, options) => this.request(base + "/quote",
             { method: "POST", body: { request, inputs: options?.inputs }, signal: scoped(options?.signal) }),
           start: async (request, options) => {

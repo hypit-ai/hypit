@@ -1,4 +1,3 @@
-import { modelId } from "@hypit/canvas";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasNode, CanvasSource, CanvasValue } from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
 import { evaluateModelFields, type EffectiveModelField } from "@hypit/execution/model";
@@ -34,7 +33,7 @@ export function sizeForAspect(aspect: number): { width: number; height: number }
 }
 
 function recipeAspect(node: Recipe, catalog: Catalog): number | undefined {
-  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   const fields = model ? activeFields(node, model) : [];
   for (const name of ["aspectRatio", "size"]) {
     const binding = node.recipe.inputs[name];
@@ -72,12 +71,12 @@ export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: nu
 }
 
 export function nodeTitle(node: CanvasNode, models: readonly CanvasModel[]) {
-  return node.name ?? (!("recipe" in node) ? filename(node.media.path) : models.find(model => model.id === modelId(node.recipe.model))?.title ?? modelId(node.recipe.model));
+  return node.name ?? (!("recipe" in node) ? filename(node.media.path) : models.find(model => model.id === node.recipe.model)?.title ?? node.recipe.model);
 }
 
 export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undefined {
   if (!("recipe" in node)) return undefined;
-  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   if (!model) return undefined;
   const fields = activeFields(node, model);
   const byName = new Map(fields.map(field => [field.name, field]));
@@ -101,7 +100,7 @@ export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undef
 
 export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | undefined {
   if (!("recipe" in node) || node.media !== "audio") return undefined;
-  const model = catalog.models.find(item => item.id === modelId(node.recipe.model));
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   const fields = model ? activeFields(node, model) : [];
   const byName = new Map(fields.map(field => [field.name, field]));
   const contentOrder = model?.presentation.surface.content.map(item => item.field) ?? [];
@@ -119,20 +118,6 @@ export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | u
     }
   }
   return undefined;
-}
-
-export function nodeWaitingUpstream(node: CanvasNode, board: CanvasDocument): boolean {
-  if (!("recipe" in node)) return false;
-  for (const binding of Object.values(node.recipe.inputs)) {
-    for (const item of values(binding)) {
-      if (!("from" in item)) continue;
-      const source = board.nodes.find(candidate => candidate.id === item.from.node);
-      if (source && "recipe" in source && board.results[source.id]?.current?.kind !== "resource") {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 export function nodeMediaMissing(node: CanvasNode, catalog: Catalog): { name: string; reason?: string } | undefined {
@@ -178,12 +163,20 @@ export function literalInputs(node: Recipe): Readonly<Record<string, JsonValue |
   return out;
 }
 
+/** The model as one Execution target accepts it: that Endpoint's restrictions replace the catalog default. */
+export function modelThrough(model: CanvasModel, catalog: Catalog, target?: { readonly environment: string; readonly endpoint: string }): CanvasModel {
+  const endpoint = target === undefined ? undefined : catalog.environments.find(item => item.id === target.environment)?.capabilities
+    .find(item => item.capability === model.id)?.endpoints.find(item => item.id === target.endpoint);
+  if (endpoint === undefined) return model;
+  return { ...model, restrictions: endpoint.support.status === "available" ? endpoint.support.restrictions : [] };
+}
+
 export function activeFields(node: Recipe, model: CanvasModel): readonly Field[] {
-  return evaluateModelFields(model.authoring, literalInputs(node));
+  return evaluateModelFields(model.authoring, literalInputs(node), model.restrictions);
 }
 
 export function previewFieldsWith(node: Recipe, model: CanvasModel, activates: Readonly<Record<string, JsonValue>>): readonly Field[] {
-  return evaluateModelFields(model.authoring, { ...literalInputs(node), ...activates });
+  return evaluateModelFields(model.authoring, { ...literalInputs(node), ...activates }, model.restrictions);
 }
 
 export function connect(document: CanvasDocument, catalog: Catalog, link: Link): CanvasCommand | undefined {
@@ -191,7 +184,7 @@ export function connect(document: CanvasDocument, catalog: Catalog, link: Link):
   const source = document.nodes.find(node => node.id === link.source);
   const target = document.nodes.find(node => node.id === link.target);
   if (source === undefined || target === undefined || !("recipe" in target)) return;
-  const model = catalog.models.find(model => model.id === modelId(target.recipe.model));
+  const model = catalog.models.find(model => model.id === target.recipe.model);
   const field = model === undefined ? undefined : activeFields(target, model).find(field => field.name === link.targetHandle);
   if (field === undefined || !supplies(source, link.sourceHandle, field, catalog)) return;
   const previous = values(target.recipe.inputs[field.name]);

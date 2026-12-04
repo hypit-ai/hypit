@@ -1,28 +1,18 @@
-import { access, realpath } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
+import { resolveNodeProjectBoundary } from "@hypit/project/node";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NleStudioActionRequest, NleStudioDeliveryActionObservation, NleStudioObservation } from "@hypit/nle-studio/protocol";
 import type { LocalHostClient } from "./client.js";
-import { readJsonInput, type CliResult } from "./io.js";
+import { CliUsageError, readJsonInput, type CliResult } from "./io.js";
 import { openBrowser } from "./terminal.js";
 
-export async function projectRoot(start: string): Promise<string> {
-  let path = await realpath(start);
-  for (;;) {
-    try { await access(resolve(path, "hypit.project.json")); return path; }
-    catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    }
-    const parent = dirname(path);
-    if (parent === path) throw new Error(`No Hypit project contains ${start}.`);
-    path = parent;
-  }
-}
+export const projectRoot = resolveNodeProjectBoundary;
 
 function projectPath(root: string, path: string) {
   const child = relative(root, resolve(root, path));
   if (child === "" || child === ".." || child.startsWith(`..${sep}`) || isAbsolute(child)) {
-    throw new Error("Choose a file inside the selected Project Boundary.");
+    throw new CliUsageError("Choose a file inside the selected Project Boundary.");
   }
   return child.split(sep).join("/");
 }
@@ -35,24 +25,31 @@ export async function nleCommand(host: LocalHostClient, action: string, document
   const documentPath = await realpath(resolve(options.project ?? process.cwd(), document));
   const renderer = options.renderer;
   if (renderer !== undefined && renderer !== "chromium" && renderer !== "electron") {
-    throw new Error("nle export --renderer must be chromium or electron.");
+    throw new CliUsageError("nle export --renderer must be chromium or electron.");
   }
   const root = options.project === undefined ? await projectRoot(dirname(documentPath)) : await realpath(options.project);
+  const relativeDocument = projectPath(root, documentPath);
+  if (action === "open") {
+    const registered = await host.registerProject(root, signal);
+    const { semanticDocumentRoute } = await import("@hypit/application");
+    const route = semanticDocumentRoute(registered.id, "nle", relativeDocument);
+    const semanticUrl = new URL(route, host.endpoint.origin).href;
+    const bootstrap = await host.bootstrapUrl(route, signal);
+    if (!options.noOpen) openBrowser(bootstrap.url);
+    return {
+      value: { project: registered.id, document: relativeDocument, route, url: semanticUrl, bootstrapUrl: bootstrap.url },
+      text: semanticUrl,
+    };
+  }
   const project = await host.openProject(root, signal);
   const { nleStudioProduct } = await import("@hypit/nle-studio");
   let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
-  let visual = false;
   try {
-    const input = { document: projectPath(root, documentPath) };
+    const input = { document: relativeDocument };
     session = await host.request("/api/application/sessions", {
-      method: "POST", body: { project: project.handle, product: nleStudioProduct, input, browser: action === "open" }, signal,
+      method: "POST", body: { project: project.handle, product: nleStudioProduct, input, browser: false }, signal,
     });
     const routes = new URL("api/", session!.url).pathname;
-    if (action === "open") {
-      if (!options.noOpen) openBrowser(session!.url);
-      visual = true;
-      return { value: session, text: session!.url };
-    }
     const observation = await host.request<NleStudioObservation>(routes + "observe", {
       method: "POST", body: { kind: "open" }, signal,
     });
@@ -63,7 +60,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       return { value: { project, status, timeline }, text: `${project.document}  revision ${status.projectRevision}`
         + (status.projectDirty ? " (unsaved)" : "") + `\n${timeline.scene.tracks.length} tracks · ${timeline.scene.programmeEndFrame} frames` };
     }
-    if (options.to === undefined) throw new Error("nle export requires --to.");
+    if (options.to === undefined) throw new CliUsageError("nle export requires --to.");
     const { width, height } = value.canvas.canvas;
     const profile = options.profile === undefined ? {
       picture: { width, height, frameRate: value.timeline.scene.editRate, background: "#000000", quality: "standard" as const },
@@ -97,7 +94,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
     };
   } finally {
     try {
-      if (session !== undefined && !visual) await host.request(`/api/application/sessions/${encodeURIComponent(session.handle)}`, { method: "DELETE" });
+      if (session !== undefined) await host.request(`/api/application/sessions/${encodeURIComponent(session.handle)}`, { method: "DELETE" });
     } finally {
       await host.closeProject(project.handle);
     }

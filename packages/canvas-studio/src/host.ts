@@ -23,7 +23,6 @@ import {
 } from "./protocol.js";
 
 export type CanvasStudioOptions = {
-  readonly ffprobePath?: string;
   readonly assertMediaUnused?: (project: ProjectHost, asset: MediaAssetReference) => Promise<void>;
 };
 
@@ -223,7 +222,7 @@ export class CanvasStudioProductSession {
   }
 
   subscribe(listener: (event: CanvasStudioEvent) => void): () => void {
-    const stopCanvas = this.canvas.subscribe(revision => listener({ kind: "canvas", revision }));
+    const stopCanvas = this.canvas.subscribe(change => listener({ kind: "canvas", ...change }));
     const stopProject = this.#project.subscribe(event => {
       if (event.kind === "media.catalog") listener({ kind: "media" });
       if (event.kind === "media.library") listener({ kind: "media-library" });
@@ -259,20 +258,8 @@ export class CanvasStudioProductSession {
     return "media" in request ? openProjectMedia(this.#project, request.media) : this.canvas.openPreview(request);
   }
 
-  async importMedia(request: { sourcePath: string; sourceName: string; folder?: string | null }, signal: AbortSignal) {
-    const imported = await importProjectMedia(this.#project, request, this.mediaOptions, AbortSignal.any([signal, this.closed]));
-    if (request.folder) {
-      try {
-        const snapshot = await this.#project.media.observeLibrary();
-        await this.#project.media.editLibrary({
-          kind: "asset.move",
-          expectedRevision: snapshot.revision,
-          asset: imported.reference,
-          folder: request.folder,
-        });
-      } catch { /* Folder may have been removed concurrently; asset remains safely at root. */ }
-    }
-    return imported;
+  async importMedia(request: { readonly sourcePath: string; readonly sourceName: string; readonly folder?: string }, signal: AbortSignal) {
+    return await importProjectMedia(this.#project, request, AbortSignal.any([signal, this.closed]));
   }
 }
 
@@ -284,7 +271,7 @@ export function createCanvasStudioProductProvider(options: CanvasStudioOptions =
     async open(project, value) {
       const input = record(value, "Canvas launch", ["document"]);
       const document = text(input.document, "Canvas document path");
-      return new CanvasStudioProductSession(project, await openNodeCanvas(project, document, options), options);
+      return new CanvasStudioProductSession(project, await openNodeCanvas(project, document), options);
     },
   };
 }

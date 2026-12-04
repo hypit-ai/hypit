@@ -1,140 +1,168 @@
-import { bindingValues, modelId, type CanvasDocument } from "@hypit/canvas";
 import { useEffect, useState } from "react";
-import { ArrowUp, Coins, Square } from "lucide-react";
-import type { CanvasQuoteReceipt } from "../protocol.js";
+import { ArrowUp, Coins, LoaderCircle } from "lucide-react";
+import type { Money, PriceRate } from "@hypit/execution";
+import type { CanvasModel, CanvasQuoteReceipt } from "../protocol.js";
 import { fieldLabel } from "./presentation.js";
-import type { RunEntries } from "./RunHistory.js";
-import { cancel, invoke, notify, quote, refreshCatalog, report, RequestError, type Recipe } from "./session.js";
+import { invoke, notify, quote, refreshCatalog, report, requestEpoch, requestedTarget, setTarget, useCanvasSession, type Recipe } from "./session.js";
 import { IconButton, Picker, t } from "./ui.js";
 import type { Catalog } from "./wiring.js";
 
-function creditsDisplay({ quote }: CanvasQuoteReceipt) {
-  if (quote.kind === "estimate") {
-    const formatted = new Intl.NumberFormat(navigator.language, { maximumFractionDigits: 2 }).format(quote.estimatedCredits);
-    return { kind: "credits" as const, value: formatted, free: quote.estimatedCredits === 0 };
-  }
-  if (quote.kind === "pricing") {
-    return { kind: "text" as const, value: t("Needs", "估价缺少") + " " + quote.missing.map(fieldLabel).join(", ") };
-  }
-  return { kind: "text" as const, value: t("Unpriced", "暂无估价"), detail: quote.reason };
+function formatNumber(value: number) {
+  return new Intl.NumberFormat(navigator.language, { maximumFractionDigits: 2 }).format(value);
 }
 
-const recipeIssues = new Set(["invalid-request", "invalid-input", "missing-selection", "upstream-pending", "input-unavailable"]);
-type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string; needsInput: boolean };
+const unitLabels: Readonly<Record<string, readonly [string, string]>> = {
+  second: ["/s", "/秒"], "audio-second": ["/s", "/秒"], image: ["/img", "/张"], request: ["/run", "/次"],
+  "1000 characters": ["/1k chars", "/千字"], "1000 utf8-bytes": ["/1k bytes", "/千字节"],
+};
 
-export function GenerationActions({ node, board, catalog, revision, busy, run, awaitingRun, refresh }: {
+/** An amount as its currency reads: ISO currencies through Intl, a service's own unit as a plain number beside a coin. */
+function moneyDisplay(money: Money): { readonly coin: boolean; readonly value: string } {
+  if (/^[A-Z]{3}$/u.test(money.currency)) {
+    return { coin: false, value: new Intl.NumberFormat(navigator.language, { style: "currency", currency: money.currency,
+      maximumSignificantDigits: 3 }).format(money.amount) };
+  }
+  return { coin: true, value: formatNumber(money.amount) };
+}
+
+function rateDisplay(rate: PriceRate) {
+  const [en, zh] = unitLabels[rate.per] ?? [`/${rate.per}`, `/${rate.per}`];
+  const money = moneyDisplay(rate);
+  return { ...money, value: money.value + t(en, zh) };
+}
+
+function creditsDisplay(receipt: CanvasQuoteReceipt) {
+  if (!("quote" in receipt)) {
+    return { coin: false, free: false, value: t("Unavailable", "不可用"), detail: receipt.missing.map(item => item.message).join(" ") };
+  }
+  const { quote } = receipt;
+  if (quote.kind === "unavailable") return { coin: false, free: false, value: t("Unpriced", "暂无估价"), detail: quote.reason };
+  const notes = quote.notes.join(" ");
+  if (quote.kind === "estimate" && quote.cost.length > 0) {
+    const first = moneyDisplay(quote.cost[0]!);
+    return { ...first, free: quote.cost.every(item => item.amount === 0),
+      detail: notes || undefined };
+  }
+  if (quote.rates.length > 0) {
+    return { ...rateDisplay(quote.rates[0]!), free: quote.rates.every(item => item.amount === 0),
+      detail: notes || undefined };
+  }
+  return { coin: false, free: false, value: t("Usage-based", "按用量计费"), detail: notes || undefined };
+}
+
+function readinessSummary(receipt: Extract<CanvasQuoteReceipt, { readonly ready: false }>, model?: CanvasModel): string {
+  const fields = new Map((model?.authoring ?? []).map(field => [field.name, field]));
+  const notes = receipt.missing.map(item => {
+    if (item.code === "upstream-pending") return t("Waiting for upstream result", "等待上游生成完成");
+    if (item.code === "missing-selection") return t("Select an upstream result first", "请先在上游节点选用结果");
+    if (item.code === "missing-input" && item.input) {
+      const field = fields.get(item.input);
+      const label = field?.label ?? fieldLabel(item.input);
+      const isMedia = field?.kind === "resource" || field?.kind === "resources";
+      return isMedia ? t(`Add ${label}`, `请先添加「${label}」`) : t(`Enter ${label}`, `请先填写「${label}」`);
+    }
+    return item.message;
+  });
+  return [...new Set(notes)].slice(0, 2).join(" · ");
+}
+
+type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string };
+
+export function GenerationActions({ node, catalog, busy, refresh }: {
   node: Recipe;
-  board: CanvasDocument;
   catalog: Catalog;
-  revision: string;
   busy: boolean;
-  run: RunEntries[number] | undefined;
-  awaitingRun: boolean;
   refresh: () => void;
 }) {
-  const [target, setTarget] = useState<{ environment: string; endpoint: string }>();
+  const { targets, epochs } = useCanvasSession();
   const [quoted, setQuoted] = useState<Quote>();
   const [attempt, setAttempt] = useState(0);
   const [working, setWorking] = useState(false);
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   const environments = catalog.environments.filter(item =>
-    item.capabilities.some(capability => capability.capability === modelId(node.recipe.model)));
-  const environment = environments.find(item => item.id === target?.environment)
-    ?? (environments.length === 1 ? environments[0] : undefined);
-  const endpoints = environment?.capabilities.find(item => item.capability === modelId(node.recipe.model))?.endpoints ?? [];
-  const endpoint = endpoints.find(id => target?.environment === environment?.id && id === target?.endpoint)
-    ?? (endpoints.length === 1 ? endpoints[0] : undefined);
-  const environmentId = environment?.id;
-  const upstream = Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => {
-    if (!("from" in value)) return [];
-    const source = board.nodes.find(item => item.id === value.from.node);
-    return [source && "recipe" in source ? board.results[source.id]?.current : source?.media];
-  });
-  const quoteKey = environmentId && endpoint ? JSON.stringify([node.id, node.recipe, upstream, catalog.media, environmentId, endpoint, attempt]) : undefined;
+    item.capabilities.some(capability => capability.capability === node.recipe.model));
+  const listing = (environment?: string) => catalog.environments.find(item => item.id === environment)?.capabilities
+    .find(item => item.capability === node.recipe.model)?.endpoints ?? [];
+  const target = targets[node.id];
+  const chosen = target?.chosen ? target : undefined;
+  const listed = listing(target?.environment);
+  const endpoints = listed.filter(item => item.support.status !== "unavailable" || item.id === target?.endpoint);
+  // The Host announces when this card's request changes; Environment listings arrive with the catalog.
+  const reachable = environments.map(item => [item.id, listing(item.id).map(endpoint => [endpoint.id, endpoint.support.status])]);
+  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint, attempt]);
   const charge = quoted?.key === quoteKey ? quoted : undefined;
   const receipt = charge && "receipt" in charge ? charge.receipt : undefined;
-  const cancellation = run && "observation" in run ? run.observation?.cancellation : undefined;
-  const cancelling = cancellation === "requested" || cancellation === "accepted" || cancellation === "confirmed";
-  const mayQuote = quoteKey !== undefined && !busy && !working
-    && catalog.models.some(model => model.id === modelId(node.recipe.model));
+  const readyReceipt = receipt?.ready ? receipt : undefined;
+  const mayQuote = environments.length > 0 && !busy && !working && model !== undefined;
 
   useEffect(() => { void refreshCatalog().catch(report); }, []);
   useEffect(() => {
     if (!mayQuote || quoteKey === charge?.key) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      const request = { node: node.id, environment: environmentId!, endpoint: endpoint!, expectedRevision: revision };
-      void quote(request, controller.signal).then(result => {
-        if (!controller.signal.aborted) setQuoted({ key: quoteKey!, receipt: result });
+      void quote({ node: node.id, ...requestedTarget(node.id) }, controller.signal).then(result => {
+        if (controller.signal.aborted) return;
+        setQuoted({ key: quoteKey, receipt: result });
+        if ("quote" in result) setTarget(node.id, { environment: result.quote.environment, endpoint: result.quote.endpoint, chosen: chosen !== undefined });
       }).catch(error => {
-        if (!controller.signal.aborted) setQuoted({ key: quoteKey!, issue: error instanceof Error ? error.message : String(error),
-          needsInput: error instanceof RequestError && error.code !== undefined && recipeIssues.has(error.code) });
+        if (!controller.signal.aborted) setQuoted({ key: quoteKey, issue: error instanceof Error ? error.message : String(error) });
       });
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [mayQuote, charge?.key, quoteKey, node.id, revision, environmentId, endpoint]);
+  }, [mayQuote, charge?.key, quoteKey, node.id, chosen]);
 
-  async function submit(current: CanvasQuoteReceipt) {
+  function choose(environment: string, endpoint?: string) {
+    const options = listing(environment);
+    const picked = options.find(item => item.id === endpoint) ?? options.find(item => item.support.status !== "unavailable") ?? options[0];
+    if (picked !== undefined) setTarget(node.id, { environment, endpoint: picked.id, chosen: true });
+  }
+
+  async function submit(current: Extract<CanvasQuoteReceipt, { readonly ready: true }>) {
     setWorking(true);
     try {
       const result = await invoke({ node: node.id, environment: current.quote.environment,
-        endpoint: current.quote.endpoint, expectedRevision: current.revision, basis: current.basis });
+        endpoint: current.quote.endpoint, expectedRevision: current.revision });
       if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
     } catch { /* The session publishes the request error. */ }
     finally { setWorking(false); refresh(); }
   }
 
-  async function cancelRun() {
-    if (!run) return;
-    setWorking(true);
-    try {
-      const result = await cancel(node.id, run.address);
-      if (result.cancellation === "unsupported") notify(t("The execution target cannot cancel this run.", "这个执行目标无法取消该任务。"), true);
-      if (result.cancellation === "too-late") notify(t("The result is already being saved.", "任务已进入结果保存阶段。"));
-      if (result.cancellation === "failed") notify(t("The cancellation request failed.", "取消请求失败。"), true);
-    } catch (error) { report(error); }
-    finally { setWorking(false); refresh(); }
-  }
-
   const issue = charge && "issue" in charge ? charge.issue : undefined;
-  const needsInput = charge && "needsInput" in charge && charge.needsInput;
   const priced = receipt ? creditsDisplay(receipt) : undefined;
+  const readinessHint = receipt && !receipt.ready ? readinessSummary(receipt, model) : undefined;
   const fallbackText = environments.length === 0 ? t("No target", "无执行目标")
-    : environment === undefined ? t("Choose environment", "选环境")
-    : endpoint === undefined ? t("Choose endpoint", "选端点")
-    : needsInput ? t("Incomplete", "待补全")
     : issue ? t("Quote failed", "报价失败")
     : busy ? t("Saving…", "保存中…")
     : t("Quoting…", "报价中…");
-  const tooltip = [issue ?? (priced && "detail" in priced ? priced.detail : undefined), endpoint].filter(Boolean).join(" · ");
-  const submitLabel = receipt && receipt.submission === "unpriced"
-    ? t("Generate without estimate", "未估价生成") : t("Generate", "生成");
+  const tooltip = issue ?? priced?.detail;
+  const submitLabel = working ? t("Submitting…", "提交中…")
+    : readinessHint
+      ?? (readyReceipt && readyReceipt.submission === "unpriced"
+        ? t("Generate without estimate", "未估价生成")
+        : t("Generate", "生成"));
 
   return <>
     <div className="generation-run-controls">
-      {environments.length > 1 && <Picker label={t("Execution Environment", "执行环境")} value={environmentId ?? ""} disabled={busy || working}
-        options={[{ value: "", label: t("Choose environment", "选择环境") }, ...environments.map(item => ({ value: item.id, label: item.id }))]}
-        onChange={id => setTarget({ environment: id, endpoint: "" })}/>}
-      {endpoints.length > 1 && <Picker label={t("Endpoint", "执行端点")} value={endpoint ?? ""} disabled={busy || working}
-        options={[{ value: "", label: t("Choose endpoint", "选择端点") }, ...endpoints.map(id => ({ value: id, label: id }))]}
-        onChange={id => setTarget({ environment: environmentId!, endpoint: id })}/>}
-      {(run || awaitingRun) && <div className="generation-active-pill" role="status">
-        <span>{run ? cancelling ? t("Cancelling…", "取消中…") : fieldLabel(run.phase) : t("Saving…", "保存中…")}</span>
-        {run && <button type="button" className="generation-cancel-mini" aria-label={t("Cancel run", "取消生成")} title={t("Cancel run", "取消生成")}
-          disabled={working || cancelling} onClick={() => void cancelRun()}><Square size={10}/></button>}
-      </div>}
-      <span className={`generation-cost${priced?.kind === "credits" ? " is-credits" : ""}`} role="status" title={tooltip || undefined}>
-        {priced?.kind === "credits"
-          ? <><Coins size={13} aria-hidden="true"/><span>{priced.free ? t("Free", "0") : priced.value}</span></>
-          : <span>{priced ? priced.value : fallbackText}</span>}
+      {environments.length > 1 && target && <Picker label={t("Execution Environment", "执行环境")} value={target.environment} disabled={busy || working}
+        options={environments.map(item => ({ value: item.id, label: item.id }))}
+        onChange={id => choose(id)}/>}
+      {endpoints.length > 1 && target && <Picker label={t("Endpoint", "执行端点")} value={target.endpoint} disabled={busy || working}
+        options={endpoints.map(item => ({ value: item.id, label: item.title }))}
+        onChange={id => choose(target.environment, id)}/>}
+      <span className={`generation-cost${priced?.coin ? " is-credits" : ""}`} role="status" title={tooltip || undefined}>
+        {priced?.coin && <Coins size={13} aria-hidden="true"/>}
+        <span>{priced === undefined ? fallbackText : priced.free ? t("Free", "免费") : priced.value}</span>
       </span>
-      <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !receipt}
-        onClick={() => { if (receipt) void submit(receipt); }}><ArrowUp size={16}/></IconButton>
+      <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !readyReceipt}
+        onClick={() => { if (readyReceipt) void submit(readyReceipt); }}>
+        {working ? <LoaderCircle size={15} className="spinning"/> : <ArrowUp size={16}/>}
+      </IconButton>
     </div>
-    {issue && <div className={`generation-quote-issue${needsInput ? " needs-input" : ""}`}>
+    {issue && <div className="generation-quote-issue">
       <span>{issue}</span>
-      {!needsInput && <button type="button" onClick={() => { setAttempt(value => value + 1); void refreshCatalog().catch(report); }}>
+      <button type="button" onClick={() => { setAttempt(value => value + 1); void refreshCatalog().catch(report); }}>
         {t("Retry quote", "重试报价")}
-      </button>}
+      </button>
     </div>}
   </>;
 }

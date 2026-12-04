@@ -1,48 +1,114 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
-  InvocationIdentityConflict, InvocationRejected, type ExecutionClient, type ExecutionResourceSource, type InvocationAddress,
-  type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
+  InvocationIdentityConflict, InvocationRejected, type CapabilityDescriptor, type CapabilityStatus, type ExecutionClient,
+  type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
 } from "@hypit/execution";
-import { evaluateModelFields, type Capability, type ModelField } from "@hypit/execution/model";
-import { defaultMediaSelection } from "@hypit/media";
+import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
 import { NodeProjectMediaService } from "@hypit/media-asset/service/node";
-import { inspectMediaFileForAdoption, mediaFileExtension } from "@hypit/media-local";
+import { mediaFileExtension } from "@hypit/media-local";
 import type { ProjectHostContext } from "@hypit/project";
 import {
-  CanvasError, bindingValues, identity, modelId, readAddress, readModelReference, readMediaReference, readSelection, record, sameAddress, text,
-  type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasModelReference, type CanvasRecipeNode,
+  CanvasError, bindingValues, identity, readAddress, readModelId, readMediaReference, readSelection, record, sameAddress, text,
+  type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasRecipeNode,
   type CanvasSelection, type CanvasValue, type MediaReference,
 } from "./document.js";
 import {
-  localizePresentationModel, readModelPresentation, type CanvasField, type ModelPresentation,
+  defaultModelPresentation, localizePresentationModel, readModelPresentation, type CanvasField, type ModelPresentation,
 } from "./presentation.js";
-import type { CanvasService, CanvasSnapshot } from "./service.js";
+import { requestDependencies, type CanvasService, type CanvasSnapshot } from "./service.js";
 import type { CanvasCommand } from "./transaction.js";
 
 type NodeResults = CanvasDocument["results"][string];
 type BindingSource = { readonly input: string; readonly index: number; readonly binding: CanvasValue; readonly selection?: CanvasSelection };
-type PrepareOptions = { readonly node: string; readonly environment?: string; readonly expectedRevision?: string; readonly endpoint?: string };
+type CanvasTarget = { readonly environment: string; readonly endpoint: ExecutionEndpointProjection };
+type PrepareOptions = { readonly node: string; readonly environment?: string; readonly endpoint?: string };
 export type CanvasQuoteRequest = PrepareOptions;
-export type CanvasInvokeRequest = PrepareOptions & { readonly expectedRevision: string; readonly invocation?: string; readonly basis?: string };
+export type CanvasQuoteIssue = { readonly code: string; readonly message: string; readonly input?: string };
+export type CanvasQuoteReceipt =
+  | {
+      readonly revision: string;
+      readonly ready: true;
+      readonly sources: readonly BindingSource[];
+      readonly quote: ExecutionQuote;
+      readonly submission: "estimated" | "unpriced";
+    }
+  | {
+      readonly revision: string;
+      readonly ready: false;
+      readonly missing: readonly CanvasQuoteIssue[];
+      readonly quote: ExecutionQuote;
+      readonly submission: "draft";
+    }
+  | {
+      readonly revision: string;
+      readonly ready: false;
+      readonly missing: readonly CanvasQuoteIssue[];
+      readonly submission: "unavailable";
+    };
+export type CanvasInvokeRequest = PrepareOptions & { readonly expectedRevision?: string; readonly invocation?: string };
 export type CanvasAdoptionRequest = {
   readonly node: string;
   readonly selection: CanvasSelection;
-  readonly target: { readonly kind: "media"; readonly path?: string };
+  readonly target: { readonly kind: "media"; readonly folder?: string; readonly displayName?: string; readonly path?: string };
 };
 export type CanvasModel = {
   readonly id: string;
   readonly title: string;
-  readonly reference: CanvasModelReference;
+  readonly status: CapabilityStatus;
   readonly media: CanvasMedia;
   readonly authoring: readonly CanvasField[];
   readonly presentation: ModelPresentation;
+  /** Limits the Endpoint a request uses by default states about these fields; empty until an Environment is consulted. */
+  readonly restrictions: readonly FieldRestriction[];
 };
-type RegisteredModel = { readonly model: Capability; readonly description: CanvasModel; readonly publicationOutput: string };
+type RegisteredModel = {
+  readonly model: Capability;
+  readonly description: CanvasModel;
+  readonly messages: CapabilityDescriptor["messages"];
+  readonly publicationOutput: string;
+};
+/** Which Endpoints of one Execution Environment can run each Catalog model, in preference order. */
+export type CanvasEnvironmentCatalog = {
+  readonly id: string;
+  readonly capabilities: readonly { readonly capability: string; readonly endpoints: readonly ExecutionEndpointProjection[] }[];
+};
+
+/** Compile one Catalog descriptor as a Canvas model: it must publish exactly one image, video or audio output. */
+function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefined {
+  const model = compileCapability(descriptor);
+  const outputs = Object.entries(model.outputs).filter(([, output]) => output.media !== undefined);
+  const media = outputs[0]?.[1].media;
+  if (outputs.length !== 1 || media === undefined) return undefined;
+  const presentation = readModelPresentation(descriptor.presentation ?? defaultModelPresentation(model.authoring), model);
+  return {
+    model, messages: descriptor.messages, publicationOutput: outputs[0]![0],
+    description: { id: model.id, title: model.title, status: descriptor.status, media, authoring: model.authoring, presentation, restrictions: [] },
+  };
+}
+
+function localMessage(messages: CapabilityDescriptor["messages"], locale: string | undefined, key: string, fallback: string): string {
+  const parts = locale?.split("-") ?? [];
+  while (parts.length > 0) {
+    const table = messages?.[parts.join("-")];
+    if (table !== undefined && Object.hasOwn(table, key)) return table[key]!;
+    parts.pop();
+  }
+  return fallback;
+}
+
+/** The Endpoint a request uses: the chosen one, or the first that does not state it cannot run the model. */
+function selectEndpoint(endpoints: readonly ExecutionEndpointProjection[], chosen?: string): ExecutionEndpointProjection | undefined {
+  return chosen === undefined ? endpoints.find(item => item.support.status !== "unavailable") : endpoints.find(item => item.id === chosen);
+}
+
+function restrictionsOf(endpoint: ExecutionEndpointProjection | undefined): readonly FieldRestriction[] {
+  return endpoint?.support.status === "available" ? endpoint.support.restrictions : [];
+}
 
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function get<T>(map: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
@@ -63,8 +129,43 @@ function literalInputs(inputs: Readonly<Record<string, CanvasBinding>>): Readonl
   return values;
 }
 
-function activeModelFields(model: Capability, node: CanvasRecipeNode) {
-  return evaluateModelFields(model.authoring, literalInputs(node.recipe.inputs));
+function activeModelFields(model: Capability, node: CanvasRecipeNode, restrictions: readonly FieldRestriction[] = []) {
+  return evaluateModelFields(model.authoring, literalInputs(node.recipe.inputs), restrictions);
+}
+
+function isMediaField(field: ModelField | undefined): boolean {
+  return field !== undefined && (field.kind === "resource" || field.kind === "resources");
+}
+
+function isMediaBinding(binding: CanvasBinding): boolean {
+  return "items" in binding || "media" in binding || "from" in binding;
+}
+
+function mediaRolesCompatible(sourceRole?: ModelMediaRole, targetRole?: ModelMediaRole): boolean {
+  const from = sourceRole ?? "reference";
+  const to = targetRole ?? "reference";
+  if (from === to) return true;
+  if (from === "mask" || to === "mask") return false;
+  return true;
+}
+
+function mediaFieldOrder(registered: RegisteredModel | undefined): readonly string[] {
+  if (!registered) return [];
+  const ordered = registered.description.presentation.surface.media.map(item => item.field);
+  const seen = new Set(ordered);
+  for (const field of registered.model.authoring ?? []) {
+    if (isMediaField(field) && !seen.has(field.name)) {
+      ordered.push(field.name);
+      seen.add(field.name);
+    }
+  }
+  return ordered;
+}
+
+function canvasValueKey(value: CanvasValue): string {
+  if ("from" in value) return `from:${value.from.node}/${value.from.output}`;
+  if ("media" in value) return `media:${value.media.path}`;
+  return `value:${JSON.stringify(value.value)}`;
 }
 
 function controllingFields(model: Capability): ReadonlySet<string> {
@@ -93,46 +194,89 @@ function attached(results: NodeResults | undefined, address: InvocationAddress):
   return results?.invocations.some(item => sameAddress(item, address)) === true;
 }
 
+const quoteDraftRecoverable = new Set(["invalid-request", "missing-selection", "upstream-pending", "input-unavailable"]);
+
+/** A draft estimate stands only when no field it depends on was synthesized for the draft. */
+function sanitizeDraftQuote(quote: ExecutionQuote, synthesized: ReadonlySet<string>): ExecutionQuote {
+  if (quote.kind !== "estimate") return quote;
+  const missing = quote.depends.filter(field => synthesized.has(field));
+  if (missing.length === 0) return quote;
+  return { kind: "pricing", environment: quote.environment, capability: quote.capability, endpoint: quote.endpoint,
+    rates: quote.rates, missing, notes: quote.notes };
+}
+
+/** Malformed quote requests stay errors; every other Canvas diagnosis becomes part of the receipt. */
+const callerErrors: ReadonlySet<string> = new Set(["invalid-value", "missing-recipe"]);
+
 export class CanvasOperations {
   readonly #context: ProjectHostContext;
-  readonly #models = new Map<string, RegisteredModel>();
-  readonly #inspectOptions: { readonly ffprobePath?: string };
+  #models: ReadonlyMap<string, RegisteredModel> = new Map();
+  #environments: readonly CanvasEnvironmentCatalog[] = [];
+  #issues: readonly string[] = [];
+  #loading: Promise<void> | undefined;
+  #loaded = false;
+  readonly #ended = new Set<string>();
+  readonly #ran = new Map<string, string>();
 
-  constructor(context: ProjectHostContext, inspectOptions: { readonly ffprobePath?: string } = {}) {
+  constructor(context: ProjectHostContext) {
     this.#context = context;
-    this.#inspectOptions = inspectOptions;
-    for (const contribution of context.packages.contributions("canvas.model")) {
-      const definition = record(contribution.value, `Canvas Model contribution from ${contribution.package}`, ["model", "presentation"]);
-      const model = definition.model as Capability | undefined;
-      if (typeof model?.id !== "string" || !model.id.startsWith(contribution.package + "/")
-        || typeof model.title !== "string" || typeof model.readRequest !== "function" || model.outputs == null
-        || !Object.values(model.outputs).some(output => output?.media === "image" || output?.media === "video" || output?.media === "audio")
-        || this.#models.has(model.id)) {
-        throw new CanvasError("invalid-model", "Invalid Canvas Model contribution from " + contribution.package + ".");
+  }
+
+  /**
+   * Read the models every connected Execution Environment's Catalog describes, and the Endpoints that run them.
+   * An Environment that fails to list its Catalog keeps the entries it listed last.
+   */
+  async #refresh(): Promise<void> {
+    this.#loading ??= (async () => {
+      const clients = await this.#context.refreshExecutionClients();
+      const listed = await Promise.allSettled(clients.map(async ({ client }) => ({ id: client.environment, capabilities: await client.capabilities() })));
+      const previous = this.#environments;
+      const models = new Map<string, RegisteredModel>();
+      const environments: CanvasEnvironmentCatalog[] = [];
+      const issues: string[] = [];
+      for (const [index, result] of listed.entries()) {
+        const id = clients[index]!.environment;
+        if (result.status === "rejected") {
+          issues.push(`Execution Environment ${id} did not list its Catalog: ${errorMessage(result.reason)}`);
+          const kept = previous.find(item => item.id === id);
+          if (kept === undefined) continue;
+          environments.push(kept);
+          for (const { capability } of kept.capabilities) {
+            const registered = this.#models.get(capability);
+            if (registered !== undefined && !models.has(capability)) models.set(capability, registered);
+          }
+          continue;
+        }
+        environments.push({ id: result.value.id, capabilities: result.value.capabilities
+          .map(({ descriptor, endpoints }) => ({ capability: descriptor.id, endpoints })) });
+        for (const { descriptor } of result.value.capabilities) {
+          if (models.has(descriptor.id)) continue;
+          try {
+            const registered = canvasModel(descriptor);
+            if (registered !== undefined) models.set(descriptor.id, registered);
+          } catch (error) {
+            issues.push(`${descriptor.id}: ${errorMessage(error)}`);
+          }
+        }
       }
-      const mediaOutputs = Object.entries(model.outputs).filter(([, output]) => output.media !== undefined);
-      const media = mediaOutputs[0]?.[1].media;
-      if (mediaOutputs.length !== 1 || media === undefined) {
-        throw new CanvasError("invalid-model", `Canvas Model ${model.id} must declare one media output.`);
-      }
-      const presentation = readModelPresentation(definition.presentation, model);
-      const reference = readModelReference({ package: contribution.package, symbol: model.id.slice(contribution.package.length + 1) });
-      const description: CanvasModel = {
-        id: model.id,
-        title: model.title,
-        reference,
-        media,
-        authoring: model.authoring ?? [],
-        presentation,
-      };
-      this.#models.set(model.id, { model, description, publicationOutput: mediaOutputs[0]![0] });
-    }
+      this.#models = models;
+      this.#environments = environments;
+      this.#issues = issues;
+      this.#loaded = true;
+    })().finally(() => { this.#loading = undefined; });
+    await this.#loading;
+  }
+
+  /** Load the registry once, and read it again when a referenced model is missing from it. */
+  async #ready(models: Iterable<string> = []): Promise<void> {
+    if (!this.#loaded) return await this.#refresh();
+    for (const model of models) if (!this.#models.has(model)) return await this.#refresh();
   }
 
   #model(node: CanvasRecipeNode): RegisteredModel {
-    const registered = this.#models.get(modelId(node.recipe.model));
+    const registered = this.#models.get(node.recipe.model);
     if (registered === undefined) {
-      throw new CanvasError("missing-model", `Recipe ${node.id} needs model ${node.recipe.model.symbol} from Project package ${node.recipe.model.package}.`, { node: node.id });
+      throw new CanvasError("missing-model", `Recipe ${node.id} needs model ${node.recipe.model}, which no connected Execution Environment describes.`, { node: node.id });
     }
     if (node.media !== registered.description.media) {
       throw new CanvasError("incompatible-model", `Model ${registered.model.id} does not generate ${node.media}.`, { node: node.id });
@@ -140,60 +284,121 @@ export class CanvasOperations {
     return registered;
   }
 
-  #palette() {
-    return this.#context.packages.catalog("canvas.model").map(offering => {
-      const model = typeof offering.value === "string" && this.#models.get(offering.value);
-      if (!model || !model.description.id.startsWith(offering.package + "/")) {
-        throw new CanvasError("invalid-model", "Catalog offering " + offering.package + "#" + offering.id + " has no Model.");
-      }
-      return model.description;
-    });
+  /** The palette offers active models that some connected Endpoint can run or has not ruled out. */
+  #offered(model: CanvasModel): boolean {
+    return model.status === "active" && this.#firstRunnable(model.id) !== undefined;
   }
 
-  #localizeModel(description: CanvasModel, locale?: string): CanvasModel {
-    const { reference, presentation } = description;
-    const message = (key: string, fallback = "") =>
-      this.#context.packages.message(reference.package, locale, `canvas.${reference.symbol}.${key}`, fallback);
-    const localized = localizePresentationModel(description.authoring, presentation, description.media, message, locale);
-    return {
-      ...description,
-      title: message("title", description.title),
-      authoring: localized.authoring,
-      presentation: localized.presentation,
-    };
+  #palette(): readonly CanvasModel[] {
+    return [...this.#models.values()].map(item => item.description).filter(item => this.#offered(item));
+  }
+
+  #localizeModel(registered: RegisteredModel, locale?: string): CanvasModel {
+    const { description, messages } = registered;
+    const message = (key: string, fallback = "") => localMessage(messages, locale, key, fallback);
+    const localized = localizePresentationModel(description.authoring, description.presentation, description.media, message, locale);
+    return { ...description, title: message("title", description.title), authoring: localized.authoring, presentation: localized.presentation };
+  }
+
+  /** The Endpoints an Environment's Catalog lists for the model. */
+  #listing(model: string, environment: string): readonly ExecutionEndpointProjection[] {
+    return this.#environments.find(item => item.id === environment)?.capabilities
+      .find(entry => entry.capability === model)?.endpoints ?? [];
+  }
+
+  /** The first connected Environment, in Host order, with an Endpoint that can run the model or has not ruled it out. */
+  #firstRunnable(model: string): CanvasTarget | undefined {
+    for (const { id } of this.#environments) {
+      const endpoint = selectEndpoint(this.#listing(model, id));
+      if (endpoint !== undefined) return { environment: id, endpoint };
+    }
+    return undefined;
+  }
+
+  /** The Endpoint a recorded Invocation ran through. It never changes, so each answer is kept for the open session. */
+  async #ranThrough(address: InvocationAddress): Promise<string | undefined> {
+    const key = address.environment + "\n" + address.invocation;
+    if (this.#ran.has(key)) return this.#ran.get(key);
+    const observation = await client(this.#context, address.environment).then(execution => execution.get(address)).catch(() => undefined);
+    if (observation !== undefined) this.#ran.set(key, observation.endpoint);
+    return observation?.endpoint;
+  }
+
+  /**
+   * The one rule for where a recipe runs: the chosen Environment and Endpoint; otherwise those of its latest run while
+   * they can still run the model; otherwise the first connected Environment and Endpoint able to run it.
+   */
+  async #target(document: CanvasDocument, node: CanvasRecipeNode, chosen: { readonly environment?: string; readonly endpoint?: string }): Promise<CanvasTarget | undefined> {
+    const model = node.recipe.model;
+    if (chosen.environment !== undefined || chosen.endpoint !== undefined) {
+      for (const { id } of this.#environments) {
+        if (chosen.environment !== undefined && id !== chosen.environment) continue;
+        const endpoint = selectEndpoint(this.#listing(model, id), chosen.endpoint);
+        if (endpoint !== undefined) return { environment: id, endpoint };
+      }
+      return undefined;
+    }
+    const last = get(document.results, node.id)?.invocations.at(-1);
+    if (last !== undefined) {
+      const ran = await this.#ranThrough(last);
+      const endpoint = this.#listing(model, last.environment).find(item => item.id === ran);
+      if (endpoint !== undefined && endpoint.support.status !== "unavailable") return { environment: last.environment, endpoint };
+    }
+    return this.#firstRunnable(model);
   }
 
   async catalog(locale?: string) {
-    const models = new Map([...this.#models.values()].map(({ description }) => [description.id, this.#localizeModel(description, locale)]));
+    await this.#refresh();
+    // Each model carries the restrictions of its first runnable Endpoint; a node observation narrows them to its own target.
+    const models = [...this.#models.values()].map(item => ({
+      ...this.#localizeModel(item, locale),
+      restrictions: restrictionsOf(this.#firstRunnable(item.model.id)?.endpoint),
+    }));
     return {
-      palette: this.#palette().map(item => models.get(item.id)!), models: [...models.values()],
-      environments: (await this.#context.refreshExecutionClients()).map(({ client }) =>
-        ({ id: client.environment, capabilities: client.capabilities() })),
+      palette: models.filter(item => this.#offered(item)), models,
+      environments: this.#environments, issues: this.#issues,
     };
   }
 
-  observeNode(document: CanvasDocument, id: string, locale?: string) {
+  /** Observe one node with the fields its model accepts through the Environment and Endpoint its request would use. */
+  async observeNode(document: CanvasDocument, id: string, options: { readonly locale?: string; readonly environment?: string; readonly endpoint?: string } = {}) {
     const node = document.nodes.find(node => node.id === id);
     if (node === undefined) throw new CanvasError("missing-node", "Node " + id + " does not exist.", { node: id });
     if (!("recipe" in node)) return { node, outputs: ["media"], issues: [] };
-    const registered = this.#models.get(modelId(node.recipe.model));
-    if (registered === undefined) return { node, outputs: [node.media], issues: [`Recipe ${id} needs model ${node.recipe.model.symbol} from Project package ${node.recipe.model.package}.`] };
-    const { description } = this.#model(node);
-    const localized = this.#localizeModel(description, locale);
-    const fields = evaluateModelFields(localized.authoring, literalInputs(node.recipe.inputs));
-    const issues = fields.flatMap(field => {
-      if (field.disabled) return [];
+    await this.#refresh();
+    const registered = this.#models.get(node.recipe.model);
+    if (registered === undefined) {
+      return { node, outputs: [node.media], issues: [`Recipe ${id} needs model ${node.recipe.model}, which no connected Execution Environment describes.`] };
+    }
+    this.#model(node);
+    const target = await this.#target(document, node, options);
+    const endpoint = target?.endpoint;
+    const localized = { ...this.#localizeModel(registered, options.locale), restrictions: restrictionsOf(endpoint) };
+    const fields = evaluateModelFields(localized.authoring, literalInputs(node.recipe.inputs), localized.restrictions);
+    const issues: string[] = [];
+    if (endpoint === undefined || endpoint.support.status === "unavailable") {
+      const listed = target !== undefined ? [target.endpoint] : this.#environments
+        .filter(item => options.environment === undefined || item.id === options.environment)
+        .flatMap(item => this.#listing(node.recipe.model, item.id));
+      const reasons = [...new Set(listed.flatMap(item => item.support.status === "unavailable" ? [item.support.reason] : []))];
+      issues.push(reasons.length === 0 ? `No connected Execution Environment runs ${localized.title}.` : reasons.join(" "));
+    }
+    for (const field of fields) {
+      if (field.disabled) continue;
       const input = get(node.recipe.inputs, field.name);
-      return field.required && field.default === undefined && (input === undefined || bindingValues(input).length === 0)
-        ? [`Missing input ${field.name}.`] : [];
-    });
-    return { node, model: localized, fields, outputs: [node.media], issues, current: get(document.results, id)?.current };
+      if (field.required && field.default === undefined && (input === undefined || bindingValues(input).length === 0)) {
+        issues.push(`Missing input ${field.name}.`);
+      }
+    }
+    return { node, model: localized, fields, outputs: [node.media], issues, current: get(document.results, id)?.current,
+      ...(target === undefined ? {} : { target: { environment: target.environment, endpoint: target.endpoint.id } }) };
   }
 
   async connectionModels(document: CanvasDocument, nodeId: string, side: unknown) {
     if (side !== "source" && side !== "target") throw new CanvasError("invalid-value", "Choose a connector side.");
     const anchor = document.nodes.find(node => node.id === nodeId);
     if (!anchor) throw new CanvasError("missing-node", `Node ${nodeId} does not exist.`, { node: nodeId });
+    await this.#ready("recipe" in anchor ? [anchor.recipe.model] : []);
     const palette = this.#palette();
     const inputAccepts = (field: ModelField, media: string) =>
       (field.kind === "resource" || field.kind === "resources") && (field.media === undefined || field.media === media);
@@ -269,109 +474,271 @@ export class CanvasOperations {
   }
 
   #adaptRecipe(document: CanvasDocument, node: CanvasRecipeNode, previous: CanvasRecipeNode, explicit: ReadonlySet<string>) {
-    const { model } = this.#model(node);
-    const prior = this.#models.get(modelId(previous.recipe.model))?.model;
+    const targetReg = this.#model(node);
+    const { model } = targetReg;
+    const priorReg = this.#models.get(previous.recipe.model);
+    const prior = priorReg?.model;
     const switched = model.id !== prior?.id;
-    const inputs = new Map(Object.entries(node.recipe.inputs));
-    const dropped: string[] = [];
-    const discard = (name: string) => { inputs.delete(name); dropped.push(name); };
+    const baseInputs = new Map(Object.entries(node.recipe.inputs));
+    const droppedControls = new Set<string>();
+
     for (const control of controllingFields(model)) {
-      const binding = inputs.get(control);
+      const binding = baseInputs.get(control);
       const targetControl = model.authoring?.find(field => field.name === control);
       if (switched && binding && !explicit.has(control) && (!targetControl || this.#bindingIssue(document, targetControl, binding))) {
-        discard(control);
+        baseInputs.delete(control);
+        droppedControls.add(control);
       }
     }
-    const candidate = { ...node, recipe: { ...node.recipe, inputs: Object.fromEntries(inputs) } };
-    const fields = activeModelFields(model, candidate);
-    for (const [name, binding] of inputs) {
-      if (explicit.has(name)) continue;
-      const field = fields.find(item => item.name === name);
-      const priorField = prior?.authoring?.find(item => item.name === name);
-      if (field === undefined || this.#bindingIssue(document, field, binding) || switched &&
-          (priorField?.kind !== field.kind || priorField.media !== field.media)) discard(name);
+
+    const priorFields = prior ? activeModelFields(prior, previous) : [];
+    const priorByName = new Map(priorFields.map(field => [field.name, field]));
+    const sourceOrder = mediaFieldOrder(priorReg);
+    const targetOrder = mediaFieldOrder(targetReg);
+
+    const evaluateWith = (candidateInputs: Map<string, CanvasBinding>) => {
+      const candidate = { ...node, recipe: { ...node.recipe, inputs: Object.fromEntries(candidateInputs) } };
+      const fields = activeModelFields(model, candidate);
+      const targetByName = new Map(fields.map(field => [field.name, field]));
+      const next = new Map<string, CanvasBinding>();
+      const dropped = new Set<string>(droppedControls);
+      let carriedMediaCount = 0;
+
+      // 1. Preserve explicitly written inputs from the current transaction.
+      for (const name of explicit) {
+        const binding = candidateInputs.get(name);
+        if (binding !== undefined) next.set(name, binding);
+      }
+
+      // 2. Preserve compatible non-media (literal) bindings by exact field name.
+      for (const [name, binding] of candidateInputs) {
+        if (explicit.has(name) || isMediaBinding(binding)) continue;
+        const targetField = targetByName.get(name);
+        const priorField = priorByName.get(name) ?? prior?.authoring?.find(item => item.name === name);
+        if (targetField === undefined || isMediaField(targetField)
+          || this.#bindingIssue(document, targetField, binding) !== undefined
+          || (switched && priorField !== undefined && priorField.kind !== targetField.kind)) {
+          dropped.add(name);
+          continue;
+        }
+        next.set(name, binding);
+      }
+
+      // 3. Gather all non-explicit source media inputs in source presentation order.
+      const mediaNames = [
+        ...sourceOrder.filter(name => !explicit.has(name) && candidateInputs.has(name) && isMediaBinding(candidateInputs.get(name)!)),
+        ...[...candidateInputs.keys()].filter(name => !explicit.has(name) && !sourceOrder.includes(name) && isMediaBinding(candidateInputs.get(name)!)),
+      ];
+
+      type PoolItem = {
+        readonly sourceField: string;
+        readonly media: CanvasMedia | undefined;
+        readonly role: ModelMediaRole;
+        readonly value: CanvasValue;
+        consumed: boolean;
+      };
+      const pool: PoolItem[] = [];
+
+      const inferMedia = (value: CanvasValue, declared?: CanvasMedia): CanvasMedia | undefined => {
+        if (declared !== undefined) return declared;
+        if ("from" in value) {
+          const sourceNode = document.nodes.find(item => item.id === value.from.node);
+          if (sourceNode && "recipe" in sourceNode) return sourceNode.media;
+        }
+        return undefined;
+      };
+
+      // 3a. Exact-name + compatible role/media/shape pass (respecting target maxItems).
+      for (const name of mediaNames) {
+        const binding = candidateInputs.get(name)!;
+        const priorField = priorByName.get(name) ?? prior?.authoring?.find(item => item.name === name);
+        const sourceRole: ModelMediaRole = priorField?.role ?? "reference";
+        const targetField = targetByName.get(name);
+        const values = bindingValues(binding);
+
+        if (targetField !== undefined && isMediaField(targetField) && !next.has(name)
+          && (priorField?.media === undefined || targetField.media === undefined || priorField.media === targetField.media)
+          && mediaRolesCompatible(sourceRole, targetField.role)
+          && ((targetField.kind === "resources") === ("items" in binding))) {
+          if (targetField.kind === "resource") {
+            const single = values[0];
+            if (single !== undefined && this.#bindingIssue(document, targetField, single) === undefined) {
+              next.set(name, single);
+              carriedMediaCount += 1;
+              continue;
+            }
+          } else {
+            const limit = targetField.maxItems ?? Infinity;
+            const kept: CanvasValue[] = [];
+            for (const item of values) {
+              if (kept.length < limit && this.#bindingIssue(document, targetField, { items: [item] }) === undefined) {
+                kept.push(item);
+              } else {
+                pool.push({ sourceField: name, media: inferMedia(item, priorField?.media), role: sourceRole, value: item, consumed: false });
+              }
+            }
+            if (kept.length > 0) {
+              next.set(name, { items: kept });
+              carriedMediaCount += kept.length;
+            }
+            continue;
+          }
+        }
+
+        for (const item of values) {
+          pool.push({ sourceField: name, media: inferMedia(item, priorField?.media), role: sourceRole, value: item, consumed: false });
+        }
+      }
+
+      // 3b. Role-aware cross-slot carryover in target presentation order (single <-> list, frames <-> references, etc.).
+      const targetMediaOrder = [
+        ...targetOrder.filter(name => targetByName.has(name)),
+        ...fields.filter(field => isMediaField(field) && !targetOrder.includes(field.name)).map(field => field.name),
+      ];
+      for (const name of targetMediaOrder) {
+        if (explicit.has(name)) continue;
+        const targetField = targetByName.get(name);
+        if (!targetField || !isMediaField(targetField)) continue;
+
+        if (targetField.kind === "resource") {
+          if (next.has(name)) continue;
+          const match = pool.find(item => !item.consumed
+            && (targetField.media === undefined || item.media === undefined || item.media === targetField.media)
+            && mediaRolesCompatible(item.role, targetField.role)
+            && this.#bindingIssue(document, targetField, item.value) === undefined);
+          if (match) {
+            match.consumed = true;
+            next.set(name, match.value);
+            carriedMediaCount += 1;
+          }
+        } else {
+          const prevBinding = next.get(name);
+          const existing = prevBinding !== undefined ? [...bindingValues(prevBinding)] : [];
+          const seenKeys = new Set(existing.map(canvasValueKey));
+          const limit = targetField.maxItems ?? Infinity;
+          let added = 0;
+          for (const item of pool) {
+            if (existing.length >= limit) break;
+            if (item.consumed) continue;
+            if (targetField.media !== undefined && item.media !== undefined && item.media !== targetField.media) continue;
+            if (!mediaRolesCompatible(item.role, targetField.role)) continue;
+            if (this.#bindingIssue(document, targetField, { items: [item.value] }) !== undefined) continue;
+            item.consumed = true;
+            const key = canvasValueKey(item.value);
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              existing.push(item.value);
+              added += 1;
+            }
+          }
+          if (added > 0) {
+            next.set(name, { items: existing });
+            carriedMediaCount += added;
+          }
+        }
+      }
+
+      for (const item of pool) {
+        if (!item.consumed) dropped.add(item.sourceField);
+      }
+      for (const name of next.keys()) {
+        if (!pool.some(item => !item.consumed && item.sourceField === name)) dropped.delete(name);
+      }
+
+      return { next, dropped: [...dropped], carriedMediaCount };
+    };
+
+    let best = evaluateWith(baseInputs);
+
+    // 4. When switching models with existing media bindings, auto-align target mode/activates if it preserves more wires.
+    const hasUnexplicitMedia = [...baseInputs.entries()].some(([name, binding]) => !explicit.has(name) && isMediaBinding(binding));
+    const hasExplicitControl = [...controllingFields(model)].some(name => explicit.has(name));
+    if (switched && hasUnexplicitMedia && !hasExplicitControl) {
+      const variants: Readonly<Record<string, JsonValue>>[] = [];
+      for (const slot of targetReg.description.presentation.surface.media) {
+        if (slot.activates) variants.push(slot.activates);
+      }
+      for (const controlName of controllingFields(model)) {
+        const controlField = model.authoring?.find(field => field.name === controlName);
+        if (controlField?.kind === "choice" && controlField.choices) {
+          for (const choice of controlField.choices) variants.push({ [controlName]: choice });
+        }
+      }
+      const tried = new Set<string>();
+      for (const activation of variants) {
+        const key = JSON.stringify(activation);
+        if (tried.has(key)) continue;
+        tried.add(key);
+        const trialInputs = new Map(baseInputs);
+        let valid = true;
+        for (const [k, v] of Object.entries(activation)) {
+          const controlField = model.authoring?.find(field => field.name === k);
+          if (!controlField || this.#bindingIssue(document, controlField, { value: v }) !== undefined) {
+            valid = false;
+            break;
+          }
+          trialInputs.set(k, { value: v });
+        }
+        if (!valid) continue;
+        const result = evaluateWith(trialInputs);
+        if (result.carriedMediaCount > best.carriedMediaCount) {
+          best = result;
+        }
+      }
     }
-    return { recipe: { ...node.recipe, inputs: Object.fromEntries(inputs) }, dropped };
+
+    return { recipe: { ...node.recipe, inputs: Object.fromEntries(best.next) }, dropped: best.dropped };
   }
 
-  previewModel(document: CanvasDocument, nodeId: string, value: unknown) {
+  async previewModel(document: CanvasDocument, nodeId: string, value: unknown) {
     const node = recipe(document, nodeId);
-    return this.#adaptRecipe(document, { ...node, recipe: { ...node.recipe, model: readModelReference(value) } }, node, new Set()).dropped;
+    const model = readModelId(value);
+    await this.#ready([node.recipe.model, model]);
+    return this.#adaptRecipe(document, { ...node, recipe: { ...node.recipe, model } }, node, new Set()).dropped;
   }
 
+  /** Reject what Canvas itself can judge. Media, Environment and run facts are reported by observation, quote and prepare. */
   async validate(before: CanvasDocument, after: CanvasDocument, commands: readonly CanvasCommand[]): Promise<CanvasDocument> {
     const previousNodes = new Map(before.nodes.map(node => [node.id, node]));
+    const changed = after.nodes.filter((node): node is CanvasRecipeNode => {
+      const previous = previousNodes.get(node.id);
+      return "recipe" in node && JSON.stringify(previous && "recipe" in previous ? previous.recipe : undefined) !== JSON.stringify(node.recipe);
+    });
+    await this.#ready(changed.map(node => node.recipe.model));
     const edited = new Set<string>();
+    const explicit = new Map<string, Set<string>>();
     for (const command of commands) {
       if (command.kind === "node.set-model") edited.add(command.node);
-      else if (command.kind === "input.set" || command.kind === "input.clear") {
-        const target = after.nodes.find(node => node.id === command.node);
-        const registered = target && "recipe" in target ? this.#models.get(modelId(target.recipe.model)) : undefined;
-        if (registered && controllingFields(registered.model).has(command.input)) edited.add(command.node);
-      }
-    }
-    const explicit = new Map<string, Set<string>>();
-    for (const command of commands) if (command.kind === "input.set" || command.kind === "input.clear") {
+      if (command.kind !== "input.set" && command.kind !== "input.clear") continue;
       const names = explicit.get(command.node) ?? new Set();
       names.add(command.input);
       explicit.set(command.node, names);
+      const target = after.nodes.find(node => node.id === command.node);
+      const registered = target && "recipe" in target ? this.#models.get(target.recipe.model) : undefined;
+      if (registered && controllingFields(registered.model).has(command.input)) edited.add(command.node);
     }
     const nodes = after.nodes.map(node => {
       const previous = previousNodes.get(node.id);
-      if (!("recipe" in node) || !previous || !("recipe" in previous) || !edited.has(node.id)) return node;
+      if (!("recipe" in node) || !previous || !("recipe" in previous) || !edited.has(node.id) || !this.#models.has(node.recipe.model)) return node;
       return { ...node, recipe: this.#adaptRecipe(after, node, previous, explicit.get(node.id) ?? new Set()).recipe };
     });
     after = { ...after, nodes };
     for (const node of nodes) {
-      if (!("recipe" in node)) continue;
+      if (!("recipe" in node) || !changed.some(item => item.id === node.id)) continue;
       const previous = previousNodes.get(node.id);
-      if (previous && "recipe" in previous && previous.media !== node.media) {
+      const prior = previous && "recipe" in previous ? previous : undefined;
+      if (previous && previous.media !== node.media) {
         throw new CanvasError("incompatible-model", "A recipe node keeps its media type.", { node: node.id });
       }
-      const priorRecipe = previous && "recipe" in previous ? previous.recipe : undefined;
-      const recipeChanged = JSON.stringify(priorRecipe) !== JSON.stringify(node.recipe);
-      if (recipeChanged) {
-        const { model } = this.#model(node);
-        const fields = activeModelFields(model, node);
-        for (const [name, binding] of Object.entries(node.recipe.inputs)) {
-          const field = fields.find(item => item.name === name);
-          if (field === undefined) throw new CanvasError("invalid-input", `Model has no active input ${name}.`, { node: node.id, input: name });
-          const issue = this.#bindingIssue(after, field, binding);
-          if (issue !== undefined) throw new CanvasError("invalid-binding", issue, { node: node.id, input: name });
-          if (field.media === undefined || JSON.stringify(get(priorRecipe?.inputs, name)) === JSON.stringify(binding)) continue;
-          for (const value of bindingValues(binding)) {
-            const upstream = "from" in value ? nodes.find(item => item.id === value.from.node) : undefined;
-            const reference = "media" in value ? value.media : upstream && !("recipe" in upstream) ? upstream.media : undefined;
-            if (reference === undefined) continue;
-            try {
-              const { resource } = await this.#context.media.resolveMedia(reference);
-              if (!resource.mediaType.startsWith(field.media + "/")) throw new Error(`Input ${name} requires ${field.media} media.`);
-            } catch (error) {
-              throw new CanvasError("input-unavailable", errorMessage(error), { node: node.id, input: name });
-            }
-          }
-        }
-      }
-      const results = get(after.results, node.id);
-      const priorResults = get(before.results, node.id);
-      for (const address of results?.invocations ?? []) {
-        if (attached(priorResults, address)) continue;
-        const execution = await client(this.#context, address.environment);
-        const invocation = await execution.get(address);
-        const media = invocation && this.#models.get(invocation.capability)?.description.media;
-        const publication = invocation?.phase === "complete" && media === undefined ? await execution.publication(address) : undefined;
-        if (!invocation || (media === undefined
-          ? !publication || resourcesFor(publication, node.media, this.#models.get(publication.capability)?.publicationOutput).length === 0
-          : media !== node.media)) {
-          throw new CanvasError("incompatible-invocation", `Attach an existing Invocation for ${node.media}.`, { node: node.id });
-        }
-      }
-      const current = results?.current;
-      if (current?.kind === "resource" && JSON.stringify(priorResults?.current) !== JSON.stringify(current)) {
-        const { resource } = await this.#output(current);
-        if (!resource.mediaType.startsWith(node.media + "/")) {
-          throw new CanvasError("incompatible-publication", `Publication does not supply ${node.media}.`, { node: node.id });
-        }
+      // An unknown description keeps the card's inputs as written; choosing a model needs its description.
+      if (!this.#models.has(node.recipe.model) && prior?.recipe.model === node.recipe.model) continue;
+      const { model } = this.#model(node);
+      const fields = activeModelFields(model, node);
+      for (const [name, binding] of Object.entries(node.recipe.inputs)) {
+        const field = fields.find(item => item.name === name);
+        if (field === undefined) throw new CanvasError("invalid-input", `Model has no active input ${name}.`, { node: node.id, input: name });
+        const issue = this.#bindingIssue(after, field, binding);
+        if (issue !== undefined) throw new CanvasError("invalid-binding", issue, { node: node.id, input: name });
       }
     }
     return after;
@@ -387,22 +754,31 @@ export class CanvasOperations {
       bytes: (async function* () { yield* createReadStream(resource.address); })() } satisfies ExecutionResourceSource & { durationSeconds?: number };
   }
 
+  /** The Endpoint of this Environment a request for the model uses, as the Environment currently states it. */
+  async #runnable(execution: ExecutionClient, model: Capability, chosen?: string): Promise<ExecutionEndpointProjection | undefined> {
+    const listed = (await execution.capabilities()).find(entry => entry.descriptor.id === model.id);
+    return selectEndpoint(listed?.endpoints ?? [], chosen);
+  }
+
   async #prepare(snapshot: CanvasSnapshot, options: PrepareOptions, execution: ExecutionClient) {
     const node = recipe(snapshot.document, options.node);
     const { model } = this.#model(node);
-    const supported = execution.capabilities().find(value => value.capability === model.id);
-    const endpoint = options.endpoint ?? (supported?.endpoints.length === 1 ? supported.endpoints[0] : undefined);
-    if (endpoint === undefined || !supported?.endpoints.includes(endpoint)) {
-      throw new CanvasError("unavailable-capability", `Environment ${execution.environment} cannot execute ${model.id} with this Endpoint.`, { node: node.id });
+    const endpoint = await this.#runnable(execution, model, options.endpoint);
+    if (endpoint === undefined || endpoint.support.status === "unavailable") {
+      const reason = endpoint?.support.status === "unavailable" ? ` ${endpoint.support.reason}` : "";
+      throw new CanvasError("unavailable-capability", `Environment ${execution.environment} cannot run ${model.id} with this Endpoint.${reason}`, { node: node.id });
     }
     const inputs = new Map<string, ExecutionResourceSource & { durationSeconds?: number }>();
     const sources: BindingSource[] = [];
-    function stage(resource: ExecutionResourceSource & { durationSeconds?: number }): JsonValue {
+    function stage(resource: ExecutionResourceSource & { durationSeconds?: number }, field: ModelField): JsonValue {
+      if (field.media !== undefined && !resource.mediaType.startsWith(field.media + "/")) {
+        throw new CanvasError("input-unavailable", `Input ${field.name} requires ${field.media} media.`);
+      }
       const key = "input-" + (inputs.size + 1);
       inputs.set(key, resource);
       return { resource: key };
     }
-    const fields = activeModelFields(model, node);
+    const fields = activeModelFields(model, node, restrictionsOf(endpoint));
     for (const name of Object.keys(node.recipe.inputs)) {
       if (!fields.some(field => field.name === name)) throw new CanvasError("invalid-input", `Model has no active input ${name}.`, { node: node.id, input: name });
     }
@@ -420,10 +796,10 @@ export class CanvasOperations {
         const source = { input: name, index, binding: value };
         try {
           if ("value" in value) values.push(value.value);
-          else if ("media" in value) values.push(stage(await this.openMedia(value.media)));
+          else if ("media" in value) values.push(stage(await this.openMedia(value.media), field));
           else {
             const upstream = snapshot.document.nodes.find(candidate => candidate.id === value.from.node)!;
-            if (!("recipe" in upstream)) values.push(stage(await this.openMedia(upstream.media)));
+            if (!("recipe" in upstream)) values.push(stage(await this.openMedia(upstream.media), field));
             else {
               const selected = get(snapshot.document.results, upstream.id)?.current;
               if (selected?.kind === "invocation") {
@@ -431,7 +807,7 @@ export class CanvasOperations {
               }
               if (selected === undefined) throw new CanvasError("missing-selection", `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`);
               const origin = await client(this.#context, selected.address.environment);
-              values.push(stage(await origin.openResource(selected.address, selected.output, selected.resource)));
+              values.push(stage(await origin.openResource(selected.address, selected.output, selected.resource), field));
               const { kind: _kind, ...selection } = selected;
               sources.push({ ...source, selection });
               continue;
@@ -449,38 +825,241 @@ export class CanvasOperations {
     let input: JsonValue;
     try {
       input = model.readRequest(Object.fromEntries(entries));
-      model.checkInputs?.(input, metadata);
+      model.checkInputs(input, metadata);
     } catch (error) { throw new CanvasError("invalid-request", errorMessage(error), { node: node.id }); }
-    const request: InvocationRequest = { capability: model.id, input, endpoint };
-    const basis = createHash("sha256").update(JSON.stringify([execution.environment, request, metadata, sources])).digest("hex");
-    return { execution, request, inputs: Object.fromEntries(inputs), metadata, sources, basis };
+    const request: InvocationRequest = { capability: model.id, input, endpoint: endpoint.id };
+    return { execution, request, inputs: Object.fromEntries(inputs), metadata, sources };
   }
 
-  async quote(snapshot: CanvasSnapshot, value: unknown, signal?: AbortSignal) {
-    const options = readPrepare(value);
-    requireRevision(snapshot, options.expectedRevision);
-    const prepared = await this.#prepare(snapshot, options, await client(this.#context, options.environment));
-    const quote = await prepared.execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal === undefined ? {} : { signal }) });
-    return { revision: snapshot.revision, basis: prepared.basis, sources: prepared.sources, quote,
-      submission: quote.kind === "estimate" ? "estimated" as const : "unpriced" as const };
+  async #prepareQuoteDraft(
+    snapshot: CanvasSnapshot, options: PrepareOptions, execution: ExecutionClient, original: CanvasError,
+  ): Promise<{ readonly request: InvocationRequest; readonly metadata: QuoteInputs; readonly missing: readonly CanvasQuoteIssue[]; readonly synthesized: ReadonlySet<string> } | undefined> {
+    const node = recipe(snapshot.document, options.node);
+    const { model } = this.#model(node);
+    const endpoint = await this.#runnable(execution, model, options.endpoint);
+    if (endpoint === undefined || endpoint.support.status === "unavailable") return undefined;
+
+    const metadata: Record<string, { readonly mediaType: string; readonly size?: number; readonly durationSeconds?: number }> = {};
+    const missing: CanvasQuoteIssue[] = [];
+    const synthesized = new Set<string>();
+    let draftIndex = 0;
+
+    const placeholderMediaType = (media?: CanvasMedia) =>
+      media === "video" ? "video/mp4" : media === "audio" ? "audio/mpeg" : "image/png";
+
+    const stageReal = (resource: ExecutionResourceSource & { durationSeconds?: number }): JsonValue => {
+      draftIndex += 1;
+      const key = "input-" + draftIndex;
+      metadata[key] = {
+        mediaType: resource.mediaType,
+        ...(resource.size === undefined ? {} : { size: resource.size }),
+        ...(resource.durationSeconds === undefined ? {} : { durationSeconds: resource.durationSeconds }),
+      };
+      return { resource: key };
+    };
+
+    const stageDraft = (media?: CanvasMedia): JsonValue => {
+      draftIndex += 1;
+      const key = "draft-" + draftIndex;
+      metadata[key] = { mediaType: placeholderMediaType(media) };
+      return { resource: key };
+    };
+
+    const fields = activeModelFields(model, node, restrictionsOf(endpoint));
+    for (const name of Object.keys(node.recipe.inputs)) {
+      if (!fields.some(field => field.name === name)) return undefined;
+    }
+
+    const entries = new Map<string, JsonValue>();
+    const missingFieldNames = new Set<string>();
+    const recordMissing = (issue: CanvasQuoteIssue) => {
+      if (issue.input !== undefined && missingFieldNames.has(issue.input)) return;
+      if (issue.input !== undefined) missingFieldNames.add(issue.input);
+      missing.push(issue);
+    };
+
+    for (const field of fields) {
+      if (field.disabled) continue;
+      const name = field.name;
+      const binding = get(node.recipe.inputs, name);
+      if (binding === undefined) {
+        if (field.default !== undefined) {
+          entries.set(name, field.default);
+        } else if (field.required) {
+          recordMissing({ code: "missing-input", message: `${name} is required.`, input: name });
+          synthesized.add(name);
+          if (field.kind === "text") entries.set(name, "x");
+          else if (field.kind === "resource") entries.set(name, stageDraft(field.media));
+          else if (field.kind === "resources") entries.set(name, [stageDraft(field.media)]);
+          else if (field.kind === "choice" && field.choices?.[0] !== undefined) entries.set(name, field.choices[0]);
+          else if (field.kind === "number" && field.numberChoices?.[0] !== undefined) entries.set(name, field.numberChoices[0]);
+          else if (field.kind === "number" && field.range !== undefined) entries.set(name, field.range[0]);
+          else if (field.kind === "boolean") entries.set(name, false);
+        }
+        continue;
+      }
+
+      const values: JsonValue[] = [];
+      for (const value of bindingValues(binding)) {
+        try {
+          if ("value" in value) {
+            if (field.kind === "text" && typeof value.value === "string" && value.value.trim().length === 0 && field.required) {
+              recordMissing({ code: "missing-input", message: `${name} is required.`, input: name });
+              synthesized.add(name);
+              values.push("x");
+            } else {
+              values.push(value.value);
+            }
+          } else if ("media" in value) {
+            values.push(stageReal(await this.openMedia(value.media)));
+          } else {
+            const upstream = snapshot.document.nodes.find(candidate => candidate.id === value.from.node)!;
+            if (!("recipe" in upstream)) {
+              values.push(stageReal(await this.openMedia(upstream.media)));
+            } else {
+              const selected = get(snapshot.document.results, upstream.id)?.current;
+              if (selected?.kind === "invocation") {
+                recordMissing({ code: "upstream-pending", message: `Upstream ${upstream.name ?? upstream.id} has no selected file for its current run.`, input: name });
+                synthesized.add(name);
+                values.push(stageDraft(field.media ?? upstream.media));
+              } else if (selected === undefined) {
+                recordMissing({ code: "missing-selection", message: `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`, input: name });
+                synthesized.add(name);
+                values.push(stageDraft(field.media ?? upstream.media));
+              } else {
+                const origin = await client(this.#context, selected.address.environment);
+                values.push(stageReal(await origin.openResource(selected.address, selected.output, selected.resource)));
+              }
+            }
+          }
+        } catch (error) {
+          recordMissing({ code: error instanceof CanvasError ? error.code : "input-unavailable", message: errorMessage(error), input: name });
+          synthesized.add(name);
+          values.push(stageDraft(field.media));
+        }
+      }
+      if ("items" in binding && values.length === 0 && field.required) {
+        recordMissing({ code: "missing-input", message: `${name} is required.`, input: name });
+        synthesized.add(name);
+        values.push(stageDraft(field.media));
+      }
+      entries.set(name, "items" in binding ? values : values[0]!);
+    }
+
+    const tryValidate = (): JsonValue | undefined => {
+      try {
+        const parsed = model.readRequest(Object.fromEntries(entries));
+        model.checkInputs(parsed, metadata);
+        return parsed;
+      } catch {
+        return undefined;
+      }
+    };
+
+    let input = tryValidate();
+    if (input === undefined) {
+      // Fill conditionally-required fields (e.g. MiMo text when autoGenerateText=false, or visual reference slot in references mode)
+      const candidates = [
+        ...fields.filter(field => !field.disabled && !entries.has(field.name) && field.kind === "text" && (field.name === "text" || field.name === "prompt" || field.name === "description")),
+        ...fields.filter(field => !field.disabled && !entries.has(field.name) && (field.kind === "resource" || field.kind === "resources") && field.media === "image"),
+        ...fields.filter(field => !field.disabled && !entries.has(field.name) && (field.kind === "resource" || field.kind === "resources") && field.media === "audio"),
+        ...fields.filter(field => !field.disabled && !entries.has(field.name) && (field.kind === "resource" || field.kind === "resources") && field.media === "video"),
+      ];
+      for (const candidate of candidates) {
+        synthesized.add(candidate.name);
+        recordMissing({ code: "missing-input", message: `${candidate.name} is required.`, input: candidate.name });
+        if (candidate.kind === "text") entries.set(candidate.name, "x");
+        else if (candidate.kind === "resource") entries.set(candidate.name, stageDraft(candidate.media));
+        else if (candidate.kind === "resources") entries.set(candidate.name, [stageDraft(candidate.media)]);
+        input = tryValidate();
+        if (input !== undefined) break;
+      }
+    }
+    if (input === undefined) return undefined;
+    if (missing.length === 0) {
+      missing.push({ code: original.code, message: original.message, ...(original.subject?.input === undefined ? {} : { input: original.subject.input }) });
+    }
+    return { request: { capability: model.id, input, endpoint: endpoint.id }, metadata, missing, synthesized };
   }
 
+  /** Resolve where a recipe runs and connect to that Environment, or explain why it cannot run. */
+  async #resolve(document: CanvasDocument, options: PrepareOptions) {
+    const node = recipe(document, options.node);
+    await this.#ready([node.recipe.model]);
+    const { model } = this.#model(node);
+    const target = await this.#target(document, node, options);
+    if (target === undefined) {
+      if (this.#environments.length === 0) throw new CanvasError("missing-environment", "No Execution Environment is connected to this Project.", { node: node.id });
+      const through = options.endpoint === undefined ? "" : ` through Endpoint ${options.endpoint}`;
+      throw new CanvasError("unavailable-capability", options.environment === undefined
+        ? `No connected Execution Environment can run ${model.id}${through}.`
+        : `Execution Environment ${options.environment} cannot run ${model.id}${through}.`, { node: node.id });
+    }
+    const execution = await client(this.#context, target.environment);
+    return { execution, options: { ...options, environment: target.environment, endpoint: target.endpoint.id } };
+  }
+
+  /** Quote the current revision. A request that cannot run returns its diagnostics instead of a price. */
+  async quote(snapshot: CanvasSnapshot, value: unknown, signal?: AbortSignal): Promise<CanvasQuoteReceipt> {
+    const requested = readPrepare(value);
+    try {
+      const { execution, options } = await this.#resolve(snapshot.document, requested);
+      try {
+        const prepared = await this.#prepare(snapshot, options, execution);
+        const quote = await prepared.execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal === undefined ? {} : { signal }) });
+        return {
+          revision: snapshot.revision,
+          ready: true,
+          sources: prepared.sources,
+          quote,
+          submission: quote.kind === "estimate" ? "estimated" : "unpriced",
+        };
+      } catch (error) {
+        if (!(error instanceof CanvasError) || !quoteDraftRecoverable.has(error.code)) throw error;
+        const draft = await this.#prepareQuoteDraft(snapshot, options, execution, error);
+        if (draft === undefined) throw error;
+        const rawQuote = await execution.quote(draft.request, { inputs: draft.metadata, ...(signal === undefined ? {} : { signal }) });
+        const quote = sanitizeDraftQuote(rawQuote, draft.synthesized);
+        return {
+          revision: snapshot.revision,
+          ready: false,
+          missing: draft.missing,
+          quote,
+          submission: "draft",
+        };
+      }
+    } catch (error) {
+      if (!(error instanceof CanvasError) || callerErrors.has(error.code)) throw error;
+      const input = error.subject?.input;
+      return {
+        revision: snapshot.revision,
+        ready: false,
+        missing: [{ code: error.code, message: error.message, ...(input === undefined ? {} : { input }) }],
+        submission: "unavailable",
+      };
+    }
+  }
+
+  /**
+   * Submit against the latest document when this card's request is unchanged since the quoted revision: its own card, the
+   * results of upstream recipes and the upstream Media cards it reads.
+   */
   async invoke(service: CanvasService, value: unknown, signal?: AbortSignal) {
-    const options = readPrepare(value, true);
-    const execution = await client(this.#context, options.environment);
-    const address = readAddress({ environment: execution.environment, invocation: options.invocation ?? randomUUID() });
+    await this.#refresh();
+    const requested = readPrepare(value, true);
     const snapshot = await service.refresh();
+    const { execution, options } = await this.#resolve(snapshot.document, requested);
+    const address = readAddress({ environment: execution.environment, invocation: requested.invocation ?? randomUUID() });
     const existing = () => execution.get(address);
     const status = (revision: string, observation: Awaited<ReturnType<typeof existing>>) => ({
       revision, address, admission: observation === undefined ? "unconfirmed" as const : "accepted" as const,
       ...(observation === undefined ? {} : { observation }),
     });
     if (attached(get(snapshot.document.results, options.node), address)) return status(snapshot.revision, await existing());
-    if (options.basis === undefined) requireRevision(snapshot, text(options.expectedRevision, "Expected revision"));
+    const dependencies = requestDependencies(snapshot.document, options.node);
+    const changed = "Generation inputs changed since the quote. Refresh the quote.";
+    if (requested.expectedRevision !== undefined) await service.requireUnchanged(requested.expectedRevision, dependencies, changed);
     const prepared = await this.#prepare(snapshot, options, execution);
-    if (options.basis !== undefined && options.basis !== prepared.basis) {
-      throw new CanvasError("revision-conflict", "Generation inputs or the Execution target changed. Refresh the quote.", { node: options.node });
-    }
     const observation = await existing();
     if (observation !== undefined) {
       const latest = service.snapshot();
@@ -488,7 +1067,7 @@ export class CanvasOperations {
       throw new CanvasError("invocation-conflict", "This Invocation ID already exists in the Environment.");
     }
     signal?.throwIfAborted();
-    const reservation = await service.reserve(options.node, address, snapshot.revision);
+    const reservation = await service.reserve(options.node, address, snapshot.revision, dependencies);
     if (!reservation.reserved) return status(reservation.revision, await existing());
     try {
       await execution.start(prepared.request, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
@@ -520,32 +1099,42 @@ export class CanvasOperations {
     }
   }
 
+  /** Write back the first file of each followed run. Failed, cancelled and empty runs are not observed again. */
   async reconcile(service: CanvasService, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const { document } = await service.refresh();
-    await Promise.all(document.nodes.map(async node => {
-      if (!("recipe" in node)) return;
+    const followed = document.nodes.flatMap(node => {
+      if (!("recipe" in node)) return [];
       const current = get(document.results, node.id)?.current;
-      if (current?.kind !== "invocation") return;
-      const state = await this.#observeRun(current.address, node.media);
+      return current?.kind === "invocation" && !this.#ended.has(addressKey(current.address)) ? [{ node, address: current.address }] : [];
+    });
+    if (followed.length === 0) return;
+    await this.#ready();
+    await Promise.all(followed.map(async ({ node, address }) => {
+      const state = await this.#observeRun(address, node.media);
+      if (state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty") this.#ended.add(addressKey(address));
       const selection = state.files[0]?.selection;
       if (!selection || signal?.aborted) return;
       try { await (await client(this.#context, selection.address.environment)).openResource(selection.address, selection.output, selection.resource); }
       catch { return; }
-      if (!signal?.aborted) await service.reconcile(node.id, current.address, selection);
+      if (!signal?.aborted) await service.reconcile(node.id, address, selection);
     }));
   }
 
-  async isSettled(document: CanvasDocument, nodeId: string, address: InvocationAddress) {
+  /** Whether the node no longer waits on this run for a write-back, or the Environment cannot report it now. */
+  async settlement(document: CanvasDocument, nodeId: string, address: InvocationAddress): Promise<"settled" | "waiting" | "unavailable"> {
     const node = document.nodes.find(item => item.id === nodeId);
     const current = get(document.results, nodeId)?.current;
-    if (!node || !("recipe" in node) || current?.kind !== "invocation" || !sameAddress(current.address, address)) return true;
+    if (!node || !("recipe" in node) || current?.kind !== "invocation" || !sameAddress(current.address, address)) return "settled";
+    if (this.#ended.has(addressKey(address))) return "settled";
     const observed = await this.#observeRun(address, node.media);
-    return observed.phase === "failed" || observed.phase === "cancelled" || observed.phase === "empty";
+    if (observed.phase === "failed" || observed.phase === "cancelled" || observed.phase === "empty") return "settled";
+    return observed.phase === "unavailable" ? "unavailable" : "waiting";
   }
 
   async history(document: CanvasDocument, nodeId: string) {
     const node = recipe(document, nodeId);
+    await this.#ready([node.recipe.model]);
     const result = get(document.results, node.id);
     const observed = await Promise.all((result?.invocations ?? []).map(address => this.#observeRun(address, node.media)));
     const current = result?.current;
@@ -563,43 +1152,46 @@ export class CanvasOperations {
   }
 
   async openOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
+    await this.#ready();
     if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
     const { execution } = await this.#output(selection);
     return await execution.openResource(selection.address, selection.output, selection.resource);
   }
 
+  /** Accept a Publication resource as Project Media through the one Project Media adoption Action. */
   async adopt(document: CanvasDocument, value: unknown, signal?: AbortSignal) {
+    await this.#ready();
     const fields = record(value, "Canvas adoption", ["node", "selection", "target"]);
     const node = identity(fields.node, "Node ID");
     const selection = readSelection(fields.selection);
-    const target = record(fields.target, "Canvas adoption target", ["kind", "path"]);
+    const target = record(fields.target, "Canvas adoption target", ["kind", "folder", "displayName", "path"]);
+    if (target.kind !== "media") throw new CanvasError("invalid-value", "Canvas adoption target must be Project Media.");
     if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
     const { resource, execution } = await this.#output(selection);
-    if (target.kind !== "media") {
-      throw new CanvasError("missing-resource", "Media adoption requires a named Publication resource.");
-    }
     const extension = mediaFileExtension(resource.mediaType);
     if (extension === undefined) throw new CanvasError("incompatible-publication", "Unsupported Media type " + resource.mediaType + ".");
     const media = this.#context.media;
     if (!(media instanceof NodeProjectMediaService)) throw new CanvasError("unavailable-owner", "Project Media file adoption is unavailable.");
-    const destination = target.path === undefined ? undefined : readMediaReference({ path: target.path });
+    const card = document.nodes.find(item => item.id === node);
     const dir = await mkdtemp(join(tmpdir(), "hypit-canvas-"));
-    const name = node + "-" + selection.resource + "." + extension;
     const file = join(dir, "output." + extension);
     try {
       const source = await execution.openResource(selection.address, selection.output, selection.resource);
       await pipeline(source.bytes, createWriteStream(file, { flags: "wx" }), signal === undefined ? {} : { signal });
-      const result = await media.adoptFile({ sourcePath: file, sourceName: name, mediaType: resource.mediaType,
-        ...(destination === undefined ? {} : { target: destination }) }, {
-        inspect: (path, context) => inspectMediaFileForAdoption(path, resource.mediaType, {
-          ...this.#inspectOptions, ...(context.signal === undefined ? {} : { signal: context.signal }),
-        }),
-        select: inspection => defaultMediaSelection(inspection, resource.mediaType),
+      const result = await media.adopt({
+        sourcePath: file,
+        sourceName: (card?.name ?? node) + "." + extension,
+        mediaType: resource.mediaType,
+        ...(target.folder === undefined ? {} : { folder: text(target.folder, "Media folder") }),
+        ...(target.displayName === undefined ? {} : { displayName: text(target.displayName, "Media name") }),
+        ...(target.path === undefined ? {} : { target: readMediaReference({ path: target.path }) }),
       }, signal === undefined ? {} : { signal });
       return { kind: "media" as const, reference: result.reference };
     } finally { await rm(dir, { recursive: true, force: true }); }
   }
 }
+
+const addressKey = (address: InvocationAddress) => `${address.environment}\u0000${address.invocation}`;
 
 function resourcesFor(publication: Publication, media: CanvasMedia, designated?: string) {
   return Object.entries(publication.outputs).flatMap(([output, value]) => {
@@ -619,19 +1211,12 @@ function resourcesFor(publication: Publication, media: CanvasMedia, designated?:
 }
 
 function readPrepare(value: unknown, invoke = false) {
-  const fields = record(value, "Canvas action", ["node", "environment", "expectedRevision", "endpoint", ...(invoke ? ["invocation", "basis"] : [])]);
+  const fields = record(value, "Canvas action", ["node", "environment", "endpoint", ...(invoke ? ["expectedRevision", "invocation"] : [])]);
   return {
     node: identity(fields.node, "Node ID"),
     ...(fields.environment === undefined ? {} : { environment: identity(fields.environment, "Environment ID") }),
     ...(fields.expectedRevision === undefined ? {} : { expectedRevision: text(fields.expectedRevision, "Expected revision") }),
     ...(fields.endpoint === undefined ? {} : { endpoint: text(fields.endpoint, "Endpoint") }),
     ...(fields.invocation === undefined ? {} : { invocation: text(fields.invocation, "Invocation ID") }),
-    ...(fields.basis === undefined ? {} : { basis: text(fields.basis, "Quote basis") }),
   };
-}
-
-function requireRevision(snapshot: CanvasSnapshot, expected?: string): void {
-  if (expected !== undefined && snapshot.revision !== expected) {
-    throw new CanvasError("revision-conflict", "Canvas changed. Inspect the current revision and retry.");
-  }
 }

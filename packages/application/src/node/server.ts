@@ -1,14 +1,20 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import type {
-  ApplicationHost,
-  ApplicationProductSession,
-  ApplicationProjectLease,
-  ApplicationProductSessionHandle,
+import { realpath } from "node:fs/promises";
+import { relative, resolve, sep } from "node:path";
+import {
+  semanticDocumentRoute,
+  type ApplicationHost,
+  type ApplicationProductSession,
+  type ApplicationProjectLease,
+  type ApplicationProductSessionHandle,
 } from "../index.js";
-import type { ProjectHost } from "@hypit/project";
+import { httpStatus, hypitError, type ErrorCategory, type ProjectHost } from "@hypit/project";
 import { serveApplicationEventStream } from "./event-stream.js";
+
+const sessionCookieName = "hypit_session";
+const bootstrapCodeTtlMs = 5 * 60_000;
 
 export type NodeApplicationProductRequest = {
   readonly request: IncomingMessage;
@@ -22,6 +28,12 @@ export type NodeApplicationProductRequest = {
 
 export type NodeApplicationProductAdapter = {
   readonly product: string;
+  /**
+   * Whether a document subpath is a capability route: its unguessable address is the authorization.
+   * Such a request skips Application authorization, reaches only an already open semantic session and
+   * may serve only the bytes that address names, never project files or Host operations.
+   */
+  capabilityRoute?(pathname: string): boolean;
   handle(request: NodeApplicationProductRequest): Promise<boolean>;
 };
 
@@ -45,7 +57,8 @@ export type NodeApplicationProjectRequest = {
 };
 
 export class NodeApplicationProjectOperationError extends Error {
-  constructor(message: string, readonly status: number, readonly code: string, readonly subject?: unknown) {
+  constructor(message: string, readonly category: ErrorCategory, readonly code: string,
+    readonly owner: string, readonly subject?: Readonly<Record<string, string>>) {
     super(message);
   }
 }
@@ -55,22 +68,43 @@ export type NodeApplicationProjectAdapter = {
   operate(request: NodeApplicationProjectRequest): Promise<unknown>;
 };
 
+export type NodeApplicationDocumentCreator = (
+  project: ProjectHost,
+  input: { readonly name: string; readonly path?: string },
+) => Promise<{ readonly path: string; readonly title: string }>;
+
 export type OpenNodeApplicationServerOptions = {
   readonly application: ApplicationHost;
   readonly closeApplication?: boolean;
   readonly products: readonly NodeApplicationProductAdapter[];
   readonly projectAdapters?: readonly NodeApplicationProjectAdapter[];
+  /** Document creators keyed by Product route segment. */
+  readonly documentCreators?: Readonly<Record<string, NodeApplicationDocumentCreator>>;
+  /** Product route segment that opens each indexed document owner. */
+  readonly documentRoutes?: Readonly<Record<string, string>>;
   readonly home?: NodeApplicationHomeAdapter;
   readonly hostname?: string;
   readonly port?: number;
+  readonly allowPortFallback?: boolean;
   readonly token?: string;
+  readonly cookieSecret?: string;
+  /** Hypit distribution release reported by health and the published address. */
+  readonly release: string;
 };
 
 export type NodeApplicationServerAddress = {
   readonly instance: string;
+  /** Hypit distribution release serving this address. */
+  readonly release: string;
   readonly origin: string;
   readonly token: string;
   readonly home?: string;
+  readonly bootstrap?: string;
+};
+
+type BootstrapEntry = {
+  readonly expiresAt: number;
+  readonly next: string;
 };
 
 function sendJson(response: ServerResponse, status: number, value: unknown): void {
@@ -81,6 +115,20 @@ function sendJson(response: ServerResponse, status: number, value: unknown): voi
     "cache-control": "no-store",
   });
   response.end(body);
+}
+
+/** A failure of the Host itself, reported with the same envelope as an owner failure. */
+function fail(response: ServerResponse, category: ErrorCategory, code: string, message: string): void {
+  sendJson(response, httpStatus(category), { error: message, category, code, owner: "host", message });
+}
+
+function sendRedirect(response: ServerResponse, location: string, headers: Record<string, string> = {}): void {
+  response.writeHead(302, {
+    location,
+    "cache-control": "no-store",
+    ...headers,
+  });
+  response.end();
 }
 
 async function jsonBody(request: IncomingMessage): Promise<unknown> {
@@ -112,16 +160,80 @@ function pathPart(value: string, subject: string): string {
   return decoded;
 }
 
+function safeRelativeNext(value: string | null | undefined, fallback = "/new-tab"): string {
+  if (value === null || value === undefined) return fallback;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\r") || trimmed.includes("\n")) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function parseCookies(header: string | undefined): Map<string, string> {
+  const result = new Map<string, string>();
+  if (header === undefined || header.length === 0) return result;
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator <= 0) continue;
+    const key = part.slice(0, separator).trim();
+    const val = part.slice(separator + 1).trim();
+    if (key.length > 0) result.set(key, val);
+  }
+  return result;
+}
+
+function secretsEqual(actual: string, expected: string): boolean {
+  const a = Buffer.from(actual);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function parseSemanticProductRoute(pathname: string): {
+  readonly projectId: string;
+  readonly segment: string;
+  readonly document: string;
+  readonly hasTrailingSlash: boolean;
+  readonly subpath: string;
+} | undefined {
+  const match = /^\/projects\/([^/]+)\/([^/]+)\/(.+?\.(?:svml|canvas\.json))(\/.*)?$/iu.exec(pathname);
+  if (match === null) return undefined;
+  const projectId = decodeURIComponent(match[1]!);
+  const segment = decodeURIComponent(match[2]!);
+  const rawDoc = match[3]!;
+  const document = rawDoc.split("/").map((part) => decodeURIComponent(part)).join("/");
+  const rest = match[4];
+  return {
+    projectId,
+    segment,
+    document,
+    hasTrailingSlash: rest !== undefined,
+    subpath: rest ?? "/",
+  };
+}
+
+function isLoopbackHost(hostHeader: string | undefined): boolean {
+  if (hostHeader === undefined) return true;
+  const lower = hostHeader.trim().toLowerCase();
+  return /^127\.0\.0\.1(?::\d+)?$/u.test(lower)
+    || /^localhost(?::\d+)?$/u.test(lower)
+    || /^\[::1\](?::\d+)?$/u.test(lower);
+}
+
 export class NodeApplicationServer {
   readonly application: ApplicationHost;
   readonly instance: string;
   readonly token: string;
+  readonly cookieSecret: string;
   readonly #hostname: string;
+  readonly #release: string;
   readonly #port: number;
+  readonly #allowPortFallback: boolean;
   readonly #projectAdapters = new Map<string, NodeApplicationProjectAdapter>();
+  readonly #documentCreators = new Map<string, NodeApplicationDocumentCreator>();
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
+  readonly #documentRoutes: Readonly<Record<string, string>>;
   readonly #home: NodeApplicationHomeAdapter | undefined;
-  readonly #homeHandle: string | undefined;
+  readonly #bootstrapCodes = new Map<string, BootstrapEntry>();
   readonly #server;
   readonly #shutdown = new AbortController();
   readonly #closeApplication: boolean;
@@ -136,10 +248,13 @@ export class NodeApplicationServer {
     this.#closeApplication = options.closeApplication === true;
     this.instance = `application_${randomUUID()}`;
     this.#hostname = options.hostname ?? "127.0.0.1";
+    this.#release = options.release;
     this.#port = options.port ?? 0;
+    this.#allowPortFallback = options.allowPortFallback === true;
     this.token = options.token ?? randomBytes(32).toString("base64url");
+    this.cookieSecret = options.cookieSecret ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
-    this.#homeHandle = options.home === undefined ? undefined : `home_${randomUUID()}`;
+    this.#documentRoutes = options.documentRoutes ?? {};
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
       if (this.#products.has(product.product)) {
@@ -151,42 +266,219 @@ export class NodeApplicationServer {
       if (this.#projectAdapters.has(adapter.owner)) throw new Error(`Application server repeats Project adapter ${adapter.owner}.`);
       this.#projectAdapters.set(adapter.owner, adapter);
     }
+    for (const [segment, creator] of Object.entries(options.documentCreators ?? {})) {
+      this.#documentCreators.set(segment, creator);
+    }
     this.#server = createServer(async (request, response) => {
       try {
         await this.#handle(request, response);
       } catch (error) {
         if (response.destroyed) return;
         if (response.headersSent) { response.destroy(); return; }
-        if (error instanceof NodeApplicationProjectOperationError) {
-          sendJson(response, error.status, { error: error.message, code: error.code, subject: error.subject });
-        } else {
-          sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
-        }
+        const envelope = error instanceof NodeApplicationProjectOperationError
+          ? { category: error.category, code: error.code, owner: error.owner, message: error.message,
+              ...(error.subject === undefined ? {} : { subject: error.subject }) }
+          : hypitError(error, "host");
+        sendJson(response, httpStatus(envelope.category), { error: envelope.message, ...envelope });
       }
     });
   }
 
+  #hasBearerAuth(request: IncomingMessage): boolean {
+    const auth = request.headers.authorization;
+    if (auth === undefined || !auth.startsWith("Bearer ")) return false;
+    return secretsEqual(auth.slice("Bearer ".length), this.token);
+  }
+
+  #hasCookieAuth(request: IncomingMessage): boolean {
+    const cookies = parseCookies(request.headers.cookie);
+    const value = cookies.get(sessionCookieName);
+    return value !== undefined && secretsEqual(value, this.cookieSecret);
+  }
+
+  #sameOriginValid(request: IncomingMessage): boolean {
+    const method = request.method ?? "GET";
+    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+    const secFetchSite = request.headers["sec-fetch-site"];
+    if (typeof secFetchSite === "string" && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+      return false;
+    }
+    const origin = request.headers.origin;
+    if (typeof origin === "string" && this.#address !== undefined && origin !== this.#address.origin) {
+      return false;
+    }
+    return true;
+  }
+
   #authorized(request: IncomingMessage): boolean {
-    return request.headers.authorization === `Bearer ${this.token}`;
+    if (this.#hasBearerAuth(request)) return true;
+    return this.#hasCookieAuth(request) && this.#sameOriginValid(request);
+  }
+
+  mintBootstrapCode(next = "/new-tab"): string {
+    const now = Date.now();
+    for (const [code, entry] of this.#bootstrapCodes) {
+      if (entry.expiresAt <= now) this.#bootstrapCodes.delete(code);
+    }
+    const code = randomBytes(24).toString("base64url");
+    this.#bootstrapCodes.set(code, {
+      expiresAt: now + bootstrapCodeTtlMs,
+      next: safeRelativeNext(next),
+    });
+    return code;
+  }
+
+  bootstrapUrl(next = "/new-tab"): string {
+    if (this.#address === undefined) throw new Error("Application server is not listening.");
+    const safeNext = safeRelativeNext(next);
+    const code = this.mintBootstrapCode(safeNext);
+    return `${this.#address.origin}/auth/bootstrap?code=${encodeURIComponent(code)}&next=${encodeURIComponent(safeNext)}`;
+  }
+
+  #sessionCookieHeader(): string {
+    return `${sessionCookieName}=${this.cookieSecret}; HttpOnly; SameSite=Strict; Path=/`;
+  }
+
+  async #handleAuthBootstrap(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (request.method !== "GET" || url.pathname !== "/auth/bootstrap") return false;
+    const code = url.searchParams.get("code");
+    const requestedNext = safeRelativeNext(url.searchParams.get("next"));
+    if (code === null || code.length === 0) {
+      fail(response, "unauthorized", "bootstrap-required", "Bootstrap code is required.");
+      return true;
+    }
+    const entry = this.#bootstrapCodes.get(code);
+    if (entry === undefined || entry.expiresAt <= Date.now()) {
+      this.#bootstrapCodes.delete(code);
+      fail(response, "unauthorized", "bootstrap-invalid", "Bootstrap code is invalid or expired.");
+      return true;
+    }
+    this.#bootstrapCodes.delete(code);
+    sendRedirect(response, requestedNext || entry.next, {
+      "set-cookie": this.#sessionCookieHeader(),
+    });
+    return true;
+  }
+
+  async #handleDeepLinkOpen(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (request.method !== "GET" || url.pathname !== "/open") return false;
+    if (!this.#authorized(request)) {
+      fail(response, "unauthorized", "authorization-required", "Application authorization is required. Launch Hypit via hypit open or your shell.");
+      return true;
+    }
+    const root = url.searchParams.get("root")?.trim();
+    const idParam = url.searchParams.get("project")?.trim();
+    const productSegment = url.searchParams.get("product")?.trim();
+    const document = url.searchParams.get("document")?.trim();
+
+    let projectId = idParam;
+    let documentPath = document;
+    if (root) {
+      const registered = await this.application.registerProject(root);
+      projectId = registered.id;
+      if (documentPath) {
+        const selected = await realpath(resolve(root));
+        documentPath = relative(registered.root, resolve(selected, documentPath)).split(sep).join("/");
+      }
+    }
+    if (!projectId) {
+      sendRedirect(response, "/new-tab");
+      return true;
+    }
+    if (productSegment && documentPath) {
+      const provider = this.application.productByRouteSegment(productSegment);
+      if (provider === undefined) throw new Error(`Product route ${productSegment} is unavailable.`);
+      sendRedirect(response, semanticDocumentRoute(projectId, productSegment, documentPath));
+      return true;
+    }
+    sendRedirect(response, `/projects/${encodeURIComponent(projectId)}`);
+    return true;
   }
 
   async #handleControl(
     request: IncomingMessage,
     response: ServerResponse,
     url: URL,
-    authorized = this.#authorized(request),
   ): Promise<boolean> {
     if (!url.pathname.startsWith("/api/application")) return false;
-    if (!authorized) {
-      sendJson(response, 401, { error: "Application authorization is required." });
+    if (!this.#authorized(request)) {
+      fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/auth/bootstrap") {
+      if (!this.#hasBearerAuth(request)) {
+        fail(response, "unauthorized", "authorization-required", "Bearer authorization is required to mint a bootstrap URL.");
+        return true;
+      }
+      const raw = await jsonBody(request).catch(() => ({}));
+      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as { readonly next?: unknown }
+        : {};
+      const next = typeof body.next === "string" ? safeRelativeNext(body.next) : "/new-tab";
+      sendJson(response, 201, { url: this.bootstrapUrl(next), next });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application") {
+      await Promise.all([
+        this.application.refreshDiscoveredProjects().catch(() => undefined),
+        this.application.refreshExecution(AbortSignal.timeout(1_200)).catch(() => undefined),
+      ]);
       sendJson(response, 200, this.application.observe());
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/execution/refresh") {
+      const execution = await this.application.refreshExecution(AbortSignal.timeout(3_000));
+      sendJson(response, 200, { execution });
+      return true;
+    }
+    const executionDoctorMatch = /^\/api\/application\/execution\/([^/]+)\/doctor$/u.exec(url.pathname);
+    if (request.method === "GET" && executionDoctorMatch !== null) {
+      const environment = pathPart(executionDoctorMatch[1]!, "Execution Environment id");
+      const findings = await this.application.doctorExecution(environment, AbortSignal.timeout(8_000));
+      sendJson(response, 200, { environment, findings });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application/events") {
       serveApplicationEventStream(response, this.#shutdown.signal, this.application.subscribe.bind(this.application));
+      return true;
+    }
+    if (request.method === "PATCH" && url.pathname === "/api/application/settings") {
+      const body = record(await jsonBody(request), "Application settings patch");
+      const updated = await this.application.updateSettings({
+        ...(typeof body.defaultProjectsDir === "string" ? { defaultProjectsDir: body.defaultProjectsDir } : {}),
+        ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
+        ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
+        ...(typeof body.storageOrigin === "string" ? { storageOrigin: body.storageOrigin } : {}),
+      });
+      sendJson(response, 200, updated);
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/projects/create") {
+      const body = record(await jsonBody(request), "Create project request");
+      if (typeof body.name !== "string") throw new Error("Project creation requires a name.");
+      const created = await this.application.createProject({
+        name: body.name,
+        ...(typeof body.parentDir === "string" ? { parentDir: body.parentDir } : {}),
+        ...(typeof body.root === "string" ? { root: body.root } : {}),
+      });
+      sendJson(response, 201, created);
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/projects/register") {
+      const body = record(await jsonBody(request), "Register project request");
+      if (typeof body.root !== "string") throw new Error("Project registration requires a root path.");
+      const registered = await this.application.registerProject(body.root);
+      sendJson(response, 201, registered);
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/projects/initialize") {
+      const body = record(await jsonBody(request), "Initialize directory request");
+      if (typeof body.root !== "string") throw new Error("Directory initialization requires a root path.");
+      const initialized = await this.application.initializeDirectory(
+        body.root,
+        typeof body.name === "string" ? body.name : undefined,
+      );
+      sendJson(response, 201, initialized);
       return true;
     }
     if (request.method === "POST" && url.pathname === "/api/application/projects") {
@@ -199,8 +491,73 @@ export class NodeApplicationServer {
       sendJson(response, 201, { handle: project.handle, project: project.project });
       return true;
     }
+
+    const registeredProjectPrefix = "/api/application/projects/";
+    if (url.pathname.startsWith(registeredProjectPrefix)) {
+      const parts = url.pathname.slice(registeredProjectPrefix.length).split("/");
+      const projectId = pathPart(parts[0]!, "Project id");
+      const subroute = parts[1];
+      if (parts.length === 1 && request.method === "GET") {
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const projection = await lease.host.observe();
+          sendJson(response, 200, {
+            id: projectId,
+            root: lease.host.boundary.root,
+            ...projection,
+            documentIndex: projection.documentIndex.map((entry) => ({
+              ...entry,
+              product: this.#documentRoutes[entry.owner],
+            })),
+          });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+        return true;
+      }
+      if (parts.length === 1 && request.method === "PATCH") {
+        const body = record(await jsonBody(request), "Project metadata patch");
+        const updated = await this.application.updateProjectMeta(projectId, {
+          ...(typeof body.pinned === "boolean" ? { pinned: body.pinned } : {}),
+        });
+        sendJson(response, 200, updated);
+        return true;
+      }
+      if (parts.length === 1 && request.method === "DELETE") {
+        await this.application.unregisterProject(projectId);
+        response.writeHead(204, { "cache-control": "no-store" });
+        response.end();
+        return true;
+      }
+      if (parts.length === 2 && subroute === "documents" && request.method === "POST") {
+        const body = record(await jsonBody(request), "Create document request");
+        if (typeof body.product !== "string" || typeof body.name !== "string") {
+          throw new Error("Document creation requires product and name.");
+        }
+        const creator = this.#documentCreators.get(body.product);
+        if (creator === undefined) {
+          throw new Error(`Document creation for product ${body.product} is unavailable.`);
+        }
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const created = await creator(lease.host, {
+            name: body.name,
+            ...(typeof body.path === "string" ? { path: body.path } : {}),
+          });
+          sendJson(response, 201, {
+            ...created,
+            product: body.product,
+            route: semanticDocumentRoute(projectId, body.product, created.path),
+          });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+        return true;
+      }
+    }
+
     const projectPrefix = "/api/application/project-leases/";
-    if (request.method === "POST" && this.#authorized(request) && url.pathname.startsWith(projectPrefix)) {
+    if (request.method === "POST" && url.pathname.startsWith(projectPrefix)) {
       const [lease, owner, operation, ...extra] = url.pathname.slice(projectPrefix.length).split("/");
       if (lease && owner && operation && extra.length === 0) {
         const adapter = this.#projectAdapters.get(pathPart(owner, "Project operation owner"));
@@ -210,8 +567,13 @@ export class NodeApplicationServer {
           const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
           const handle = pathPart(lease, "Project lease handle");
           const project = this.application.project(handle);
-          const result = await adapter.operate({ project, retainProject: () => this.application.retainProject(handle),
-            operation: pathPart(operation, "Project operation"), input: await jsonBody(request), signal });
+          const result = await adapter.operate({
+            project,
+            retainProject: () => this.application.retainProject(handle),
+            operation: pathPart(operation, "Project operation"),
+            input: await jsonBody(request),
+            signal,
+          });
           if (!response.destroyed) sendJson(response, 200, result);
           return true;
         }
@@ -249,6 +611,30 @@ export class NodeApplicationServer {
       response.end();
       return true;
     }
+    if (request.method === "POST" && url.pathname === "/api/application/sessions/attach") {
+      const body = record(await jsonBody(request), "Attach Product Session request");
+      if (typeof body.projectId !== "string" || typeof body.product !== "string" || typeof body.document !== "string") {
+        throw new Error("Attach Product Session requires projectId, product and document.");
+      }
+      const provider = this.application.productByRouteSegment(body.product);
+      if (provider === undefined) throw new Error(`Product route ${body.product} is unavailable.`);
+      const attached = await this.application.attachSemanticProductSession({
+        projectId: body.projectId,
+        product: provider.product,
+        document: body.document,
+      });
+      sendJson(response, 200, {
+        handle: attached.handle,
+        project: attached.project,
+        product: attached.product,
+        document: attached.document,
+        route: attached.route,
+        url: attached.route !== undefined && this.#address !== undefined
+          ? `${this.#address.origin}${attached.route}`
+          : this.sessionUrl(attached.handle),
+      });
+      return true;
+    }
     if (request.method === "POST" && url.pathname === "/api/application/sessions") {
       const body = record(await jsonBody(request), "Product Session request");
       if (typeof body.project !== "string" || typeof body.product !== "string") {
@@ -270,7 +656,11 @@ export class NodeApplicationServer {
         handle: session.handle,
         project: session.project,
         product: session.product,
-        url: this.sessionUrl(session.handle),
+        ...(session.document === undefined ? {} : { document: session.document }),
+        ...(session.route === undefined ? {} : { route: session.route }),
+        url: body.browser === true && session.route !== undefined && this.#address !== undefined
+          ? `${this.#address.origin}${session.route}`
+          : this.sessionUrl(session.handle),
       });
       return true;
     }
@@ -283,27 +673,73 @@ export class NodeApplicationServer {
       response.end();
       return true;
     }
-    sendJson(response, 404, { error: "Application operation is unavailable." });
+    fail(response, "not-found", "operation-unavailable", "Application operation is unavailable.");
+    return true;
+  }
+
+  async #handleSemanticProduct(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    const parsed = parseSemanticProductRoute(url.pathname);
+    if (parsed === undefined) return false;
+    const provider = this.application.productByRouteSegment(parsed.segment);
+    if (provider === undefined) return false;
+    const adapter = this.#products.get(provider.product);
+    if (adapter === undefined) throw new Error(`Product ${provider.product} has no local HTTP adapter.`);
+
+    if (!parsed.hasTrailingSlash && (request.method === "GET" || request.method === "HEAD")) {
+      sendRedirect(response, `${url.pathname}/${url.search}`);
+      return true;
+    }
+    const target = { projectId: parsed.projectId, product: provider.product, document: parsed.document };
+    let attached;
+    if (adapter.capabilityRoute?.(parsed.subpath) === true) {
+      attached = this.application.semanticProductSession(target);
+      if (attached === undefined) {
+        fail(response, "not-found", "session-not-open", "Product Session is not open.");
+        return true;
+      }
+    } else {
+      if (!this.#authorized(request)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required. Open Hypit via hypit open or your shell.");
+        return true;
+      }
+      attached = await this.application.attachSemanticProductSession(target);
+    }
+    response.once("close", this.application.connectProduct(attached.handle));
+    const handled = await adapter.handle({
+      request,
+      response,
+      session: attached.session,
+      sessionHandle: attached.handle,
+      pathname: parsed.subpath,
+      url,
+      signal: this.#shutdown.signal,
+    });
+    if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
     return true;
   }
 
   async #handleHome(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    if (this.#home === undefined || this.#homeHandle === undefined) return false;
-    const prefix = `/home/${encodeURIComponent(this.#homeHandle)}`;
-    if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return false;
-    const pathname = url.pathname.slice(prefix.length) || "/";
-    if (pathname.startsWith("/api/application")) {
-      const controlUrl = new URL(url);
-      controlUrl.pathname = pathname;
-      return await this.#handleControl(request, response, controlUrl, true);
-    }
-    const handled = await this.#home.handle({ request, response, pathname, url });
-    if (!handled) sendJson(response, 404, { error: "Application Home route is unavailable." });
+    if (this.#home === undefined) return false;
+    if (request.method !== "GET" && request.method !== "HEAD") return false;
+    const pathname = url.pathname;
+    const isSpaRoute = pathname === "/new-tab"
+      || pathname === "/settings"
+      || /^\/projects\/[^/]+\/?$/u.test(pathname);
+    const isHomeAsset = pathname.startsWith("/assets/");
+    if (!isSpaRoute && !isHomeAsset) return false;
+
+    const handled = await this.#home.handle({
+      request,
+      response,
+      pathname: isSpaRoute ? "/" : pathname,
+      url,
+    });
+    if (!handled) fail(response, "not-found", "route-unavailable", "Application Home route is unavailable.");
     return true;
   }
 
   async #handleProduct(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    const match = /^\/sessions\/([^/]+)(\/.*)?$/u.exec(url.pathname);
+    const match = /^\/(?:api\/)?sessions\/([^/]+)(\/.*)?$/u.exec(url.pathname);
     if (match === null) return false;
     const handle = pathPart(match[1]!, "Product Session handle");
     const selected = this.application.session(handle);
@@ -319,41 +755,71 @@ export class NodeApplicationServer {
       url,
       signal: this.#shutdown.signal,
     });
-    if (!handled) sendJson(response, 404, { error: "Product operation is unavailable." });
+    if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
     return true;
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (!isLoopbackHost(request.headers.host)) {
+      fail(response, "invalid-request", "host-not-allowed", "Non-loopback Host header is rejected.");
+      return;
+    }
     const url = new URL(request.url ?? "/", `http://${request.headers.host ?? this.#hostname}`);
+    if (request.method === "GET" && url.pathname === "/api/health") {
+      sendJson(response, 200, { service: "hypit.application", instance: this.instance, release: this.#release });
+      return;
+    }
+    if (await this.#handleAuthBootstrap(request, response, url)) return;
+    if (await this.#handleDeepLinkOpen(request, response, url)) return;
     if (await this.#handleControl(request, response, url)) return;
+    if (await this.#handleSemanticProduct(request, response, url)) return;
     if (await this.#handleHome(request, response, url)) return;
     if (await this.#handleProduct(request, response, url)) return;
     if (request.method === "GET" && url.pathname === "/") {
-      sendJson(response, 200, { service: "hypit.application", instance: this.instance });
+      const accept = request.headers.accept ?? "";
+      if (this.#home !== undefined && accept.includes("text/html")) {
+        sendRedirect(response, "/new-tab");
+        return;
+      }
+      sendJson(response, 200, { service: "hypit.application", instance: this.instance, release: this.#release });
       return;
     }
-    sendJson(response, 404, { error: "Application route is unavailable." });
+    fail(response, "not-found", "route-unavailable", "Application route is unavailable.");
   }
 
   listen(): Promise<NodeApplicationServerAddress> {
     this.#shutdown.signal.throwIfAborted();
     this.#listenPromise ??= new Promise<NodeApplicationServerAddress>((resolve, reject) => {
-      const onError = (error: Error) => reject(error);
-      this.#server.once("error", onError);
-      this.#server.listen(this.#port, this.#hostname, () => {
-        this.#server.off("error", onError);
-        const address = this.#server.address() as AddressInfo;
-        const origin = `http://${this.#hostname}:${address.port}`;
-        this.#address = {
-          instance: this.instance,
-          origin,
-          token: this.token,
-          ...(this.#homeHandle === undefined
-            ? {}
-            : { home: `${origin}/home/${encodeURIComponent(this.#homeHandle)}/` }),
+      const bindPort = (port: number, canFallback: boolean) => {
+        const onError = (error: NodeJS.ErrnoException) => {
+          this.#server.off("listening", onListening);
+          if (canFallback && port !== 0 && error.code === "EADDRINUSE") {
+            bindPort(0, false);
+            return;
+          }
+          reject(error);
         };
-        resolve(this.#address);
-      });
+        const onListening = () => {
+          this.#server.off("error", onError);
+          const address = this.#server.address() as AddressInfo;
+          const origin = `http://${this.#hostname}:${address.port}`;
+          this.#address = {
+            instance: this.instance,
+            release: this.#release,
+            origin,
+            token: this.token,
+            ...(this.#home === undefined ? {} : {
+              home: `${origin}/new-tab`,
+              bootstrap: `${origin}/api/application/auth/bootstrap`,
+            }),
+          };
+          resolve(this.#address);
+        };
+        this.#server.once("error", onError);
+        this.#server.once("listening", onListening);
+        this.#server.listen(port, this.#hostname);
+      };
+      bindPort(this.#port, this.#allowPortFallback);
     });
     return this.#listenPromise;
   }

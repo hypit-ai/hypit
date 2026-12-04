@@ -1,18 +1,25 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { semanticDocumentRoute, type ApplicationProjection } from "@hypit/application";
 import { ExecutionHostError } from "@hypit/execution/node";
-import { findLocalServiceEndpoint, localServiceEndpointPath } from "./local-endpoint.js";
+import { exitStatus, hypitError } from "@hypit/project";
+import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
 import { canvasCommand } from "./cli/canvas.js";
 import { LocalHostError, connectLocalHost } from "./cli/client.js";
 import { authCommand, executionCommand } from "./cli/execution.js";
-import type { CliResult } from "./cli/io.js";
+import { CliUsageError, type CliResult } from "./cli/io.js";
 import { nleCommand, projectRoot } from "./cli/nle.js";
+import { openBrowser } from "./cli/terminal.js";
 
 const usage = `Usage: hypit <command> [options]
 
-  host start|status
+  open [project|file.svml|file.canvas.json] [--no-open]
+  host start|status [--port <port>]
+  project list
+  project create <name> [--dir <parent>] [--root <directory>]
+  project init [directory] [--name <name>]
   project inspect [directory]
   auth status|login|logout [--environment <id>]
   execution start|status
@@ -46,6 +53,9 @@ function argumentsFor(raw: string[], group: string, action: string) {
   const options = {
     ...common,
     ...(group !== "transcript" ? { "endpoint-file": { type: "string" } } as const : {}),
+    ...(group === "open" ? { "no-open": { type: "boolean" } } as const : {}),
+    ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
+    ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
     ...(group === "transcript" ? {
       words: { type: "string" }, start: { type: "string" }, end: { type: "string" }, to: { type: "string" },
     } as const : {}),
@@ -68,8 +78,9 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...((group === "nle" || group === "canvas") && action === "open" ? { "no-open": { type: "boolean" } } as const : {}),
     ...(group === "canvas" && action === "create" ? { name: { type: "string" } } as const : {}),
     ...(group === "canvas" && ["apply", "adopt"].includes(action) ? { input: { type: "string" } } as const : {}),
-    ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" }, "if-revision": { type: "string" } } as const : {}),
-    ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" }, "quote-basis": { type: "string" } } as const : {}),
+    ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
+    ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" } } as const : {}),
+    ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
     ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" } } as const : {}),
   };
   return parseArgs({ args: raw, options, allowPositionals: true, strict: true });
@@ -77,18 +88,24 @@ function argumentsFor(raw: string[], group: string, action: string) {
 
 async function command(args: string[]): Promise<void> {
   if (args.length === 1 && ["--version", "-v"].includes(args[0]!)) {
-    const info = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-    process.stdout.write(info.version + "\n");
+    const { hypitRelease } = await import("./release.js");
+    process.stdout.write(hypitRelease + "\n");
     return;
   }
-  const [group, action, ...rest] = args;
+  const [group, maybeAction, ...tail] = args;
   if (group === undefined || group === "help" || args.includes("--help") || args.includes("-h")) {
     process.stdout.write(usage);
     return;
   }
+
+  const isTopLevelOpen = group === "open";
+  const action = isTopLevelOpen ? "open" : maybeAction;
+  const rest = isTopLevelOpen ? args.slice(1) : tail;
+
   const actions: Readonly<Record<string, readonly string[]>> = {
+    open: ["open"],
     host: ["start", "status"],
-    project: ["inspect"],
+    project: ["list", "create", "init", "inspect"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "resource"],
     transcript: ["align"],
@@ -96,7 +113,7 @@ async function command(args: string[]): Promise<void> {
     canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
-    throw new Error("Unknown Hypit command. Run hypit --help.");
+    throw new CliUsageError("Unknown Hypit command. Run hypit --help.");
   }
   const { values, positionals } = argumentsFor(rest, group, action);
   const text = (name: keyof typeof values) => {
@@ -104,10 +121,16 @@ async function command(args: string[]): Promise<void> {
     return typeof value === "string" ? value : undefined;
   };
   const [subject, canvasNode] = positionals;
-  const takesSubject = group === "canvas" || group === "nle" || group === "project" || group === "transcript" || group === "execution" && !["start", "status", "capabilities"].includes(action);
+  const takesSubject = group === "open"
+    || group === "canvas"
+    || group === "nle"
+    || (group === "project" && action !== "list")
+    || group === "transcript"
+    || group === "execution" && !["start", "status", "capabilities"].includes(action);
   const takesNode = group === "canvas" && ["node", "history", "quote", "invoke", "adopt"].includes(action);
-  if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new Error("Unexpected positional argument.");
-  if ((group === "nle" || group === "canvas") && subject === undefined) throw new Error(group + " requires a document path.");
+  if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
+  if ((group === "nle" || group === "canvas") && subject === undefined) throw new CliUsageError(group + " requires a document path.");
+  if (group === "project" && action === "create" && subject === undefined) throw new CliUsageError("project create requires a project name.");
   const endpointFile = text("endpoint-file");
   const endpoint = endpointFile === undefined ? {} : { path: resolve(endpointFile) };
   const environment = text("environment");
@@ -124,11 +147,24 @@ async function command(args: string[]): Promise<void> {
     if (action === "status") {
       const current = await findLocalServiceEndpoint(service, endpoint);
       output(current === undefined ? { value: { status: "stopped" }, text: name + " is stopped." }
-        : { value: { status: "running", origin: current.origin, instance: current.instance }, text: current.origin });
+        : {
+            value: {
+              status: "running",
+              origin: current.origin,
+              instance: current.instance,
+              release: current.release,
+              process: current.process,
+              ...(current.home === undefined ? {} : { home: current.home }),
+            },
+            text: `${current.origin}\nrelease ${current.release} · process ${current.process}`,
+          });
       return;
     }
-    const port = text("port") === undefined ? 0 : Number(values.port);
-    if (!Number.isSafeInteger(port) || port < 0 || port > 65535) throw new Error("--port must be an integer from 0 to 65535.");
+    const rawPort = text("port");
+    const port = rawPort === undefined ? undefined : Number(rawPort);
+    if (port !== undefined && (!Number.isSafeInteger(port) || port < 0 || port > 65535)) {
+      throw new CliUsageError("--port must be an integer from 0 to 65535.");
+    }
     const dataRoot = text("data-root");
     const credentialSlot = text("hypihub-credential-slot");
     const clientId = text("hypihub-client-id");
@@ -140,10 +176,11 @@ async function command(args: string[]): Promise<void> {
     };
     const executionEndpointFile = text("execution-endpoint-file");
     const started = service === "execution"
-      ? await (await import("./local-execution.js")).startLocalExecution({ ...endpoint, port,
+      ? await (await import("./local-execution.js")).startLocalExecution({ ...endpoint, port: port ?? 0,
           ...(dataRoot === undefined ? {} : { dataRoot: resolve(dataRoot) }),
           ...(Object.keys(oauth).length ? { oauth } : {}) })
-      : await (await import("./local-application.js")).startLocalApplication({ ...endpoint, port,
+      : await (await import("./local-application.js")).startLocalApplication({ ...endpoint,
+          ...(port === undefined ? {} : { port }),
           ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }) });
     const close = started.close;
     if (close !== undefined) {
@@ -158,6 +195,17 @@ async function command(args: string[]): Promise<void> {
       };
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
+      if (service === "application" && endpoint.path !== undefined) {
+        // An explicitly selected Host lives exactly as long as its endpoint record.
+        const instance = started.endpoint.instance;
+        const watch = setInterval(() => {
+          void readLocalServiceEndpoint(service, endpoint).then((current) => {
+            if (current?.instance === instance) return;
+            clearInterval(watch);
+            shutdown();
+          });
+        }, 1_000);
+      }
     }
     const path = localServiceEndpointPath(service, endpoint);
     output({ value: { origin: started.endpoint.origin, path, ...(started.endpoint.home === undefined ? {} : { home: started.endpoint.home }) },
@@ -195,6 +243,36 @@ async function command(args: string[]): Promise<void> {
     }
 
     const host = await connectLocalHost(endpoint, signal);
+    if (group === "open") {
+      let route = "/new-tab";
+      if (subject !== undefined) {
+        const resolvedTarget = await realpath(resolve(subject));
+        const info = await stat(resolvedTarget);
+        if (info.isDirectory()) {
+          const registered = await host.registerProject(resolvedTarget, signal);
+          route = `/projects/${encodeURIComponent(registered.id)}`;
+        } else if (info.isFile()) {
+          const lower = resolvedTarget.toLowerCase();
+          const segment = lower.endsWith(".svml") ? "nle" : lower.endsWith(".canvas.json") ? "canvas" : undefined;
+          if (segment === undefined) throw new CliUsageError("hypit open supports a project directory, .svml or .canvas.json file.");
+          const root = await projectRoot(dirname(resolvedTarget));
+          const local = relative(root, resolvedTarget);
+          if (local === "" || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) {
+            throw new CliUsageError("Choose a document inside a Hypit project.");
+          }
+          const registered = await host.registerProject(root, signal);
+          route = semanticDocumentRoute(registered.id, segment, local.split(sep).join("/"));
+        } else {
+          throw new CliUsageError(`Unsupported target ${subject}.`);
+        }
+      }
+      const semanticUrl = new URL(route, host.endpoint.origin).href;
+      const bootstrap = await host.bootstrapUrl(route, signal);
+      if (values["no-open"] !== true) openBrowser(bootstrap.url);
+      output({ value: { route, url: semanticUrl, bootstrapUrl: bootstrap.url }, text: semanticUrl });
+      return;
+    }
+
     const projectPath = text("project");
     const project = projectPath === undefined ? {} : { project: resolve(projectPath) };
     if (group === "canvas") {
@@ -203,12 +281,10 @@ async function command(args: string[]): Promise<void> {
       const expectedRevision = text("if-revision");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
-      const basis = text("quote-basis");
       output(await canvasCommand(host, action, subject!, {
         ...project, ...environmentOption, noOpen: values["no-open"] === true,
         ...(canvasNode === undefined ? {} : { node: canvasNode }),
         ...(name === undefined ? {} : { name }),
-        ...(basis === undefined ? {} : { basis }),
         ...(input === undefined ? {} : { input }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(invocation === undefined ? {} : { invocation }),
@@ -225,11 +301,52 @@ async function command(args: string[]): Promise<void> {
         ...(renderer === undefined ? {} : { renderer }),
         noOpen: values["no-open"] === true,
       }, signal));
-    } else {
+    } else if (group === "project") {
+      if (action === "list") {
+        const app = await host.request<ApplicationProjection>("/api/application", { signal });
+        const lines = app.projects.length === 0
+          ? "No registered projects."
+          : app.projects.map((item) =>
+            `${item.id}  ${item.name}${item.open ? ` [open · ${item.sessions.length} sessions]` : ""}\n  ${item.root}`).join("\n");
+        output({ value: app.projects, text: lines });
+        return;
+      }
+      if (action === "create") {
+        const dir = text("dir");
+        const explicitRoot = text("root");
+        const created = await host.request<{ readonly id: string; readonly name: string; readonly root: string }>(
+          "/api/application/projects/create",
+          {
+            method: "POST",
+            body: {
+              name: subject!,
+              ...(dir === undefined ? {} : { parentDir: resolve(dir) }),
+              ...(explicitRoot === undefined ? {} : { root: resolve(explicitRoot) }),
+            },
+            signal,
+          },
+        );
+        output({ value: created, text: `${created.id}  ${created.name}\n${created.root}` });
+        return;
+      }
+      if (action === "init") {
+        const target = subject === undefined ? process.cwd() : resolve(subject);
+        const name = text("name");
+        const initialized = await host.request<{ readonly id: string; readonly name: string; readonly root: string }>(
+          "/api/application/projects/initialize",
+          {
+            method: "POST",
+            body: { root: target, ...(name === undefined ? {} : { name }) },
+            signal,
+          },
+        );
+        output({ value: initialized, text: `${initialized.id}  ${initialized.name}\n${initialized.root}` });
+        return;
+      }
       const root = subject === undefined ? await projectRoot(process.cwd()) : resolve(subject);
-      const project = await host.openProject(root, signal);
-      try { output({ value: await host.request(`/api/application/project-leases/${encodeURIComponent(project.handle)}`, { signal }) }); }
-      finally { await host.closeProject(project.handle); }
+      const leased = await host.openProject(root, signal);
+      try { output({ value: await host.request(`/api/application/project-leases/${encodeURIComponent(leased.handle)}`, { signal }) }); }
+      finally { await host.closeProject(leased.handle); }
     }
   } catch (error) {
     signal.throwIfAborted();
@@ -242,8 +359,16 @@ async function command(args: string[]): Promise<void> {
 const args = process.argv.slice(2);
 try { await command(args); }
 catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (args.includes("--json")) process.stdout.write(JSON.stringify({ error: message, ...(error instanceof LocalHostError ? { code: error.code, subject: error.subject } : error instanceof ExecutionHostError ? { code: error.code } : {}) }) + "\n");
-  else process.stderr.write(`hypit: ${message}\n`);
-  process.exitCode = message === "Interrupted." ? 130 : 1;
+  if (error instanceof Error && error.message === "Interrupted.") {
+    if (args.includes("--json")) process.stdout.write(JSON.stringify({ error: "Interrupted." }) + "\n");
+    else process.stderr.write("hypit: Interrupted.\n");
+    process.exitCode = 130;
+  } else {
+    const owner = error instanceof LocalHostError ? error.owner ?? "host"
+      : error instanceof ExecutionHostError ? error.owner ?? "execution" : "cli";
+    const envelope = hypitError(error, owner);
+    if (args.includes("--json")) process.stdout.write(JSON.stringify(envelope) + "\n");
+    else process.stderr.write(`hypit: ${envelope.owner}/${envelope.code}: ${envelope.message}\n`);
+    process.exitCode = exitStatus(envelope.category);
+  }
 }

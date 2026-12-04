@@ -2,21 +2,26 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InvocationAddress } from "@hypit/execution";
 import type { ProjectHost, ProjectHostContext, ProjectOwnerProvider } from "@hypit/project";
-import { CanvasError, encodeCanvas, readAddress, readSelection, record, identity, text } from "./document.js";
+import { CanvasError, bindingValues, encodeCanvas, readAddress, readSelection, record, identity, text, type CanvasDocument } from "./document.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
 import { CanvasOperations } from "./operations.js";
-import { CanvasService } from "./service.js";
+import { CanvasService, type CanvasChange } from "./service.js";
 import type { CanvasTransaction } from "./transaction.js";
 
-export type { CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasQuoteRequest } from "./operations.js";
+export type {
+  CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasQuoteIssue, CanvasQuoteReceipt, CanvasQuoteRequest,
+} from "./operations.js";
 export type {
   CanvasExtendedControl, CanvasExtendedFieldItem, CanvasExtendedItem, CanvasExtendedRowItem, CanvasExtendedSection,
   CanvasField, CanvasSurfaceBarControl, CanvasSurfaceBarItem, CanvasSurfaceContentItem, CanvasSurfaceMediaItem, ModelPresentation,
 } from "./presentation.js";
 
 const observationInterval = 2000;
+/** How long a write-back waits while the Environment cannot report the run, before the run shows as unavailable. */
+const unavailableWait = 10 * 60_000;
 type OpenCanvas = {
   readonly service: CanvasService;
+  readonly operations: CanvasOperations;
   reconcile(): Promise<void>;
   settled(node: string, address: InvocationAddress): Promise<void>;
   close(): Promise<void>;
@@ -24,6 +29,7 @@ type OpenCanvas = {
 
 export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostContext> = {
   owner: "canvas.document",
+  closeWhenUnused: true,
   async open(context, path) {
     const store = canvasFileStore(context.boundary.root, path);
     const operations = new CanvasOperations(context);
@@ -40,13 +46,17 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
       }
     })().catch(() => undefined);
     return {
-      service, reconcile,
+      service, operations, reconcile,
       async settled(node, address) {
+        let reported = Date.now();
         while (!lifetime.signal.aborted) {
           try {
             await reconcile();
-            if (await operations.isSettled(service.snapshot().document, node, address)) return;
+            const state = await operations.settlement(service.snapshot().document, node, address);
+            if (state === "settled") return;
+            if (state === "waiting") reported = Date.now();
           } catch { /* Retry from the durable current reference. */ }
+          if (Date.now() - reported > unavailableWait) return;
           await wait().catch(() => undefined);
         }
       },
@@ -60,6 +70,13 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
   close(canvas) { return canvas.close(); },
 };
 
+/** Recipe cards whose request reads Project Media, directly or through a Media card. */
+function mediaReaders(document: CanvasDocument): readonly string[] {
+  const media = new Set(document.nodes.flatMap(node => "recipe" in node ? [] : [node.id]));
+  return document.nodes.flatMap(node => "recipe" in node && Object.values(node.recipe.inputs).flatMap(bindingValues)
+    .some(value => "media" in value || ("from" in value && media.has(value.from.node))) ? [node.id] : []);
+}
+
 export async function createNodeCanvas(project: ProjectHost, path: string, name: string): Promise<void> {
   if (!path.endsWith(".canvas.json")) throw new CanvasError("invalid-path", "Canvas path must end in .canvas.json.");
   const contents = encodeCanvas({ format: "hypit.canvas", id: "canvas-" + randomUUID(), name: text(name, "Canvas name"),
@@ -67,26 +84,48 @@ export async function createNodeCanvas(project: ProjectHost, path: string, name:
   await writeNewDocument(await prepareProjectDestination(project.boundary.root, path), contents);
 }
 
-export async function openNodeCanvas(project: ProjectHost, path: string, options: { readonly ffprobePath?: string } = {}) {
-  const operations = new CanvasOperations(project, options);
+export async function openNodeCanvas(project: ProjectHost, path: string) {
   const document = await canvasPath(project.boundary.root, path);
   const lease = await project.documents.open(canvasOwnerProvider, document);
-  const { service, reconcile, settled } = lease.service;
+  const { service, operations, reconcile, settled } = lease.service;
   try { await reconcile(); }
   catch (error) { lease.close(); throw error; }
+  const session = randomUUID();
   return {
     document,
-    close: lease.close,
-    settled,
-    subscribe: (listener: (revision: string) => void) => service.subscribe(listener),
+    close() { service.endSession(session); lease.close(); },
+    /** Wait for a run's write-back; the wait holds the document open after this caller closes. */
+    async settled(node: string, address: InvocationAddress) {
+      const hold = await project.documents.open(canvasOwnerProvider, document);
+      try { await settled(node, address); } finally { hold.close(); }
+    },
+    /** Document changes from the Service, and quote invalidation for cards that read Project Media when its Catalog changes. */
+    subscribe(listener: (change: CanvasChange) => void) {
+      const stopService = service.subscribe(listener);
+      const stopMedia = project.subscribe(event => {
+        if (event.kind !== "media.catalog") return;
+        const { revision, document } = service.snapshot();
+        const readers = mediaReaders(document);
+        if (readers.length > 0) listener({ revision, nodes: Object.fromEntries(readers.map(node => [node, ["request"] as const])) });
+      });
+      return () => { stopService(); stopMedia(); };
+    },
+    history: () => service.history(session),
+    undo: () => service.step(session, "undo"),
+    redo: () => service.step(session, "redo"),
     async observe(value: unknown, locale?: string) {
-      const input = record(value, "Canvas observation", ["kind", "node", "model", "side"]);
+      const input = record(value, "Canvas observation", ["kind", "node", "model", "side", "environment", "endpoint", "refresh"]);
       switch (input.kind) {
-        case "catalog": return { kind: "catalog" as const, ...await operations.catalog(locale), media: await project.media.observe() };
+        case "catalog": return { kind: "catalog" as const, ...await operations.catalog(locale),
+          media: input.refresh === true ? await project.media.refresh() : await project.media.observe() };
         case "board": return { kind: "board" as const, ...await service.refresh() };
         case "node": {
           const snapshot = await service.refresh();
-          return { kind: "node" as const, revision: snapshot.revision, ...operations.observeNode(snapshot.document, identity(input.node, "Node ID"), locale) };
+          return { kind: "node" as const, revision: snapshot.revision, ...await operations.observeNode(snapshot.document, identity(input.node, "Node ID"), {
+            ...(locale === undefined ? {} : { locale }),
+            ...(input.environment === undefined ? {} : { environment: text(input.environment, "Environment") }),
+            ...(input.endpoint === undefined ? {} : { endpoint: text(input.endpoint, "Endpoint") }),
+          }) };
         }
         case "connection-models": {
           const snapshot = await service.refresh();
@@ -96,7 +135,7 @@ export async function openNodeCanvas(project: ProjectHost, path: string, options
         case "model-change": {
           const snapshot = await service.refresh();
           return { kind: "model-change" as const, revision: snapshot.revision,
-            dropped: operations.previewModel(snapshot.document, identity(input.node, "Node ID"), input.model) };
+            dropped: await operations.previewModel(snapshot.document, identity(input.node, "Node ID"), input.model) };
         }
         case "history": {
           const snapshot = await service.refresh();
@@ -105,7 +144,7 @@ export async function openNodeCanvas(project: ProjectHost, path: string, options
         default: throw new CanvasError("invalid-observation", "Unknown Canvas observation.");
       }
     },
-    transact: (value: CanvasTransaction) => service.transact(value),
+    transact: (value: CanvasTransaction) => service.transact(value, session),
     async quote(value: unknown, signal?: AbortSignal) { return await operations.quote(await service.refresh(), value, signal); },
     invoke: (value: unknown, signal?: AbortSignal) => operations.invoke(service, value, signal),
     async adopt(value: unknown, signal?: AbortSignal) { return await operations.adopt((await service.refresh()).document, value, signal); },

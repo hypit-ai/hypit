@@ -2,6 +2,7 @@ export { createNodeProjectMediaCollection, type NodeProjectMediaCollectionOption
 export {
   NodeProjectMediaService,
   openNodeProjectMediaService,
-  type AdoptProjectMediaFileRequest,
-  type AdoptProjectMediaFileResult,
+  type AdoptProjectMediaRequest,
+  type AdoptProjectMediaResult,
+  type ProjectMediaInspector,
 } from "./service.js";

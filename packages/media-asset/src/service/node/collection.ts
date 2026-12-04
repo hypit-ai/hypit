@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import { mediaPictureExtent, type ResolvedMedia } from "@hypit/media";
@@ -57,7 +56,7 @@ function duration(document: MediaAssetDocument): ExactTemporalValue | undefined 
 
 function readDocument(files: ProjectMediaFiles, path: string) {
   const file = files.read(path);
-  return { path: file.path, document: parseMediaAssetDocument(new TextDecoder().decode(file.bytes)) };
+  return { path: file.path, version: file.version, document: parseMediaAssetDocument(new TextDecoder().decode(file.bytes)) };
 }
 
 function primaryPath(manifest: string, document: MediaAssetDocument): string {
@@ -67,7 +66,7 @@ function primaryPath(manifest: string, document: MediaAssetDocument): string {
 async function catalogEntry(root: string, manifest: string, files: ProjectMediaFiles): Promise<ProjectMediaCatalogEntry> {
   const reference = { path: portable(relative(root, manifest)) } satisfies MediaAssetReference;
   try {
-    const { document, path } = readDocument(files, reference.path);
+    const { document, path, version: manifestVersion } = readDocument(files, reference.path);
     const primary = primaryPath(path, document);
     let source: string | undefined;
     try { source = files.resolve(primary).version; }
@@ -78,8 +77,9 @@ async function catalogEntry(root: string, manifest: string, files: ProjectMediaF
     const available = source !== undefined;
     const picture = document.media.interpretation.picture;
     const audio = document.media.interpretation.audio;
-    const version = (interpretation: NonNullable<typeof picture | typeof audio>) => createHash("sha256")
-      .update(JSON.stringify([source, interpretation, duration(document)])).digest("hex");
+    // Derived views follow the manifest and primary file as the file system identifies them.
+    const version = source === undefined ? undefined : JSON.stringify([manifestVersion, source]);
+    const family = picture === undefined ? "audio" as const : picture.kind === "constant" ? "image" as const : "video" as const;
     const extent = picture === undefined ? undefined : mediaPictureExtent(picture);
     const fileExtension = extname(document.media.file.path);
     return {
@@ -88,20 +88,21 @@ async function catalogEntry(root: string, manifest: string, files: ProjectMediaF
       mediaType: document.media.file.mediaType,
       adoptedAt: document.media.adoptedAt,
       displayName: document.media.displayName ?? posix.basename(document.media.file.path),
+      family,
       ...(fileExtension.length > 1 ? { fileExtension } : {}),
       ...(duration(document) === undefined ? {} : { duration: structuredClone(duration(document)!) }),
       ...(picture === undefined || extent === undefined ? {} : {
         picture: {
           kind: picture.kind,
           displayAspectRatio: extent.widthPx / extent.heightPx,
-          ...(source === undefined ? {} : { version: version(picture) }),
+          ...(version === undefined ? {} : { version }),
           codedWidth: picture.interpretation.codedWidth,
           codedHeight: picture.interpretation.codedHeight,
           rotationDegrees: picture.interpretation.rotationDegrees,
         },
       }),
       audio: audio !== undefined,
-      ...(source === undefined || audio === undefined ? {} : { audioVersion: version(audio) }),
+      ...(version === undefined || audio === undefined ? {} : { audioVersion: version }),
       ...(available ? {} : { diagnostic: `Primary media file ${document.media.file.path} is missing.` }),
     };
   } catch (error) {

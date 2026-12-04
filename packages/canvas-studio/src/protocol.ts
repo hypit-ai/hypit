@@ -1,4 +1,4 @@
-import type { CanvasModelReference, CanvasSelection, CanvasTransaction, MediaReference } from "@hypit/canvas";
+import type { CanvasChange, CanvasHistoryState, CanvasSelection, CanvasTransaction, MediaReference } from "@hypit/canvas";
 import type {
   CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, NodeCanvas,
 } from "@hypit/canvas/node";
@@ -20,10 +20,11 @@ export const canvasStudioProduct = "hypit.canvas-studio";
 
 export type CanvasLaunch = { readonly document: string };
 export type CanvasObservationRequest =
-  | { readonly kind: "board" | "catalog" }
+  | { readonly kind: "board" }
+  | { readonly kind: "catalog"; readonly refresh?: boolean }
   | { readonly kind: "node" | "history"; readonly node: string }
   | { readonly kind: "connection-models"; readonly node: string; readonly side: "source" | "target" }
-  | { readonly kind: "model-change"; readonly node: string; readonly model: CanvasModelReference };
+  | { readonly kind: "model-change"; readonly node: string; readonly model: string };
 export type CanvasCancelRequest = { readonly node: string; readonly address: InvocationAddress };
 export type CanvasPreviewRequest =
   | { readonly node: string; readonly selection?: CanvasSelection }
@@ -49,12 +50,14 @@ export type CanvasMediaSourcePreviewResponse = {
 };
 
 export type CanvasCommandReceipt = Awaited<ReturnType<NodeCanvas["transact"]>>;
+export type CanvasHistoryReceipt = Awaited<ReturnType<NodeCanvas["undo"]>>;
+export type { CanvasChange, CanvasHistoryState };
 export type CanvasQuoteReceipt = Awaited<ReturnType<NodeCanvas["quote"]>>;
 export type CanvasInvokeReceipt = Awaited<ReturnType<NodeCanvas["invoke"]>>;
 export type CanvasAdoptionReceipt = Awaited<ReturnType<NodeCanvas["adopt"]>>;
 export type CanvasCancelReceipt = Awaited<ReturnType<NodeCanvas["cancel"]>>;
 export type CanvasPreviewReceipt = { readonly token: string; readonly mediaType: string };
 export type CanvasStudioEvent =
-  | { readonly kind: "canvas"; readonly revision: string }
+  | ({ readonly kind: "canvas" } & CanvasChange)
   | { readonly kind: "media" }
   | { readonly kind: "media-library" };

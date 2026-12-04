@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "@xyflow/react";
 import { motion, useIsPresent, useReducedMotion, type MotionStyle } from "motion/react";
@@ -128,6 +128,9 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
   </motion.div>, container);
 }
 
+const SidePanelSideContext = createContext<"left" | "right">("right");
+export function useSidePanelSide() { return useContext(SidePanelSideContext); }
+
 /**
  * Independent side-anchored floating panel docked cleanly beside the node card (right by default,
  * auto-flipped left near viewport edge). Never shares or replaces the bottom Composer slot.
@@ -169,6 +172,6 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
     aria-hidden={!interactive} inert={!interactive}
     style={interactive ? placement : lastPlacement.current ?? placement}>
-    {children}
+    <SidePanelSideContext.Provider value={geom.side}>{children}</SidePanelSideContext.Provider>
   </motion.div>, container);
 }

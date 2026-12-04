@@ -1,4 +1,5 @@
 export type * from "./types.js";
+export * from "./errors.js";
 export {
   assertNpmPackageName,
   assertProjectIdentity,
@@ -26,6 +27,7 @@ export {
   ProjectHost,
   openProjectHost,
   type OpenProjectHostOptions,
+  type ProjectDocumentDiscovery,
   type ProjectHostContext,
   type ProjectHostEvent,
   type ProjectHostEventListener,
