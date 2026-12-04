@@ -292,10 +292,12 @@ export function NodeHistoryStrip({ node, document: board, entries, files, revisi
                 <Icon size={13} className={run.phase !== "queued" ? "spinning" : undefined} aria-hidden="true"/>
                 <strong className="history-run-phase">{fieldLabel(run.phase)}</strong>
                 {run.observation?.progress && <span className="history-run-progress">{run.observation.progress}</span>}
-                {run.phase === "queued" && <button type="button" className="history-run-action" aria-label={t("Cancel queued run", "取消排队")} title={t("Cancel queued run", "取消排队")}
+                <button type="button" className="history-run-action"
+                  aria-label={run.phase === "queued" ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
+                  title={run.phase === "queued" ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
                   onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
                   <Square size={10}/>
-                </button>}
+                </button>
               </div>
               {!followed && <span className="history-run-hint">{t("Click to follow on card", "点击在卡片中查看进度")}</span>}
             </div>

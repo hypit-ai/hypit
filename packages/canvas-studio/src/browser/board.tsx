@@ -379,7 +379,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           onOpenLightbox: () => setLightbox({ nodeId: node.id }),
           onOpenContextMenu: (x, y) => openNodeMenu(node, x, y),
           ...("recipe" in node ? { onRetry: () => void retryNode(node) } : {}),
-          ...(run?.phase === "queued" ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
+          ...(run !== undefined && activePhases.has(run.phase) ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
           resizeStart: beginLayout,
           resizeFinish: ({ width, height }) => finishLayout(width === undefined || height === undefined
             ? [] : [{ kind: "node.resize", node: node.id, width, height }]),

@@ -285,8 +285,9 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {PhaseIcon && <PhaseIcon size={13} className={!isQueued ? "spinning" : undefined} aria-hidden="true"/>}
           <span>{data.awaiting ? t("Saving result…", "正在保存结果…") : run ? fieldLabel(run.phase) : t("Generating…", "生成中…")}</span>
           {progress && <span className="canvas-card-progress">{progress}</span>}
-          {run?.phase === "queued" && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
-            aria-label={t("Cancel queued run", "取消排队")} title={t("Cancel queued run", "取消排队")}
+          {run !== undefined && !data.awaiting && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
+            aria-label={isQueued ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
+            title={isQueued ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); data.onCancelRun?.(); }}>
             <Square size={10}/>
           </button>}

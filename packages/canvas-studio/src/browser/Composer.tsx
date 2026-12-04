@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AudioLines, Dices, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Settings2, Unlink, Upload, X } from "lucide-react";
@@ -287,6 +287,13 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   const [advanced, setAdvanced] = useState(false);
   // Inputs the latest quote reports as missing; editing them highlights the field itself.
   const [missingInputs, setMissingInputs] = useState<ReadonlySet<string>>(() => new Set());
+  // The quote effect reports needs on every new receipt, so this stays one callback for the Composer's lifetime.
+  const applyNeeds = useCallback((next: readonly string[]) => {
+    setMissingInputs(current => {
+      const fields = new Set(next);
+      return fields.size === current.size && [...fields].every(name => current.has(name)) ? current : fields;
+    });
+  }, []);
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
   const { targets } = useCanvasSession();
@@ -605,7 +612,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
           onClick={() => setAdvanced(value => !value)}><Settings2 size={15}/></IconButton>}
       </div>
       {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
-        onNeeds={fields => setMissingInputs(new Set(fields))}/>}
+        onNeeds={applyNeeds}/>}
     </footer>
 
     {switching && <Dialog title={t("Switch model", "切换模型")} close={() => setSwitching(undefined)}>

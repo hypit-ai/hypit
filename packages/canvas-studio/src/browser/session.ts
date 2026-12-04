@@ -234,7 +234,12 @@ export function invoke(input: Omit<CanvasInvokeRequest, "expectedRevision"> & { 
 }
 
 export async function cancel(node: string, address: InvocationAddress) {
-  return request<CanvasCancelReceipt>("invocations/cancel", { node, address });
+  const receipt = await request<CanvasCancelReceipt>("invocations/cancel", { node, address });
+  // The run keeps going when its Endpoint cannot stop it; say so instead of leaving the click unanswered.
+  if (receipt.cancellation === "unsupported") notify(t("This endpoint can't stop a running request.", "该执行端点不支持中途停止。"), true);
+  else if (receipt.cancellation === "too-late") notify(t("The result is already being collected.", "结果已在收集，无法停止。"), true);
+  else if (receipt.cancellation === "failed") notify(t("The request could not be stopped.", "停止请求失败。"), true);
+  return receipt;
 }
 
 export async function adopt(requestBody: CanvasAdoptionRequest) {
