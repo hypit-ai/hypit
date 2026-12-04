@@ -100,14 +100,11 @@ export async function executionCommand(
         const inputs = Object.fromEntries(files.map(({ name, mediaType, size, durationSeconds }) =>
           [name, { mediaType, size, ...(durationSeconds === undefined ? {} : { durationSeconds }) }]));
         const result = await client.quote(request, { inputs, signal });
+        // The account-billed currency comes first; further currencies are reference conversions.
         const money = (item: { amount: number; currency: string }) => `${item.amount} ${item.currency}`;
-        const rates = result.kind === "unavailable" ? "" : result.rates.map(rate => `${money(rate)} per ${rate.per}`).join("  ");
-        const notes = result.kind === "unavailable" ? [] : result.notes;
-        const text = [`${result.capability} via ${result.endpoint}`,
-          result.kind === "estimate" ? `Estimate: ${result.cost.map(money).join("  ")}`
-            : result.kind === "unavailable" ? result.reason
-              : `Missing metering inputs: ${result.missing.join(", ")}`,
-          ...(rates === "" ? [] : [`Rates: ${rates}`]), ...notes].join("\n");
+        const price = result.kind === "estimate" ? [money(result.cost[0]!)]
+          : result.kind === "rates" ? result.rates.slice(0, 1).map(rate => `${money(rate)} per ${rate.per}`) : [];
+        const text = [`${result.capability} via ${result.endpoint}`, ...price, ...(result.kind === "unavailable" ? [] : result.notes)].join("\n");
         return { value: result, text, failed: result.kind === "unavailable" };
       }
       const inputs = Object.fromEntries(files.map(({ name, mediaType, size, file }) => [name,

@@ -29,27 +29,16 @@ type CanvasTarget = { readonly environment: string; readonly endpoint: Execution
 type PrepareOptions = { readonly node: string; readonly environment?: string; readonly endpoint?: string };
 export type CanvasQuoteRequest = PrepareOptions;
 export type CanvasQuoteIssue = { readonly code: string; readonly message: string; readonly input?: string };
-export type CanvasQuoteReceipt =
-  | {
-      readonly revision: string;
-      readonly ready: true;
-      readonly sources: readonly BindingSource[];
-      readonly quote: ExecutionQuote;
-      readonly submission: "estimated" | "unpriced";
-    }
-  | {
-      readonly revision: string;
-      readonly ready: false;
-      readonly missing: readonly CanvasQuoteIssue[];
-      readonly quote: ExecutionQuote;
-      readonly submission: "draft";
-    }
-  | {
-      readonly revision: string;
-      readonly ready: false;
-      readonly missing: readonly CanvasQuoteIssue[];
-      readonly submission: "unavailable";
-    };
+/**
+ * What quoting a card states: the price, in its two displayable forms, and separately what still prevents
+ * submission. A request with no stated price leaves `quote` absent; its reason is a diagnostic.
+ */
+export type CanvasQuoteReceipt = {
+  readonly revision: string;
+  readonly target?: { readonly environment: string; readonly endpoint: string };
+  readonly quote?: ExecutionQuote;
+  readonly needs: readonly CanvasQuoteIssue[];
+};
 export type CanvasInvokeRequest = PrepareOptions & { readonly expectedRevision?: string; readonly invocation?: string };
 export type CanvasAdoptionRequest = {
   readonly node: string;
@@ -196,13 +185,21 @@ function attached(results: NodeResults | undefined, address: InvocationAddress):
 
 const quoteDraftRecoverable = new Set(["invalid-request", "missing-selection", "upstream-pending", "input-unavailable"]);
 
+/** A price is stated only in its amount or rate form; a reason for its absence stays a diagnostic. */
+function priced(quote: ExecutionQuote): Pick<CanvasQuoteReceipt, "quote" | "target"> {
+  return {
+    target: { environment: quote.environment, endpoint: quote.endpoint },
+    ...(quote.kind === "unavailable" ? {} : { quote }),
+  };
+}
+
 /** A draft estimate stands only when no field it depends on was synthesized for the draft. */
 function sanitizeDraftQuote(quote: ExecutionQuote, synthesized: ReadonlySet<string>): ExecutionQuote {
   if (quote.kind !== "estimate") return quote;
-  const missing = quote.depends.filter(field => synthesized.has(field));
-  if (missing.length === 0) return quote;
-  return { kind: "pricing", environment: quote.environment, capability: quote.capability, endpoint: quote.endpoint,
-    rates: quote.rates, missing, notes: quote.notes };
+  const depends = quote.depends.filter(field => synthesized.has(field));
+  if (depends.length === 0) return quote;
+  return { kind: "rates", environment: quote.environment, capability: quote.capability, endpoint: quote.endpoint,
+    rates: quote.rates, depends, notes: quote.notes };
 }
 
 /** Malformed quote requests stay errors; every other Canvas diagnosis becomes part of the receipt. */
@@ -1007,36 +1004,18 @@ export class CanvasOperations {
       try {
         const prepared = await this.#prepare(snapshot, options, execution);
         const quote = await prepared.execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal === undefined ? {} : { signal }) });
-        return {
-          revision: snapshot.revision,
-          ready: true,
-          sources: prepared.sources,
-          quote,
-          submission: quote.kind === "estimate" ? "estimated" : "unpriced",
-        };
+        return { revision: snapshot.revision, ...priced(quote), needs: [] };
       } catch (error) {
         if (!(error instanceof CanvasError) || !quoteDraftRecoverable.has(error.code)) throw error;
         const draft = await this.#prepareQuoteDraft(snapshot, options, execution, error);
         if (draft === undefined) throw error;
         const rawQuote = await execution.quote(draft.request, { inputs: draft.metadata, ...(signal === undefined ? {} : { signal }) });
-        const quote = sanitizeDraftQuote(rawQuote, draft.synthesized);
-        return {
-          revision: snapshot.revision,
-          ready: false,
-          missing: draft.missing,
-          quote,
-          submission: "draft",
-        };
+        return { revision: snapshot.revision, ...priced(sanitizeDraftQuote(rawQuote, draft.synthesized)), needs: draft.missing };
       }
     } catch (error) {
       if (!(error instanceof CanvasError) || callerErrors.has(error.code)) throw error;
       const input = error.subject?.input;
-      return {
-        revision: snapshot.revision,
-        ready: false,
-        missing: [{ code: error.code, message: error.message, ...(input === undefined ? {} : { input }) }],
-        submission: "unavailable",
-      };
+      return { revision: snapshot.revision, needs: [{ code: error.code, message: error.message, ...(input === undefined ? {} : { input }) }] };
     }
   }
 

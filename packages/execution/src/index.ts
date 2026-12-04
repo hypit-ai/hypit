@@ -1,3 +1,9 @@
+import type { CapabilityDescriptor } from "./descriptor.js";
+import type { FieldRestriction } from "./model.js";
+
+export type { CapabilityConstraints, CapabilityDescriptor, CapabilityStatus } from "./descriptor.js";
+export type { FieldRestriction } from "./model.js";
+
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
 export type InvocationAddress = { readonly environment: string; readonly invocation: string };
@@ -17,11 +23,27 @@ export type QuoteInputs = Readonly<Record<string, {
   readonly durationSeconds?: number;
 }>>;
 
+/**
+ * An amount in one currency: an ISO 4217 code such as `USD`, or a service's own account unit named
+ * `<service>.<unit>`, such as `hypihub.credit`.
+ */
+export type Money = { readonly amount: number; readonly currency: string };
+
+/** A published rate: an amount per metered unit, such as `second`, `image`, `request`, `character` or `audio-second`. */
+export type PriceRate = Money & { readonly per: string };
+
+/**
+ * What one Endpoint states a request would cost, in one of two displayable forms: an amount for the whole
+ * request, or its rates per unit with the quantities the total depends on. `cost` and `rates` list the
+ * currency the Endpoint bills the account in first; further entries are reference conversions.
+ * `unavailable` is a diagnostic for why no price exists, not a price.
+ */
 export type EndpointQuote =
-  | { readonly kind: "estimate"; readonly model: string; readonly source: string; readonly pricing: JsonValue;
-      readonly estimatedUSD: number; readonly estimatedCredits: number; readonly units: JsonValue; readonly dimensions: JsonValue }
-  | { readonly kind: "pricing"; readonly model: string; readonly source: string; readonly pricing: JsonValue;
-      readonly missing: readonly string[] }
+  | {
+      readonly kind: "estimate"; readonly cost: readonly Money[]; readonly rates: readonly PriceRate[];
+      readonly depends: readonly string[]; readonly notes: readonly string[];
+    }
+  | { readonly kind: "rates"; readonly rates: readonly PriceRate[]; readonly depends: readonly string[]; readonly notes: readonly string[] }
   | { readonly kind: "unavailable"; readonly reason: string };
 
 export type ExecutionQuote = EndpointQuote & {
@@ -82,15 +104,30 @@ export type Publication = {
   readonly outputs: Readonly<Record<string, PublicationOutput>>;
 };
 
-export type ExecutionCapabilityProjection = {
-  readonly capability: string;
+/**
+ * What an Endpoint states it can run for one model right now. `available` restrictions narrow the model's own
+ * fields; `unknown` means the Endpoint could not check, for example without a connected account.
+ */
+export type EndpointSupport =
+  | { readonly status: "available"; readonly restrictions: readonly FieldRestriction[] }
+  | { readonly status: "unavailable"; readonly reason: string }
+  | { readonly status: "unknown"; readonly reason: string };
+
+export type ExecutionEndpointProjection = {
+  readonly id: string;
   readonly title: string;
-  readonly endpoints: readonly string[];
+  readonly support: EndpointSupport;
+};
+
+/** One model in an Environment's Capability Catalog and the Endpoints that can run it, in preference order. */
+export type ExecutionCapabilityProjection = {
+  readonly descriptor: CapabilityDescriptor;
+  readonly endpoints: readonly ExecutionEndpointProjection[];
 };
 
 export type ExecutionClient = {
   readonly environment: string;
-  capabilities(): readonly ExecutionCapabilityProjection[];
+  capabilities(options?: { readonly signal?: AbortSignal }): Promise<readonly ExecutionCapabilityProjection[]>;
   quote(request: InvocationRequest, options?: { readonly inputs?: QuoteInputs; readonly signal?: AbortSignal }): Promise<ExecutionQuote>;
   start(request: InvocationRequest, options?: {
     readonly inputs?: Readonly<Record<string, ExecutionResourceSource>>;

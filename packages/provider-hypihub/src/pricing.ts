@@ -1,102 +1,340 @@
-import type { EndpointQuote, JsonValue, QuoteInputs } from "@hypit/execution";
-import { record, type HypiHubClient } from "./client.js";
-import { verifyOffering, type Selection } from "./catalog.js";
-import { HypiHubHttpError } from "./errors.js";
+import type { EndpointQuote, Money, PriceRate } from "@hypit/execution";
+import type { HypiHubCard } from "./catalog.js";
 
-export async function quoteHypiHub(
-  client: HypiHubClient, selection: Selection, inputs: QuoteInputs, signal: AbortSignal,
-  usage: { readonly text?: string; readonly audio?: string; readonly videos?: readonly string[]; readonly duration?: number } = {},
-): Promise<EndpointQuote> {
-  await verifyOffering(client, selection, signal);
-  const path = `/pricing?model=${encodeURIComponent(selection.model)}`;
-  let scheme;
-  try { scheme = await client.json(path, signal); }
-  catch (error) {
-    if (error instanceof HypiHubHttpError && (error.code === "pricing_unavailable" || error.status === 422)) {
-      return { kind: "unavailable", reason: error.message };
-    }
-    throw error;
+/**
+ * HypiHub quotes computed locally from the retail rate card its `/models` catalogue publishes. The arithmetic
+ * follows HypiHub's billing formula for the card fields it publishes; HypiHub's admission remains the authority
+ * that reserves and settles the charge.
+ */
+
+export const creditCurrency = "hypihub.credit";
+
+type Table = Readonly<Record<string, unknown>>;
+type Rate = { readonly resolution?: string; readonly quality?: string; readonly seconds?: number;
+  readonly flags?: Readonly<Record<string, boolean>>; readonly unit: number; readonly input: number };
+type Rates = {
+  readonly media: readonly Rate[]; readonly base: number; readonly perSecond: number; readonly perInputSecond: number;
+  readonly perInputImage: number; readonly freeInputImages: number; readonly perKChar: number; readonly perAudioSecond: number;
+  readonly perSecondByFlag: Readonly<Record<string, Readonly<Record<string, number>>>>;
+};
+type Dims = { resolution: string; quality: string; size: string; flags: Set<string> };
+type Units = { requests: number; images: number; inputImages: number; seconds: number; inputSeconds: number;
+  characters: number; textBytes: number; audioSeconds: number };
+
+/** What a request meters, as the HypiHub wire request states it. */
+export type HypiHubUsage = {
+  /** Scalar fields of the request body, read through the card's media selectors (resolution, quality, audio, …). */
+  readonly selectors: Readonly<Record<string, unknown>>;
+  /** Requested output seconds; -1 asks the model to choose. */
+  readonly seconds?: number;
+  readonly images?: number;
+  readonly inputImages?: number;
+  /** Duration of each reference video, undefined when unknown. */
+  readonly referenceVideos?: readonly (number | undefined)[];
+  readonly text?: string;
+  /** Duration of the audio a request transcribes, undefined when unknown. */
+  readonly audioSeconds?: number | undefined;
+  /** Duration of a source a source-preserving edit reproduces, undefined when unknown. */
+  readonly sourceSeconds?: number | undefined;
+  /** Request fields the amount depends on. */
+  readonly depends: readonly string[];
+};
+
+const ladder = ["480p", "720p", "1080p", "2k", "4k"];
+
+function table(value: unknown): Table {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Table : {};
+}
+function num(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+function str(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+function ratios(value: unknown): Readonly<Record<string, number>> {
+  return Object.fromEntries(Object.entries(table(value)).flatMap(([key, item]) =>
+    typeof item === "number" && Number.isFinite(item) ? [[key.trim().toLowerCase(), item]] : []));
+}
+
+function normalizeResolution(value: string): string {
+  const label = value.trim().toLowerCase();
+  const size = /^(\d+)\s*[x×*]\s*(\d+)$/u.exec(label);
+  if (size !== null) {
+    const longest = Math.max(Number(size[1]), Number(size[2]));
+    return longest >= 3840 ? "4k" : longest >= 2560 ? "2k" : longest >= 1920 ? "1080p" : longest >= 1280 ? "720p" : "480p";
   }
-  const card = record(scheme.pricing, "pricing scheme");
-  const pricing = card as JsonValue;
-  const { model, variant } = selection;
-  const pricingOnly = (missing: string[]): EndpointQuote =>
-    ({ kind: "pricing", model, source: client.base + path, pricing, missing });
-  const units: Record<string, number> = { requests: 1 };
-  const dimensions: Record<string, string | string[]> = {};
-  const flags: string[] = [];
-  const missing: string[] = [];
-  if (variant?.generateAudio === false && card.media !== null && typeof card.media === "object"
-    && "audio" in card.media && card.media.audio === true) {
-    missing.push("an estimate for explicitly disabled default audio");
+  switch (label) {
+    case "2160p": case "uhd": case "4096p": return "4k";
+    case "1440p": case "qhd": case "wqhd": return "2k";
+    case "fhd": return "1080p";
+    case "hd": return "720p";
+    case "sd": return "480p";
+    default: return label;
   }
-  if (variant?.resolution !== undefined) dimensions.resolution = variant.resolution;
-  if (variant?.quality !== undefined) dimensions.quality = variant.quality;
-  if (variant?.generateAudio) flags.push("audio");
-  if (variant?.images) units.input_images = variant.images;
-  if (selection.operation === "images" || selection.operation === "image_edits") units.images = variant?.n ?? 1;
-  const duration = variant?.duration ?? usage.duration;
-  if (duration !== undefined && duration > 0) units.seconds = duration;
-  if (usage.text !== undefined) {
-    units.characters = Array.from(usage.text).length;
-    units.text_bytes = Buffer.byteLength(usage.text);
+}
+
+function lookup(map: Readonly<Record<string, number>>, key: string): number | undefined {
+  const label = key.trim().toLowerCase();
+  return label === "" || !Object.hasOwn(map, label) ? undefined : map[label];
+}
+function ratio(map: Readonly<Record<string, number>>, key: string): number {
+  return lookup(map, key) ?? 1;
+}
+/** A resolution priced at its own rung, or the nearest lower rung the card prices. */
+function byResolution(map: Readonly<Record<string, number>>, key: string): number | undefined {
+  if (Object.keys(map).length === 0) return undefined;
+  if (key.trim() === "") return lookup(map, "default");
+  const exact = lookup(map, key);
+  if (exact !== undefined) return exact;
+  const rung = ladder.indexOf(normalizeResolution(key));
+  for (let index = rung - 1; index >= 0; index -= 1) {
+    const lower = lookup(map, ladder[index]!);
+    if (lower !== undefined) return lower;
   }
-  if (usage.audio !== undefined) {
-    const duration = inputs[usage.audio]?.durationSeconds;
-    if (duration !== undefined) units.audio_seconds = duration;
+  return undefined;
+}
+function flagRatio(map: Readonly<Record<string, number>>, flags: ReadonlySet<string>, except = ""): number {
+  let product = 1;
+  for (const flag of flags) if (flag !== except) product *= lookup(map, flag) ?? 1;
+  return product;
+}
+
+function readRates(card: Table, money: "usd" | "credits"): Rates {
+  const usd = money === "usd";
+  const source = usd ? card : table(card.credits);
+  const key = (name: string) => usd ? `${name}_usd` : name;
+  return {
+    media: (Array.isArray(source.media_rates) ? source.media_rates : []).map(table).map(row => ({
+      ...(str(row.resolution) === "" ? {} : { resolution: str(row.resolution) }),
+      ...(str(row.quality) === "" ? {} : { quality: str(row.quality) }),
+      ...(num(row.seconds) === 0 ? {} : { seconds: num(row.seconds) }),
+      flags: Object.fromEntries(Object.entries(table(row.flags)).flatMap(([name, on]) => typeof on === "boolean" ? [[name.toLowerCase(), on]] : [])),
+      unit: num(usd ? row.unit_usd : row.unit), input: num(usd ? row.input_unit_usd : row.input_unit),
+    })),
+    base: num(source[key("base")]), perSecond: num(source[key("per_second")]),
+    perInputSecond: num(source[key("per_input_second")]), perInputImage: num(source[key("per_input_image")]),
+    freeInputImages: num(source.free_input_images ?? card.free_input_images), perKChar: num(source[key("per_k_char")]),
+    perAudioSecond: num(source[key("per_audio_second")]),
+    perSecondByFlag: Object.fromEntries(Object.entries(table(source[key("per_second_by_flag")])).map(([flag, rows]) => [flag.toLowerCase(), ratios(rows)])),
+  };
+}
+
+function specificity(rate: Rate): number {
+  return Object.keys(rate.flags ?? {}).length + (rate.resolution ? 1 : 0) + (rate.quality ? 1 : 0) + (rate.seconds ? 1 : 0);
+}
+function mediaRate(rates: Rates, units: Units, dims: Dims): Rate | undefined {
+  let best: Rate | undefined;
+  for (const rate of rates.media) {
+    if (rate.resolution && normalizeResolution(rate.resolution) !== dims.resolution) continue;
+    if (rate.quality && rate.quality.toLowerCase() !== dims.quality) continue;
+    if (rate.seconds && Math.abs(rate.seconds - units.seconds) > 1e-6) continue;
+    if (Object.entries(rate.flags ?? {}).some(([flag, on]) => dims.flags.has(flag) !== on)) continue;
+    if (best === undefined || specificity(rate) > specificity(best)) best = rate;
   }
-  if (usage.videos?.length) {
-    flags.push("reference_video");
-    const durations = usage.videos.map(name => inputs[name]?.durationSeconds);
-    if (durations.every(duration => duration !== undefined)) {
-      units.input_seconds = durations.reduce((sum, duration) => sum + duration, 0);
-    } else if (card.per_input_second_usd !== undefined || card.media_rates !== undefined) {
-      missing.push("reference video duration");
-    }
-  }
-  if (flags.length > 0) dimensions.flags = flags;
-  if (card.free !== true) {
+  return best;
+}
+
+type Card = {
+  readonly mode: string;
+  readonly free: boolean;
+  readonly media: Table | undefined;
+  readonly ratios: { readonly size: Readonly<Record<string, number>>; readonly quality: Readonly<Record<string, number>>;
+    readonly resolution: Readonly<Record<string, number>>; readonly flag: Readonly<Record<string, number>> };
+  readonly characterUnit: string;
+  readonly allowance: Table | undefined;
+};
+
+/** One amount under one currency's rates, following HypiHub's cost formula. Undefined when the mode is not metered here. */
+function cost(card: Card, rates: Rates, units: Units, dims: Dims): number | undefined {
+  if (card.free) return 0;
+  const inputImages = Math.max(0, units.inputImages - rates.freeInputImages) * rates.perInputImage;
+  const images = Math.max(1, units.images);
+  const matched = mediaRate(rates, units, dims);
+  if (matched !== undefined) {
     switch (card.mode) {
-      case "per_request":
-      case "per_image": break;
-      case "per_second":
-        if (units.seconds === undefined) missing.push("output duration");
-        break;
-      case "per_audio_second":
-        if (units.audio_seconds === undefined) missing.push("audio duration");
-        break;
-      case "per_character":
-        if (usage.text === undefined) missing.push("text length");
-        break;
-      case "per_token": missing.push("billed tokens"); break;
-      case "per_megapixel": missing.push("billed megapixels"); break;
-      default: missing.push("metering units for this pricing mode");
+      case "per_image": return matched.unit * images + inputImages;
+      case "per_request": return matched.unit * Math.max(1, units.requests) + inputImages;
+      case "per_second": return matched.unit * units.seconds + matched.input * units.inputSeconds + rates.base + inputImages;
     }
   }
-  if (missing.length > 0) return pricingOnly(missing);
-  const quotePath = "/pricing/quote";
-  let quote;
-  try {
-    quote = await client.json(quotePath, signal, {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, units, dimensions, model_operation: variant?.operation,
-        first_frame: variant?.roles.includes("first_image") || variant?.roles.includes("first_last_images") }),
-    });
-  } catch (error) {
-    if (error instanceof HypiHubHttpError && ["invalid_dimensions", "invalid_units"].includes(error.code)) {
-      return pricingOnly([error.message]);
+  const { size, quality, resolution, flag } = card.ratios;
+  switch (card.mode) {
+    case "per_image":
+      return rates.base * ratio(size, dims.size) * ratio(quality, dims.quality) * (byResolution(resolution, dims.resolution) ?? 1)
+        * flagRatio(flag, dims.flags) * images + inputImages;
+    case "per_request":
+      return rates.base * ratio(size, dims.size) * ratio(quality, dims.quality) * (byResolution(resolution, dims.resolution) ?? 1)
+        * flagRatio(flag, dims.flags) * Math.max(1, units.requests) + inputImages;
+    case "per_second": {
+      let perSecond = rates.perSecond * (byResolution(resolution, dims.resolution) ?? 1);
+      let direct = "";
+      const flags = Object.entries(rates.perSecondByFlag);
+      if (flags.length === 1 && dims.flags.has(flags[0]![0])) {
+        const value = byResolution(flags[0]![1], dims.resolution);
+        if (value !== undefined) { perSecond = value; direct = flags[0]![0]; }
+      }
+      return perSecond * flagRatio(flag, dims.flags, direct) * units.seconds + rates.base + rates.perInputSecond * units.inputSeconds + inputImages;
     }
-    if (error instanceof HypiHubHttpError && error.code === "pricing_unavailable") {
-      return { kind: "unavailable", reason: error.message };
+    case "per_character":
+      return rates.perKChar * (card.characterUnit === "utf8_byte" ? units.textBytes : units.characters) / 1000 + rates.base + inputImages;
+    case "per_audio_second":
+      return rates.perAudioSecond * units.audioSeconds + rates.base + inputImages;
+    default:
+      return undefined;
+  }
+}
+
+function readCard(pricing: Table): Card {
+  const media = pricing.media === undefined ? undefined : table(pricing.media);
+  return {
+    mode: str(pricing.mode), free: pricing.free === true, media,
+    ratios: { size: ratios(pricing.size_ratio), quality: ratios(pricing.quality_ratio),
+      resolution: ratios(pricing.resolution_ratio), flag: ratios(pricing.flag_ratio) },
+    characterUnit: str(pricing.character_unit).toLowerCase(),
+    allowance: pricing.allowance === undefined ? undefined : table(pricing.allowance),
+  };
+}
+
+/** Resolve resolution, quality and audio from the request through the card's published media selectors and defaults. */
+function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, flags: Set<string>): Dims | string {
+  const media = card.media ?? {};
+  const dims: Dims = { resolution: "", quality: "", size: "", flags };
+  const read = (field: unknown) => typeof field === "string" && field !== "" && Object.hasOwn(selectors, field) ? selectors[field] : undefined;
+  const resolution = read(str(media.resolution_field) || "resolution");
+  const quality = read(str(media.quality_field) || "quality");
+  if (resolution !== undefined) dims.resolution = String(resolution);
+  if (quality !== undefined) dims.quality = String(quality);
+  const aliases = table(media.quality_aliases);
+  const alias = aliases[dims.quality.toLowerCase()];
+  if (typeof alias === "string" && alias !== "") dims.quality = alias;
+  const mapped = table(media.resolution_quality)[normalizeResolution(dims.resolution)];
+  if (typeof mapped === "string" && mapped !== "") {
+    if (dims.quality !== "" && dims.quality !== "auto" && dims.quality.toLowerCase() !== mapped.toLowerCase()) {
+      return "The request states conflicting resolution and quality.";
     }
-    throw error;
+    dims.quality = mapped;
   }
-  const { estimated_usd: usd, estimated_credits: credits } = quote;
-  if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0
-    || typeof credits !== "number" || !Number.isFinite(credits) || credits < 0) {
-    throw new Error("HypiHub returned an invalid price estimate.");
+  if (dims.resolution === "") dims.resolution = str(media.resolution);
+  if (dims.quality === "" || dims.quality.toLowerCase() === "auto") dims.quality = str(media.quality);
+  if (dims.resolution === "" && dims.quality !== "") {
+    const candidates = new Set(Object.entries(table(media.resolution_quality))
+      .filter(([, value]) => typeof value === "string" && value.toLowerCase() === dims.quality.toLowerCase())
+      .map(([key]) => normalizeResolution(key)));
+    if (candidates.size === 1) dims.resolution = [...candidates][0]!;
   }
-  return { kind: "estimate", model, source: client.base + quotePath, pricing: record(quote.pricing, "quoted pricing") as JsonValue,
-    estimatedUSD: usd, estimatedCredits: credits, units: record(quote.units, "quoted units") as JsonValue,
-    dimensions: record(quote.dimensions, "quoted dimensions") as JsonValue };
+  let audio: boolean | undefined;
+  for (const key of [str(media.audio_field), "generate_audio", "audio", "sound"]) {
+    const value = read(key);
+    if (typeof value === "boolean") audio ??= value;
+  }
+  audio ??= typeof media.audio === "boolean" ? media.audio : undefined;
+  if (audio === true) dims.flags.add("audio");
+  dims.resolution = normalizeResolution(dims.resolution);
+  dims.quality = dims.quality.trim().toLowerCase();
+  dims.size = dims.size.trim().toLowerCase();
+  return dims;
+}
+
+const round6 = (value: number) => Math.round(value * 1e6) / 1e6;
+const round4 = (value: number) => Math.round(value * 1e4) / 1e4;
+
+const meteredUnit: Readonly<Record<string, readonly [keyof Units, string]>> = {
+  per_second: ["seconds", "second"], per_audio_second: ["audioSeconds", "audio-second"],
+  per_image: ["images", "image"], per_request: ["requests", "request"],
+};
+
+/** Each currency's rate for one more metered unit at these settings. */
+function unitRates(card: Card, prices: Table, units: Units, dims: Dims): PriceRate[] {
+  if (card.mode === "per_character") {
+    const per = card.characterUnit === "utf8_byte" ? "1000 utf8-bytes" : "1000 characters";
+    return [
+      { amount: card.free ? 0 : readRates(prices, "credits").perKChar, currency: creditCurrency, per },
+      { amount: card.free ? 0 : readRates(prices, "usd").perKChar, currency: "USD", per },
+    ];
+  }
+  const metered = meteredUnit[card.mode];
+  if (metered === undefined) return [];
+  const [field, per] = metered;
+  const rates: PriceRate[] = [];
+  for (const [money, currency] of [["credits", creditCurrency], ["usd", "USD"]] as const) {
+    const table = readRates(prices, money);
+    const one = cost(card, table, { ...units, [field]: 1, inputSeconds: 0, inputImages: 0 }, dims);
+    const none = field === "images" || field === "requests" ? 0 : cost(card, table, { ...units, [field]: 0, inputSeconds: 0, inputImages: 0 }, dims);
+    if (one !== undefined && none !== undefined) rates.push({ amount: (money === "credits" ? round4 : round6)(one - none), currency, per });
+  }
+  return rates;
+}
+
+function allowanceNote(card: Card): string[] {
+  const allowance = card.allowance;
+  if (allowance === undefined) return [];
+  const remaining = num(allowance.remaining);
+  const restriction = table(allowance.restriction);
+  if (str(restriction.message) !== "") return [`Free allowance unavailable: ${str(restriction.message)}`];
+  return remaining > 0 ? [`${remaining} free ${str(allowance.unit) || "uses"} left today; HypiHub applies them at submission.`] : [];
+}
+
+/** Quote one HypiHub request from its card's published retail rates. */
+export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQuote {
+  const prices = card.pricing;
+  if (prices === undefined || str(prices.mode) === "") {
+    return { kind: "unavailable", reason: `HypiHub publishes no price for ${card.id}.` };
+  }
+  const pricing = readCard(prices);
+  const notes = allowanceNote(pricing);
+  const missing: string[] = [];
+  const videos = usage.referenceVideos ?? [];
+  const flags = new Set<string>(videos.length > 0 ? ["reference_video"] : []);
+  const selected = selectDims(pricing, usage.selectors, flags);
+  if (typeof selected === "string") return { kind: "unavailable", reason: selected };
+  const dims = selected;
+  const media = pricing.media ?? {};
+  let seconds = usage.seconds ?? 0;
+  if (pricing.mode === "per_second") {
+    if (media.output_matches_input === true || usage.sourceSeconds !== undefined || Object.hasOwn(usage, "sourceSeconds")) {
+      if (usage.sourceSeconds === undefined) missing.push("source duration");
+      else seconds = usage.sourceSeconds;
+    } else if (seconds === -1) {
+      const reserved = num(media.auto_seconds);
+      if (reserved > 0) {
+        seconds = reserved;
+        notes.push(`Automatic duration reserves ${reserved} seconds; the final charge follows the measured output.`);
+      } else missing.push("output duration");
+    } else if (seconds <= 0) {
+      seconds = num(media.seconds);
+      if (seconds <= 0) missing.push("output duration");
+    }
+    if (media.round_output_seconds === true && seconds > 0) seconds = Math.ceil(seconds);
+  }
+  const charged = (money: "usd" | "credits") => {
+    const table = readRates(prices, money);
+    return table.media.some(rate => rate.input > 0) || table.perInputSecond > 0;
+  };
+  let inputSeconds = 0;
+  if (videos.length > 0 && charged("usd")) {
+    if (videos.some(duration => duration === undefined)) missing.push("reference video duration");
+    else inputSeconds = videos.reduce<number>((sum, duration) => sum + duration!, 0);
+  }
+  const text = usage.text ?? "";
+  if (pricing.mode === "per_character" && usage.text === undefined && !pricing.free) missing.push("text length");
+  if (pricing.mode === "per_audio_second" && usage.audioSeconds === undefined && !pricing.free) missing.push("audio duration");
+  if (pricing.mode === "per_token" && !pricing.free) missing.push("billed tokens");
+  if (pricing.mode === "per_megapixel" && !pricing.free) missing.push("billed megapixels");
+  const units: Units = {
+    requests: 1, images: usage.images ?? 1, inputImages: usage.inputImages ?? 0, seconds, inputSeconds,
+    characters: Array.from(text).length, textBytes: new TextEncoder().encode(text).byteLength, audioSeconds: usage.audioSeconds ?? 0,
+  };
+  const usdRates = readRates(prices, "usd");
+  if (!pricing.free && usdRates.media.length > 0 && mediaRate(usdRates, units, dims) === undefined && missing.length === 0) {
+    return { kind: "unavailable", reason: `HypiHub publishes no ${card.id} rate for ${[dims.resolution, dims.quality].filter(Boolean).join(" ") || "these settings"}.` };
+  }
+  const rates = unitRates(pricing, prices, units, dims);
+  if (missing.length > 0) return { kind: "rates", rates, depends: missing, notes };
+  const usd = cost(pricing, usdRates, units, dims);
+  const credits = cost(pricing, readRates(prices, "credits"), units, dims);
+  if (usd === undefined || credits === undefined || !(usd >= 0) || !(credits >= 0)) {
+    return { kind: "rates", rates, depends: ["metering units for this pricing mode"], notes };
+  }
+  const amounts: Money[] = [{ amount: round4(credits), currency: creditCurrency }, { amount: round6(usd), currency: "USD" }];
+  return { kind: "estimate", cost: amounts, rates, depends: usage.depends, notes };
 }

@@ -231,13 +231,13 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     if (busy) return;
     try {
       const receipt = await quote({ node: node.id, ...requestedTarget(node.id) });
-      if (!receipt.ready) {
+      if (receipt.needs.length > 0 || receipt.target === undefined) {
         focus(node.id);
-        notify(receipt.missing[0]?.message ?? t("Complete required inputs before retrying.", "请先补全必填输入后再重试。"), true);
+        notify(receipt.needs[0]?.message ?? t("Complete required inputs before retrying.", "请先补全必填输入后再重试。"), true);
         return;
       }
-      const result = await invoke({ node: node.id, environment: receipt.quote.environment,
-        endpoint: receipt.quote.endpoint, expectedRevision: receipt.revision });
+      const result = await invoke({ node: node.id, environment: receipt.target.environment,
+        endpoint: receipt.target.endpoint, expectedRevision: receipt.revision });
       if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
       refreshRuns();
     } catch (error) { report(error); }
