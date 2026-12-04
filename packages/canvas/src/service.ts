@@ -3,6 +3,7 @@ import {
   CanvasError, bindingValues, sameAddress, type CanvasCurrent, type CanvasDocument, type CanvasNode, type CanvasResults, type CanvasSelection,
 } from "./document.js";
 import { applyCanvasCommands, readCanvasTransaction, type CanvasCommand, type CanvasTransaction } from "./transaction.js";
+import { sourcesOf } from "./dependencies.js";
 
 export type CanvasSnapshot = { readonly revision: string; readonly document: CanvasDocument };
 export type CanvasStore = {
@@ -51,11 +52,6 @@ function changedAddresses(before: CanvasDocument, after: CanvasDocument): Set<Ca
 }
 
 const nodeOf = (address: CanvasAddress) => address.slice(address.indexOf(":") + 1);
-
-function sourcesOf(node: CanvasNode | undefined): readonly string[] {
-  return node && "recipe" in node
-    ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => "from" in value ? [value.from.node] : []) : [];
-}
 
 /** The upstream cards a written card reads: their existence and the media they supply. */
 function readsOf(document: CanvasDocument, writes: ReadonlySet<CanvasAddress>): Set<CanvasAddress> {

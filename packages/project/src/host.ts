@@ -25,7 +25,11 @@ export type OpenProjectHostOptions = Omit<ProjectHostContext, "refreshExecutionC
 };
 
 export type ProjectHostEvent =
-  | { readonly kind: "media.catalog"; readonly generation: number; readonly invalidated: readonly ["media"] }
+  | {
+      readonly kind: "media.catalog"; readonly generation: number; readonly invalidated: readonly ["media"];
+      /** Project-relative paths of entries added, changed or removed since the previous Catalog; absent before a baseline exists. */
+      readonly entries?: readonly string[];
+    }
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] };
 
@@ -79,8 +83,15 @@ export class ProjectHost {
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;
     this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
-    const unsubscribeCatalog = this.media.subscribe(({ generation }) =>
-      this.#emit({ kind: "media.catalog", generation, invalidated: ["media"] }));
+    let catalogEntries: ReadonlyMap<string, string> | undefined;
+    const unsubscribeCatalog = this.media.subscribe(({ generation, entries }) => {
+      const current = new Map(entries.map(entry => [entry.reference.path, JSON.stringify(entry)]));
+      const changed = catalogEntries === undefined ? undefined
+        : [...new Set([...catalogEntries.keys(), ...current.keys()])]
+            .filter(path => catalogEntries!.get(path) !== current.get(path));
+      catalogEntries = current;
+      this.#emit({ kind: "media.catalog", generation, invalidated: ["media"], ...(changed === undefined ? {} : { entries: changed }) });
+    });
     const unsubscribeLibrary = this.media.subscribeLibrary(revision =>
       this.#emit({ kind: "media.library", revision, invalidated: ["media-library"] }));
     this.#unsubscribeMedia = () => { unsubscribeCatalog(); unsubscribeLibrary(); };

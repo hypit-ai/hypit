@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InvocationAddress } from "@hypit/execution";
 import type { ProjectHost, ProjectHostContext, ProjectOwnerProvider } from "@hypit/project";
-import { CanvasError, bindingValues, encodeCanvas, readAddress, readSelection, record, identity, text, type CanvasDocument } from "./document.js";
+import { CanvasError, encodeCanvas, readAddress, readSelection, record, identity, text } from "./document.js";
+import { mediaReaders } from "./dependencies.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
 import { CanvasOperations } from "./operations.js";
 import { CanvasService, type CanvasChange } from "./service.js";
@@ -70,13 +71,6 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
   close(canvas) { return canvas.close(); },
 };
 
-/** Recipe cards whose request reads Project Media, directly or through a Media card. */
-function mediaReaders(document: CanvasDocument): readonly string[] {
-  const media = new Set(document.nodes.flatMap(node => "recipe" in node ? [] : [node.id]));
-  return document.nodes.flatMap(node => "recipe" in node && Object.values(node.recipe.inputs).flatMap(bindingValues)
-    .some(value => "media" in value || ("from" in value && media.has(value.from.node))) ? [node.id] : []);
-}
-
 export async function createNodeCanvas(project: ProjectHost, path: string, name: string): Promise<void> {
   if (!path.endsWith(".canvas.json")) throw new CanvasError("invalid-path", "Canvas path must end in .canvas.json.");
   const contents = encodeCanvas({ format: "hypit.canvas", id: "canvas-" + randomUUID(), name: text(name, "Canvas name"),
@@ -105,7 +99,7 @@ export async function openNodeCanvas(project: ProjectHost, path: string) {
       const stopMedia = project.subscribe(event => {
         if (event.kind !== "media.catalog") return;
         const { revision, document } = service.snapshot();
-        const readers = mediaReaders(document);
+        const readers = mediaReaders(document, event.entries === undefined ? undefined : new Set(event.entries));
         if (readers.length > 0) listener({ revision, nodes: Object.fromEntries(readers.map(node => [node, ["request"] as const])) });
       });
       return () => { stopService(); stopMedia(); };
