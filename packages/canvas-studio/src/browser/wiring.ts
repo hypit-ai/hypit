@@ -175,10 +175,6 @@ export function activeFields(node: Recipe, model: CanvasModel): readonly Field[]
   return evaluateModelFields(model.authoring, literalInputs(node), model.restrictions);
 }
 
-export function previewFieldsWith(node: Recipe, model: CanvasModel, activates: Readonly<Record<string, JsonValue>>): readonly Field[] {
-  return evaluateModelFields(model.authoring, { ...literalInputs(node), ...activates }, model.restrictions);
-}
-
 export function connect(document: CanvasDocument, catalog: Catalog, link: Link): CanvasCommand | undefined {
   if (link.source === link.target || link.sourceHandle == null || link.targetHandle == null) return;
   const source = document.nodes.find(node => node.id === link.source);

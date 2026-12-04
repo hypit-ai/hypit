@@ -655,14 +655,11 @@ export class CanvasOperations {
 
     let best = evaluateWith(baseInputs);
 
-    // 4. When switching models with existing media bindings, auto-align target mode/activates if it preserves more wires.
+    // 4. When switching models with existing media bindings, try the target's controlling choices and keep the one that preserves more wires.
     const hasUnexplicitMedia = [...baseInputs.entries()].some(([name, binding]) => !explicit.has(name) && isMediaBinding(binding));
     const hasExplicitControl = [...controllingFields(model)].some(name => explicit.has(name));
     if (switched && hasUnexplicitMedia && !hasExplicitControl) {
       const variants: Readonly<Record<string, JsonValue>>[] = [];
-      for (const slot of targetReg.description.presentation.surface.media) {
-        if (slot.activates) variants.push(slot.activates);
-      }
       for (const controlName of controllingFields(model)) {
         const controlField = model.authoring?.find(field => field.name === controlName);
         if (controlField?.kind === "choice" && controlField.choices) {

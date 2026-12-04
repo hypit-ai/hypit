@@ -2209,24 +2209,18 @@
 }
 .canvas-switch.is-sm.is-checked .canvas-switch-thumb { transform: translateX(12px); }
 
-/* Extended Parameter Tree (Sections, Rows & Standard Form Controls) */
-.generation-advanced {
-  overflow: hidden;
-}
-.generation-advanced-inner {
+/* Extended Parameter Tree — one floating settings panel, never inside the composer box */
+.generation-settings {
+  width: min(320px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 12px;
+  padding: 12px;
 }
-.generation-advanced-inner::before {
-  content: "";
-  display: block;
-  height: 1px;
-  background: var(--border-faint);
-}
-.generation-advanced-group { display: flex; flex-direction: column; gap: 8px; }
-.generation-advanced-heading { font-size: var(--font-size-caption); color: var(--text-secondary); font-weight: 600; }
+.generation-settings-title { font-size: var(--font-size-body); font-weight: 600; color: var(--text); }
+.generation-settings-sections { display: flex; flex-direction: column; gap: 14px; }
+.generation-settings-group { display: flex; flex-direction: column; gap: 8px; }
+.generation-settings-heading { font-size: var(--font-size-caption); color: var(--text-secondary); font-weight: 600; }
 .canvas-extended-items { display: flex; flex-direction: column; gap: 10px; }
 .canvas-extended-row { display: grid; gap: 10px; align-items: end; }
 .canvas-extended-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -2237,12 +2231,39 @@
   justify-content: space-between;
   gap: 10px;
   min-height: var(--control-compact-height);
-  padding: 0 10px;
+}
+.canvas-extended-switch-row .canvas-extended-label { color: var(--text-secondary); }
+
+.canvas-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--control-compact-height);
+  padding: 2px;
   border-radius: var(--radius-sm);
   background: var(--card-bg);
   box-shadow: inset 0 0 0 1px var(--border-faint);
 }
-.canvas-extended-switch-row .canvas-extended-label { color: var(--text-secondary); }
+.canvas-stepper-button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color .1s var(--ease-soft), color .1s var(--ease-soft);
+}
+.canvas-stepper-button:hover:not(:disabled) { color: var(--text); background: var(--selected); }
+.canvas-stepper-button:disabled { opacity: .4; }
+.canvas-stepper-value {
+  min-width: 56px;
+  text-align: center;
+  font-size: var(--font-size-caption);
+  color: var(--text);
+  white-space: nowrap;
+}
 
 .canvas-segmented {
   display: grid;

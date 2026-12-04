@@ -1,7 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
+import { Popover } from "@base-ui/react/popover";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { AudioLines, Dices, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Settings2, Unlink, Upload, X } from "lucide-react";
+import { AudioLines, Dices, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, Minus, MousePointer2, Plus, Settings2, Unlink, Upload, X } from "lucide-react";
 import type {
   CanvasCommand, CanvasDocument, CanvasExtendedFieldItem, CanvasExtendedItem, CanvasNode, CanvasValue,
 } from "@hypit/canvas";
@@ -16,10 +17,10 @@ import { expandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton, Picker, t } from "./ui.js";
-import { activeFields, inputCommand, modelThrough, nodeTitle, previewFieldsWith, values, type Catalog, type Field } from "./wiring.js";
+import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field, explicit?: string) => explicit ?? field.label ?? fieldLabel(field.name);
-export type PickTarget = { node: string; field: string; index?: number; activates?: Readonly<Record<string, JsonValue>> };
+export type PickTarget = { node: string; field: string; index?: number };
 
 function bindingCommand(node: Recipe, field: Field, value: CanvasValue, index?: number) {
   if (field.kind !== "resources") return inputCommand(node.id, field.name, value);
@@ -28,18 +29,8 @@ function bindingCommand(node: Recipe, field: Field, value: CanvasValue, index?: 
   return inputCommand(node.id, field.name, { items: next });
 }
 
-export function referenceCommands(
-  node: Recipe,
-  field: Field,
-  value: CanvasValue,
-  index?: number,
-  activates?: Readonly<Record<string, JsonValue>>,
-) {
-  const binding = bindingCommand(node, field, value, index);
-  const activations: CanvasCommand[] = activates
-    ? Object.entries(activates).map(([name, scalar]) => inputCommand(node.id, name, { value: scalar }))
-    : [];
-  return [...activations, binding];
+export function referenceCommands(node: Recipe, field: Field, value: CanvasValue, index?: number) {
+  return [bindingCommand(node, field, value, index)];
 }
 
 function BindingTile({ source, label, board }: { source: CanvasValue; label: string; board: CanvasDocument }) {
@@ -51,8 +42,8 @@ function BindingTile({ source, label, board }: { source: CanvasValue; label: str
     ? <MediaPreview resource={resource} title={label}/> : <GitBranch size={16}/>}</span>;
 }
 
-function ReferenceSourceTrigger({ node, field, activates, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
-  node: Recipe; field: Field; activates?: Readonly<Record<string, JsonValue>> | undefined; catalog: Catalog; revision: string;
+function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
+  node: Recipe; field: Field; catalog: Catalog; revision: string;
   pick: (target: PickTarget) => void; busy: boolean; replace?: boolean;
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
@@ -66,13 +57,10 @@ function ReferenceSourceTrigger({ node, field, activates, catalog, revision, pic
 
   async function add(items: CanvasValue[]) {
     if (!items.length || items.length > remaining) throw new Error(t("Too many references for this input.", "选择的素材超过此输入的剩余容量。"));
-    const activations: CanvasCommand[] = activates
-      ? Object.entries(activates).map(([name, scalar]) => inputCommand(node.id, name, { value: scalar }))
-      : [];
     const command = list
       ? inputCommand(node.id, field.name, { items: [...refs, ...items] })
       : inputCommand(node.id, field.name, items[0]!);
-    await commit([...activations, command], revision);
+    await commit([command], revision);
   }
 
   async function upload(files: File[]) {
@@ -101,7 +89,7 @@ function ReferenceSourceTrigger({ node, field, activates, catalog, revision, pic
           </Menu.Item>
           <Menu.Item className="dropdown-item" onClick={() => {
             onError("");
-            pick({ node: node.id, field: field.name, ...(activates ? { activates } : {}) });
+            pick({ node: node.id, field: field.name });
           }}>
             <MousePointer2 size={15}/><span>{t("Select from canvas", "从画布选择")}</span>
           </Menu.Item>
@@ -123,14 +111,13 @@ function ReferenceSourceTrigger({ node, field, activates, catalog, revision, pic
 type ResolvedMediaSlot = {
   readonly field: Field;
   readonly label: string;
-  readonly activates?: Readonly<Record<string, JsonValue>> | undefined;
 };
 
 function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pick, busy, missing }: {
   node: Recipe; slot: ResolvedMediaSlot; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; missing: boolean;
 }) {
-  const { field, label, activates } = slot;
+  const { field, label } = slot;
   const [dragging, setDragging] = useState<number>();
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -176,7 +163,7 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
               onClick={() => { if ("from" in source) locate(source.from.node); }}>
               <AudioLines size={13} aria-hidden="true"/>
               <span className="generation-audio-chip-name">{name}</span>
-            </button> : <ReferenceSourceTrigger node={node} field={field} activates={activates} catalog={catalog} revision={revision}
+            </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
               pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
               trigger={<Menu.Trigger className="generation-audio-chip-main" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
                 <AudioLines size={13} aria-hidden="true"/>
@@ -194,7 +181,7 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
           {list ? <button type="button" className="generation-reference-preview" title={name}
             onClick={() => { if ("from" in source) locate(source.from.node); }}>
             <BindingTile source={source} label={name} board={board}/>
-          </button> : <ReferenceSourceTrigger node={node} field={field} activates={activates} catalog={catalog} revision={revision}
+          </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
             pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
             trigger={<Menu.Trigger className="generation-reference-preview" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
               <BindingTile source={source} label={name} board={board}/>
@@ -204,7 +191,7 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
             disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={11}/></button>
         </span>;
       })}
-      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} activates={activates} catalog={catalog} revision={revision}
+      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
         pick={pick} busy={busy} onError={setError} onUploading={setUploading}
         trigger={isAudioSlot
           ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={label} disabled={busy || uploading}>
@@ -303,14 +290,10 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   const fields = model ? activeFields(node, model) : [];
   const fieldsByName = new Map(fields.map(field => [field.name, field]));
 
-  // 1. Surface Media Tree (purely protocol-driven; supports `activates` for mode-switching drops)
+  // 1. Surface Media Tree: slots follow the fields the current recipe keeps active, so a mode-gated input appears only in that mode.
   const mediaSlots: ResolvedMediaSlot[] = (model?.presentation.surface.media ?? []).flatMap(item => {
     const active = fieldsByName.get(item.field);
-    if (active) return [{ field: active, label: labelFor(active, item.label) }];
-    if (!item.activates || !model) return [];
-    const projected = previewFieldsWith(node, model, item.activates).find(f => f.name === item.field);
-    if (!projected) return [];
-    return [{ field: projected, label: labelFor(projected, item.label), activates: item.activates }];
+    return active ? [{ field: active, label: labelFor(active, item.label) }] : [];
   });
 
   // 2. Surface Content Tree (single unlabeled or multi named textareas with optional inline switch)
@@ -460,6 +443,24 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         </div>;
       }
 
+      if (spec.control === "stepper" && field.range) {
+        const [min, max] = field.range;
+        const step = field.step ?? 1;
+        const num = Number(currentVal);
+        const safe = Number.isFinite(num) ? num : min;
+        const move = (delta: number) => {
+          const next = Math.min(max, Math.max(min, safe + delta));
+          if (next !== safe) void write(field, String(next), revision).catch(() => {});
+        };
+        return <div className="canvas-stepper">
+          <button type="button" className="canvas-stepper-button" disabled={isDisabled || safe <= min}
+            aria-label={t(`Decrease ${label}`, `减少${label}`)} onClick={() => move(-step)}><Minus size={12}/></button>
+          <span className="canvas-stepper-value" role="status">{optionLabel({ labels, ...(field.unit ? { unit: field.unit } : {}) }, String(safe))}</span>
+          <button type="button" className="canvas-stepper-button" disabled={isDisabled || safe >= max}
+            aria-label={t(`Increase ${label}`, `增加${label}`)} onClick={() => move(step)}><Plus size={12}/></button>
+        </div>;
+      }
+
       if (spec.control === "select" && choices) {
         const options = choices.map(option => ({
           value: option,
@@ -575,20 +576,6 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
 
         {!model && <p className="canvas-error-text">{t("No connected Execution Environment describes this model.", "已连接的执行环境中没有这个模型。")}</p>}
       </div>
-      <AnimatePresence initial={false}>{advanced && extendedSections.length > 0 && <motion.div key="advanced" className="generation-advanced" {...expandMotion(reduced)}>
-        <div className="generation-advanced-inner">
-          {extendedSections.map(section => <div key={section.id} className="generation-advanced-group">
-            {section.label && <strong className="generation-advanced-heading">{section.label}</strong>}
-            <div className="canvas-extended-items">
-              {section.items.map((item, idx) => "row" in item
-                ? <div key={`row-${idx}`} className="canvas-extended-row" style={{ gridTemplateColumns: `repeat(${item.row.length}, minmax(0, 1fr))` }}>
-                    {item.row.map(renderExtendedControl)}
-                  </div>
-                : renderExtendedControl(item))}
-            </div>
-          </div>)}
-        </div>
-      </motion.div>}</AnimatePresence>
     </div>
 
     <footer>
@@ -608,8 +595,27 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
             const field = fieldsByName.get(name);
             return field ? write(field, next, at) : Promise.resolve();
           }}/>
-        {extendedSections.length > 0 && <IconButton label={t("More settings", "更多设置")} aria-expanded={advanced}
-          onClick={() => setAdvanced(value => !value)}><Settings2 size={15}/></IconButton>}
+        {extendedSections.length > 0 && <Popover.Root modal={false} open={advanced} onOpenChange={setAdvanced}>
+          <Popover.Trigger className="icon-button" aria-label={t("More settings", "更多设置")}
+            title={t("More settings", "更多设置")}><Settings2 size={15}/></Popover.Trigger>
+          <Popover.Portal><Popover.Positioner className="dropdown-positioner" side="top" align="end" sideOffset={6} collisionPadding={12}>
+            <Popover.Popup className="dropdown-content generation-settings" aria-label={t("More settings", "更多设置")}>
+              <Popover.Title className="generation-settings-title">{t("More settings", "更多设置")}</Popover.Title>
+              <div className="generation-settings-sections">
+                {extendedSections.map(section => <div key={section.id} className="generation-settings-group">
+                  {section.label && <strong className="generation-settings-heading">{section.label}</strong>}
+                  <div className="canvas-extended-items">
+                    {section.items.map((item, idx) => "row" in item
+                      ? <div key={`row-${idx}`} className="canvas-extended-row" style={{ gridTemplateColumns: `repeat(${item.row.length}, minmax(0, 1fr))` }}>
+                          {item.row.map(renderExtendedControl)}
+                        </div>
+                      : renderExtendedControl(item))}
+                  </div>
+                </div>)}
+              </div>
+            </Popover.Popup>
+          </Popover.Positioner></Popover.Portal>
+        </Popover.Root>}
       </div>
       {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
         onNeeds={applyNeeds}/>}

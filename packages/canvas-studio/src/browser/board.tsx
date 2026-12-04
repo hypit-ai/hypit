@@ -218,11 +218,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   function pickTarget(pick: PickTarget) {
     const node = byId.get(pick.node);
     if (!node || !("recipe" in node)) return undefined;
-    const activatedInputs = pick.activates
-      ? { ...node.recipe.inputs, ...Object.fromEntries(Object.entries(pick.activates).map(([k, v]) => [k, { value: v }])) }
-      : node.recipe.inputs;
-    const target = pick.activates ? { ...node, recipe: { ...node.recipe, inputs: activatedInputs } } : node;
-    const field = inputsFor(target, catalog).find(field => field.name === pick.field);
+    const field = inputsFor(node, catalog).find(field => field.name === pick.field);
     return field && { node, field };
   }
 
@@ -599,7 +595,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     const { node: recipe, field } = target;
     const options = outputsFor(node).filter(output => supplies(node, output, field, catalog));
     const apply = (output: string) => {
-      void commit(referenceCommands(recipe, field, { from: { node: node.id, output } }, pick.index, pick.activates), revision)
+      void commit(referenceCommands(recipe, field, { from: { node: node.id, output } }, pick.index), revision)
         .then(() => { setPick(undefined); setChoices(undefined); focus(recipe.id); }).catch(() => {});
     };
     if (options.length === 1) { apply(options[0]!); return; }

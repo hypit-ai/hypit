@@ -2,11 +2,10 @@ import type { JsonValue } from "@hypit/execution";
 import type { Capability, ModelField } from "@hypit/execution/model";
 import { CanvasError, identity, record, text, type CanvasMedia } from "./document.js";
 
-/** Surface media slot — declares order, label, and optional scalar field activations when media is added/dropped. */
+/** Surface media slot — declares order and label for one media input. */
 export type CanvasSurfaceMediaItem = {
   readonly field: string;
   readonly label?: string;
-  readonly activates?: Readonly<Record<string, JsonValue>>;
 };
 
 /** Surface content block — single unlabeled prompt or multi named text blocks with optional inline boolean toggle. */
@@ -35,6 +34,7 @@ export type CanvasExtendedControl =
   | "text"
   | "multiline"
   | "number"
+  | "stepper"
   | "slider"
   | "switch"
   | "select"
@@ -83,7 +83,7 @@ export type ModelPresentation = {
 export type CanvasField = ModelField & { readonly label?: string };
 
 const barControls = new Set<CanvasSurfaceBarControl>(["select", "segmented", "toggle", "number"]);
-const extendedControls = new Set<CanvasExtendedControl>(["text", "multiline", "number", "slider", "switch", "select", "segmented", "color", "readout"]);
+const extendedControls = new Set<CanvasExtendedControl>(["text", "multiline", "number", "stepper", "slider", "switch", "select", "segmented", "color", "readout"]);
 
 function controlAcceptsKind(control: CanvasSurfaceBarControl | CanvasExtendedControl, kind: ModelField["kind"]): boolean {
   switch (control) {
@@ -91,6 +91,7 @@ function controlAcceptsKind(control: CanvasSurfaceBarControl | CanvasExtendedCon
     case "multiline":
       return kind === "text";
     case "number":
+    case "stepper":
     case "slider":
       return kind === "number";
     case "toggle":
@@ -104,24 +105,6 @@ function controlAcceptsKind(control: CanvasSurfaceBarControl | CanvasExtendedCon
     case "readout":
       return kind !== "resource" && kind !== "resources";
   }
-}
-
-function readActivates(value: unknown, subject: string, fields: ReadonlyMap<string, ModelField>): Readonly<Record<string, JsonValue>> {
-  const map = record(value, subject);
-  const entries = Object.entries(map);
-  if (entries.length === 0) throw new CanvasError("invalid-model", `${subject} must specify at least one field activation.`);
-  const out: Record<string, JsonValue> = {};
-  for (const [name, target] of entries) {
-    const field = fields.get(name);
-    if (!field || field.kind === "resource" || field.kind === "resources") {
-      throw new CanvasError("invalid-model", `${subject} targets invalid scalar field ${name}.`);
-    }
-    if (typeof target !== "string" && typeof target !== "number" && typeof target !== "boolean") {
-      throw new CanvasError("invalid-model", `${subject} activation for ${name} must be a scalar value.`);
-    }
-    out[name] = target;
-  }
-  return out;
 }
 
 export function readModelPresentation(value: unknown, model: Capability): ModelPresentation {
@@ -146,12 +129,11 @@ export function readModelPresentation(value: unknown, model: Capability): ModelP
   }
 
   const media: CanvasSurfaceMediaItem[] = surfaceRaw.media.map(entry => {
-    const item = record(entry, `${label} surface media`, ["field", "label", "activates"]);
+    const item = record(entry, `${label} surface media`, ["field", "label"]);
     const field = claimField(item.field, kind => kind === "resource" || kind === "resources", `${label} surface.media`);
     return {
       field,
       ...(item.label === undefined ? {} : { label: text(item.label, `${label} surface.media label`) }),
-      ...(item.activates === undefined ? {} : { activates: readActivates(item.activates, `${label} surface.media activates`, fields) }),
     };
   });
 
