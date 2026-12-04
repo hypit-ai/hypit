@@ -19,6 +19,8 @@ import { portraitMattingEndpoint, sealPortraitMattingRequest } from "@hypit/volc
 
 import { createHypiHubProvider, diagnoseHypiHubProvider } from "../src/provider.js";
 
+import { noizAudioEndpoints, sealNoizAudioRequest } from "../../noiz-audio/src/index.js";
+
 const packageVersion = (JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
 ) as { readonly version: string }).version;
@@ -391,6 +393,7 @@ test("HypiHub declares both MiMo speech capabilities; who serves them is the Pro
 test("HypiHub stores both preview JSON and ordinary speech JSON as audio Resources", async () => {
   const resources = new MemoryResourceStore();
   const voiceReference = await resources.put(new Uint8Array([1, 2, 3, 4]), "audio/wav");
+  const picture = await resources.put(new Uint8Array([1, 2, 3, 4]), "image/png");
   const submitted: Record<string, unknown>[] = [];
   const provider = createHypiHubProvider({
     publicAssetUrl: async (artifact) => {
@@ -449,6 +452,15 @@ test("HypiHub stores both preview JSON and ordinary speech JSON as audio Resourc
       previews: false,
       wire: { model: "fishaudio/voice-clone", input: "Fish Audio narration.", voice_description: "reference",
         reference_audio: ["https://hypit.ai/assets/voice.wav"] },
+    },
+    {
+      endpoint: noizAudioEndpoints.voiceDesign,
+      constraints: sealNoizAudioRequest("noiz-voice-design", {
+        picture: [{ role: "image", artifact: picture }],
+        guidanceScale: [0],
+      }),
+      previews: true,
+      wire: { model: "noiz-voice-design", picture: "data:image/png;base64,AQIDBA==", guidance_scale: 0 },
     },
     {
       endpoint: elevenLabsSpeechEndpoints.voiceDesign,

@@ -30,7 +30,7 @@ remains in `reference_videos`; `ref_video_url` is reserved for a model's source-
 `@hypit/bach@1#bach-1.0-pro` maps to `bach/bach-1.0-pro` on `POST /v1/videos`.
 It accepts text prompts, first/last-frame images, and reference images with optional reference audio.
 `duration` maps to `seconds`, `generateAudio` to `generate_audio`, and `seed` is preserved.
-Resolution is `1080p` or `4k`; durations from 5 to 16 seconds retain their decimal value.
+Output resolution is `1080p`. Durations from 5 to 16 seconds retain their decimal value.
 The service's price card determines billed seconds. Frame requests use the service's `auto` aspect ratio.
 
 The HypiHub Bach Endpoint requires references without `startTime` offsets. Reference videos are
@@ -199,6 +199,9 @@ pending. A model's default price is not a quote for every input mode. The Provid
 a second list of billing formulas or calculate a request total.
 
 The Provider declares its implemented speech capabilities alongside image, video and alignment.
+Noiz Voice Design accepts a text description, a PNG, JPEG, WebP or GIF picture up to 8 MiB, or both.
+It returns the service's preview clips as audio Resources.
+
 Voice Design produces an accepted voice-reference Resource, and Voice Clone uses that
 reference to produce independent speech. All of them use `POST /v1/audio/speech`:
 
@@ -209,6 +212,10 @@ reference to produce independent speech. All of them use `POST /v1/audio/speech`
 | `@hypit/fishaudio-speech` | `voice-design-1` | `fishaudio/voice-design-1` | `input`, `voice_description` |
 | `@hypit/fishaudio-speech` | `voice-clone` | `fishaudio/voice-clone` | `input`, `reference_audio`, constant `voice_description` title |
 | `@hypit/elevenlabs-speech` | `eleven_ttv_v3` | `eleven_ttv_v3` | `input`, `voice_description` |
+| `@hypit/noiz-audio` | `noiz-text-to-sound` | `noiz-text-to-sound` | `input`, optional `duration_seconds`, `response_format` (`POST /v1/audio/speech`) |
+| `@hypit/noiz-audio` | `noiz-voice-design` | `noiz-voice-design` | `voice_description` or `picture`, optional `guidance_scale`, `loudness` (`POST /v1/audio/speech`) |
+| `@hypit/noiz-audio` | `noiz-yue2-music` | `noiz-yue2-music` | `prompt`, `lyrics` or `lyrics_prompt`, optional `abc`, `cot`, `title`, `tags`, `negative_tags`, `vocal_gender`, `lyric_timestamps` (`POST /v1/audio/music`) |
+| `@hypit/noiz-audio` | `noiz-yue2-cover` | `noiz-yue2-cover` | `reference_audio`, `lyrics`, `melody_adherence`, `music_description` or `style`, optional `title`, `vocal_gender`, `lyric_timestamps` (`POST /v1/audio/music`) |
 
 Each returned preview becomes one member of the audio set. These Model packages do not expose preset
 voices. When another selected Endpoint offers the same capability (such as local WhisperX or a project-owned speech
