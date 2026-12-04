@@ -1,8 +1,10 @@
 import { studioText as localize } from "./studio-locale.js";
 import { mediaFileLabel } from "../media-label.js";
-import { AudioLines, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { AudioLines, Check, Gauge, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "../protocol.js";
+import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "../programme-transport.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { libraryMediaType } from "./library-media.js";
@@ -109,7 +111,7 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   };
 }
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -128,6 +130,9 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onMute: () => void;
   readonly expanded: boolean;
   readonly onExpand: () => void;
+  readonly preference: NleStudioPreviewPreference;
+  readonly effective: NleStudioPreviewTier;
+  readonly onPreference: (preference: NleStudioPreviewPreference) => void;
   readonly review?: { readonly previous: (() => void) | undefined; readonly next: (() => void) | undefined };
   readonly children: ReactNode;
 }) {
@@ -136,6 +141,12 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   const playback = useSourcePlayback(source, mediaDuration);
   const sourceType = source === undefined ? undefined : libraryMediaType(source);
   const title = source === undefined ? projectName : mediaFileLabel(source);
+  const tierLabels: Readonly<Record<NleStudioPreviewPreference, string>> = {
+    auto: localize("自动", "Auto"), full: localize("全分辨率", "Full"), half: "1/2", quarter: "1/4",
+  };
+  const tiers = nleStudioPreviewPreferences.map(value => ({ value, label: tierLabels[value] }));
+  const qualityLabel = preference === "auto" ? `${tierLabels.auto} · ${tierLabels[effective]}` : tierLabels[preference];
+  const tierLabel = localize("预览画质", "Preview quality");
   const playing = source === undefined ? programme.playing : playback.playing;
   const canPlay = source === undefined ? programme.canPlay : playback.timed && source.resource !== undefined && !playback.failed;
   const staticSource = source !== undefined && !playback.timed;
@@ -159,6 +170,24 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
 
   return <section className="nle-monitor">
     <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
+      {source === undefined && <Menu.Root modal={false}>
+        <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={tierLabel}
+          title={`${tierLabel} · ${qualityLabel}`}>
+          <Gauge size={15} aria-hidden="true"/>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
+            <Menu.Popup className="dropdown-content dropdown-menu" aria-label={tierLabel}>
+              <Menu.RadioGroup value={preference} onValueChange={value => onPreference(value as NleStudioPreviewPreference)}>
+                {tiers.map(option => <Menu.RadioItem className="dropdown-item" key={option.value} value={option.value} closeOnClick>
+                  <span>{option.label}{option.value === "auto" ? ` · ${tierLabels[effective]}` : ""}</span>
+                  <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                </Menu.RadioItem>)}
+              </Menu.RadioGroup>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>}
       {review === undefined && <IconButton label={expanded ? localize("恢复预览", "Restore preview") : localize("放大预览", "Expand preview")} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
     </div>
     <div className="nle-stage">

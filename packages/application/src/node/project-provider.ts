@@ -82,16 +82,26 @@ async function initializeNodeApplicationDirectory(
   };
 }
 
+export type NodeApplicationProjectProviderOptions =
+  Pick<OpenNodeProjectHostOptions, "mediaViewExecutor" | "mediaProxyExecutor" | "mediaInspector" | "bundledPackages" | "documentKinds">
+  & {
+    /** One cache directory per canonical project root, outside the Project Boundary. Unregistered projects skip the cache. */
+    readonly mediaProxyDirectory?: (projectRoot: string) => string | undefined;
+  };
+
 export function createNodeApplicationProjectProvider(
-  options: Pick<OpenNodeProjectHostOptions, "mediaViewExecutor" | "mediaInspector" | "bundledPackages" | "documentKinds"> = {},
+  options: NodeApplicationProjectProviderOptions = {},
 ): ApplicationProjectProvider {
   return {
     identify: identifyNodeApplicationProject,
     open: async (value, executionClients, discoverExecutionClients) => {
       const selected = input(value);
+      const { mediaProxyDirectory: cacheDirectory, ...shared } = options;
+      const directory = cacheDirectory?.(selected.root);
       return await openNodeProjectHost({
-        ...options,
+        ...shared,
         root: selected.root,
+        ...(directory === undefined ? {} : { mediaProxyDirectory: directory }),
         executionClients,
         ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
       });

@@ -10,7 +10,9 @@ import type {
   NleStudioOpenProjection,
   NleStudioOperation,
   NleStudioOperationReceipt,
+  NleStudioPreviewProjection,
 } from "../protocol.js";
+import type { NleStudioPreviewTier } from "../programme-transport.js";
 
 const recentActionCompletions = new Set<string>();
 const actionWaiters = new Map<string, () => void>();
@@ -97,6 +99,13 @@ export async function readCompositionActions(selection: import("../protocol.js")
 
 async function observe(value: NleStudioObservationRequest): Promise<NleStudioObservation> {
   return await request(`api/observe?locale=${encodeURIComponent(document.documentElement.lang)}`, value);
+}
+
+/** Select the monitor output tier. The Host keeps the tier for later preview observations. */
+export async function setPreviewTier(tier: NleStudioPreviewTier): Promise<NleStudioPreviewProjection> {
+  const result = await observe({ kind: "preview", tier });
+  if (result.kind !== "preview") throw new Error("NLE Studio returned an invalid preview observation.");
+  return result.value;
 }
 
 export async function readOpen(): Promise<NleStudioOpenProjection> {

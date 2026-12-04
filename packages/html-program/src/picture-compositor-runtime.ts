@@ -1442,23 +1442,19 @@ function createPictureCompositor(canvas) {
       }
     }
 
-    // Clear final presentation canvas
+    // Compose the whole frame offscreen, then present it with one synchronous clear and blit.
+    // Clearing the visible canvas before the awaited traversal would let the browser composite
+    // a background-only frame while leaves rasterize, which reads as a flash on every seek.
     const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const needsOffscreenRoot = Object.values(comp.nodes).some(n => n.kind === 'box' && n.blendMode && n.blendMode !== 'normal');
-    if (needsOffscreenRoot) {
-      const rootSurf = acquireSurface(canvasW, canvasH, canvasRegion);
-      try {
-        clearTarget(rootSurf.fbo, canvasW, canvasH, bgRgba);
-        await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, canvasW, canvasH, mat4Identity(), 1, null, 1, false);
-        clearTarget(null, canvasW, canvasH, [0, 0, 0, 0]);
-        drawQuad(null, canvasRegion, canvasW, canvasH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
-      } finally {
-        releaseSurface(rootSurf);
-      }
-    } else {
+    const rootSurf = acquireSurface(canvasW, canvasH, canvasRegion);
+    try {
+      clearTarget(rootSurf.fbo, canvasW, canvasH, bgRgba);
+      await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, canvasW, canvasH, mat4Identity(), 1, null, 1, false);
       clearTarget(null, canvasW, canvasH, bgRgba);
-      await renderIntoTarget(comp.root, null, canvasRegion, canvasW, canvasH, mat4Identity(), 1, null, 1, true);
+      drawQuad(null, canvasRegion, canvasW, canvasH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+    } finally {
+      releaseSurface(rootSurf);
     }
     gl.flush();
   }

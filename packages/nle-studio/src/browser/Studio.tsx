@@ -3,7 +3,7 @@ import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue
 import { Dialog } from "@base-ui/react/dialog";
 import { LayoutPanelLeft, MessageSquareText } from "lucide-react";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media-asset/service";
-import { transformNlePictureFrame, type NleCommand } from "@hypit/nle";
+import { acceptsNleMediaTrackRole, transformNlePictureFrame, type NleCommand } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
@@ -37,11 +37,13 @@ import {
   refreshOpen,
   reloadSession,
   saveSession,
+  setPreviewTier as reportPreviewTier,
 } from "./api.js";
+import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "../programme-transport.js";
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
 import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
 import { IconButton } from "./common.js";
-import { InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, type InspectorGestures } from "./Inspector.js";
+import { GradeInspector, InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, type InspectorGestures } from "./Inspector.js";
 import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
 import { TimelineSettings } from "./TimelineSettings.js";
 import { PanelResizeHandle, TimelineResizeHandle, defaultPanelWidths, minimumPanelWidths, maximumPanelWidths, type PanelSide } from "./PanelResizeHandle.js";
@@ -50,6 +52,7 @@ import { StudioBinTabs, type BinTab } from "./StudioBinTabs.js";
 import { Timeline } from "./Timeline.js";
 import { SpeedInspector } from "./SpeedCurve.js";
 import { useProgrammePreview } from "./useProgrammePreview.js";
+import { usePreviewQuality } from "./preview-quality.js";
 import { NleDraftClient } from "./draft-client.js";
 import { InspectorDraftContext } from "./draft-context.js";
 type CanvasInputPlacement = { readonly items: readonly string[]; readonly layout: import("@hypit/nle").NlePictureLayout };
@@ -95,6 +98,16 @@ function readTimelineShare(): number {
     if (share > 0 && share < 1) return share;
   } catch { /* Layout remains usable without storage. */ }
   return .44;
+}
+
+const previewTierKey = "hypit:nle:preview-tier";
+function readPreviewPreference(): NleStudioPreviewPreference {
+  try {
+    const saved = localStorage.getItem(previewTierKey);
+    if (saved === "auto") return "auto";
+    if (saved === "full" || saved === "half" || saved === "quarter") return saved;
+  } catch { /* Preference can remain session-local. */ }
+  return "auto";
 }
 
 const inspectorRoleLabels = {
@@ -261,6 +274,8 @@ export function Studio() {
   const [playing, setPlaying] = useState(false);
   const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number }>();
   const [muted, setMuted] = useState(false);
+  const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
+  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
   const [binTab, setBinTab] = useState<BinTab>("assets");
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -268,6 +283,30 @@ export function Studio() {
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
+  const previewTierRef = useRef<NleStudioPreviewTier>(previewTier);
+  const reportPreview = useCallback((tier: NleStudioPreviewTier) => {
+    void reportPreviewTier(tier).then(preview => {
+      const current = sessionRef.current;
+      if (current === undefined) return;
+      const next = { ...current, preview };
+      sessionRef.current = next;
+      setSession(next);
+    }).catch(error => setFailure(error instanceof Error ? error.message : String(error)));
+  }, []);
+  const adoptPreviewTier = useCallback((tier: NleStudioPreviewTier) => {
+    if (previewTierRef.current === tier) return;
+    previewTierRef.current = tier;
+    setPreviewTierState(tier);
+    reportPreview(tier);
+  }, [reportPreview]);
+  const changePreviewPreference = useCallback((preference: NleStudioPreviewPreference) => {
+    setPreviewPreferenceState(preference);
+    try { localStorage.setItem(previewTierKey, preference); } catch { /* Preference can remain session-local. */ }
+    const tier = previewTierFor(preference);
+    previewTierRef.current = tier;
+    setPreviewTierState(tier);
+    reportPreview(tier);
+  }, [reportPreview]);
   const selectionRef = useRef<readonly string[]>([]);
   const inspectorRead = useRef(0);
   const work = useRef<Promise<void>>(Promise.resolve());
@@ -283,15 +322,29 @@ export function Studio() {
   const canPreview = source === undefined && session !== undefined;
   const canPlayProgramme = canPreview && !busy && playbackEnd > 0 && picture !== undefined;
   const requested = playing && !busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
+  const previewQuality = usePreviewQuality({
+    auto: previewPreference === "auto",
+    playing,
+    tier: previewTier,
+    fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
+    onTier: adoptPreviewTier,
+  });
   const programme = useProgrammePreview(
     picture, previewFrame, canPreview,
     {
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
       muted, onFrame: setFrame,
+      onPresented: previewQuality,
       onEnd: () => { setFrame(playbackEnd); setPlaying(false); },
       onError: message => { setFailure(message); setPlaying(false); },
     },
   );
+  const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
+  useEffect(() => {
+    if (sessionTier === undefined || sessionTier === previewTierRef.current) return;
+    previewTierRef.current = sessionTier;
+    setPreviewTierState(sessionTier);
+  }, [sessionTier]);
   const visibleGeneration = programme.visible?.generation;
   const visibleRevision = programme.visible?.projectRevision ?? -1;
   const canvasLayers = session?.canvas.layers;
@@ -1142,12 +1195,18 @@ export function Studio() {
     const [roleChinese, roleEnglish] = inspectorRoleLabels[selectedTrack.role];
     inspectorPages = [{ id: selectedTrack.role, label: localize(roleChinese, roleEnglish), content:
       itemInspector === undefined ? <p className="nle-empty" role="status">{localize("正在读取片段属性", "Loading clip properties")}</p>
-        : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section => !isPictureInspectorSection(section))}
+        : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section =>
+            !isPictureInspectorSection(section) && (selectedProjectItem.kind === "adjust" || section.area === undefined))}
             parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia} timelineCaptions={timelineCaptions}
             details={<><PictureInspector key={inspectorTarget} item={inspectorTarget}
               sections={itemInspector.scene.sections} alignment={alignment} layout={selectionLayer?.layout} pictureExtent={pictureExtent}
               linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.layoutCount : undefined}
               {...writes}/>{speed}</>} {...writes}/> }];
+    const gradeSections = itemInspector?.scene.sections.filter(section => section.area !== undefined) ?? [];
+    if (selectedProjectItem.kind === "present" && acceptsNleMediaTrackRole(selectedTrack.role) && gradeSections.length > 0) {
+      inspectorPages.push({ id: "grade", label: localize("调节", "Adjust"), content:
+        <GradeInspector item={inspectorTarget} sections={gradeSections} {...writes}/> });
+    }
     if (itemInspector !== undefined && itemInspector.scene.processes.length > 0) {
       inspectorPages.push({ id: "process", label: localize("处理", "Processing"), content:
         <ProcessInspector scene={itemInspector.scene} onProcessEdit={editProcess} {...writes}/> });
@@ -1242,6 +1301,7 @@ export function Studio() {
         <PanelResizeHandle side="bin" label={localize("调整素材面板宽度", "Resize media panel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
+          preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
           {...(reviewing ? { review: {
             previous: reviewPrevious === undefined ? undefined : () => seekProgramme(reviewPrevious),
             next: reviewNext === undefined ? undefined : () => seekProgramme(reviewNext),

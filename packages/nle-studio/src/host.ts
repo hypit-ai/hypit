@@ -10,10 +10,8 @@ import type { NodeProjectMediaService } from "@hypit/media-asset/service/node";
 import type { MediaAssetReference } from "@hypit/media-asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media-asset/service";
 import type { ProjectMediaCatalog, ProjectMediaCatalogEntry, ProjectMediaViewLease, ProjectMediaViewObservation } from "@hypit/media-asset/service";
-import { defaultMediaSelection } from "@hypit/media";
 import {
   assertLocalAudioMediaReadExecutable,
-  inspectMediaFileForAdoption,
   mediaTypeFromFile,
   type LocalMediaToolchainOptions,
 } from "@hypit/media-local";
@@ -38,6 +36,7 @@ import {
   nleLinearTimeMapping,
   nleProcessControlDuration,
   nleTransitionMaximumDuration,
+  acceptsNleMediaTrackRole,
   projectNleTime,
   resolveNleProcessTime,
   type NleCommand,
@@ -81,6 +80,7 @@ import {
 } from "@hypit/nle/node";
 import {
   createNleStudioPackageBridge,
+  nleStudioGradeOffering,
   type NleStudioPackageBridge,
 } from "./packages.js";
 import { catalogSubcategories } from "./catalog-categories.js";
@@ -89,7 +89,7 @@ import {
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
   resolveTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
-import { programmeAudioSampleRate } from "./programme-transport.js";
+import { isNleStudioPreviewTier, programmeAudioSampleRate, type NleStudioPreviewTier } from "./programme-transport.js";
 import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
 import { projectSpeedCurve } from "./speed-curve.js";
 import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media.js";
@@ -216,6 +216,7 @@ export class NleStudioProductSession {
   readonly #unsubscribeMedia: () => void;
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
+  #previewEffective: NleStudioPreviewTier = "full";
   #fileGeneration = 0;
   #clipboard: StudioClipboard | undefined;
   #navigation: readonly NestedVisit[] = [];
@@ -522,9 +523,9 @@ export class NleStudioProductSession {
         package: entry.package,
         offering: entry.id,
         title: entry.title,
-        medium: entry.value.medium,
         role: entry.value.role,
-        ...(entry.value.onItem === undefined ? {} : { onItem: entry.value.onItem.medium }),
+        ...("grade" in entry.value ? { onItem: "picture" as const }
+          : entry.value.onItem === undefined ? {} : { onItem: entry.value.onItem.medium }),
         durationFrames: durationFrames(entry.value.duration),
       })),
       ...this.#packages.processes.map<NleStudioCatalogEntry>(entry => ({
@@ -540,8 +541,10 @@ export class NleStudioProductSession {
     ];
     const diagnostics: NleStudioCatalogProjection["diagnostics"][number][] = [];
     return { diagnostics, entries: entries.map(entry => {
-      const declared = this.#context.packages.offering(entry.package, entry.offering);
-      const title = declared?.titleMessage === undefined ? entry.title
+      const builtIn = entry.package === nleStudioGradeOffering.package;
+      const declared = builtIn ? undefined : this.#context.packages.offering(entry.package, entry.offering);
+      const title = builtIn ? (locale?.toLowerCase().startsWith("en") ? "Adjustment" : "调节")
+        : declared?.titleMessage === undefined ? entry.title
         : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);
       const subcategory = declared?.subcategory;
       const recognized = subcategory !== undefined && catalogSubcategories[entry.category]?.some(category => category.id === subcategory);
@@ -685,7 +688,7 @@ export class NleStudioProductSession {
     const { project, composition, lockedTracks } = context;
     const located = indexNleComposition(composition).item(edit.item);
     if (located === undefined) throw new Error(`Unknown Item ${edit.item} in Composition ${composition.id}.`);
-    if (lockedTracks.has(located.track.id)) throw new Error(`NLE Studio Track ${located.track.name} is locked.`);
+    if (lockedTracks.has(located.track.id)) throw new Error(`NLE Studio Track ${located.track.name ?? located.track.id} is locked.`);
     const plan = planTimelineEdit(context, edit);
     if (plan.commands.length === 0) return { ...plan, duration: located.item.duration };
     const planned = applyNleTransaction(project, { commands: plan.commands });
@@ -744,9 +747,9 @@ export class NleStudioProductSession {
   ) {
     const source = indexNleComposition(composition).item(location.item);
     const item = source?.item;
-    if (source === undefined || source.track.role !== "picture" || item?.kind !== "present" || !item.enabled
+    if (source === undefined || !acceptsNleMediaTrackRole(source.track.role) || item?.kind !== "present" || !item.enabled
         || item.source !== "media" || item.picture === undefined) {
-      throw new Error("NLE Studio Freeze requires an enabled Media Picture on a picture Track.");
+      throw new Error("NLE Studio Freeze requires an enabled Media Picture on a picture or sticker Track.");
     }
     const group = composition.groups.find(group => group.items.includes(item.id));
     if (group !== undefined) {
@@ -906,10 +909,11 @@ export class NleStudioProductSession {
     const { activeComposition } = this.#editing;
     const { editRate } = project;
     const composition = project.compositions.find(entry => entry.id === activeComposition);
-    const key = JSON.stringify([revision, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration]);
+    const key = JSON.stringify([revision, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration, this.programme.proxyGeneration, this.#previewEffective]);
     const programme = composition === undefined || nleCompositionDuration(project, composition).ticks === "0" ? undefined
       : this.programme.select(key, composition.id, project, editRate, revision,
-        draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence });
+        draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence },
+        this.#previewEffective);
     if (programme === undefined) this.programme.clear();
     return { state: "available", playback: this.#preview.playback, waveform: this.#preview.waveform,
       generation: this.#preview.generation, ...(programme === undefined ? {} : { programme }) };
@@ -989,7 +993,7 @@ export class NleStudioProductSession {
           trimEnd: canApply({ ...target, kind: "timeline.trim", edge: "end" }),
         };
         const selected = cut.items.length === 1 ? indexNleComposition(composition).item(cut.items[0]!) : undefined;
-        if (selected?.track.role !== "picture" || selected.item.kind !== "present"
+        if (selected === undefined || !acceptsNleMediaTrackRole(selected.track.role) || selected.item.kind !== "present"
             || selected.item.source !== "media" || selected.item.picture === undefined) {
           return { kind: request.kind, value };
         }
@@ -1077,7 +1081,13 @@ export class NleStudioProductSession {
       case "media": return { kind: "media", value: await this.#projectMedia() };
       case "media-library": return { kind: "media-library", value: await this.#mediaLibrary() };
       case "catalog": return { kind: "catalog", value: this.#catalog(locale) };
-      case "preview": return { kind: "preview", value: this.#previewProjection() };
+      case "preview": {
+        if (request.tier !== undefined) {
+          if (!isNleStudioPreviewTier(request.tier)) throw new Error(`NLE Studio preview tier ${String(request.tier)} is invalid.`);
+          this.#previewEffective = request.tier;
+        }
+        return { kind: "preview", value: this.#previewProjection() };
+      }
       case "action": return { kind: "action", value: this.observeAction(request.handle) };
       case "delivery": return {
         kind: "delivery",
@@ -1214,10 +1224,12 @@ export class NleStudioProductSession {
       medium: NleTrack["kind"],
       start: ExactTemporalValue,
       length: ExactTemporalValue,
-      role: NleTrack["role"] = medium,
+      role?: NleTrack["role"],
     ) => {
       const target = input.target ?? (input.track === undefined ? undefined : { track: input.track });
-      const placement = allocateTimelinePlacement(context, { medium, role, target, start, duration: length });
+      // Without a Component role this places Media or a Composition, which sticker Tracks also carry.
+      const placement = allocateTimelinePlacement(context, { medium, role: role ?? medium, target, start, duration: length,
+        media: role === undefined && medium === "picture" });
       if (input.insertTracks === undefined) return placement;
       if (target === undefined || !("track" in target)) throw new Error("NLE Studio insertion requires a destination Track.");
       const commands = planTimelineInsertion(context, target.track, input.insertTracks, start, length);
@@ -1394,18 +1406,36 @@ export class NleStudioProductSession {
         const start = operation.at;
         const length = duration ?? offering.value.duration;
         const placement = allocateTimelinePlacement(context, {
-          medium: offering.value.medium, role: offering.value.role, target: operation.target,
+          medium: "picture", role: offering.value.role, target: operation.target,
           start, duration: length, adjust: true,
         });
         const item = identity("adjust");
         const materialization = createAdjustMaterialization(placement.project, {
-          id: item, track: placement.track, operator: offering.value.operator,
-          parameters: offering.value.parameters,
-          at: start, duration: length,
+          id: item, track: placement.track, at: start, duration: length,
+          ...("grade" in offering.value ? { grade: offering.value.grade }
+            : { operator: offering.value.operator, parameters: offering.value.parameters }),
         });
         return commit([...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
       case "process.materialize": {
+        const look = this.#packages.adjust(operation.package, operation.offering)?.value;
+        if (look !== undefined && "grade" in look) {
+          const { items } = operation;
+          if (items.length === 0 || new Set(items).size !== items.length || operation.before !== undefined) {
+            throw new Error("NLE Studio grade requires distinct target Items.");
+          }
+          const index = indexNleComposition(composition);
+          const commands = items.map((id): NleCommand => {
+            const located = index.item(id);
+            if (located === undefined || located.item.kind !== "present" || located.item.picture === undefined) {
+              throw new Error(`NLE Studio grade ${operation.offering} requires Item ${id} to be a Present with Picture in ${composition.id}.`);
+            }
+            const { item, track } = located;
+            if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name ?? track.id}.`);
+            return { kind: "item.replace", item: { ...item, picture: { ...item.picture!, grade: structuredClone(look.grade) } } as typeof item };
+          });
+          return commit(commands, { count: commands.length, ...(items.length === 1 ? { item: items[0] } : {}) });
+        }
         const offering = this.#packages.process(operation.package, operation.offering);
         if (offering === undefined) {
           throw new Error(`NLE Studio Process offering ${operation.package}#${operation.offering} is not selected.`);
@@ -1422,7 +1452,7 @@ export class NleStudioProductSession {
             throw new Error(`NLE Studio Process ${operation.offering} requires Item ${id} to be a Present with ${medium} in ${composition.id}.`);
           }
           const { item, track } = located;
-          if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name}.`);
+          if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name ?? track.id}.`);
           return { kind: "process.add", item: id, medium, process: {
             id: identity("process"), operator, parameters, enabled: true,
             controlTime: timing ?? nleLinearTimeMapping(item.duration),
@@ -1804,16 +1834,9 @@ export function createNleStudioProductProvider(
     async open(project, value) {
       const selected = productInput(value);
       const media = project.media as Partial<NodeProjectMediaService>;
-      const mediaImport: NleStudioMediaImportPort | undefined = typeof media.adoptFile !== "function" ? undefined : {
+      const mediaImport: NleStudioMediaImportPort | undefined = typeof media.adopt !== "function" ? undefined : {
         async adopt(request) {
-          const mediaType = mediaTypeFromFile(request.sourceName);
-          const result = await media.adoptFile!({ ...request, mediaType }, {
-            inspect: (path, context) => inspectMediaFileForAdoption(path, mediaType, {
-              ...(options.mediaTools?.ffprobePath === undefined ? {} : { ffprobePath: options.mediaTools.ffprobePath }),
-              ...(context.signal === undefined ? {} : { signal: context.signal }),
-            }),
-            select: (inspection) => defaultMediaSelection(inspection, mediaType),
-          });
+          const result = await media.adopt!({ ...request, mediaType: mediaTypeFromFile(request.sourceName) });
           return { reference: result.reference };
         },
       };

@@ -17,6 +17,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   readonly fps: number;
   readonly muted: boolean;
   readonly onFrame: (frame: number) => void;
+  readonly onPresented?: (frame: number, at: number) => void;
   readonly onEnd: () => void;
   readonly onError: (message: string) => void;
 }) {
@@ -94,6 +95,9 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         page.samples = samples;
       }
       if (data.transport !== undefined) {
+        if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame)) {
+          callbacks.current.onPresented?.(data.frame, performance.now());
+        }
         const run = running.current;
         if (data.kind === "programme-error" && run !== undefined && run.generation === data.generation && run.transport === data.transport
           && typeof data.message === "string") {

@@ -12,11 +12,13 @@ import type {
   ProjectMediaFiles,
   ProjectMediaServiceListener,
 } from "./types.js";
+import type { ProjectMediaProxies } from "./proxies.js";
 import type { ProjectMediaViews } from "./views.js";
 
 /** One open lifetime for the Media Asset collection in a ProjectHost. */
 export class ProjectMediaService {
   readonly views: ProjectMediaViews | undefined = undefined;
+  readonly proxies: ProjectMediaProxies | undefined = undefined;
   readonly #adapter: ProjectMediaCollectionAdapter;
   readonly #listeners = new Set<ProjectMediaServiceListener>();
   readonly #libraryListeners = new Set<(revision: string) => void>();

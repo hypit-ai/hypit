@@ -15,6 +15,7 @@ import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import { maximumProjectFontBytes } from "@hypit/project/node";
 import { assertExactTemporalValue } from "@hypit/temporal/algebra";
 import { NleStudioProductSession, nleStudioProduct } from "./host.js";
+import { isNleStudioPreviewTier } from "./programme-transport.js";
 import type {
   NleStudioActionRequest,
   NleStudioErrorResponse,
@@ -114,7 +115,15 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     }
     return { kind: request.kind, transition: request.transition };
   }
-  const kinds = new Set(["open", "project", "status", "timeline", "canvas", "media", "media-library", "catalog", "preview", "delivery", "clipboard"]);
+  if (request.kind === "preview") {
+    const { tier } = request;
+    if (keys.some(key => key !== "kind" && key !== "tier")
+      || (tier !== undefined && !isNleStudioPreviewTier(tier))) {
+      throw new Error("NLE Studio preview observation has an invalid output tier.");
+    }
+    return { kind: "preview", ...(tier === undefined ? {} : { tier }) };
+  }
+  const kinds = new Set(["open", "project", "status", "timeline", "canvas", "media", "media-library", "catalog", "delivery", "clipboard"]);
   if (keys.length !== 1 || typeof request.kind !== "string" || !kinds.has(request.kind)) {
     throw new Error("NLE Studio observation kind is invalid.");
   }
@@ -483,7 +492,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     const target = record(request.target, "NLE Studio Audio preview target");
     if (!fields(request, "kind", "target", "version", "blocks", "samplesPerPeak")
       || !fields(target, "kind", "composition") || target.kind !== "composition" || !identity(target.composition)
-      || typeof request.version !== "string" || !/^[a-f0-9]{64}$/u.test(request.version)
+      || typeof request.version !== "string" || request.version.length === 0 || request.version.length > 512
       || !isWaveformPreviewResolution(request.samplesPerPeak) || !Array.isArray(request.blocks)
       || request.blocks.length < 1 || request.blocks.length > 64 || !request.blocks.every(block => integer(block))) {
       throw new Error("Audio source preview requires a Composition, version, PCM resolution and one to 64 block indices.");
@@ -496,7 +505,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
       || (request.samplesPerSecond !== undefined && !isPicturePreviewRate(request.samplesPerSecond)) || !identity(target.composition)
       || (target.kind === "composition" ? !fields(target, "kind", "composition")
         : target.kind !== "component" || !fields(target, "kind", "composition", "item") || !identity(target.item))
-      || typeof request.version !== "string" || !/^[a-f0-9]{64}$/u.test(request.version)
+      || typeof request.version !== "string" || request.version.length === 0 || request.version.length > 512
       || !Array.isArray(request.positions) || request.positions.length < 1 || request.positions.length > 24) {
       throw new Error("Picture source preview requires a target, version and one to 24 positions.");
     }
@@ -781,8 +790,13 @@ async function receiveMediaFile(
   }
 }
 
+// The sandboxed programme document has an opaque origin and no Application credentials; its generation and
+// content-key addresses authorize only the programme bytes they name.
+const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64})$/u;
+
 export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: nleStudioProduct,
+  capabilityRoute: pathname => programmeCapabilityRoute.test(pathname),
   async handle({ request, response, session, pathname, url, signal }) {
     if (!(session instanceof NleStudioProductSession)) {
       throw new Error("NLE Studio adapter received another Product Session kind.");

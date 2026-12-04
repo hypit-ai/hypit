@@ -10,6 +10,8 @@ import { adoptMediaFile, type AdoptMediaFileResult } from "../../node/index.js";
 import {
   ProjectMediaService,
   type ProjectMediaCatalog,
+  type ProjectMediaProxyOptions,
+  type ProjectMediaProxies,
   type ProjectMediaViewExecutor,
   type ProjectMediaViews,
 } from "../index.js";
@@ -18,6 +20,7 @@ import {
   createNodeProjectMediaCollection,
   type NodeProjectMediaCollectionOptions,
 } from "./collection.js";
+import { NodeProjectMediaProxies } from "./proxies.js";
 import { NodeProjectMediaViews } from "./views.js";
 
 /** A source a caller named that the Media Executor could not inspect as the declared media type. */
@@ -32,6 +35,7 @@ export type ProjectMediaInspector = (path: string, mediaType: string, signal?: A
 
 type NodeProjectMediaServiceOptions = NodeProjectMediaCollectionOptions & {
   readonly previews?: ProjectMediaViewExecutor;
+  readonly proxies?: ProjectMediaProxyOptions;
   readonly inspect?: ProjectMediaInspector;
 };
 
@@ -95,6 +99,7 @@ async function exists(path: string): Promise<boolean> {
 /** Node facet of the one Project Media Service owned by a ProjectHost. */
 export class NodeProjectMediaService extends ProjectMediaService {
   override readonly views: ProjectMediaViews | undefined;
+  override readonly proxies: ProjectMediaProxies | undefined;
   readonly #root: string;
   readonly #directory: string;
   readonly #inspect: ProjectMediaInspector | undefined;
@@ -106,6 +111,8 @@ export class NodeProjectMediaService extends ProjectMediaService {
     this.#inspect = options.inspect;
     this.views = options.previews === undefined ? undefined
       : new NodeProjectMediaViews(this, options.previews);
+    this.proxies = options.proxies === undefined ? undefined
+      : new NodeProjectMediaProxies(this, options.proxies);
   }
 
   async #target(request: AdoptProjectMediaRequest, sourceName: string): Promise<MediaAssetReference> {

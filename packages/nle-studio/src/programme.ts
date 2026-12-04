@@ -2,14 +2,14 @@ import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/html-program";
 import type { HtmlFrameExecutor, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/html-video";
-import type { MediaResource } from "@hypit/media";
+import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/media-local";
 import { nleCompositionDuration, type NleProject } from "@hypit/nle";
-import { NleCompilationCache, prepareNleCompilation, prepareNleCompositionAudio, type NlePicturePlacementPart, type NleTransitionPictureEdgeRoom, type PreparedNleCompilation } from "@hypit/nle-delivery";
+import { NleCompilationCache, prepareNleCompilation, prepareNleCompositionAudio, type NlePicturePlacementPart, type NlePreviewMedia, type NleTransitionPictureEdgeRoom, type PreparedNleCompilation } from "@hypit/nle-delivery";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { compareExactTemporalValues, exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import { programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type ProgrammePictureSample } from "./programme-transport.js";
+import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
 import type { NleStudioProgrammeProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "./protocol.js";
 import { studioFramePosition, studioFrameTime } from "./timeline-time.js";
 
@@ -32,8 +32,11 @@ type Programme = {
   readonly controller: AbortController;
   readonly snapshot: NleProject;
   readonly rate: TemporalRate;
+  readonly tier: NleStudioPreviewTier;
   readonly files: ProjectFileReads;
   readonly windows: Map<string, PictureWindow>;
+  readonly usedMedia: Set<string>;
+  readonly resolvedMedia: Map<string, string>;
   compilation?: Promise<PreparedNleCompilation>;
   inputsChanged?: boolean;
 };
@@ -58,15 +61,7 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
     const tracks = composition.tracks.flatMap(track => {
       if (!track.audioEnabled) return [];
       const items = track.items.flatMap<unknown>(item => {
-        if (!item.enabled) return [];
-        if (item.kind === "adjust") {
-          return track.kind === "audio" ? [{
-            kind: "adjust", id: item.id, start: item.start, duration: item.duration,
-            operator: item.operator, parameters: item.parameters, parameterRefs: item.parameterRefs,
-            media: item.media, controlTime: item.controlTime,
-          }] : [];
-        }
-        if (item.audio === undefined) return [];
+        if (!item.enabled || item.kind === "adjust" || item.audio === undefined) return [];
         const processes = (item.audio.processes ?? []).filter(p => p.enabled).map(p => ({
           id: p.id, operator: p.operator, parameters: p.parameters, parameterRefs: p.parameterRefs,
           media: p.media, activeRange: p.activeRange, controlTime: p.controlTime,
@@ -76,22 +71,45 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
           sourceTime: item.sourceTime,
           ...(item.source === "media" ? { asset: item.asset } : {}),
           ...(item.source === "composition" ? { sourceWindow: item.sourceWindow, child: visit(item.composition) } : {}),
+          bus: item.audio.bus,
           processes,
         }];
       });
-      return items.length === 0 ? [] : [{ id: track.id, kind: track.kind, items }];
+      return items.length === 0 ? [] : [{ id: track.id, kind: track.kind, audioBus: track.audioBus, items }];
     });
     const audioTransitions = composition.transitions.filter(t => t.medium === "audio");
-    return { id, duration: nleCompositionDuration(project, composition), tracks, audioTransitions };
+    return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audioBuses, audioTransitions };
   };
   const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
   return JSON.stringify([rate, operatorRecords, visit(compositionId)]);
 }
 
-export function previewCanvas(source: { readonly width: number; readonly height: number }, maximumEdge = 960) {
-  const scale = Math.min(1, maximumEdge / Math.max(source.width, source.height));
-  const even = (value: number) => Math.max(2, Math.floor(value * scale / 2) * 2);
-  return { width: even(source.width), height: even(source.height), background: "#15161b" };
+/**
+ * Scale a Composition canvas by a fixed monitor output tier: full is the Composition
+ * canvas, half and quarter are exact fractions of it. Display scaling is the monitor's
+ * job, so the tier never depends on how large the monitor happens to be. Delivery never
+ * uses this.
+ */
+export function previewCanvas(source: { readonly width: number; readonly height: number },
+  tier: NleStudioPreviewTier = "full") {
+  return previewCanvasAtScale(source, nleStudioPreviewTierScale[tier]);
+}
+
+/** Scale a Composition canvas so its longest edge does not exceed the given extent. */
+export function previewCanvasExtent(source: { readonly width: number; readonly height: number }, maximumEdge: number) {
+  return previewCanvasAtScale(source, Math.min(1, maximumEdge / Math.max(source.width, source.height)));
+}
+
+function previewCanvasAtScale(source: { readonly width: number; readonly height: number }, scale: number) {
+  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
+  const width = even(source.width * scale);
+  const height = Math.max(2, Math.round(width * source.height / source.width / 2) * 2);
+  return { width, height, background: "#15161b" };
+}
+
+/** Preview Media never displays larger than the Composition canvas, so the canvas is the proxy profile. */
+function previewMediaProfile(canvas: { readonly width: number; readonly height: number }): MediaProxyProfile {
+  return { id: `preview-${canvas.width}x${canvas.height}`, maxWidth: canvas.width, maxHeight: canvas.height };
 }
 
 function programmePresentation(program: HtmlProgram, window: PictureWindow) {
@@ -186,6 +204,10 @@ function programmeDriver(generation: string, program: HtmlProgram, window: Pictu
         report({kind:'programme-presented',sequence:request.sequence,frame,frameCount:coverage.frameCount,
           transport:request.transport,samples:reportedSamples?undefined:samples});reportedSamples=true;
       }
+      if(request.kind==='programme-play'&&!controller.signal.aborted){
+        report({kind:'programme-presented',sequence:request.sequence,frame,frameCount:coverage.frameCount,
+          transport:request.transport});
+      }
       if(request.kind==='programme-play'&&coverage.end<coverage.frameCount&&frame>=coverage.end-Math.ceil(options.lookAhead/2)&&prefetched!==coverage.end){
         prefetched=coverage.end;prefetchController=new AbortController();
         const target=prefetched;
@@ -239,7 +261,74 @@ export class NleStudioProgramme {
   readonly #retiring = new Set<Promise<unknown>>();
 
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: HtmlFrameExecutor,
-    readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void) {}
+    readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void) {
+    this.#unsubscribeProxies = host.media.proxies?.subscribe(change => {
+      this.#scheduleProxyRefresh(change.reference, change.profile);
+    });
+  }
+
+  #proxyRefresh: ReturnType<typeof setTimeout> | undefined;
+  readonly #proxyChanges = new Map<string, {
+    readonly reference: { readonly path: string };
+    readonly profile: MediaProxyProfile;
+  }>();
+
+  /** Coalesce finished proxies into one low-priority re-read of the Media the current compilation uses. */
+  #scheduleProxyRefresh(reference: { readonly path: string }, profile: MediaProxyProfile): void {
+    if (this.#proxyChanges.size >= 64) return;
+    this.#proxyChanges.set(reference.path, { reference, profile });
+    if (this.#proxyRefresh !== undefined) return;
+    this.#proxyRefresh = setTimeout(() => {
+      this.#proxyRefresh = undefined;
+      const changes = [...this.#proxyChanges.values()];
+      this.#proxyChanges.clear();
+      this.#refreshProxies(changes);
+    }, 400);
+    this.#proxyRefresh.unref();
+  }
+
+  #refreshProxies(changes: readonly {
+    readonly reference: { readonly path: string };
+    readonly profile: MediaProxyProfile;
+  }[]): void {
+    const value = this.#current;
+    const proxies = this.host.media.proxies;
+    if (value === undefined || proxies === undefined) return;
+    let changed = false;
+    for (const change of changes) {
+      if (!value.usedMedia.has(change.reference.path)) continue;
+      const observation = proxies.observe(change.reference, change.profile);
+      if (observation.state !== "ready") continue;
+      if (value.resolvedMedia.get(change.reference.path) === observation.media.resource.address) continue;
+      changed = true;
+    }
+    if (!changed) return;
+    this.#proxyGeneration += 1;
+    this.onInputsChanged?.();
+  }
+
+  #proxyGeneration = 0;
+  readonly #unsubscribeProxies: (() => void) | undefined;
+
+  /** Bumped whenever a preview proxy becomes readable, so a new preparation may read it. */
+  get proxyGeneration(): number {
+    return this.#proxyGeneration;
+  }
+
+  #previewMedia(value: Programme, canvas: { readonly width: number; readonly height: number }): NlePreviewMedia | undefined {
+    const proxies = this.host.media.proxies;
+    if (proxies === undefined) return undefined;
+    const profile = previewMediaProfile(canvas);
+    return {
+      generation: this.#proxyGeneration,
+      resolve: async (reference, files) => {
+        const resolved = await proxies.resolve(reference, profile, files);
+        value.usedMedia.add(reference.path);
+        value.resolvedMedia.set(reference.path, resolved.media.resource.address);
+        return resolved.media;
+      },
+    };
+  }
 
   #remember(value: Programme | undefined): void {
     if (value === undefined) return;
@@ -271,7 +360,8 @@ export class NleStudioProgramme {
     void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
   }
 
-  select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number, draft?: import("@hypit/nle/surface").NleDraftProjection): NleStudioProgrammeProjection {
+  select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number,
+    draft?: import("@hypit/nle/surface").NleDraftProjection, tier: NleStudioPreviewTier = "full"): NleStudioProgrammeProjection {
     if (this.#current?.key === key && !this.#current.inputsChanged) {
       if (this.#current.files.isCurrent()) return this.#current.projection;
       this.#current.inputsChanged = true;
@@ -280,9 +370,11 @@ export class NleStudioProgramme {
     this.#stopFileCheck();
     if (this.#current !== undefined) this.#remember(this.#current);
     const generation = randomUUID();
-    const projection = { generation, composition, projectRevision, contentRevision: ++this.#revision,
+    const projection = { generation, composition, projectRevision, contentRevision: ++this.#revision, tier,
       ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/index.html` };
-    this.#current = { key, revision: this.#revision, projection, snapshot, rate, controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map() };
+    this.#current = { key, revision: this.#revision, projection, snapshot, rate, tier,
+      controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
+      usedMedia: new Set(), resolvedMedia: new Map() };
     return projection;
   }
 
@@ -308,6 +400,12 @@ export class NleStudioProgramme {
   }
 
   async close(): Promise<void> {
+    this.#unsubscribeProxies?.();
+    if (this.#proxyRefresh !== undefined) {
+      clearTimeout(this.#proxyRefresh);
+      this.#proxyRefresh = undefined;
+    }
+    this.#proxyChanges.clear();
     this.clear();
     await Promise.allSettled(this.#retiring);
   }
@@ -386,9 +484,11 @@ export class NleStudioProgramme {
     const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
     const frames = [...new Set(selected.transitions.map(transition =>
       Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.start, value.rate)))))].sort((a,b) => a-b);
+    const previewMedia = this.#previewMedia(value, selected.canvas);
     return value.compilation ??= prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, cache: this.#compilationCache,
       pictureDemand: { frameRate: value.rate, frames },
+      ...(previewMedia === undefined ? {} : { previewMedia }),
       measurePictures: this.#measurePictures,
     }).finally(() => this.#watchInputs(value));
   }
@@ -432,10 +532,12 @@ export class NleStudioProgramme {
     // preparation lookahead, not an additional frame in the window's visible coverage.
     const sampleEnd = Math.min(window.frameCount, window.end + 1);
     const frames = Array.from({ length: sampleEnd - window.start }, (_, index) => window.start + index);
-    const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.canvas);
+    const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.canvas, value.tier);
+    const previewMedia = this.#previewMedia(value, snapshot.compositions.find(entry => entry.id === composition)!.canvas);
     return window.program ??= prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
       pictureOnly: true, pictureDemand: { frameRate: rate, frames }, cache: this.#compilationCache,
+      ...(previewMedia === undefined ? {} : { previewMedia }),
       measurePictures: this.#measurePictures,
     }).then(compilation => {
       signal.throwIfAborted();

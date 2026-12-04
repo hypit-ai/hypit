@@ -15,6 +15,7 @@ import type { PicturePreviewRate } from "@hypit/media";
 import type { NleAdjustTrackRole, NleComposition, NlePictureLayout } from "@hypit/nle";
 import type { ProjectMediaLibrarySnapshot, ProjectMediaViewRequest, ProjectMediaViewResult } from "@hypit/media-asset/service";
 import type { ExactTemporalValue, TemporalMap, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
+import type { NleStudioPreviewTier } from "./programme-transport.js";
 
 export type NleStudioMediaEntry = {
   readonly id: string;
@@ -80,7 +81,6 @@ export type NleStudioAdjustCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "adjust";
   readonly category: NleAdjustTrackRole;
   readonly role: NleAdjustTrackRole;
-  readonly medium: "picture" | "audio";
   readonly onItem?: "picture" | "audio";
   readonly durationFrames: number;
 };
@@ -113,6 +113,7 @@ export type NleStudioProgrammeProjection = {
   readonly composition: string;
   readonly projectRevision: number;
   readonly document: string;
+  readonly tier: NleStudioPreviewTier;
 };
 
 export type NleStudioTransitionPictureEdgeRoom = {
@@ -250,7 +251,7 @@ export type NleStudioObservationRequest =
   | { readonly kind: "media" }
   | { readonly kind: "media-library" }
   | { readonly kind: "catalog" }
-  | { readonly kind: "preview" }
+  | { readonly kind: "preview"; readonly tier?: NleStudioPreviewTier }
   | { readonly kind: "delivery" }
   | { readonly kind: "action"; readonly handle: string }
   | { readonly kind: "clipboard" };

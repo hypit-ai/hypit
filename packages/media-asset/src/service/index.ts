@@ -1,5 +1,6 @@
 export type * from "./types.js";
 export type * from "./views.js";
+export type * from "./proxies.js";
 export { ProjectMediaService, openProjectMediaService } from "./service.js";
 export * from "./asset-edit.js";
 export {
