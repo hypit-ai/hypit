@@ -897,6 +897,7 @@
 .nle-zoom-slider input::-webkit-slider-thumb { appearance: none; width: 6px; height: 16px; margin-top: -7px; border: 0; border-radius: 3px; background: #fff; box-shadow: 0 0 0 .5px rgba(0,0,0,.25), 0 1px 2px rgba(0,0,0,.35); transition: transform .12s; }
 .nle-zoom-slider:hover input::-webkit-slider-thumb { transform: scaleX(1.3); }
 .nle-zoom-slider input:focus-visible { outline: 1px solid var(--control-focus); border-radius: 4px; }
+.nle-timeline-toolbar .nle-export-trigger { height: 26px; min-height: 26px; padding: 0 10px; font-weight: 540; }
 .nle-timeline-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior-x: none; overflow-anchor: none; scrollbar-width: thin; }
 .nle-timeline-scroll:focus { outline: none; }
 .nle-timeline-scroll :is(.nle-clip, .nle-transition-block):focus-visible { outline: 1px dashed var(--text); outline-offset: 2px; }

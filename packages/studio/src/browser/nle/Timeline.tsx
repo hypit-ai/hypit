@@ -140,8 +140,9 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
   onBindMatte, onRemoveMatte, onDetachAudio,
   canUndo, canRedo, onUndo, onRedo, drop, placement, fileDrop, isSampledMedia, onFreeze,
-  selectedTransition, onSelectTransition, onTransitionResize, ref }: {
+  selectedTransition, onSelectTransition, onTransitionResize, exportControl, ref }: {
   readonly ref?: Ref<HTMLElement>;
+  readonly exportControl?: React.ReactNode;
   readonly selectedTransition: string | undefined;
   readonly onSelectTransition: (id: string) => void;
   readonly onTransitionResize: (id: string, durationFrames: number) => Promise<void>;
@@ -689,6 +690,10 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
         </div>
         <IconButton label={localize("放大", "Zoom in")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, frame)}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
       </div>
+      {exportControl !== undefined && <>
+        <span className="nle-toolbar-separator" aria-hidden="true"/>
+        {exportControl}
+      </>}
     </div>
     <motion.div layoutScroll data-frame-pixels={pixels} data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
       tabIndex={-1} role="region" aria-label={localize("时间线编辑区", "Timeline editor")} data-source-pick={sourcePick !== undefined ? "" : undefined}

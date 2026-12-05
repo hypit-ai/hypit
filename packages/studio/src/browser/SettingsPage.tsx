@@ -1,20 +1,23 @@
 import { useState } from "react";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import {
   refreshExecution,
   updateSettings,
   type ApplicationProjection,
   type ApplicationTheme,
 } from "./api.js";
-import { HypitBrandMark } from "./brand.js";
+import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
+  readonly resolvedTheme: "light" | "dark";
   readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetLocale: (locale: string) => void;
+  readonly onToggleTheme: () => void;
+  readonly onToggleLocale: () => void;
 };
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -42,22 +45,17 @@ export function SettingsPage(props: SettingsPageProps) {
 
   return (
     <div className="settings-shell">
-      <header className="home-header">
-        <div className="home-header-inner">
-          <div className="home-header-left">
-            <button
-              type="button"
-              className="studio-btn-secondary"
-              onClick={() => props.onNavigate("/new-tab")}
-            >
-              <ArrowLeft size={14} />
-              <span>{tr("返回首页", "Home")}</span>
-            </button>
-            <HypitBrandMark compact />
-            <span className="settings-breadcrumb">{tr("设置与引擎诊断", "Settings & Diagnostics")}</span>
-          </div>
-        </div>
-      </header>
+      <Topbar
+        surface="settings"
+        variant="solid"
+        resolvedTheme={props.resolvedTheme}
+        locale={props.locale}
+        capabilities={capabilities}
+        execution={execution}
+        onNavigate={props.onNavigate}
+        onToggleTheme={props.onToggleTheme}
+        onToggleLocale={props.onToggleLocale}
+      />
 
       <main className="settings-main">
         <section className="settings-group">

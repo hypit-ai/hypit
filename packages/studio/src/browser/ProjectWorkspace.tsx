@@ -30,14 +30,12 @@ function NativeTimelineSurface({
   mode,
   locale,
   onModeChange,
-  onRegisterExport,
 }: {
   readonly projectId: string;
   readonly surfaceId: string;
   readonly mode: "timeline" | "comments";
   readonly locale: string;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
-  readonly onRegisterExport: (trigger: (() => void) | undefined) => void;
 }) {
   const [sessionHandle, setSessionHandle] = useState<string>();
   const [error, setError] = useState<string>();
@@ -58,9 +56,8 @@ function NativeTimelineSurface({
       });
     return () => {
       active = false;
-      onRegisterExport(undefined);
     };
-  }, [projectId, onRegisterExport]);
+  }, [projectId]);
 
   if (error) {
     return (
@@ -90,7 +87,6 @@ function NativeTimelineSurface({
         mode={mode}
         onModeChange={onModeChange}
         locale={locale}
-        onRegisterExport={onRegisterExport}
       />
     </Suspense>
   );
@@ -99,7 +95,6 @@ function NativeTimelineSurface({
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const project = props.app.projects.find((item) => item.id === props.projectId);
   const [displayName, setDisplayName] = useState(project?.name ?? props.projectId);
-  const [exportTrigger, setExportTrigger] = useState<(() => void) | undefined>(undefined);
   const surfaceId = getTabSurfaceId();
 
   useEffect(() => {
@@ -111,10 +106,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     document.title = `${displayName} · ${modeLabel} — Hypit`;
   }, [displayName, props.mode]);
 
-  const registerExport = useCallback((fn: (() => void) | undefined) => {
-    setExportTrigger(() => fn);
-  }, []);
-
   const handleModeChange = useCallback((nextMode: WorkspaceMode) => {
     if (nextMode === props.mode) return;
     props.onNavigate(`/projects/${encodeURIComponent(props.projectId)}/${nextMode}`);
@@ -124,20 +115,22 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     return (
       <div className="workspace-shell">
         <Topbar
+          surface="workspace"
           variant="solid"
-          projectId={props.projectId}
-          projectName={props.projectId}
-          activeMode={props.mode}
           resolvedTheme={props.resolvedTheme}
-          themeSetting={props.app.settings.theme}
           locale={props.locale}
           capabilities={props.app.capabilities}
           execution={props.app.execution}
           onNavigate={props.onNavigate}
-          onModeChange={handleModeChange}
           onToggleTheme={props.onToggleTheme}
           onToggleLocale={props.onToggleLocale}
-          onProjectRenamed={setDisplayName}
+          workspace={{
+            projectId: props.projectId,
+            projectName: props.projectId,
+            activeMode: props.mode,
+            onModeChange: handleModeChange,
+            onProjectRenamed: setDisplayName,
+          }}
         />
         <div className="workspace-status-center">
           <p className="studio-muted">Project “{props.projectId}” is not registered.</p>
@@ -152,24 +145,25 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   return (
     <div className={`workspace-shell workspace-shell--${props.mode}`}>
       <Topbar
+        surface="workspace"
         variant={props.mode === "canvas" ? "floating" : "solid"}
-        projectId={props.projectId}
-        projectName={displayName}
-        activeMode={props.mode}
         resolvedTheme={props.resolvedTheme}
-        themeSetting={props.app.settings.theme}
         locale={props.locale}
         capabilities={props.app.capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}
-        onModeChange={handleModeChange}
         onToggleTheme={props.onToggleTheme}
         onToggleLocale={props.onToggleLocale}
-        onProjectRenamed={(nextName) => {
-          setDisplayName(nextName);
-          props.onRefresh();
+        workspace={{
+          projectId: props.projectId,
+          projectName: displayName,
+          activeMode: props.mode,
+          onModeChange: handleModeChange,
+          onProjectRenamed: (nextName) => {
+            setDisplayName(nextName);
+            props.onRefresh();
+          },
         }}
-        onExport={props.mode === "canvas" ? undefined : exportTrigger}
       />
       <main className="workspace-stage">
         {props.mode === "canvas" ? (
@@ -194,7 +188,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
             mode={props.mode}
             locale={props.locale}
             onModeChange={handleModeChange}
-            onRegisterExport={registerExport}
           />
         )}
       </main>

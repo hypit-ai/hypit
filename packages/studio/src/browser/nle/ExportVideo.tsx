@@ -32,15 +32,9 @@ function destinationError(path: string): string | undefined {
 export function ExportVideo({
   session,
   disabled,
-  open,
-  onOpenChange,
-  hideTrigger = false,
 }: {
   session: NleStudioOpenProjection;
   disabled: boolean;
-  open?: boolean;
-  onOpenChange?: (open: boolean) => void;
-  hideTrigger?: boolean;
 }) {
   const [action, setAction] = useState<NleStudioDeliveryActionObservation>();
   const [starting, setStarting] = useState(false);
@@ -138,10 +132,10 @@ export function ExportVideo({
     : `${rendererLabels[execution.renderer]} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
   const progressLabel = visual === undefined ? undefined
     : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
-  return <Dialog.Root {...(open === undefined ? {} : { open })} {...(onOpenChange === undefined ? {} : { onOpenChange })}>
-    {!hideTrigger && <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
+  return <Dialog.Root>
+    <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
       <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>{localize("导出", "Export")}
-    </Dialog.Trigger>}
+    </Dialog.Trigger>
     <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal nle-export-dialog">
       <Dialog.Title>{localize("导出 MP4", "Export MP4")}</Dialog.Title>
       <form onSubmit={event => { event.preventDefault(); void begin(); }}>

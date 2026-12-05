@@ -1,7 +1,6 @@
 * {
   box-sizing: border-box;
 }
-body:has(#studio),
 .nle-workspace {
   font-family:
     "Hanken Grotesk Variable",

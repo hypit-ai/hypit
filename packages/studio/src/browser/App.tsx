@@ -133,11 +133,14 @@ export function App() {
     return (
       <SettingsPage
         app={app}
+        resolvedTheme={resolvedTheme}
         locale={locale}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
         onSetLocale={setLocale}
+        onToggleTheme={toggleTheme}
+        onToggleLocale={toggleLocale}
       />
     );
   }

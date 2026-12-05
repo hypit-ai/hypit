@@ -21,8 +21,6 @@ export type NleWorkspaceProps = {
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
   /** Active application locale synchronized from the Host (`zh-CN` or `en`). */
   readonly locale?: string;
-  /** Registers or clears the Export trigger exposed in the Unified Studio App topbar. */
-  readonly onRegisterExport?: (trigger: (() => void) | undefined) => void;
 };
 
 export function NleWorkspace({
@@ -31,7 +29,6 @@ export function NleWorkspace({
   mode,
   onModeChange,
   locale,
-  onRegisterExport,
 }: NleWorkspaceProps) {
   // Configure before child effects connect to SSE or fetch open projections.
   configureStudioApi({
@@ -51,7 +48,6 @@ export function NleWorkspace({
             key={`${apiBase}:${surfaceId ?? ""}`}
             mode={mode}
             {...(onModeChange === undefined ? {} : { onModeChange })}
-            {...(onRegisterExport === undefined ? {} : { onRegisterExport })}
           />
         </NotificationScope>
       </MotionConfig>

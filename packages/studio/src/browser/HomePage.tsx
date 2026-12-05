@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FolderOpen, Globe, Moon, Pin, Plus, Search, Settings, Sun, Trash2, X } from "lucide-react";
+import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import {
   createProject,
   initializeProject,
@@ -10,8 +10,9 @@ import {
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
-import { CurationPoster, HypitBrandMark } from "./brand.js";
+import { CurationPoster } from "./brand.js";
 import { curationItems, type CurationCategory, type CurationItem } from "./curation.js";
+import { Topbar } from "./Topbar.js";
 
 export type HomePageProps = {
   readonly app: ApplicationProjection;
@@ -237,87 +238,65 @@ export function HomePage(props: HomePageProps) {
 
   return (
     <div className="home-shell">
-      <header className="home-header">
-        <div className="home-header-inner">
-          <div className="home-header-left">
-            <HypitBrandMark />
-            <label className="home-search">
-              <Search size={14} strokeWidth={1.65} aria-hidden="true" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={tr("搜索项目或策展…", "Search projects or curation…")}
-              />
-            </label>
-          </div>
-          <div className="home-header-right">
-            <button
-              type="button"
-              className="studio-btn-primary"
-              onClick={() => {
-                setCreateName("");
-                setCreateMode("timeline");
-                setCreateError("");
-                setCreateOpen(true);
-              }}
-            >
-              <Plus size={14} strokeWidth={2} />
-              <span>{tr("新建项目", "New project")}</span>
-            </button>
-            {capabilities.localFilesystem && (
-              <button
-                type="button"
-                className="studio-btn-secondary"
-                onClick={() => {
-                  setFolderPath("");
-                  setInitIfMissing(false);
-                  setOpenPathError("");
-                  setOpenPathModal(true);
-                }}
-              >
-                <FolderOpen size={14} strokeWidth={1.7} />
-                <span>{tr("打开路径", "Open path")}</span>
-              </button>
-            )}
-            <span className="studio-topbar-divider" aria-hidden="true" />
-            <button
-              type="button"
-              className="studio-chrome-btn"
-              aria-label={tr("切换到 English", "Switch to Chinese")}
-              title={tr("切换到 English", "Switch to Chinese")}
-              onClick={props.onToggleLocale}
-            >
-              <Globe size={15} strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              className="studio-chrome-btn"
-              aria-label={props.resolvedTheme === "dark" ? tr("切换到浅色模式", "Switch to light mode") : tr("切换到深色模式", "Switch to dark mode")}
-              title={props.resolvedTheme === "dark" ? tr("切换到浅色模式", "Switch to light mode") : tr("切换到深色模式", "Switch to dark mode")}
-              onClick={props.onToggleTheme}
-            >
-              {props.resolvedTheme === "dark" ? <Sun size={15} strokeWidth={1.6} /> : <Moon size={15} strokeWidth={1.6} />}
-            </button>
-            <button
-              type="button"
-              className="studio-chrome-btn"
-              aria-label={tr("设置", "Settings")}
-              title={tr("设置", "Settings")}
-              onClick={() => props.onNavigate("/settings")}
-            >
-              <Settings size={15} strokeWidth={1.6} />
-            </button>
-          </div>
-        </div>
-      </header>
+      <Topbar
+        surface="home"
+        variant="solid"
+        resolvedTheme={props.resolvedTheme}
+        locale={props.locale}
+        capabilities={capabilities}
+        execution={props.app.execution}
+        onNavigate={props.onNavigate}
+        onToggleTheme={props.onToggleTheme}
+        onToggleLocale={props.onToggleLocale}
+      />
 
       <main className="home-main">
         {/* Section 1: Projects */}
         <section className="home-section" aria-labelledby="home-projects-heading">
           <div className="home-section-head">
-            <h2 id="home-projects-heading">{tr("我的项目", "Projects")}</h2>
-            <span className="home-section-count">{filteredProjects.length}</span>
+            <div className="home-section-title">
+              <h2 id="home-projects-heading">{tr("我的项目", "Projects")}</h2>
+              <span className="home-section-count">{filteredProjects.length}</span>
+            </div>
+            <div className="home-toolbar">
+              <label className="home-search">
+                <Search size={14} strokeWidth={1.65} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={tr("搜索项目或策展…", "Search projects or curation…")}
+                />
+              </label>
+              <button
+                type="button"
+                className="studio-btn-primary"
+                onClick={() => {
+                  setCreateName("");
+                  setCreateMode("timeline");
+                  setCreateError("");
+                  setCreateOpen(true);
+                }}
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>{tr("新建项目", "New project")}</span>
+              </button>
+              {capabilities.localFilesystem && (
+                <button
+                  type="button"
+                  className="studio-btn-secondary"
+                  onClick={() => {
+                    setFolderPath("");
+                    setInitIfMissing(false);
+                    setOpenPathError("");
+                    setOpenPathModal(true);
+                  }}
+                >
+                  <FolderOpen size={14} strokeWidth={1.7} />
+                  <span>{tr("打开路径", "Open path")}</span>
+                </button>
+              )}
+            </div>
           </div>
           {filteredProjects.length === 0 ? (
             <div className="home-empty-projects">

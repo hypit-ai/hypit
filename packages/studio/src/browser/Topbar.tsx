@@ -1,33 +1,35 @@
 import { useEffect, useState } from "react";
-import { Download, Globe, Moon, Package, RefreshCw, Settings, Sun, X } from "lucide-react";
+import { ChevronDown, Globe, Moon, Package, Pencil, RefreshCw, Settings, Sun, X } from "lucide-react";
 import {
   fetchProjectPackages,
   refreshExecution,
   renameProjectManifest,
   type ApplicationCapabilities,
-  type ApplicationTheme,
   type ExecutionEnvironmentSummary,
   type ProjectPackagesDetail,
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
 
-export type TopbarProps = {
-  readonly variant: "floating" | "solid";
+export type TopbarWorkspaceProps = {
   readonly projectId: string;
   readonly projectName: string;
   readonly activeMode: WorkspaceMode;
+  readonly onModeChange: (mode: WorkspaceMode) => void;
+  readonly onProjectRenamed: (nextName: string) => void;
+};
+
+export type TopbarProps = {
+  readonly surface: "home" | "workspace" | "settings";
+  readonly variant?: "floating" | "solid";
   readonly resolvedTheme: "light" | "dark";
-  readonly themeSetting: ApplicationTheme;
   readonly locale: string;
   readonly capabilities: ApplicationCapabilities;
   readonly execution: readonly ExecutionEnvironmentSummary[];
   readonly onNavigate: (route: string) => void;
-  readonly onModeChange: (mode: WorkspaceMode) => void;
   readonly onToggleTheme: () => void;
   readonly onToggleLocale: () => void;
-  readonly onProjectRenamed: (nextName: string) => void;
-  readonly onExport?: (() => void) | undefined;
+  readonly workspace?: TopbarWorkspaceProps;
 };
 
 type EngineVisualState = "ready" | "action-required" | "unavailable";
@@ -55,11 +57,14 @@ export function Topbar(props: TopbarProps) {
   const en = /^en(?:-|$)/i.test(props.locale);
   const tr = (zh: string, enText: string) => (en ? enText : zh);
   const engine = deriveEngineState(props.execution);
+  const variant = props.variant ?? "solid";
+  const workspace = props.workspace;
 
   const [envOpen, setEnvOpen] = useState(false);
   const [refreshingEnv, setRefreshingEnv] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
-  const [renameDraft, setRenameDraft] = useState(props.projectName);
+  const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState("");
   const [packagesOpen, setPackagesOpen] = useState(false);
@@ -67,29 +72,30 @@ export function Topbar(props: TopbarProps) {
   const [packagesLoading, setPackagesLoading] = useState(false);
 
   useEffect(() => {
-    setRenameDraft(props.projectName);
-  }, [props.projectName]);
+    setRenameDraft(workspace?.projectName ?? "");
+  }, [workspace?.projectName]);
 
   useEffect(() => {
-    if (!packagesOpen) return;
+    if (!packagesOpen || !workspace) return;
     let active = true;
     setPackagesLoading(true);
-    void fetchProjectPackages(props.projectId)
+    void fetchProjectPackages(workspace.projectId)
       .then((detail) => { if (active) setPackagesDetail(detail); })
       .catch(() => undefined)
       .finally(() => { if (active) setPackagesLoading(false); });
     return () => { active = false; };
-  }, [packagesOpen, props.projectId]);
+  }, [packagesOpen, workspace?.projectId]);
 
   const submitRename = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (!workspace) return;
     const next = renameDraft.trim();
     if (!next || renameBusy) return;
     setRenameBusy(true);
     setRenameError("");
     try {
-      const updated = await renameProjectManifest(props.projectId, next);
-      props.onProjectRenamed(updated.name);
+      const updated = await renameProjectManifest(workspace.projectId, next);
+      workspace.onProjectRenamed(updated.name);
       setRenameOpen(false);
     } catch (error) {
       setRenameError(error instanceof Error ? error.message : String(error));
@@ -117,7 +123,7 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <>
-      <header className={`studio-topbar studio-topbar--${props.variant}`} data-studio-topbar>
+      <header className={`studio-topbar studio-topbar--${variant}`} data-studio-topbar data-surface={props.surface}>
         <div className="studio-topbar-left">
           <a
             className="studio-brand-link"
@@ -131,42 +137,80 @@ export function Topbar(props: TopbarProps) {
           >
             <HypitBrandMark />
           </a>
-          <button
-            type="button"
-            className="studio-project-title"
-            title={tr("重命名项目", "Rename project")}
-            onClick={() => {
-              setRenameDraft(props.projectName);
-              setRenameError("");
-              setRenameOpen(true);
-            }}
-          >
-            {props.projectName}
-          </button>
-          <button
-            type="button"
-            className="studio-chrome-btn"
-            aria-label={tr("项目组件包", "Project packages")}
-            title={tr("项目组件包", "Project packages")}
-            onClick={() => setPackagesOpen((open) => !open)}
-          >
-            <Package size={14} strokeWidth={1.65} />
-          </button>
+
+          {props.surface === "workspace" && workspace && (
+            <div className="studio-project-menu-wrap">
+              <button
+                type="button"
+                className="studio-project-title"
+                aria-expanded={projectMenuOpen}
+                aria-haspopup="menu"
+                title={workspace.projectName}
+                onClick={() => setProjectMenuOpen((open) => !open)}
+              >
+                <span className="studio-project-title-text">{workspace.projectName}</span>
+                <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              {projectMenuOpen && (
+                <>
+                  <div className="studio-popover-backdrop" onClick={() => setProjectMenuOpen(false)} />
+                  <div className="studio-project-popover" role="menu" aria-label={tr("项目操作", "Project actions")}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="studio-menu-item"
+                      onClick={() => {
+                        setProjectMenuOpen(false);
+                        setRenameDraft(workspace.projectName);
+                        setRenameError("");
+                        setRenameOpen(true);
+                      }}
+                    >
+                      <Pencil size={13} strokeWidth={1.65} />
+                      <span>{tr("重命名项目", "Rename project")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="studio-menu-item"
+                      onClick={() => {
+                        setProjectMenuOpen(false);
+                        setPackagesOpen(true);
+                      }}
+                    >
+                      <Package size={13} strokeWidth={1.65} />
+                      <span>{tr("项目组件包", "Project packages")}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {props.surface === "settings" && (
+            <span className="studio-topbar-crumb">{tr("设置", "Settings")}</span>
+          )}
+        </div>
+
+        <div className="studio-topbar-center">
+          {props.surface === "workspace" && workspace && (
+            <nav className="studio-mode-tabs" aria-label={tr("工作空间模式", "Workspace modes")}>
+              {tabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className="studio-mode-tab"
+                  aria-current={workspace.activeMode === tab.id ? "page" : undefined}
+                  onClick={() => workspace.onModeChange(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </nav>
+          )}
         </div>
 
         <div className="studio-topbar-right">
-          {props.onExport !== undefined && props.activeMode !== "canvas" && (
-            <button
-              type="button"
-              className="studio-export-btn"
-              onClick={props.onExport}
-              title={tr("导出视频", "Export video")}
-            >
-              <Download size={13} strokeWidth={1.7} />
-              <span>{tr("导出", "Export")}</span>
-            </button>
-          )}
-
           <div className="studio-env-wrap" data-engine-state={engine.state}>
             <button
               type="button"
@@ -245,26 +289,20 @@ export function Topbar(props: TopbarProps) {
           >
             {props.resolvedTheme === "dark" ? <Sun size={14} strokeWidth={1.6} /> : <Moon size={14} strokeWidth={1.6} />}
           </button>
-
-          <span className="studio-topbar-divider" aria-hidden="true" />
-
-          <nav className="studio-mode-tabs" aria-label={tr("工作空间模式", "Workspace modes")}>
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                className="studio-mode-tab"
-                aria-current={props.activeMode === tab.id ? "page" : undefined}
-                onClick={() => props.onModeChange(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </nav>
+          <button
+            type="button"
+            className={`studio-chrome-btn${props.surface === "settings" ? " is-active" : ""}`}
+            aria-current={props.surface === "settings" ? "page" : undefined}
+            aria-label={tr("设置", "Settings")}
+            title={tr("设置", "Settings")}
+            onClick={() => props.onNavigate(props.surface === "settings" ? "/new-tab" : "/settings")}
+          >
+            <Settings size={14} strokeWidth={1.6} />
+          </button>
         </div>
       </header>
 
-      {renameOpen && (
+      {renameOpen && workspace && (
         <div className="studio-modal-backdrop" onClick={() => !renameBusy && setRenameOpen(false)}>
           <div className="studio-modal" role="dialog" aria-label={tr("重命名项目", "Rename project")} onClick={(e) => e.stopPropagation()}>
             <header className="studio-modal-header">
@@ -298,7 +336,7 @@ export function Topbar(props: TopbarProps) {
         </div>
       )}
 
-      {packagesOpen && (
+      {packagesOpen && workspace && (
         <div className="studio-drawer-backdrop" onClick={() => setPackagesOpen(false)}>
           <aside className="studio-drawer" role="dialog" aria-label={tr("项目组件包", "Project packages")} onClick={(e) => e.stopPropagation()}>
             <header className="studio-modal-header">

@@ -155,10 +155,9 @@ function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasD
 export type StudioProps = {
   readonly mode?: "timeline" | "comments";
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
-  readonly onRegisterExport?: (trigger: (() => void) | undefined) => void;
 };
 
-export function Studio({ mode = "timeline", onModeChange, onRegisterExport }: StudioProps = {}) {
+export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
   const locale = useSyncExternalStore(subscribeStudioLocale, getStudioLocale);
   const observedLocale = useRef(locale);
   const reduced = useReducedMotion();
@@ -292,14 +291,6 @@ export function Studio({ mode = "timeline", onModeChange, onRegisterExport }: St
   const [binTab, setBinTab] = useState<BinTab>("assets");
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const reviewing = mode === "comments";
-  const [exportOpen, setExportOpen] = useState(false);
-  const openExportDialog = useCallback(() => setExportOpen(true), []);
-  const canOpenExport = session?.delivery.state === "available" && session.delivery.hasProgramme;
-  useEffect(() => {
-    if (onRegisterExport === undefined) return;
-    onRegisterExport(canOpenExport ? openExportDialog : undefined);
-    return () => onRegisterExport(undefined);
-  }, [canOpenExport, onRegisterExport, openExportDialog]);
   const review = useReviewComments(reviewing ? session?.timeline.scene.composition : undefined);
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
@@ -1304,7 +1295,6 @@ export function Studio({ mode = "timeline", onModeChange, onRegisterExport }: St
     "--nle-bin-preferred": `${panelWidths.bin}px`,
     "--nle-properties-preferred": `${panelWidths.properties}px`,
   } as React.CSSProperties}>
-      <ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict} open={exportOpen} onOpenChange={setExportOpen} hideTrigger/>
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
         <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal">
           <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
@@ -1470,6 +1460,7 @@ export function Studio({ mode = "timeline", onModeChange, onRegisterExport }: St
         onRemoveMatte={matte => place({ ...operationContext, kind: "matte.remove", matte })}
         onEditGroup={editGroup}
         onDetachAudio={item => place({ ...operationContext, kind: "audio.detach", item })}
+        exportControl={<ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>}
         onUndo={() => replay("undo")}
         onRedo={() => replay("redo")}/></AnimatePresence></div>
       </div>
