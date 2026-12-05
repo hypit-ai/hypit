@@ -1,0 +1,88 @@
+{
+  "id": "openai/gpt-image-2.5-sunburst-text-to-image",
+  "title": "GPT Image 2.5 Sunburst Text to Image",
+  "protocol": "image-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "auto",
+        "1:1",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "5:4",
+        "4:5",
+        "16:9",
+        "9:16",
+        "2:1",
+        "1:2",
+        "21:9",
+        "9:21",
+        "27:16",
+        "16:27",
+        "9:8",
+        "8:9"
+      ],
+      "default": "1:1"
+    },
+    {
+      "name": "resolution",
+      "kind": "choice",
+      "choices": [
+        "1K",
+        "2K",
+        "4K"
+      ],
+      "default": "1K"
+    },
+    {
+      "name": "background",
+      "kind": "choice",
+      "choices": [
+        "auto",
+        "opaque",
+        "transparent"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "outputFormat",
+      "kind": "choice",
+      "choices": [
+        "png",
+        "jpeg",
+        "webp"
+      ],
+      "default": "png"
+    },
+    {
+      "name": "n",
+      "kind": "number",
+      "unit": "images",
+      "default": 1,
+      "range": [
+        1,
+        1
+      ],
+      "step": 1
+    }
+  ]
+}

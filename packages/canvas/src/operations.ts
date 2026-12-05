@@ -17,9 +17,7 @@ import {
   type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasRecipeNode,
   type CanvasSelection, type CanvasValue, type MediaReference,
 } from "./document.js";
-import {
-  defaultModelPresentation, localizePresentationModel, readModelPresentation, type CanvasField, type ModelPresentation,
-} from "./presentation.js";
+import { localizeModelFields, type CanvasField } from "./fields.js";
 import { requestDependencies, type CanvasService, type CanvasSnapshot } from "./service.js";
 import type { CanvasCommand } from "./transaction.js";
 
@@ -48,10 +46,10 @@ export type CanvasAdoptionRequest = {
 export type CanvasModel = {
   readonly id: string;
   readonly title: string;
+  readonly protocol: string;
   readonly status: CapabilityStatus;
   readonly media: CanvasMedia;
   readonly authoring: readonly CanvasField[];
-  readonly presentation: ModelPresentation;
   /** Limits the Endpoint a request uses by default states about these fields; empty until an Environment is consulted. */
   readonly restrictions: readonly FieldRestriction[];
 };
@@ -67,16 +65,25 @@ export type CanvasEnvironmentCatalog = {
   readonly capabilities: readonly { readonly capability: string; readonly endpoints: readonly ExecutionEndpointProjection[] }[];
 };
 
-/** Compile one Catalog descriptor as a Canvas model: it must publish exactly one image, video or audio output. */
+/** Protocols Canvas offers as generative recipe cards (processing/analysis tools like matting & transcription stay outside Canvas). */
+const canvasProtocols: ReadonlySet<string> = new Set([
+  "image-generation.v1",
+  "video-generation.v1",
+  "speech-synthesis.v1",
+  "voice-design.v1",
+  "voice-clone.v1",
+]);
+
+/** Compile one Catalog descriptor as a Canvas model: it must use a generative protocol and publish one image, video or audio output. */
 function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefined {
+  if (!canvasProtocols.has(descriptor.protocol)) return undefined;
   const model = compileCapability(descriptor);
   const outputs = Object.entries(model.outputs).filter(([, output]) => output.media !== undefined);
   const media = outputs[0]?.[1].media;
   if (outputs.length !== 1 || media === undefined) return undefined;
-  const presentation = readModelPresentation(descriptor.presentation ?? defaultModelPresentation(model.authoring), model);
   return {
     model, messages: descriptor.messages, publicationOutput: outputs[0]![0],
-    description: { id: model.id, title: model.title, status: descriptor.status, media, authoring: model.authoring, presentation, restrictions: [] },
+    description: { id: model.id, title: model.title, protocol: descriptor.protocol, status: descriptor.status, media, authoring: model.authoring, restrictions: [] },
   };
 }
 
@@ -148,15 +155,7 @@ function mediaRolesCompatible(sourceRole?: ModelMediaRole, targetRole?: ModelMed
 
 function mediaFieldOrder(registered: RegisteredModel | undefined): readonly string[] {
   if (!registered) return [];
-  const ordered = registered.description.presentation.surface.media.map(item => item.field);
-  const seen = new Set(ordered);
-  for (const field of registered.model.authoring ?? []) {
-    if (isMediaField(field) && !seen.has(field.name)) {
-      ordered.push(field.name);
-      seen.add(field.name);
-    }
-  }
-  return ordered;
+  return registered.model.authoring.filter(isMediaField).map(field => field.name);
 }
 
 function canvasValueKey(value: CanvasValue): string {
@@ -301,8 +300,11 @@ export class CanvasOperations {
   #localizeModel(registered: RegisteredModel, locale?: string): CanvasModel {
     const { description, messages } = registered;
     const message = (key: string, fallback = "") => localMessage(messages, locale, key, fallback);
-    const localized = localizePresentationModel(description.authoring, description.presentation, description.media, message, locale);
-    return { ...description, title: message("title", description.title), authoring: localized.authoring, presentation: localized.presentation };
+    return {
+      ...description,
+      title: message("title", description.title),
+      authoring: localizeModelFields(description.authoring, description.media, message, locale),
+    };
   }
 
   /** The Endpoints an Environment's Catalog lists for the model. */
@@ -529,7 +531,7 @@ export class CanvasOperations {
         next.set(name, binding);
       }
 
-      // 3. Gather all non-explicit source media inputs in source presentation order.
+      // 3. Gather all non-explicit source media inputs in source authoring order.
       const mediaNames = [
         ...sourceOrder.filter(name => !explicit.has(name) && candidateInputs.has(name) && isMediaBinding(candidateInputs.get(name)!)),
         ...[...candidateInputs.keys()].filter(name => !explicit.has(name) && !sourceOrder.includes(name) && isMediaBinding(candidateInputs.get(name)!)),
@@ -595,7 +597,7 @@ export class CanvasOperations {
         }
       }
 
-      // 3b. Role-aware cross-slot carryover in target presentation order (single <-> list, frames <-> references, etc.).
+      // 3b. Role-aware cross-slot carryover in target authoring order (single <-> list, frames <-> references, etc.).
       const targetMediaOrder = [
         ...targetOrder.filter(name => targetByName.has(name)),
         ...fields.filter(field => isMediaField(field) && !targetOrder.includes(field.name)).map(field => field.name),

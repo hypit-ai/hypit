@@ -86,14 +86,15 @@ hypit canvas create generation/opening.canvas.json --name Opening
 hypit canvas open generation/opening.canvas.json
 hypit auth login
 hypit execution doctor
-hypit execution quote @hypit/gpt-image/gpt-image-2 --input request.json
+hypit execution quote openai/gpt-image-2 --input request.json
 ```
 
 The execution service runs independently on the local machine. Use `hypit execution start` to run it
 in the foreground. ApplicationHost and the execution CLI connect to the same default HypiHub environment.
 Use `hypit execution resource <invocation> --output <name> --resource <name> --to <file>` to save an exact published file.
 
-For Canvas Model package selection, see [Canvas Studio setup](packages/canvas-studio/README.md).
+`hypit execution capabilities` lists the Environment's model Catalog and, per model, which Endpoints can run it.
+For Canvas models, see [Canvas Studio setup](packages/canvas-studio/README.md).
 
 The Node Host uses ordinary `PATH` lookup for FFmpeg/FFprobe and the local browser
 defaults. An embedding or launcher may select explicit executables with `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`,
@@ -130,12 +131,12 @@ const lease = environment.connect();
 try {
   const { client } = lease;
   const still = await generate(client, {
-    capability: "@hypit/gpt-image/gpt-image-2",
+    capability: "openai/gpt-image-2",
     input: { mode: "text", prompt: "A quiet mountain lake at dawn", aspectRatio: "16:9" },
   });
   const firstFrame = await client.openResource(still, "image", "image-1");
   const shot = await generate(client, {
-    capability: "@hypit/seedance/seedance-2.5-flash",
+    capability: "bytedance/seedance-2.5-flash",
     input: {
       mode: "frames", prompt: "Glide slowly across the water", duration: 4,
       firstFrame: { resource: "opening-frame" },

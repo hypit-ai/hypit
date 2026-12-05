@@ -200,7 +200,10 @@ strong { font-weight: 560; }
 .canvas-notice {
   position: fixed;
   bottom: 16px;
-  right: 16px;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  margin-inline: auto;
   z-index: 180;
   display: flex;
   align-items: flex-start;

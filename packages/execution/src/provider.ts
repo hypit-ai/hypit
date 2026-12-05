@@ -1,4 +1,6 @@
-import type { EndpointQuote, ExecutionResourceSource, InvocationFailure, JsonValue, PublicationResource, QuoteInputs } from "./index.js";
+import type {
+  EndpointQuote, EndpointSupport, ExecutionResourceSource, InvocationFailure, JsonValue, PublicationResource, QuoteInputs,
+} from "./index.js";
 import type { Capability, InvocationInputs } from "./model.js";
 
 export type ProviderReceipt = {
@@ -46,8 +48,15 @@ export type ProviderOutputs = { readonly status: "complete"; readonly values: Re
 export type ProviderCollection = ProviderPending | ProviderFailure | ProviderOutputs;
 
 type EndpointBase<Request extends JsonValue> = {
+  /** Provider identity, shared by the Endpoints one Provider adapter binds. */
   readonly id: string;
+  readonly title: string;
   readonly capability: Capability<Request>;
+  /**
+   * State, from the Provider's own evidence, whether this model can run and within which limits. Implementations
+   * cache that evidence; an Endpoint without this method runs every request its model accepts.
+   */
+  support?(signal: AbortSignal): Promise<EndpointSupport>;
   /** Validate deployment constraints before staging inputs or submitting work. */
   check?(request: Request, inputs: InvocationInputs): void;
   quote?(request: Request, inputs: QuoteInputs, signal: AbortSignal): Promise<EndpointQuote>;
@@ -80,7 +89,9 @@ export function bindProviderEndpoint<Request extends JsonValue>(endpoint: Provid
     ({ ...context, request: endpoint.capability.readRequest(context.request) });
   const base = {
     id: endpoint.id,
+    title: endpoint.title,
     capability: endpoint.capability,
+    ...(endpoint.support === undefined ? {} : { support: endpoint.support.bind(endpoint) }),
     ...(endpoint.check === undefined ? {} : {
       check: (input: JsonValue, inputs: InvocationInputs) => endpoint.check!(endpoint.capability.readRequest(input), inputs),
     }),

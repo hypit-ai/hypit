@@ -1,0 +1,27 @@
+{
+  "id": "fishaudio/s2.1-pro-free",
+  "title": "Fish Audio S2.1 Pro Free",
+  "protocol": "speech-synthesis.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "text",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "voice",
+      "kind": "text",
+      "maxLength": 256
+    },
+    {
+      "name": "format",
+      "kind": "choice",
+      "choices": [
+        "mp3",
+        "opus"
+      ],
+      "default": "mp3"
+    }
+  ]
+}

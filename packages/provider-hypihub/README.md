@@ -1,10 +1,10 @@
 # @hypit/provider-hypihub
 
-`createHypiHubEndpoints({ id, credential })` binds the implemented Capability contracts to a HypiHub OAuth
-connection. Automated deployments can supply an API key with `createHypiHubEndpoints({ id, apiKey })`.
-Configure capability selection and concurrency in the surrounding Execution Environment.
-`openNodeHypiHubEnvironment` from `@hypit/hypit/execution/node` supplies the default local storage and
-account limits.
+`createHypiHubProvider({ id, credential, catalog })` binds one HypiHub account as Endpoints for the models of an
+Execution Environment's Capability Catalog. Automated deployments can supply an API key in place of `credential`.
+Configure the Catalog subset and concurrency in the surrounding Execution Environment.
+`openNodeHypiHubEnvironment` from `@hypit/hypit/execution/node` loads the Catalog and supplies the default local
+storage and account limits.
 
 ## Connect a HypiHub account
 
@@ -33,23 +33,26 @@ The Hypit distribution exposes this connection on its shared local Host.
 ```sh
 hypit auth login
 hypit execution doctor
-hypit execution quote @hypit/gpt-image/gpt-image-2 --input request.json --json
+hypit execution quote openai/gpt-image-2 --input request.json --json
 ```
 
-`doctor` checks the credential and the account's model catalogue without rotating the token. `quote` returns
-a service estimate when the request supplies the required billing inputs, and a pricing scheme with missing
-inputs otherwise. The request file contains the same Model input accepted by `execution submit`.
+`doctor` checks the credential and the account's model catalogue without rotating the token. `quote` computes the
+price locally from the retail rate card on the model's catalogue entry, following HypiHub's billing formula, and
+sends no pricing request. It returns the amount in HypiHub credits and USD when the request supplies every metered
+quantity, and the unit rates with the missing quantities named otherwise. HypiHub's admission remains the authority
+that reserves and settles the charge. The request file contains the same Model input accepted by `execution submit`.
 
-## Supported capabilities
+## Supported models
 
-- Video jobs cover the five Seedance models, PixVerse V6 and C1, MiniMax H3, Grok Imagine Video and 1.5
-  Preview, Bach 1.0 Pro and Volcengine portrait matting.
-- Image jobs cover GPT Image 2, GPT Image 2.5 Flare and Sunburst, Nano Banana 2, 2 Lite and Pro, and
-  Seedream 5 Lite and Pro. Text and edit operations select the matching service route.
-- Direct responses cover Fish Audio and MiMo speech and WhisperX transcription. WhisperX uses the service's
-  saved-transcription lookup when the response provides a durable receipt.
+The adapter translates the video-generation, image-generation, speech-synthesis, voice-design, voice-clone,
+video-matting and transcription protocols, so it binds every Catalog model using them. Which of those models the
+account can run, and within which limits, comes from HypiHub's own model catalogue (`/v1/models`): a model is
+available when a card lists its Catalog id among its names, and the card's variants narrow modes, resolutions, aspect
+ratios, durations, reference counts and tool parameters. A model no card lists is reported unavailable with that
+reason. `hypit execution capabilities` shows the result per model.
 
-The adapter reads the selected account's model card before preparing or uploading inputs. Reference files
-use HypiHub's negotiated upload transport, or the model's inline input format where required. Job submission
-uses the Invocation ID as the idempotency key. Collection obtains fresh asset URLs with the job receipt and
-streams the assets into the Invocation's Publication.
+The adapter reads the model's card before preparing or uploading inputs, and sends the card's own model id. Reference
+files use HypiHub's negotiated upload transport, or the inline encoding the card states. Job submission uses the
+Invocation ID as the idempotency key. Collection obtains fresh asset URLs with the job receipt and streams the assets
+into the Invocation's Publication. Transcription uses the service's saved-transcription lookup when the response
+provides a durable receipt.

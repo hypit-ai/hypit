@@ -1,0 +1,201 @@
+{
+  "id": "bytedance/seedance-2",
+  "title": "Seedance 2.0",
+  "protocol": "video-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "frames",
+        "references"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "duration",
+      "kind": "number",
+      "unit": "seconds",
+      "required": true,
+      "numberChoices": [
+        -1,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "choiceLabels": {
+        "-1": "auto"
+      },
+      "default": 5
+    },
+    {
+      "name": "resolution",
+      "kind": "choice",
+      "choices": [
+        "480p",
+        "720p",
+        "1080p",
+        "4k"
+      ],
+      "default": "720p"
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "1:1",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "21:9",
+        "adaptive"
+      ],
+      "default": "9:16",
+      "overrides": [
+        {
+          "when": {
+            "field": "mode",
+            "equals": "frames"
+          },
+          "choices": [
+            "1:1",
+            "4:3",
+            "3:4",
+            "16:9",
+            "9:16",
+            "21:9",
+            "adaptive"
+          ],
+          "default": "9:16"
+        }
+      ]
+    },
+    {
+      "name": "firstFrame",
+      "kind": "resource",
+      "media": "image",
+      "role": "frame",
+      "when": {
+        "field": "mode",
+        "equals": "frames"
+      },
+      "required": true
+    },
+    {
+      "name": "lastFrame",
+      "kind": "resource",
+      "media": "image",
+      "role": "frame",
+      "when": {
+        "field": "mode",
+        "equals": "frames"
+      }
+    },
+    {
+      "name": "referenceImages",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 9
+    },
+    {
+      "name": "referenceVideos",
+      "kind": "resources",
+      "media": "video",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 3
+    },
+    {
+      "name": "referenceAudios",
+      "kind": "resources",
+      "media": "audio",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 3,
+      "mediaTypes": [
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp3"
+      ]
+    },
+    {
+      "name": "generateAudio",
+      "kind": "boolean",
+      "default": true
+    },
+    {
+      "name": "webSearch",
+      "kind": "boolean",
+      "when": {
+        "field": "mode",
+        "equals": "text"
+      },
+      "default": false
+    },
+    {
+      "name": "seed",
+      "kind": "number",
+      "range": [
+        -1,
+        2147483647
+      ],
+      "step": 1
+    }
+  ],
+  "constraints": {
+    "requireAnyOf": [
+      {
+        "fields": [
+          "referenceImages",
+          "referenceVideos",
+          "referenceAudios"
+        ],
+        "when": {
+          "field": "mode",
+          "equals": "references"
+        },
+        "message": "References mode requires one or more references."
+      }
+    ],
+    "requiresOther": [
+      {
+        "field": "referenceAudios",
+        "anyOf": [
+          "referenceImages",
+          "referenceVideos"
+        ],
+        "message": "Audio references require at least one image or video reference."
+      }
+    ]
+  }
+}

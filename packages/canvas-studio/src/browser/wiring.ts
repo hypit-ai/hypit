@@ -3,6 +3,7 @@ import type { JsonValue } from "@hypit/execution";
 import { evaluateModelFields, type EffectiveModelField } from "@hypit/execution/model";
 import type { Connection } from "@xyflow/react";
 import type { CanvasModel, CanvasStudioCatalog } from "../protocol.js";
+import { resolveModelLayout } from "./modelLayout.js";
 import { cardSize } from "./placement.js";
 
 export type Catalog = CanvasStudioCatalog;
@@ -79,14 +80,12 @@ export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undef
   const model = catalog.models.find(item => item.id === node.recipe.model);
   if (!model) return undefined;
   const fields = activeFields(node, model);
-  const byName = new Map(fields.map(field => [field.name, field]));
+  const layout = resolveModelLayout(model, fields);
   const parts: string[] = [model.title];
   let specs = 0;
-  for (const barItem of model.presentation.surface.bar) {
+  for (const { field } of layout.bar) {
     if (specs >= 2) break;
-    if (barItem.control === "toggle" || barItem.field === "mode") continue;
-    const field = byName.get(barItem.field);
-    if (!field || field.kind === "boolean") continue;
+    if (field.kind === "boolean" || field.name === "mode") continue;
     const binding = node.recipe.inputs[field.name];
     const raw = binding && "value" in binding ? binding.value : field.default;
     if (raw === undefined || raw === null || raw === "") continue;
@@ -102,16 +101,15 @@ export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | u
   if (!("recipe" in node) || node.media !== "audio") return undefined;
   const model = catalog.models.find(item => item.id === node.recipe.model);
   const fields = model ? activeFields(node, model) : [];
-  const byName = new Map(fields.map(field => [field.name, field]));
-  const contentOrder = model?.presentation.surface.content.map(item => item.field) ?? [];
+  const layout = resolveModelLayout(model, fields);
+  const contentFields = layout.content.map(block => block.field);
   const preferred = [
-    ...contentOrder.filter(name => name === "text" || name === "prompt"),
-    ...contentOrder.filter(name => name !== "text" && name !== "prompt"),
+    ...contentFields.filter(field => field.name === "text" || field.name === "prompt"),
+    ...contentFields.filter(field => field.name !== "text" && field.name !== "prompt"),
   ];
-  for (const name of preferred) {
-    const field = byName.get(name);
-    if (field?.disabled) continue;
-    const binding = node.recipe.inputs[name];
+  for (const field of preferred) {
+    if (field.disabled) continue;
+    const binding = node.recipe.inputs[field.name];
     if (binding && "value" in binding && typeof binding.value === "string") {
       const cleaned = binding.value.replace(/\s+/gu, " ").trim();
       if (cleaned) return cleaned;

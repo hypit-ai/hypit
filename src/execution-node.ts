@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { openLocalExecutionEnvironment } from "@hypit/execution/node";
+import { builtInCapabilitiesDirectory, loadCapabilityCatalog, openLocalExecutionEnvironment } from "@hypit/execution/node";
 import { createHypiHubProvider, type HypiHubAuthentication, type HypiHubOptions } from "@hypit/provider-hypihub";
 import type { ExecutionEnvironment } from "@hypit/execution";
 import { nodeHypitDataRoot } from "./node-data-root.js";
@@ -12,35 +12,39 @@ export { nodeHypitDataRoot } from "./node-data-root.js";
 export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyof HypiHubAuthentication> & HypiHubAuthentication & {
   readonly dataRoot?: string;
   readonly accountConcurrency?: number;
-  /** Optional configured capability subset, using exact Model Capability IDs. */
+  /** Optional configured subset of the Capability Catalog, by model id. */
   readonly capabilities?: readonly string[];
-  /** Optional narrower in-flight limits, by exact Model Capability ID. */
+  /** Optional narrower in-flight limits, by model id. */
   readonly modelConcurrency?: Readonly<Record<string, number>>;
 };
 
-/** Select the HypiHub account and capability subset for this environment deployment. */
+/** Catalog directories in precedence order: the bundled descriptors, then the user's own under the Hypit data root. */
+export function nodeCapabilityCatalogDirectories(): readonly string[] {
+  return [builtInCapabilitiesDirectory, join(nodeHypitDataRoot(), "capabilities")];
+}
+
+/** Select the HypiHub account and Catalog subset for this environment deployment. */
 export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<ExecutionEnvironment> {
   const { dataRoot, accountConcurrency = 1, modelConcurrency = {}, capabilities, ...provider } = options;
-  const hypihub = createHypiHubProvider({ ...provider, id: "hypihub" });
-  const available = hypihub.endpoints;
-  const selected = capabilities === undefined ? available : capabilities.map(capability => {
-    const endpoint = available.find(item => item.capability.id === capability);
-    if (endpoint === undefined) throw new Error(`HypiHub does not implement Capability ${capability}.`);
-    return endpoint;
+  const loaded = await loadCapabilityCatalog(nodeCapabilityCatalogDirectories());
+  const catalog = capabilities === undefined ? loaded.descriptors : capabilities.map(capability => {
+    const descriptor = loaded.descriptors.find(item => item.id === capability);
+    if (descriptor === undefined) throw new Error(`The Capability Catalog does not describe ${capability}.`);
+    return descriptor;
   });
-  const configured = new Set(selected.map(item => item.capability.id));
+  const configured = new Set(catalog.map(item => item.id));
   for (const capability of Object.keys(modelConcurrency)) {
     if (!configured.has(capability)) throw new Error(`HypiHub model limit refers to unselected Capability ${capability}.`);
   }
+  const hypihub = createHypiHubProvider({ ...provider, id: "hypihub", catalog });
   const limits = Object.entries(modelConcurrency).sort(([a], [b]) => a.localeCompare(b));
-  const claims = new Map(limits.map(([capability, limit]) => [
-    capability, { id: capability.replace(/^@hypit\//u, "").replaceAll("/", "."), limit },
-  ]));
+  const claims = new Map(limits.map(([capability, limit]) => [capability, { id: capability.replaceAll("/", "."), limit }]));
   const environment = await openLocalExecutionEnvironment({
     title: "HypiHub",
     dataRoot: dataRoot ?? join(nodeHypitDataRoot(), "execution", "hypihub"),
+    catalog,
     capacities: { account: accountConcurrency, ...Object.fromEntries([...claims.values()].map(claim => [claim.id, claim.limit])) },
-    endpoints: selected.map(endpoint => {
+    endpoints: hypihub.endpoints.map(endpoint => {
       const model = claims.get(endpoint.capability.id);
       return { endpoint, claims: model === undefined ? ["account"] : ["account", model.id] };
     }),
@@ -49,12 +53,12 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     projection: environment.projection,
     connect: () => environment.connect(),
     close: () => environment.close(),
-    doctor: (capability, signal) => {
+    doctor: async (capability, signal) => {
       if (capability !== undefined && !configured.has(capability)) {
-        return Promise.resolve([{ severity: "error", code: "capability-unselected",
-          message: `Environment ${environment.projection.id} does not offer ${capability}.` }]);
+        return [{ severity: "error", code: "capability-unselected",
+          message: `Environment ${environment.projection.id} does not offer ${capability}.` }];
       }
-      return hypihub.doctor(capability === undefined ? [...configured] : [capability], signal);
+      return [...loaded.findings, ...await hypihub.doctor(capability === undefined ? [...configured] : [capability], signal)];
     },
   };
 }

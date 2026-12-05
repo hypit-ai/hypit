@@ -1,25 +1,24 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { Popover } from "@base-ui/react/popover";
+import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { AudioLines, Dices, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, Minus, MousePointer2, Plus, Settings2, Unlink, Upload, X } from "lucide-react";
-import type {
-  CanvasCommand, CanvasDocument, CanvasExtendedFieldItem, CanvasExtendedItem, CanvasNode, CanvasValue,
-} from "@hypit/canvas";
+import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
+import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasValue } from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
 import type { CanvasModel } from "../protocol.js";
 import { NodePanel } from "./NodePanel.js";
 import { MediaPicker } from "./MediaPicker.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { GenerationActions } from "./GenerationActions.js";
-import { GenerationSettings, optionLabel, type GenerationSetting } from "./GenerationSettings.js";
-import { expandMotion, popupMotion } from "./motion.js";
+import { GenerationSettings, SwitchControl } from "./GenerationSettings.js";
+import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
+import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton, Picker, t } from "./ui.js";
 import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
 
-const labelFor = (field: Field, explicit?: string) => explicit ?? field.label ?? fieldLabel(field.name);
+const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
 export type PickTarget = { node: string; field: string; index?: number };
 
 function bindingCommand(node: Recipe, field: Field, value: CanvasValue, index?: number) {
@@ -108,16 +107,11 @@ function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, re
   </>;
 }
 
-type ResolvedMediaSlot = {
-  readonly field: Field;
-  readonly label: string;
-};
-
-function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pick, busy, missing }: {
-  node: Recipe; slot: ResolvedMediaSlot; board: CanvasDocument; catalog: Catalog; revision: string;
-  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; missing: boolean;
+function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pick, busy }: {
+  node: Recipe; field: Field; board: CanvasDocument; catalog: Catalog; revision: string;
+  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
 }) {
-  const { field, label } = slot;
+  const label = labelFor(field);
   const [dragging, setDragging] = useState<number>();
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -143,7 +137,7 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
     writeList(next);
   };
 
-  return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}${missing ? " is-missing" : ""}`}>
+  return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}`}>
     <span className="generation-reference-label">
       <span>{label}</span>
       {list && <span className="canvas-reference-capacity" role="status">{uploading ? t("Importing…", "导入中…")
@@ -206,26 +200,16 @@ function ReferenceFieldGroup({ node, slot, board, catalog, revision, locate, pic
   </div>;
 }
 
-function SurfaceMediaBar({ node, slots, board, catalog, revision, locate, pick, busy, missingInputs }: {
-  node: Recipe; slots: readonly ResolvedMediaSlot[]; board: CanvasDocument; catalog: Catalog; revision: string;
-  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; missingInputs: ReadonlySet<string>;
+function SurfaceMediaBar({ node, slots, board, catalog, revision, locate, pick, busy }: {
+  node: Recipe; slots: readonly Field[]; board: CanvasDocument; catalog: Catalog; revision: string;
+  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
 }) {
   if (!slots.length) return null;
   return <div className="generation-reference-groups">
-    {slots.map(slot => <ReferenceFieldGroup key={slot.field.name} node={node} slot={slot}
-      board={board} catalog={catalog} revision={revision} missing={missingInputs.has(slot.field.name)}
+    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field}
+      board={board} catalog={catalog} revision={revision}
       locate={locate} pick={pick} busy={busy}/>)}
   </div>;
-}
-
-function SwitchControl({ checked, disabled, label, compact = false, onChange }: {
-  checked: boolean; disabled: boolean; label: string; compact?: boolean; onChange: (next: boolean) => void;
-}) {
-  return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
-    className={`canvas-switch${checked ? " is-checked" : ""}${compact ? " is-sm" : ""}`}
-    onClick={() => onChange(!checked)}>
-    <span className="canvas-switch-thumb" aria-hidden="true"/>
-  </button>;
 }
 
 function mediaOptions(node: Exclude<CanvasNode, Recipe>, catalog: Catalog) {
@@ -271,10 +255,12 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   close: () => void; locate: (id: string) => void; pick: (target: PickTarget) => void; refresh: () => void;
   expanded: boolean; setExpanded: (next: boolean) => void;
 }) {
-  const [advanced, setAdvanced] = useState(false);
-  // Inputs the latest quote reports as missing; editing them highlights the field itself.
+  const [extraOpen, setExtraOpen] = useState(false);
+  const composerRef = useRef<HTMLElement>(null);
+  const extraTrayRef = useRef<HTMLDivElement>(null);
+  const { getViewport, setViewport } = useReactFlow();
+  const store = useStoreApi();
   const [missingInputs, setMissingInputs] = useState<ReadonlySet<string>>(() => new Set());
-  // The quote effect reports needs on every new receipt, so this stays one callback for the Composer's lifetime.
   const applyNeeds = useCallback((next: readonly string[]) => {
     setMissingInputs(current => {
       const fields = new Set(next);
@@ -283,47 +269,42 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   }, []);
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
+  useLayoutEffect(() => {
+    if (!extraOpen || expanded) return;
+    const composer = composerRef.current;
+    const tray = extraTrayRef.current;
+    const { domNode, nodeLookup } = store.getState();
+    const renderer = domNode?.querySelector(".react-flow__renderer");
+    if (!composer || !tray || !renderer) return;
+    const panelRect = composer.getBoundingClientRect();
+    const viewRect = renderer.getBoundingClientRect();
+    const trayHeight = tray.scrollHeight;
+    if (trayHeight <= 0) return;
+    const projectedBottom = panelRect.bottom + 6 + trayHeight;
+    const overflow = projectedBottom - (viewRect.bottom - 16);
+    if (overflow <= 0) return;
+    const viewport = getViewport();
+    const rfNode = nodeLookup.get(node.id);
+    let clampSlack = 0;
+    if (rfNode) {
+      const nodeBottom = viewRect.top + (rfNode.internals.positionAbsolute.y + (rfNode.measured.height ?? rfNode.height ?? 0)) * viewport.zoom + viewport.y;
+      const desiredTop = nodeBottom + 16;
+      if (panelRect.top < desiredTop && panelRect.top >= nodeBottom - 4) {
+        clampSlack = desiredTop - panelRect.top;
+      }
+    }
+    const shift = Math.ceil(overflow + clampSlack);
+    void setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
+  }, [extraOpen, expanded, getViewport, node.id, reduced, setViewport, store]);
   const { targets } = useCanvasSession();
   const listed = catalog.models.find(item => item.id === node.recipe.model);
   const model = listed && modelThrough(listed, catalog, targets[node.id]);
   const category = modelCategory(model)?.id;
   const fields = model ? activeFields(node, model) : [];
   const fieldsByName = new Map(fields.map(field => [field.name, field]));
+  const layout = resolveModelLayout(model, fields);
 
-  // 1. Surface Media Tree: slots follow the fields the current recipe keeps active, so a mode-gated input appears only in that mode.
-  const mediaSlots: ResolvedMediaSlot[] = (model?.presentation.surface.media ?? []).flatMap(item => {
-    const active = fieldsByName.get(item.field);
-    return active ? [{ field: active, label: labelFor(active, item.label) }] : [];
-  });
-
-  // 2. Surface Content Tree (single unlabeled or multi named textareas with optional inline switch)
-  const contentBlocks = (model?.presentation.surface.content ?? []).flatMap(block => {
-    const field = fieldsByName.get(block.field);
-    if (!field) return [];
-    const toggleField = block.toggle ? fieldsByName.get(block.toggle.field) : undefined;
-    return [{ block, field, toggleField }];
-  });
-  const namedContent = contentBlocks.length > 1;
-
-  // 3. Surface Quick Bar Tree (select / segmented / toggle / number)
-  const barItems = (model?.presentation.surface.bar ?? []).flatMap(item => {
-    const field = fieldsByName.get(item.field);
-    return field ? [{ item, field }] : [];
-  });
-
-  // 4. Extended Parameter Tree (sections & single/multi-column rows, filtered to active fields)
-  const extendedSections = (model?.presentation.extended ?? []).flatMap(section => {
-    const items: CanvasExtendedItem[] = [];
-    for (const entry of section.items) {
-      if ("row" in entry) {
-        const activeRow = entry.row.filter(child => fieldsByName.has(child.field));
-        if (activeRow.length > 0) items.push({ row: activeRow });
-      } else if (fieldsByName.has(entry.field)) {
-        items.push(entry);
-      }
-    }
-    return items.length > 0 ? [{ ...section, items }] : [];
-  });
+  const namedContent = layout.content.length > 1;
 
   const stringValue = (field: Field) => {
     const binding = node.recipe.inputs[field.name];
@@ -331,224 +312,111 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   };
   const boolValue = (field: Field) => {
     const binding = node.recipe.inputs[field.name];
-    if (binding && "value" in binding) return binding.value === true;
-    return field.default === true;
+    if (binding && "value" in binding) return Boolean(binding.value);
+    return Boolean(field.default);
+  };
+  const isFieldModified = (field: Field) => {
+    const fallback = field.default ?? (field.kind === "boolean" ? false : undefined);
+    const binding = node.recipe.inputs[field.name];
+    const value = binding !== undefined && "value" in binding ? binding.value : fallback;
+    return JSON.stringify(value ?? fallback) !== JSON.stringify(fallback);
   };
 
-  const choicesForField = (field: Field): readonly string[] | undefined => {
-    if (field.choices) return field.choices;
-    if (field.numberChoices) return field.numberChoices.map(String);
-    if (field.kind === "boolean") return ["true", "false"];
-    if (field.range && field.step === 1) {
-      const count = field.range[1] - field.range[0] + 1;
-      if (count > 0 && count <= 32) {
-        return Array.from({ length: count }, (_, index) => String(field.range![0] + index));
+  const extraModified = layout.extra.some(({ field }) => isFieldModified(field));
+
+  const models = catalog.palette.filter(item => item.media === node.media && item.id !== node.recipe.model);
+  if (model) models.unshift(model);
+  const tip = category === "image" ? t("Image generation", "图片生成") : category === "audio" ? t("Audio generation", "音频生成") : t("Video generation", "视频生成");
+
+  function write(field: Field, raw: string, at: string) {
+    const trimmed = raw.trim();
+    let value: JsonValue | undefined;
+    if (field.kind === "boolean") value = raw === "true";
+    else if (field.kind === "number") {
+      if (trimmed !== "") {
+        const number = Number(trimmed);
+        if (!Number.isFinite(number)) return Promise.reject(new Error(t("Enter a valid number.", "请输入有效数字。")));
+        value = number;
       }
-    }
-    return undefined;
-  };
+    } else if (trimmed !== "") value = raw;
+    const command: CanvasCommand = value === undefined
+      ? { kind: "input.clear", node: node.id, input: field.name }
+      : { kind: "input.set", node: node.id, input: field.name, binding: { value } };
+    return commit([command], at).then(() => undefined);
+  }
 
-  const labelsForField = (field: Field): Readonly<Record<string, string>> => {
-    if (field.kind === "boolean") return { true: t("Yes", "是"), false: t("No", "否") };
-    return field.choiceLabels ?? {};
-  };
-
-  const barSetting = (item: { item: CanvasModel["presentation"]["surface"]["bar"][number]; field: Field }): GenerationSetting => {
-    const { item: spec, field } = item;
-    const choices = choicesForField(field);
-    return {
-      field: field.name,
-      control: spec.control,
-      label: labelFor(field, spec.label),
-      value: stringValue(field),
-      ...(field.kind === "boolean" ? { boolValue: boolValue(field) } : {}),
-      ...(choices === undefined ? {} : { values: choices, clearable: field.default === undefined && !field.required }),
-      labels: labelsForField(field),
-      ...(field.unit === undefined ? {} : { unit: field.unit }),
-      ...(field.disabled ? { disabled: true } : {}),
-    };
-  };
-
-  const tip = nodeTitle(node, catalog.models);
-  const models = [...new Map([
-    ...catalog.palette.filter(candidate => candidate.media === (category ?? node.media)),
-    ...(model ? [model] : []),
-  ].map(candidate => [candidate.id, candidate])).values()];
-
-  const write = async (field: Field, input: string, at?: string) => {
-    let next: JsonValue | undefined = input === "" ? undefined : input;
-    if (field.kind === "number" && next !== undefined) {
-      next = Number(next);
-      if (!Number.isFinite(next)) throw new Error(t("Enter a valid number.", "请输入有效数值。"));
-    }
-    if (field.kind === "boolean" && next !== undefined) next = input === "true";
-    await commit([inputCommand(node.id, field.name, next === undefined ? undefined : { value: next })], at);
-  };
-
-  const switchModel = (next: CanvasModel, at: string) =>
-    commit([{ kind: "node.set-model", node: node.id, model: next.id }], at);
-
-  const chooseModel = async (id: string) => {
+  async function chooseModel(id: string) {
     const chosen = models.find(item => item.id === id);
     if (!chosen || chosen.id === node.recipe.model) return;
     try {
-      const change = await observe({ kind: "model-change", node: node.id, model: chosen.id });
-      if (change.kind !== "model-change") return;
-      const links = change.dropped.filter(name => values(node.recipe.inputs[name]).some(item => "from" in item));
-      if (links.length) setSwitching({ model: chosen, revision: change.revision, links });
-      else await switchModel(chosen, change.revision);
-    } catch (error) { report(error); }
-  };
+      const preview = await observe({ kind: "model-change", node: node.id, model: chosen.id });
+      if (preview.kind !== "model-change") return;
+      if (preview.dropped.length) setSwitching({ model: chosen, revision: preview.revision, links: [...preview.dropped] });
+      else await switchModel(chosen, preview.revision);
+    } catch (failure) { report(failure); }
+  }
+
+  async function switchModel(chosen: CanvasModel, at: string) {
+    setSwitching(undefined);
+    await commit([{ kind: "node.set-model", node: node.id, model: chosen.id }], at);
+  }
 
   const renderLinked = (field: Field) => {
-    const currentBinding = node.recipe.inputs[field.name];
-    const linked = currentBinding && "from" in currentBinding ? currentBinding.from : undefined;
-    if (!linked) return undefined;
-    return <div className="graph-reference-input">
-      <button type="button" className="button" onClick={() => locate(linked.node)}><GitBranch size={13}/>{linked.node}</button>
-      <IconButton label={t("Disconnect reference", "断开引用")} onClick={() => void commit([inputCommand(node.id, field.name)], revision).catch(() => {})}><Unlink size={13}/></IconButton>
-    </div>;
+    const binding = node.recipe.inputs[field.name];
+    if (!binding || !("from" in binding)) return undefined;
+    const origin = board.nodes.find(candidate => candidate.id === binding.from.node);
+    const name = origin ? nodeTitle(origin, catalog.models) : binding.from.node;
+    return <span className="graph-linked-field">
+      <button type="button" onClick={() => locate(binding.from.node)}><GitBranch size={13}/><span>{name}</span></button>
+      <IconButton label={t("Disconnect", "断开连线")} disabled={busy}
+        onClick={() => void commit([{ kind: "input.clear", node: node.id, input: field.name }], revision).catch(() => {})}><Unlink size={13}/></IconButton>
+    </span>;
   };
 
-  const renderExtendedControl = (spec: CanvasExtendedFieldItem) => {
-    const field = fieldsByName.get(spec.field);
-    if (!field) return null;
-    const label = labelFor(field, spec.label);
-    const isDisabled = busy || Boolean(field.disabled);
+  const toSettingItems = (entries: readonly ResolvedSettingField[]) => entries.map(({ field, control, randomizable }) => {
     const linked = renderLinked(field);
+    return linked ? { field, binding: linked } : {
+      field,
+      control,
+      value: stringValue(field),
+      ...(field.kind === "boolean" ? { boolValue: boolValue(field) } : {}),
+      ...(isFieldModified(field) ? { modified: true } : {}),
+      ...(randomizable ? { randomizable } : {}),
+      missing: missingInputs.has(field.name),
+    };
+  });
 
-    if (spec.control === "switch") {
-      const checked = boolValue(field);
-      return <div key={field.name} className="canvas-extended-switch-row">
-        <span className="canvas-extended-label">{label}</span>
-        {linked ?? <SwitchControl checked={checked} disabled={isDisabled} label={label}
-          onChange={next => void write(field, next ? "true" : "false", revision).catch(() => {})}/>}
-      </div>;
-    }
-
-    const choices = choicesForField(field);
-    const labels = labelsForField(field);
-    const currentVal = stringValue(field);
-
-    const body = linked ?? (() => {
-      if (spec.control === "segmented" && choices && choices.length > 0) {
-        return <div className="canvas-segmented" role="group" aria-label={label}>
-          {choices.map(option => {
-            const active = currentVal === option;
-            return <button key={option} type="button" disabled={isDisabled} aria-pressed={active}
-              onClick={() => { if (!active) void write(field, option, revision).catch(() => {}); }}>
-              {optionLabel({ labels, ...(field.unit ? { unit: field.unit } : {}) }, option)}
-            </button>;
-          })}
-        </div>;
-      }
-
-      if (spec.control === "stepper" && field.range) {
-        const [min, max] = field.range;
-        const step = field.step ?? 1;
-        const num = Number(currentVal);
-        const safe = Number.isFinite(num) ? num : min;
-        const move = (delta: number) => {
-          const next = Math.min(max, Math.max(min, safe + delta));
-          if (next !== safe) void write(field, String(next), revision).catch(() => {});
-        };
-        return <div className="canvas-stepper">
-          <button type="button" className="canvas-stepper-button" disabled={isDisabled || safe <= min}
-            aria-label={t(`Decrease ${label}`, `减少${label}`)} onClick={() => move(-step)}><Minus size={12}/></button>
-          <span className="canvas-stepper-value" role="status">{optionLabel({ labels, ...(field.unit ? { unit: field.unit } : {}) }, String(safe))}</span>
-          <button type="button" className="canvas-stepper-button" disabled={isDisabled || safe >= max}
-            aria-label={t(`Increase ${label}`, `增加${label}`)} onClick={() => move(step)}><Plus size={12}/></button>
-        </div>;
-      }
-
-      if (spec.control === "select" && choices) {
-        const options = choices.map(option => ({
-          value: option,
-          label: optionLabel({ labels, ...(field.unit ? { unit: field.unit } : {}) }, option),
-        }));
-        const clearable = field.default === undefined && !field.required;
-        return <Picker label={label} value={currentVal} disabled={isDisabled}
-          options={clearable ? [{ value: "", label: t("Default", "默认") }, ...options] : options}
-          onChange={next => void write(field, next, revision).catch(() => {})}/>;
-      }
-
-      if (spec.control === "slider" && field.range) {
-        const [min, max] = field.range;
-        const step = field.step ?? 1;
-        const num = Number(currentVal);
-        const safe = Number.isFinite(num) ? num : min;
-        return <div className="canvas-slider-row">
-          <input type="range" min={min} max={max} step={step} value={safe} disabled={isDisabled} aria-label={label}
-            onChange={event => void write(field, event.currentTarget.value, revision).catch(() => {})}/>
-          <span className="canvas-slider-value">{safe}{field.unit ? ` ${field.unit}` : ""}</span>
-        </div>;
-      }
-
-      if (spec.control === "number") {
-        const randomize = () => {
-          const [min, max] = field.range ?? [0, 2_147_483_647];
-          const low = Math.max(0, min);
-          const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
-          void write(field, String(randomSeed), revision).catch(() => {});
-        };
-        return <div className="canvas-number-row">
-          <DraftField label={label} value={currentVal} revision={revision} numeric disabled={isDisabled}
-            placeholder={spec.placeholder} onSave={(next, at) => write(field, next, at)}/>
-          {spec.randomizable && <IconButton label={t("Randomize", "随机生成")} disabled={isDisabled} onClick={randomize}>
-            <Dices size={14}/>
-          </IconButton>}
-        </div>;
-      }
-
-      if (spec.control === "color") {
-        return <div className="canvas-color-row">
-          <input type="color" className="canvas-color-swatch" disabled={isDisabled} aria-label={label}
-            value={/^#[0-9a-f]{6}$/iu.test(currentVal) ? currentVal : "#000000"}
-            onChange={event => void write(field, event.currentTarget.value, revision).catch(() => {})}/>
-          <DraftField label={label} value={currentVal} revision={revision} disabled={isDisabled}
-            placeholder={spec.placeholder ?? "#000000"} onSave={(next, at) => write(field, next, at)}/>
-        </div>;
-      }
-
-      if (spec.control === "readout") {
-        return <span className="canvas-readout">{currentVal || "—"}</span>;
-      }
-
-      return <DraftField label={label} value={currentVal} revision={revision}
-        multiline={spec.control === "multiline"} disabled={isDisabled}
-        placeholder={spec.placeholder} onSave={(next, at) => write(field, next, at)}/>;
-    })();
-
-    return <div key={field.name} className={`canvas-extended-field${missingInputs.has(field.name) ? " is-missing" : ""}`}>
-      <span className="canvas-extended-label">{label}</span>
-      {body}
-    </div>;
+  const handleSettingChange = (name: string, next: string) => {
+    const field = fieldsByName.get(name);
+    if (field) void write(field, next, revision).catch(() => {});
+  };
+  const handleSettingSave = (name: string, next: string, at: string) => {
+    const field = fieldsByName.get(name);
+    return field ? write(field, next, at) : Promise.resolve();
   };
 
-  return <motion.section className={`generation-composer${expanded ? " is-expanded" : ""}`} aria-label={tip}
+  return <motion.section ref={composerRef} className={`generation-composer${expanded ? " is-expanded" : ""}`} aria-label={tip}
     onKeyDown={event => {
       if (!expanded || event.defaultPrevented || event.key !== "Escape") return;
       event.stopPropagation(); setExpanded(false);
     }}
     style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, .94)}>
     <div className="generation-composer-corner-actions">
-      {contentBlocks.length > 0 && <IconButton label={expanded ? t("Collapse editor", "收起编辑区") : t("Expand editor", "展开编辑区")}
+      {layout.content.length > 0 && <IconButton label={expanded ? t("Collapse editor", "收起编辑区") : t("Expand editor", "展开编辑区")}
         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</IconButton>}
       <IconButton label={t("Close", "关闭")} onClick={close}><X size={14}/></IconButton>
     </div>
     <div className="generation-composer-scroll">
       <div className="generation-compose-form">
-        <SurfaceMediaBar node={node} slots={mediaSlots} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy} missingInputs={missingInputs}/>
+        <SurfaceMediaBar node={node} slots={layout.media} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy}/>
 
-        {contentBlocks.length > 0 && <div className={`generation-text-blocks${namedContent ? " is-multi" : ""}${mediaSlots.length === 0 ? " no-media" : ""}`}>
-          {contentBlocks.map(({ block, field, toggleField }) => {
+        {layout.content.length > 0 && <div className={`generation-text-blocks${namedContent ? " is-multi" : ""}${layout.media.length === 0 ? " no-media" : ""}`}>
+          {layout.content.map(({ field, emphasis, toggleField }) => {
             const toggleOn = toggleField ? boolValue(toggleField) : false;
             const disabledInput = Boolean(field.disabled);
             const collapsedByToggle = Boolean(toggleField) && disabledInput;
-            const heading = labelFor(field, block.label);
-            const toggleLabel = block.toggle?.label ?? (toggleField ? labelFor(toggleField) : undefined);
-            const placeholder = block.placeholder;
-            const emphasis = block.emphasis ?? (contentBlocks.length === 1 ? "primary" : "secondary");
+            const heading = labelFor(field);
+            const toggleLabel = toggleField ? labelFor(toggleField) : undefined;
             const linked = renderLinked(field);
             return <div className={`generation-prompt ${emphasis}${namedContent ? " is-named" : ""}${disabledInput ? " is-disabled" : ""}${collapsedByToggle ? " is-collapsed" : ""}${missingInputs.has(field.name) ? " is-missing" : ""}`} key={field.name}>
               {(namedContent || toggleField) && <div className="generation-prompt-label">
@@ -567,7 +435,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
               <AnimatePresence initial={false}>{!collapsedByToggle && <motion.div key="field" className="generation-prompt-collapse" {...expandMotion(reduced)}>
                 {linked ?? <div className="graph-reference-input">
                   <DraftField label={heading} value={stringValue(field)} revision={revision} multiline disabled={disabledInput}
-                    placeholder={placeholder} onSave={(next, at) => write(field, next, at)}/>
+                    placeholder={field.placeholder} onSave={(next, at) => write(field, next, at)}/>
                 </div>}
               </motion.div>}</AnimatePresence>
             </div>;
@@ -579,47 +447,33 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     </div>
 
     <footer>
-      <div className="generation-controls">
-        <ModelPicker value={node.recipe.model} options={models.map(item => ({ value: item.id, label: item.title }))}
-          disabled={busy} onChange={id => void chooseModel(id)}/>
-        <GenerationSettings disabled={busy} revision={revision}
-          settings={barItems.map(entry => {
-            const linked = renderLinked(entry.field);
-            return linked ? { field: entry.field.name, binding: linked } : barSetting(entry);
-          })}
-          onChange={(name, next) => {
-            const field = fieldsByName.get(name);
-            if (field) void write(field, next, revision).catch(() => {});
-          }}
-          onSave={(name, next, at) => {
-            const field = fieldsByName.get(name);
-            return field ? write(field, next, at) : Promise.resolve();
-          }}/>
-        {extendedSections.length > 0 && <Popover.Root modal={false} open={advanced} onOpenChange={setAdvanced}>
-          <Popover.Trigger className="icon-button" aria-label={t("More settings", "更多设置")}
-            title={t("More settings", "更多设置")}><Settings2 size={15}/></Popover.Trigger>
-          <Popover.Portal><Popover.Positioner className="dropdown-positioner" side="top" align="end" sideOffset={6} collisionPadding={12}>
-            <Popover.Popup className="dropdown-content generation-settings" aria-label={t("More settings", "更多设置")}>
-              <Popover.Title className="generation-settings-title">{t("More settings", "更多设置")}</Popover.Title>
-              <div className="generation-settings-sections">
-                {extendedSections.map(section => <div key={section.id} className="generation-settings-group">
-                  {section.label && <strong className="generation-settings-heading">{section.label}</strong>}
-                  <div className="canvas-extended-items">
-                    {section.items.map((item, idx) => "row" in item
-                      ? <div key={`row-${idx}`} className="canvas-extended-row" style={{ gridTemplateColumns: `repeat(${item.row.length}, minmax(0, 1fr))` }}>
-                          {item.row.map(renderExtendedControl)}
-                        </div>
-                      : renderExtendedControl(item))}
-                  </div>
-                </div>)}
-              </div>
-            </Popover.Popup>
-          </Popover.Positioner></Popover.Portal>
-        </Popover.Root>}
+      <div className="generation-footer-main">
+        <div className="generation-controls">
+          <ModelPicker value={node.recipe.model} options={models.map(item => ({ value: item.id, label: item.title }))}
+            disabled={busy} onChange={id => void chooseModel(id)}/>
+          <GenerationSettings disabled={busy} revision={revision} items={toSettingItems(layout.bar)}
+            onChange={handleSettingChange} onSave={handleSettingSave}/>
+          {layout.extra.length > 0 && <button type="button"
+            className={`setting-select-quiet generation-more-trigger${extraOpen ? " is-open" : ""}`}
+            aria-expanded={extraOpen} onClick={() => setExtraOpen(open => !open)}>
+            <span>{t("More", "更多")}</span>
+            {extraModified && <span className="generation-more-dot" aria-hidden="true"/>}
+            <ChevronDown size={13} className={`generation-more-chevron${extraOpen ? " is-open" : ""}`} aria-hidden="true"/>
+          </button>}
+        </div>
+        {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
+          onNeeds={applyNeeds}/>}
       </div>
-      {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
-        onNeeds={applyNeeds}/>}
     </footer>
+
+    <AnimatePresence initial={false}>{extraOpen && layout.extra.length > 0 && (
+      <motion.div ref={extraTrayRef} key="extra-tray" className="generation-footer-extra-tray" {...heightExpandMotion(reduced)}>
+        <div className="generation-footer-extra">
+          <GenerationSettings showLabel disabled={busy} revision={revision} items={toSettingItems(layout.extra)}
+            onChange={handleSettingChange} onSave={handleSettingSave}/>
+        </div>
+      </motion.div>
+    )}</AnimatePresence>
 
     {switching && <Dialog title={t("Switch model", "切换模型")} close={() => setSwitching(undefined)}>
       <div className="canvas-dialog-form">

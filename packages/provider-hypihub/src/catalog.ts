@@ -3,7 +3,6 @@ import { HypiHubServiceError } from "./errors.js";
 
 export type Operation = "images" | "image_edits" | "videos" | "audio_speech" | "transcriptions";
 export type Offering = { readonly model: string; readonly operation: Operation };
-export type ReportOffering = (capability: string, offerings: readonly Offering[]) => void;
 const paths: Record<Operation, string> = {
   images: "/images/generations", image_edits: "/images/edits", videos: "/videos",
   audio_speech: "/audio/speech", transcriptions: "/audio/transcriptions",
@@ -59,6 +58,83 @@ function fitsVariant(raw: unknown, selected: NonNullable<Selection["variant"]>):
     && inRange(selected.n, params.n_min, params.n_max)
     && (selected.generateAudio !== true || params.generate_audio === true)
     && (selected.seed === undefined || controls.seed === "supported" || controls.seed === "forwarded_unreviewed");
+}
+
+/** One model card from HypiHub's own `/models` catalogue. */
+export type HypiHubCard = {
+  readonly id: string;
+  readonly names: ReadonlySet<string>;
+  readonly operations: ReadonlySet<string>;
+  readonly specification: Readonly<Record<string, unknown>> | undefined;
+  /** The card's published retail rates, in USD and in HypiHub credits. */
+  readonly pricing: Readonly<Record<string, unknown>> | undefined;
+};
+
+function readCard(value: unknown): HypiHubCard | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const card = value as Record<string, unknown>;
+  if (typeof card.id !== "string") return undefined;
+  const names = [card.id, card.public_id, card.canonical_name, ...(Array.isArray(card.aliases) ? card.aliases : [])]
+    .filter((name): name is string => typeof name === "string" && name !== "");
+  const specification = card.specification !== null && typeof card.specification === "object" && !Array.isArray(card.specification)
+    ? card.specification as Record<string, unknown> : undefined;
+  const pricing = card.pricing !== null && typeof card.pricing === "object" && !Array.isArray(card.pricing)
+    ? card.pricing as Record<string, unknown> : undefined;
+  return { id: card.id, names: new Set(names), specification, pricing,
+    operations: new Set(Array.isArray(card.endpoints) ? card.endpoints.filter(item => typeof item === "string") : []) };
+}
+
+function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+/**
+ * HypiHub's account catalogue, read through the selected credential and cached briefly. A model is offered by
+ * HypiHub exactly when a card lists its canonical id among the card's names.
+ */
+export class HypiHubModels {
+  readonly #client: HypiHubClient;
+  readonly #ttl: number;
+  #read: { readonly at: number; readonly cards: Promise<readonly HypiHubCard[]> } | undefined;
+
+  constructor(client: HypiHubClient, ttlMs = 5 * 60_000) {
+    this.#client = client;
+    this.#ttl = ttlMs;
+  }
+
+  /** One shared read serves every caller, so it runs on its own timeout; each caller stops waiting on its own signal. */
+  async cards(signal: AbortSignal): Promise<readonly HypiHubCard[]> {
+    signal.throwIfAborted();
+    const current = this.#read;
+    if (current !== undefined && Date.now() - current.at < this.#ttl) return await waitFor(current.cards, signal);
+    const cards = this.#client.json("/models", AbortSignal.timeout(15_000)).then(catalogue => {
+      if (!Array.isArray(catalogue.data)) throw new HypiHubServiceError("hypihub-catalogue-invalid", "HypiHub returned an invalid model catalogue.");
+      return catalogue.data.flatMap(item => readCard(item) ?? []);
+    });
+    const read = { at: Date.now(), cards };
+    this.#read = read;
+    cards.catch(() => { if (this.#read === read) this.#read = { at: Date.now() - this.#ttl + 30_000, cards }; });
+    return await waitFor(cards, signal);
+  }
+
+  async card(capability: string, signal: AbortSignal): Promise<HypiHubCard | undefined> {
+    return (await this.cards(signal)).find(card => card.names.has(capability));
+  }
+
+  async require(capability: string, operation: Operation, signal: AbortSignal): Promise<HypiHubCard> {
+    const card = await this.card(capability, signal);
+    if (card === undefined) {
+      throw new HypiHubServiceError("hypihub-model-unlisted", `The HypiHub catalogue does not list ${capability}.`);
+    }
+    if (!card.operations.has(operation)) {
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+    }
+    return card;
+  }
 }
 
 export async function verifyOffering(client: HypiHubClient, selection: Selection, signal: AbortSignal): Promise<void> {

@@ -1,0 +1,121 @@
+{
+  "id": "bytedance/seedream-5-lite",
+  "title": "Seedream 5 Lite",
+  "protocol": "image-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "edit"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "1:1",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "3:2",
+        "2:3",
+        "21:9",
+        "9:21"
+      ],
+      "default": "1:1"
+    },
+    {
+      "name": "images",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "required": true,
+      "when": {
+        "field": "mode",
+        "equals": "edit"
+      },
+      "maxItems": 10
+    },
+    {
+      "name": "quality",
+      "kind": "choice",
+      "choices": [
+        "basic",
+        "high",
+        "ultra"
+      ],
+      "choiceLabels": {
+        "basic": "2K",
+        "high": "3K",
+        "ultra": "4K"
+      },
+      "default": "basic",
+      "overrides": [
+        {
+          "when": {
+            "field": "mode",
+            "equals": "edit"
+          },
+          "choices": [
+            "basic",
+            "high"
+          ],
+          "default": "basic"
+        }
+      ]
+    },
+    {
+      "name": "outputFormat",
+      "kind": "choice",
+      "choices": [
+        "png",
+        "jpeg"
+      ],
+      "default": "png"
+    },
+    {
+      "name": "n",
+      "kind": "number",
+      "unit": "images",
+      "default": 1,
+      "range": [
+        1,
+        15
+      ],
+      "step": 1
+    },
+    {
+      "name": "watermark",
+      "kind": "boolean",
+      "default": false
+    },
+    {
+      "name": "nsfwCheck",
+      "kind": "boolean",
+      "default": false
+    }
+  ],
+  "constraints": {
+    "maxSum": [
+      {
+        "fields": [
+          "images",
+          "n"
+        ],
+        "limit": 15,
+        "message": "The sum of input and output images may not exceed 15."
+      }
+    ]
+  }
+}

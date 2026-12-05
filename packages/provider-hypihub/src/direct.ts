@@ -1,13 +1,14 @@
-import type { JsonValue } from "@hypit/execution";
-import type { Capability } from "@hypit/execution/model";
-import { bindProviderEndpoint, type ProviderDirectContext, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
-import { fishS21ProFree, fishVoiceClone, fishVoiceDesign } from "@hypit/fishaudio-speech";
-import { miMoVoiceClone, miMoVoiceDesign } from "@hypit/mimo-speech";
-import { whisperX, whisperXTranscriptBytes, whisperXTranscriptResource } from "@hypit/whisperx";
+import { transcriptResource, type Capability, type SpeechSynthesisRequest, type TranscriptionRequest, type VoiceCloneRequest,
+  type VoiceDesignRequest } from "@hypit/execution/model";
+import { bindProviderEndpoint, type ProviderDirectContext, type ProviderEndpoint, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
+import { encodeTimedTranscript } from "@hypit/timed-transcript";
 import { failed, record, rejectedSubmission, transient, type HypiHubClient, type HypiHubInputs } from "./client.js";
-import { verifyOffering, type ReportOffering } from "./catalog.js";
+import { verifyOffering, type HypiHubCard } from "./catalog.js";
 import { HypiHubHttpError } from "./errors.js";
-import { quoteHypiHub } from "./pricing.js";
+import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
+import type { HypiHubProviderContext } from "./provider.js";
+import { toolParameters, toolVariant } from "./support.js";
+import { interpretTranscription, type TranscriptionResponse } from "./transcript.js";
 
 function audioMime(format: string | undefined): string {
   switch (format) {
@@ -46,47 +47,80 @@ async function receiveAudio(
   return { status: "complete", values: { audio: { audios: names } } };
 }
 
-function bindSpeech<Request extends JsonValue & { readonly text?: string; readonly autoGenerateText?: boolean }>(
-  id: string, client: HypiHubClient, capability: Capability<Request>, model: string, report: ReportOffering,
-  prepare: (request: Request, input: HypiHubInputs) => object | Promise<object>,
-) {
-  const selection = { model, operation: "audio_speech" } as const;
-  report(capability.id, [selection]);
-  return bindProviderEndpoint<Request>({
-    kind: "direct", id, capability,
-    quote: (request, inputs, signal) => quoteHypiHub(client, selection, inputs, signal,
-      request.text === undefined || request.autoGenerateText === true ? {} : { text: request.text }),
+type SpeechRequest = SpeechSynthesisRequest | VoiceDesignRequest | VoiceCloneRequest;
+
+/** Reference audio exactly as the card states HypiHub takes it: inline Base64 within its limit, or uploaded URLs. */
+async function referenceAudio(request: VoiceCloneRequest, input: HypiHubInputs, card: HypiHubCard): Promise<string[]> {
+  const variant = toolVariant(card);
+  const references: string[] = [];
+  for (const sample of request.references) {
+    references.push(variant?.reference_size_encoding === "base64" && typeof variant.reference_max_bytes === "number"
+      ? await input.inline(sample, variant.reference_max_bytes) : await input.url(sample));
+  }
+  return references;
+}
+
+/** Translate a speech-family request into HypiHub's `/audio/speech` body, keeping only parameters its card documents. */
+async function speechBody(request: SpeechRequest, input: HypiHubInputs, card: HypiHubCard): Promise<object> {
+  const documented = toolParameters(card);
+  const candidate: Record<string, unknown> = {
+    input: request.text,
+    response_format: request.format,
+    voice: "voice" in request ? request.voice : undefined,
+    voice_description: "description" in request ? request.description : "title" in request ? request.title : undefined,
+    language: "language" in request ? request.language : undefined,
+    auto_generate_text: "autoGenerateText" in request ? request.autoGenerateText : undefined,
+    visibility: "references" in request ? "private" : undefined,
+  };
+  const body: Record<string, unknown> = Object.fromEntries(Object.entries(candidate)
+    .filter(([name, value]) => value !== undefined && (name === "input" || documented.has(name))));
+  if ("references" in request) body.reference_audio = await referenceAudio(request, input, card);
+  return body;
+}
+
+function speechUsage(request: SpeechRequest): HypiHubUsage {
+  const generated = request.text === undefined || "autoGenerateText" in request && request.autoGenerateText === true;
+  return { selectors: {}, ...(generated ? {} : { text: request.text }), depends: ["text"] };
+}
+
+function bindSpeech(provider: HypiHubProviderContext, capability: Capability<SpeechRequest>): ProviderEndpoint {
+  const { client, models } = provider;
+  return bindProviderEndpoint<SpeechRequest>({
+    kind: "direct", id: provider.id, title: provider.title, capability,
+    support: signal => provider.support(capability, { operation: "audio_speech", tool: { format: "response_format" } }, signal),
+    async quote(request, _inputs, signal) {
+      const card = await models.require(capability.id, "audio_speech", signal);
+      return quoteHypiHub(card, speechUsage(request));
+    },
     async run(context) {
+      let card: HypiHubCard;
       let body: object;
       try {
-        await verifyOffering(client, selection, context.signal);
-        body = await prepare(context.request, client.inputs(context));
+        card = await models.require(capability.id, "audio_speech", context.signal);
+        await verifyOffering(client, { model: card.id, operation: "audio_speech" }, context.signal);
+        body = await speechBody(context.request, client.inputs(context), card);
       } catch (error) {
         context.signal.throwIfAborted();
         return failed(error, "hypihub-prepare-failed");
       }
       let response;
       try {
-        response = await client.response("/audio/speech", context.signal, client.post({ model, ...body }, context.invocation));
+        response = await client.response("/audio/speech", context.signal, client.post({ model: card.id, ...body }, context.invocation));
       } catch (error) {
         if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
         throw error;
       }
-      const { response_format: format } = body as { response_format?: string };
-      return await receiveAudio(client, response, audioMime(format), context);
+      return await receiveAudio(client, response, audioMime(context.request.format), context);
     },
   });
 }
 
 async function transcript(value: Record<string, unknown>, language: string | undefined, writer: ProviderOutputWriter): Promise<ProviderOutputs> {
-  const bytes = whisperXTranscriptBytes(value, language);
-  await writer.writeResource("transcript", whisperXTranscriptResource, {
-    mediaType: "application/json", size: bytes.byteLength, bytes: [bytes],
-  });
+  const bytes = new TextEncoder().encode(encodeTimedTranscript(interpretTranscription(value as TranscriptionResponse, language)));
+  await writer.writeResource("transcript", transcriptResource, { mediaType: "application/json", size: bytes.byteLength, bytes: [bytes] });
   return { status: "complete", values: { transcript: null } };
 }
 
-const transcriptionModel = "victor-upmeet/whisperx";
 const transcriptionPath = "/audio/transcriptions";
 
 function transcriptionReceipt(response: Response, base: string): string | undefined {
@@ -98,17 +132,22 @@ function transcriptionReceipt(response: Response, base: string): string | undefi
   } catch { return undefined; }
 }
 
-function bindWhisperX(id: string, client: HypiHubClient, report: ReportOffering) {
-  const selection = { model: transcriptionModel, operation: "transcriptions" } as const;
-  report(whisperX.id, [selection]);
-  return bindProviderEndpoint({
-    kind: "direct", id, capability: whisperX,
-    quote: (request, inputs, signal) => quoteHypiHub(client, selection, inputs, signal, { audio: request.audio.resource }),
+function bindTranscription(provider: HypiHubProviderContext, capability: Capability<TranscriptionRequest>): ProviderEndpoint {
+  const { client, models } = provider;
+  return bindProviderEndpoint<TranscriptionRequest>({
+    kind: "direct", id: provider.id, title: provider.title, capability,
+    support: signal => provider.support(capability, { operation: "transcriptions" }, signal),
+    async quote(request, inputs, signal) {
+      const card = await models.require(capability.id, "transcriptions", signal);
+      return quoteHypiHub(card, { selectors: {}, audioSeconds: inputs[request.audio.resource]?.durationSeconds, depends: ["audio"] });
+    },
     async run(context) {
       const { request, signal } = context;
+      let card: HypiHubCard;
       let url: string;
       try {
-        await verifyOffering(client, selection, signal);
+        card = await models.require(capability.id, "transcriptions", signal);
+        await verifyOffering(client, { model: card.id, operation: "transcriptions" }, signal);
         url = await client.inputs(context).url(request.audio);
       } catch (error) {
         signal.throwIfAborted();
@@ -117,7 +156,7 @@ function bindWhisperX(id: string, client: HypiHubClient, report: ReportOffering)
       let acknowledged = false;
       try {
         const result = await client.json(transcriptionPath, signal, client.post({
-          model: transcriptionModel, url, response_format: "verbose_json", language: request.language,
+          model: card.id, url, response_format: "verbose_json", language: request.language,
           prompt: request.prompt, timestamp_granularities: ["segment", "word"],
         }, context.invocation), async response => {
           const receipt = transcriptionReceipt(response, client.base);
@@ -158,28 +197,15 @@ function bindWhisperX(id: string, client: HypiHubClient, report: ReportOffering)
   });
 }
 
-export function hypiHubDirect(id: string, client: HypiHubClient, report: ReportOffering) {
-  return [
-    bindSpeech(id, client, miMoVoiceDesign, "xiaomi/mimo-v2.5-tts-voicedesign", report, request => ({
-      input: request.text, voice_description: request.description, auto_generate_text: request.autoGenerateText,
-      response_format: request.format,
-    })),
-    bindSpeech(id, client, miMoVoiceClone, "xiaomi/mimo-v2.5-tts-voiceclone", report, async (request, input) => ({
-      input: request.text, reference_audio: [await input.inline(request.reference, 7_864_320)],
-      response_format: request.format,
-    })),
-    bindSpeech(id, client, fishVoiceDesign, "fishaudio/voice-design-1", report, request => ({
-      input: request.text, voice_description: request.description, language: request.language, output: "b64_json",
-    })),
-    bindSpeech(id, client, fishVoiceClone, "fishaudio/voice-clone", report, async (request, input) => {
-      const reference_audio: string[] = [];
-      for (const sample of request.references) reference_audio.push(await input.url(sample));
-      return { input: request.text, voice_description: request.title, reference_audio,
-        visibility: "private", response_format: request.format };
-    }),
-    bindSpeech(id, client, fishS21ProFree, "fishaudio/s2.1-pro-free", report, request => ({
-      input: request.text, voice: request.voice, response_format: request.format,
-    })),
-    bindWhisperX(id, client, report),
-  ];
+/** HypiHub direct-response Endpoints for each Catalog model whose protocol HypiHub's speech and transcription APIs translate. */
+export function hypiHubDirect(provider: HypiHubProviderContext, capabilities: readonly Capability[]): ProviderEndpoint[] {
+  return capabilities.flatMap((capability): ProviderEndpoint[] => {
+    switch (capability.protocol.id) {
+      case "speech-synthesis.v1":
+      case "voice-design.v1":
+      case "voice-clone.v1": return [bindSpeech(provider, capability as Capability<SpeechRequest>)];
+      case "transcription.v1": return [bindTranscription(provider, capability as Capability<TranscriptionRequest>)];
+      default: return [];
+    }
+  });
 }

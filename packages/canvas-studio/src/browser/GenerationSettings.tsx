@@ -1,92 +1,162 @@
-import { Popover } from "@base-ui/react/popover";
-import { Check, ChevronDown } from "lucide-react";
+import { Dices } from "lucide-react";
 import type { ReactNode } from "react";
-import type { CanvasSurfaceBarControl } from "@hypit/canvas";
-import { DraftField, Picker, t } from "./ui.js";
+import type { SettingControlKind } from "./modelLayout.js";
+import { fieldLabel } from "./presentation.js";
+import { DraftField, IconButton, Picker, t } from "./ui.js";
+import type { Field } from "./wiring.js";
 
-export type GenerationSetting = {
-  readonly field: string;
-  readonly control: CanvasSurfaceBarControl;
-  readonly label: string;
+export type SettingControlProps = {
+  readonly field: Field;
+  readonly control: SettingControlKind;
+  readonly showLabel?: boolean;
   readonly value: string;
   readonly boolValue?: boolean;
-  readonly values?: readonly string[];
-  readonly labels?: Readonly<Record<string, string>>;
-  readonly unit?: string;
-  readonly clearable?: boolean;
+  readonly modified?: boolean;
+  readonly randomizable?: boolean;
   readonly disabled?: boolean;
+  readonly missing?: boolean;
+  readonly revision: string;
+  readonly onChange: (value: string) => void;
+  readonly onSave: (value: string, revision: string) => Promise<void>;
 };
 
-export function optionLabel(setting: Pick<GenerationSetting, "labels" | "unit">, value: string) {
+const upperFormatValues = new Set(["png", "jpg", "jpeg", "webp", "wav", "mp3", "opus", "flac", "pcm", "aac", "ogg"]);
+
+export function optionLabel(
+  setting: { readonly labels?: Readonly<Record<string, string>>; readonly unit?: string },
+  value: string,
+) {
   const label = setting.labels?.[value];
   if (label !== undefined) return label;
+  if (upperFormatValues.has(value.toLowerCase())) return value.toUpperCase();
   if (setting.unit === "images") return t(value + (value === "1" ? " image" : " images"), value + " 张");
   if (setting.unit === "seconds") return t(value + "s", value + " 秒");
   return setting.unit ? `${value} ${setting.unit}` : value;
 }
 
-export function GenerationSettings({ settings, disabled, onChange, onSave, revision }: {
-  settings: readonly (GenerationSetting | { field: string; binding: ReactNode })[];
+export function SwitchControl({ checked, disabled, label, compact = false, onChange }: {
+  checked: boolean; disabled: boolean; label: string; compact?: boolean; onChange: (next: boolean) => void;
+}) {
+  return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
+    className={`canvas-switch${checked ? " is-checked" : ""}${compact ? " is-sm" : ""}`}
+    onClick={() => onChange(!checked)}>
+    <span className="canvas-switch-thumb" aria-hidden="true"/>
+  </button>;
+}
+
+function selectOptions(field: Field): readonly { readonly value: string; readonly label: string }[] | undefined {
+  if (field.kind === "boolean") {
+    return [
+      { value: "true", label: t("On", "开") },
+      { value: "false", label: t("Off", "关") },
+    ];
+  }
+  const fmt = (raw: string) => optionLabel({
+    ...(field.choiceLabels ? { labels: field.choiceLabels } : {}),
+    ...(field.unit ? { unit: field.unit } : {}),
+  }, raw);
+  if (field.kind === "choice" && field.choices) {
+    return field.choices.map(value => ({ value, label: fmt(value) }));
+  }
+  if (field.kind === "number") {
+    if (field.numberChoices) {
+      return field.numberChoices.map(num => ({ value: String(num), label: fmt(String(num)) }));
+    }
+    if (field.range !== undefined && (field.step === undefined || Number.isInteger(field.step))) {
+      const [min, max] = field.range;
+      const step = field.step ?? 1;
+      const out: { value: string; label: string }[] = [];
+      for (let current = min; current <= max; current += step) {
+        out.push({ value: String(current), label: fmt(String(current)) });
+      }
+      return out;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * One unified 30px parameter control shared by both the primary footer bar and the collapsible extra row.
+ * Discrete choices, booleans, and bounded integers all render as quiet dropdowns;
+ * free numbers (like `seed`) and free text render as compact inline 30px inputs on the same row.
+ */
+export function SettingControl({
+  field, control, showLabel = false, value, boolValue, modified = false, randomizable, disabled, missing, revision, onChange, onSave,
+}: SettingControlProps) {
+  const label = field.label ?? fieldLabel(field.name);
+  const isDisabled = Boolean(disabled || field.disabled);
+  const clearable = field.kind !== "boolean" && field.default === undefined && !field.required;
+
+  if (control === "select") {
+    const options = selectOptions(field);
+    if (options) {
+      const list = clearable ? [{ value: "", label: t("Default", "默认") }, ...options] : [...options];
+      const currentVal = field.kind === "boolean" ? (boolValue ? "true" : "false") : value;
+      const matched = list.find(option => option.value === currentVal)?.label;
+      const valueText = matched ?? (currentVal !== "" ? currentVal : t("Default", "默认"));
+      const displayValue = showLabel ? `${label} ${valueText}` : (currentVal !== "" ? valueText : label);
+      const ariaLabel = `${label} · ${valueText}`;
+      return <Picker
+        className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}
+        label={ariaLabel} value={currentVal} displayValue={displayValue} options={list} disabled={isDisabled}
+        onChange={next => { if (next !== currentVal) onChange(next); }}/>;
+    }
+  }
+
+  if (control === "number") {
+    const randomize = () => {
+      const [min, max] = field.range ?? [0, 2_147_483_647];
+      const low = Math.max(0, min);
+      const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
+      onChange(String(randomSeed));
+    };
+    return <div className={`setting-inline-input${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+      {showLabel && <span className="setting-inline-label">{label}</span>}
+      <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
+        placeholder={field.placeholder ?? label} onSave={onSave}/>
+      {field.unit && <span className="setting-inline-unit" aria-hidden="true">
+        {field.unit === "seconds" ? t("s", "秒") : field.unit === "images" ? t("img", "张") : field.unit}
+      </span>}
+      {randomizable && <IconButton label={t("Randomize", "随机生成")} disabled={isDisabled} onClick={randomize}>
+        <Dices size={13}/>
+      </IconButton>}
+    </div>;
+  }
+
+  if (control === "color") {
+    return <div className={`setting-inline-input${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+      {showLabel && <span className="setting-inline-label">{label}</span>}
+      <input type="color" className="setting-color-swatch" disabled={isDisabled} aria-label={label}
+        value={/^#[0-9a-f]{6}$/iu.test(value) ? value : "#000000"}
+        onChange={event => onChange(event.currentTarget.value)}/>
+      <DraftField label={label} value={value} revision={revision} disabled={isDisabled}
+        placeholder={field.placeholder ?? "#000000"} onSave={onSave}/>
+    </div>;
+  }
+
+  return <div className={`setting-inline-input is-text${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+    {showLabel && <span className="setting-inline-label">{label}</span>}
+    <DraftField label={label} value={value} revision={revision} disabled={isDisabled}
+      placeholder={field.placeholder ?? label} onSave={onSave}/>
+  </div>;
+}
+
+export function GenerationSettings({ items, showLabel = false, disabled, revision, onChange, onSave }: {
+  items: readonly (
+    | { readonly field: Field; readonly binding: ReactNode }
+    | Omit<SettingControlProps, "showLabel" | "disabled" | "revision" | "onChange" | "onSave">
+  )[];
+  showLabel?: boolean;
   disabled: boolean;
   revision: string;
   onChange(field: string, value: string): void;
   onSave(field: string, value: string, revision: string): Promise<void>;
 }) {
-  return <div className="generation-parameters">
-    {settings.map(setting => {
-      if ("binding" in setting) return <div key={setting.field}>{setting.binding}</div>;
-      const isDisabled = disabled || Boolean(setting.disabled);
-
-      // Compact bar toggle pill (boolean)
-      if (setting.control === "toggle") {
-        const active = Boolean(setting.boolValue);
-        return <button key={setting.field} type="button" disabled={isDisabled}
-          className={`generation-pill-toggle${active ? " is-active" : ""}`}
-          aria-pressed={active} aria-label={setting.label}
-          onClick={() => onChange(setting.field, active ? "false" : "true")}>
-          {active && <Check size={12} aria-hidden="true"/>}
-          <span>{setting.label}</span>
-        </button>;
-      }
-
-      // Compact bar segmented control (2-4 short choices)
-      if (setting.control === "segmented" && setting.values && setting.values.length > 0) {
-        return <div key={setting.field} className="generation-segmented" role="group" aria-label={setting.label}>
-          {setting.values.map(option => {
-            const active = setting.value === option;
-            return <button key={option} type="button" disabled={isDisabled} aria-pressed={active}
-              onClick={() => { if (!active) onChange(setting.field, option); }}>
-              {optionLabel(setting, option)}
-            </button>;
-          })}
-        </div>;
-      }
-
-      const current = setting.value ? optionLabel(setting, setting.value) : setting.label;
-      const ariaLabel = setting.value ? `${setting.label} · ${current}` : setting.label;
-
-      // Compact bar select dropdown
-      if (setting.control === "select" && setting.values) {
-        const options = setting.values.map(value => ({ value, label: optionLabel(setting, value) }));
-        if (setting.clearable) options.unshift({ value: "", label: t("Default", "默认") });
-        return <Picker key={setting.field} className="generation-parameter-trigger" label={ariaLabel}
-          value={setting.value} displayValue={current} options={options} disabled={isDisabled}
-          onChange={next => { if (next !== setting.value) onChange(setting.field, next); }}/>;
-      }
-
-      // Compact bar number popover
-      return <Popover.Root key={setting.field} modal={false}>
-        <Popover.Trigger className="generation-parameter-trigger" aria-label={ariaLabel} disabled={isDisabled}>
-          <span>{current}</span><ChevronDown size={13} aria-hidden="true"/>
-        </Popover.Trigger>
-        <Popover.Portal><Popover.Positioner className="dropdown-positioner" side="top" align="start" sideOffset={6} collisionPadding={12}>
-          <Popover.Popup className="dropdown-content generation-number-popup">
-            <Popover.Title>{setting.label}</Popover.Title>
-            <DraftField value={setting.value} revision={revision} numeric label={setting.label} disabled={isDisabled}
-              onSave={(value, at) => onSave(setting.field, value, at)}/>
-          </Popover.Popup>
-        </Popover.Positioner></Popover.Portal>
-      </Popover.Root>;
-    })}
+  return <div className={`generation-parameters${showLabel ? " is-extra" : ""}`}>
+    {items.map(item => "binding" in item
+      ? <div key={item.field.name}>{item.binding}</div>
+      : <SettingControl key={item.field.name} {...item} showLabel={showLabel} disabled={disabled} revision={revision}
+          onChange={next => onChange(item.field.name, next)}
+          onSave={(next, at) => onSave(item.field.name, next, at)}/>)}
   </div>;
 }

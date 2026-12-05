@@ -28,6 +28,7 @@
   },
   "files": [
     "dist",
+    "capabilities",
     "README.md"
   ],
   "scripts": {

@@ -1,0 +1,22 @@
+{
+  "id": "fishaudio/voice-design-1",
+  "title": "Fish Audio Voice Design",
+  "protocol": "voice-design.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "description",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "text",
+      "kind": "text"
+    },
+    {
+      "name": "language",
+      "kind": "text",
+      "maxLength": 35
+    }
+  ]
+}

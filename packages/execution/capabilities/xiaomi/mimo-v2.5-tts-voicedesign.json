@@ -1,0 +1,49 @@
+{
+  "id": "xiaomi/mimo-v2.5-tts-voicedesign",
+  "title": "MiMo 2.5 Voice Design",
+  "protocol": "voice-design.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "description",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "text",
+      "kind": "text",
+      "disabledWhen": {
+        "field": "autoGenerateText",
+        "equals": true
+      }
+    },
+    {
+      "name": "autoGenerateText",
+      "kind": "boolean",
+      "default": false
+    },
+    {
+      "name": "format",
+      "kind": "choice",
+      "choices": [
+        "wav",
+        "mp3"
+      ],
+      "default": "wav"
+    }
+  ],
+  "constraints": {
+    "requireAnyOf": [
+      {
+        "fields": [
+          "text"
+        ],
+        "when": {
+          "field": "autoGenerateText",
+          "equals": false
+        },
+        "message": "Enter speech text or let the model generate it."
+      }
+    ]
+  }
+}

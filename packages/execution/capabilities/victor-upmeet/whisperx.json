@@ -1,0 +1,24 @@
+{
+  "id": "victor-upmeet/whisperx",
+  "title": "WhisperX transcription",
+  "protocol": "transcription.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "audio",
+      "kind": "resource",
+      "media": "audio",
+      "role": "source",
+      "required": true
+    },
+    {
+      "name": "language",
+      "kind": "text",
+      "maxLength": 35
+    },
+    {
+      "name": "prompt",
+      "kind": "text"
+    }
+  ]
+}

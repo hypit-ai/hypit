@@ -20,17 +20,6 @@
   },
   "dependencies": {
     "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/seedance": "workspace:^0.1.0",
-    "@hypit/bach": "workspace:^0.1.0",
-    "@hypit/gpt-image": "workspace:^0.1.0",
-    "@hypit/grok-imagine": "workspace:^0.1.0",
-    "@hypit/minimax-h3": "workspace:^0.1.0",
-    "@hypit/nano-banana": "workspace:^0.1.0",
-    "@hypit/pixverse": "workspace:^0.1.0",
-    "@hypit/seedream": "workspace:^0.1.0",
-    "@hypit/fishaudio-speech": "workspace:^0.1.0",
-    "@hypit/mimo-speech": "workspace:^0.1.0",
-    "@hypit/volcengine-matting": "workspace:^0.1.0",
-    "@hypit/whisperx": "workspace:^0.1.0"
+    "@hypit/timed-transcript": "workspace:^0.1.0"
   }
 }

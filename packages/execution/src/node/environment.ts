@@ -3,9 +3,10 @@ import { stat, mkdir, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type {
-  ExecutionClient, ExecutionClientLease, ExecutionEnvironment, ExecutionQuote, ExecutionResourceSource, InvocationAddress,
-  InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs,
+  EndpointSupport, ExecutionCapabilityProjection, ExecutionClient, ExecutionClientLease, ExecutionEnvironment, ExecutionQuote,
+  ExecutionResourceSource, InvocationAddress, InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs,
 } from "../index.js";
+import { compileCapability, type CapabilityDescriptor } from "../descriptor.js";
 import { InvocationIdentityConflict, InvocationRejected } from "../index.js";
 import type {
   ProviderCollection, ProviderContext, ProviderDirectEndpoint, ProviderEndpoint, ProviderOutputWriter,
@@ -26,6 +27,9 @@ export type LocalExecutionEnvironmentOptions = {
   /** Dedicated directory for this Environment, on the local filesystem. */
   readonly dataRoot: string;
   readonly capacities?: Readonly<Record<string, number>>;
+  /** Models this Environment publishes, whether or not an Endpoint can run them. */
+  readonly catalog: readonly CapabilityDescriptor[];
+  /** Endpoints in preference order: without an explicit Endpoint, a request uses the first one able to run it. */
   readonly endpoints: readonly LocalEndpointBinding[];
 };
 
@@ -52,6 +56,7 @@ const unknownSubmission = {
 
 class LocalExecutionEnvironment implements ExecutionEnvironment {
   readonly projection: ExecutionEnvironment["projection"];
+  readonly #catalog: ReadonlyMap<string, CapabilityDescriptor>;
   readonly #bindings: readonly BoundEndpoint[];
   readonly #capacity: ReadonlyMap<string, number>;
   readonly #storage: InvocationStorage;
@@ -68,10 +73,12 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
   #closePromise: Promise<void> | undefined;
 
   constructor(
-    options: { readonly id: string; readonly title: string }, bindings: readonly BoundEndpoint[], capacity: ReadonlyMap<string, number>,
+    options: { readonly id: string; readonly title: string }, catalog: ReadonlyMap<string, CapabilityDescriptor>,
+    bindings: readonly BoundEndpoint[], capacity: ReadonlyMap<string, number>,
     storage: InvocationStorage, unlock: () => void, records: readonly InvocationRecord[],
   ) {
     this.projection = Object.freeze({ id: options.id, kind: "local", title: options.title });
+    this.#catalog = catalog;
     this.#bindings = bindings;
     this.#capacity = capacity;
     this.#storage = storage;
@@ -89,7 +96,10 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       close: () => lease.abort(new Error("Execution client lease is closed.")),
       client: {
         environment: this.projection.id,
-        capabilities: () => { check(); return this.#capabilities(); },
+        capabilities: async options => {
+          check();
+          return await this.#capabilities(options?.signal === undefined ? signal : AbortSignal.any([signal, options.signal]));
+        },
         quote: async (request, options) => {
           check();
           return await this.#track(this.#quote(request, options?.inputs ?? {}, options?.signal === undefined
@@ -137,15 +147,21 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
     return task;
   }
 
-  #capabilities(): ReturnType<ExecutionClient["capabilities"]> {
-    const entries = new Map<string, { capability: string; title: string; endpoints: string[] }>();
-    for (const { endpoint } of this.#bindings) {
-      const { id: capability, title } = endpoint.capability;
-      const entry = entries.get(capability);
-      if (entry === undefined) entries.set(capability, { capability, title, endpoints: [endpoint.id] });
-      else entry.endpoints.push(endpoint.id);
+  async #support(endpoint: ProviderEndpoint, signal: AbortSignal): Promise<EndpointSupport> {
+    if (endpoint.support === undefined) return { status: "available", restrictions: [] };
+    try { return await endpoint.support(signal); }
+    catch (error) {
+      signal.throwIfAborted();
+      return { status: "unknown", reason: error instanceof Error ? error.message : String(error) };
     }
-    return [...entries.values()];
+  }
+
+  async #capabilities(signal: AbortSignal): Promise<readonly ExecutionCapabilityProjection[]> {
+    return await Promise.all([...this.#catalog.values()].map(async descriptor => ({
+      descriptor: structuredClone(descriptor),
+      endpoints: await Promise.all(this.#bindings.filter(({ endpoint }) => endpoint.capability.id === descriptor.id)
+        .map(async ({ endpoint }) => ({ id: endpoint.id, title: endpoint.title, support: await this.#support(endpoint, signal) }))),
+    })));
   }
 
   #get(address: InvocationAddress): InvocationRecord | undefined {
@@ -170,21 +186,33 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
     return publication;
   }
 
-  private prepareInvocation(request: InvocationRequest, inputs: QuoteInputs) {
+  private async prepareInvocation(request: InvocationRequest, inputs: QuoteInputs, purpose: "quote" | "start", signal: AbortSignal) {
     object(request, "Invocation request", ["capability", "input", "endpoint"]);
     const capability = text(request.capability, "Capability id");
+    const descriptor = this.#catalog.get(capability);
+    if (descriptor === undefined) throw new Error(`Capability ${capability} is not in the ${this.projection.title} Catalog.`);
+    if (purpose === "start" && descriptor.status === "retired") throw new Error(`${descriptor.title} is retired and no longer runs.`);
     const endpointId = request.endpoint === undefined ? undefined : identity(request.endpoint, "Endpoint id");
     const eligible = this.#bindings.filter(({ endpoint }) => endpoint.capability.id === capability
       && (endpointId === undefined || endpoint.id === endpointId));
-    if (eligible.length !== 1) {
-      throw new Error(eligible.length === 0 ? `No Endpoint for Capability ${capability}${endpointId === undefined ? "" : ` at ${endpointId}`}.`
-        : `Select an Endpoint for Capability ${capability}: ${eligible.map(item => item.endpoint.id).join(", ")}.`);
+    if (eligible.length === 0) {
+      throw new Error(`No Endpoint runs ${descriptor.title}${endpointId === undefined ? "" : ` at ${endpointId}`} in ${this.projection.title}.`);
     }
-    const { endpoint, claims } = eligible[0]!;
-    const input = json(endpoint.capability.readRequest(json(request.input, "Invocation input")), "Invocation input");
-    endpoint.capability.checkInputs?.(input, inputs);
-    endpoint.check?.(input, inputs);
-    return { endpoint, claims, capability, input };
+    const reasons: string[] = [];
+    for (const { endpoint, claims } of eligible) {
+      const support = await this.#support(endpoint, signal);
+      if (support.status === "unavailable") {
+        reasons.push(`${endpoint.title}: ${support.reason}`);
+        continue;
+      }
+      const runnable = support.status === "available" && support.restrictions.length > 0
+        ? compileCapability(descriptor, support.restrictions) : endpoint.capability;
+      const input = json(runnable.readRequest(json(request.input, "Invocation input")), "Invocation input");
+      runnable.checkInputs(input, inputs);
+      endpoint.check?.(input, inputs);
+      return { endpoint, claims, capability, input };
+    }
+    throw new Error(`${descriptor.title} cannot run now. ${reasons.join(" ")}`);
   }
 
   async #quote(request: InvocationRequest, sourceMetadata: QuoteInputs, signal: AbortSignal): Promise<ExecutionQuote> {
@@ -201,7 +229,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       return [name, { mediaType, ...(size === undefined ? {} : { size }),
         ...(durationSeconds === undefined ? {} : { durationSeconds }) }];
     }));
-    const { endpoint, capability, input } = this.prepareInvocation(request, inputs);
+    const { endpoint, capability, input } = await this.prepareInvocation(request, inputs, "quote", signal);
     const result = await endpoint.quote?.(input, inputs, signal)
       ?? { kind: "unavailable" as const, reason: "This Endpoint does not publish a quote." };
     return { ...result, environment: this.projection.id, capability, endpoint: endpoint.id };
@@ -217,8 +245,8 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       const size = source.size === undefined ? undefined : integer(source.size, "Input size", 0);
       return [name, { mediaType, ...(size === undefined ? {} : { size }) }];
     }));
-    let prepared: ReturnType<LocalExecutionEnvironment["prepareInvocation"]>;
-    try { prepared = this.prepareInvocation(request, metadata); }
+    let prepared: Awaited<ReturnType<LocalExecutionEnvironment["prepareInvocation"]>>;
+    try { prepared = await this.prepareInvocation(request, metadata, "start", signal); }
     catch (error) { throw new InvocationRejected(error instanceof Error ? error.message : String(error), { cause: error }); }
     const { endpoint, claims, capability, input } = prepared;
     const address = { environment: this.projection.id,
@@ -233,7 +261,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
         inputs.push([name, await stageResource(stage, `inputs/${index}.bin`, source, signal)]);
       }
       const staged = Object.fromEntries(inputs);
-      endpoint.capability.checkInputs?.(input, staged);
+      endpoint.capability.checkInputs(input, staged);
       endpoint.check?.(input, staged);
       signal.throwIfAborted();
       const now = new Date().toISOString();
@@ -539,11 +567,19 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
   const root = resolve(text(options.dataRoot, "Execution Environment data root"));
   const capacity = new Map(Object.entries(options.capacities ?? {}).map(([name, limit]) =>
     [identity(name, "Capacity name"), integer(limit, `Capacity ${name}`, 1)]));
+  const catalog = new Map<string, CapabilityDescriptor>();
+  for (const descriptor of options.catalog) {
+    if (catalog.has(descriptor.id)) throw new Error(`Execution Catalog repeats ${descriptor.id}.`);
+    catalog.set(descriptor.id, descriptor);
+  }
   const keys = new Set<string>();
   const bindings = options.endpoints.map(({ endpoint, claims = [] }) => {
     identity(endpoint.id, "Endpoint id");
-    text(endpoint.capability.id, "Capability id");
-    text(endpoint.capability.title, "Capability title");
+    text(endpoint.title, "Endpoint title");
+    const entry = catalog.get(endpoint.capability.id);
+    if (entry === undefined || JSON.stringify(entry) !== JSON.stringify(endpoint.capability.descriptor)) {
+      throw new Error(`Endpoint ${endpoint.id} binds ${endpoint.capability.id}, which is not this Environment's Catalog entry.`);
+    }
     const outputs = Object.entries(endpoint.capability.outputs);
     if (outputs.length === 0) throw new Error(`Capability ${endpoint.capability.id} needs a declared output.`);
     for (const [name, output] of outputs) {
@@ -572,6 +608,6 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
       }
     }
     records.sort((first, second) => first.createdAt.localeCompare(second.createdAt));
-    return new LocalExecutionEnvironment({ id, title: options.title }, bindings, capacity, storage, unlock, records);
+    return new LocalExecutionEnvironment({ id, title: options.title }, catalog, bindings, capacity, storage, unlock, records);
   } catch (error) { unlock(); throw error; }
 }

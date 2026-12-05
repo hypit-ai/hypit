@@ -1,0 +1,122 @@
+{
+  "id": "xai/grok-imagine-video-1.5-preview",
+  "title": "Grok Imagine 1.5 Preview",
+  "protocol": "video-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "frames",
+        "references"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "duration",
+      "kind": "number",
+      "unit": "seconds",
+      "required": true,
+      "numberChoices": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "default": 5
+    },
+    {
+      "name": "resolution",
+      "kind": "choice",
+      "choices": [
+        "480p",
+        "720p"
+      ],
+      "default": "480p"
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "1:1",
+        "16:9",
+        "9:16",
+        "3:2",
+        "2:3",
+        "auto"
+      ],
+      "overrides": [
+        {
+          "when": {
+            "field": "mode",
+            "equals": "frames"
+          },
+          "choices": [
+            "1:1",
+            "16:9",
+            "9:16",
+            "3:2",
+            "2:3",
+            "auto"
+          ]
+        }
+      ],
+      "default": "16:9"
+    },
+    {
+      "name": "firstFrame",
+      "kind": "resource",
+      "media": "image",
+      "role": "frame",
+      "when": {
+        "field": "mode",
+        "equals": "frames"
+      },
+      "required": true
+    },
+    {
+      "name": "referenceImages",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 7
+    }
+  ],
+  "constraints": {
+    "requireAnyOf": [
+      {
+        "fields": [
+          "referenceImages"
+        ],
+        "when": {
+          "field": "mode",
+          "equals": "references"
+        },
+        "message": "References mode requires one or more references."
+      }
+    ]
+  }
+}

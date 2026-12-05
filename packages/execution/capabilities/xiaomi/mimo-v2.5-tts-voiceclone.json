@@ -1,0 +1,34 @@
+{
+  "id": "xiaomi/mimo-v2.5-tts-voiceclone",
+  "title": "MiMo 2.5 Voice Clone",
+  "protocol": "voice-clone.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "references",
+      "kind": "resources",
+      "media": "audio",
+      "role": "reference",
+      "maxItems": 1,
+      "required": true,
+      "mediaTypes": [
+        "audio/wav",
+        "audio/mpeg"
+      ]
+    },
+    {
+      "name": "text",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "format",
+      "kind": "choice",
+      "choices": [
+        "wav",
+        "mp3"
+      ],
+      "default": "wav"
+    }
+  ]
+}

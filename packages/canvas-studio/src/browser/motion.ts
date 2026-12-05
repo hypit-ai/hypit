@@ -18,6 +18,11 @@ export function expandMotion(reduced?: boolean | null) {
   return { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: 'auto' }, exit: { opacity: 0, height: 0 }, transition: { duration: reduced ? 0 : .2, ease: softEase } };
 }
 
+/** Pure height-only accordion reveal (0.18s ease, no translate/opacity) for inline composer parameters. */
+export function heightExpandMotion(reduced?: boolean | null) {
+  return { initial: { height: 0 }, animate: { height: 'auto' }, exit: { height: 0 }, transition: { duration: reduced ? 0 : .18, ease: softEase } };
+}
+
 export function popupMotion(reduced: boolean | null, scaleFrom = .5) {
   const hidden = { opacity: 0, scale: reduced ? 1 : scaleFrom };
   return { initial: hidden, animate: { opacity: 1, scale: 1 }, exit: hidden, transition: { duration: reduced ? 0 : .2, ease: softEase } };

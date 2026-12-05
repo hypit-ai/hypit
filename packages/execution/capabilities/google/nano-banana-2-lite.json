@@ -1,0 +1,57 @@
+{
+  "id": "google/nano-banana-2-lite",
+  "title": "Nano Banana 2 Lite",
+  "protocol": "image-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "edit"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "auto",
+        "1:1",
+        "2:3",
+        "3:2",
+        "3:4",
+        "4:3",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "21:9",
+        "1:4",
+        "4:1",
+        "1:8",
+        "8:1"
+      ],
+      "default": "1:1"
+    },
+    {
+      "name": "images",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "required": true,
+      "when": {
+        "field": "mode",
+        "equals": "edit"
+      },
+      "maxItems": 10
+    }
+  ]
+}

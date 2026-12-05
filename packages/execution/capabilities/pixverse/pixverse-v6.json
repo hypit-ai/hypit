@@ -1,0 +1,165 @@
+{
+  "id": "pixverse/pixverse-v6",
+  "title": "PixVerse V6",
+  "protocol": "video-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "frames",
+        "references"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "duration",
+      "kind": "number",
+      "unit": "seconds",
+      "required": false,
+      "numberChoices": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "default": 5
+    },
+    {
+      "name": "resolution",
+      "kind": "choice",
+      "choices": [
+        "360p",
+        "540p",
+        "720p",
+        "1080p"
+      ],
+      "default": "720p"
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "2:3",
+        "3:2",
+        "21:9",
+        "auto"
+      ],
+      "overrides": [
+        {
+          "when": {
+            "field": "mode",
+            "equals": "frames"
+          },
+          "choices": [
+            "16:9",
+            "4:3",
+            "1:1",
+            "3:4",
+            "9:16",
+            "2:3",
+            "3:2",
+            "21:9",
+            "auto"
+          ]
+        }
+      ],
+      "default": "16:9"
+    },
+    {
+      "name": "firstFrame",
+      "kind": "resource",
+      "media": "image",
+      "role": "frame",
+      "when": {
+        "field": "mode",
+        "equals": "frames"
+      },
+      "required": true
+    },
+    {
+      "name": "lastFrame",
+      "kind": "resource",
+      "media": "image",
+      "role": "frame",
+      "when": {
+        "field": "mode",
+        "equals": "frames"
+      }
+    },
+    {
+      "name": "referenceImages",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 10
+    },
+    {
+      "name": "referenceVideos",
+      "kind": "resources",
+      "media": "video",
+      "role": "reference",
+      "when": {
+        "field": "mode",
+        "equals": "references"
+      },
+      "maxItems": 2
+    },
+    {
+      "name": "generateAudio",
+      "kind": "boolean",
+      "default": true
+    }
+  ],
+  "constraints": {
+    "requireAnyOf": [
+      {
+        "fields": [
+          "referenceImages",
+          "referenceVideos"
+        ],
+        "when": {
+          "field": "mode",
+          "equals": "references"
+        },
+        "message": "References mode requires one or more references."
+      }
+    ],
+    "requiredUnlessPresent": [
+      {
+        "field": "duration",
+        "unlessPresent": "referenceVideos",
+        "forbidWhenPresent": true,
+        "message": "Choose a duration unless a reference video sets it; omit duration when it does."
+      }
+    ]
+  }
+}

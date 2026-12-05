@@ -1,0 +1,88 @@
+{
+  "id": "bytedance/seedream-5-pro",
+  "title": "Seedream 5 Pro",
+  "protocol": "image-generation.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "mode",
+      "kind": "choice",
+      "choices": [
+        "text",
+        "edit"
+      ],
+      "required": true,
+      "default": "text"
+    },
+    {
+      "name": "prompt",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "aspectRatio",
+      "kind": "choice",
+      "choices": [
+        "1:1",
+        "4:3",
+        "3:4",
+        "16:9",
+        "9:16",
+        "3:2",
+        "2:3",
+        "21:9",
+        "9:21"
+      ],
+      "default": "1:1"
+    },
+    {
+      "name": "images",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "required": true,
+      "when": {
+        "field": "mode",
+        "equals": "edit"
+      },
+      "maxItems": 10
+    },
+    {
+      "name": "resolution",
+      "kind": "choice",
+      "choices": [
+        "1K",
+        "2K"
+      ],
+      "default": "2K"
+    },
+    {
+      "name": "n",
+      "kind": "number",
+      "unit": "images",
+      "default": 1,
+      "range": [
+        1,
+        10
+      ],
+      "step": 1
+    },
+    {
+      "name": "watermark",
+      "kind": "boolean",
+      "default": false
+    }
+  ],
+  "constraints": {
+    "maxSum": [
+      {
+        "fields": [
+          "images",
+          "n"
+        ],
+        "limit": 15,
+        "message": "The sum of input and output images may not exceed 15."
+      }
+    ]
+  }
+}

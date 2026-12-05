@@ -3,13 +3,17 @@
 Capability Invocation and Publication contracts, with a local Node 24 Execution Environment and loopback Host.
 
 - `@hypit/execution` exposes the client, Invocation address, status, Publication and streamed resource contracts.
-- `@hypit/execution/model` lets a Model package declare a request reader and named typed output readers.
-- `@hypit/execution/provider` lets a Provider bind a Capability to job operations or a direct response.
+- `@hypit/execution/model` reads provider-neutral Capability Descriptors, defines the protocols that fix their request
+  vocabulary and typed outputs, and compiles a descriptor with an Endpoint's field restrictions.
+- `@hypit/execution/provider` lets a Provider bind a Catalog model to job operations or a direct response and state
+  its support for that model.
+- `capabilities/<vendor>/<model>.json` holds the bundled Catalog; `loadCapabilityCatalog` reads it and further
+  directories, such as a user's own descriptors.
 - `@hypit/execution/node` opens the local Environment and serves it through the authenticated loopback ExecutionHost.
 
 ## Make a call
 
-A deployment supplies its data root and explicit Endpoint bindings. The local root owns the Environment ID
+A deployment supplies its data root, its Capability Catalog and Endpoint bindings in preference order. The local root owns the Environment ID
 in `environment.json`; reopening that root preserves the ID. A deployment can associate
 a binding with several named occupancy budgets, such as an account and a model. Every call acquires its
 budgets together. They are held through submission and remote polling, and released for collection.

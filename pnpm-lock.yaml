@@ -107,12 +107,6 @@ importers:
         specifier: workspace:^0.1.0
         version: link:../temporal
 
-  packages/bach:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
   packages/canvas:
     dependencies:
       '@hypit/execution':
@@ -199,24 +193,6 @@ importers:
       '@hypit/temporal':
         specifier: workspace:^0.1.0
         version: link:../temporal
-
-  packages/fishaudio-speech:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/gpt-image:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/grok-imagine:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
 
   packages/html-chromium-local:
     dependencies:
@@ -342,24 +318,6 @@ importers:
         specifier: workspace:^0.1.0
         version: link:../temporal
 
-  packages/mimo-speech:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/minimax-h3:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/nano-banana:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
   packages/nle:
     dependencies:
       '@hypit/media':
@@ -475,12 +433,6 @@ importers:
         specifier: workspace:^0.1.0
         version: link:../project
 
-  packages/pixverse:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
   packages/project:
     dependencies:
       '@hypit/execution':
@@ -492,45 +444,12 @@ importers:
 
   packages/provider-hypihub:
     dependencies:
-      '@hypit/bach':
-        specifier: workspace:^0.1.0
-        version: link:../bach
       '@hypit/execution':
         specifier: workspace:^0.1.0
         version: link:../execution
-      '@hypit/fishaudio-speech':
+      '@hypit/timed-transcript':
         specifier: workspace:^0.1.0
-        version: link:../fishaudio-speech
-      '@hypit/gpt-image':
-        specifier: workspace:^0.1.0
-        version: link:../gpt-image
-      '@hypit/grok-imagine':
-        specifier: workspace:^0.1.0
-        version: link:../grok-imagine
-      '@hypit/mimo-speech':
-        specifier: workspace:^0.1.0
-        version: link:../mimo-speech
-      '@hypit/minimax-h3':
-        specifier: workspace:^0.1.0
-        version: link:../minimax-h3
-      '@hypit/nano-banana':
-        specifier: workspace:^0.1.0
-        version: link:../nano-banana
-      '@hypit/pixverse':
-        specifier: workspace:^0.1.0
-        version: link:../pixverse
-      '@hypit/seedance':
-        specifier: workspace:^0.1.0
-        version: link:../seedance
-      '@hypit/seedream':
-        specifier: workspace:^0.1.0
-        version: link:../seedream
-      '@hypit/volcengine-matting':
-        specifier: workspace:^0.1.0
-        version: link:../volcengine-matting
-      '@hypit/whisperx':
-        specifier: workspace:^0.1.0
-        version: link:../whisperx
+        version: link:../timed-transcript
 
   packages/script:
     dependencies:
@@ -540,18 +459,6 @@ importers:
       '@hypit/timed-transcript':
         specifier: workspace:^0.1.0
         version: link:../timed-transcript
-
-  packages/seedance:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/seedream:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
 
   packages/temporal: {}
 
@@ -568,21 +475,6 @@ importers:
         version: link:../nle-delivery
 
   packages/timed-transcript: {}
-
-  packages/volcengine-matting:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-
-  packages/whisperx:
-    dependencies:
-      '@hypit/execution':
-        specifier: workspace:^0.1.0
-        version: link:../execution
-      '@hypit/timed-transcript':
-        specifier: workspace:^0.1.0
-        version: link:../timed-transcript
 
 packages:
 

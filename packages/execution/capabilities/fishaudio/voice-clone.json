@@ -1,0 +1,35 @@
+{
+  "id": "fishaudio/voice-clone",
+  "title": "Fish Audio Voice Clone",
+  "protocol": "voice-clone.v1",
+  "status": "active",
+  "authoring": [
+    {
+      "name": "references",
+      "kind": "resources",
+      "media": "audio",
+      "maxItems": 20,
+      "required": true,
+      "role": "reference"
+    },
+    {
+      "name": "text",
+      "kind": "text",
+      "required": true
+    },
+    {
+      "name": "title",
+      "kind": "text",
+      "default": "reference"
+    },
+    {
+      "name": "format",
+      "kind": "choice",
+      "choices": [
+        "mp3",
+        "opus"
+      ],
+      "default": "mp3"
+    }
+  ]
+}

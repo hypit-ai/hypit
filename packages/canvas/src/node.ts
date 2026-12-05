@@ -12,10 +12,7 @@ import type { CanvasTransaction } from "./transaction.js";
 export type {
   CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasQuoteIssue, CanvasQuoteReceipt, CanvasQuoteRequest,
 } from "./operations.js";
-export type {
-  CanvasExtendedControl, CanvasExtendedFieldItem, CanvasExtendedItem, CanvasExtendedRowItem, CanvasExtendedSection,
-  CanvasField, CanvasSurfaceBarControl, CanvasSurfaceBarItem, CanvasSurfaceContentItem, CanvasSurfaceMediaItem, ModelPresentation,
-} from "./presentation.js";
+export type { CanvasField } from "./fields.js";
 
 const observationInterval = 2000;
 /** How long a write-back waits while the Environment cannot report the run, before the run shows as unavailable. */
