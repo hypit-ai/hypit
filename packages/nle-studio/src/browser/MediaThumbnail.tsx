@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Reac
 import type { NleStudioMediaEntry } from "../protocol.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
+import { resolveStudioUrl } from "./api.js";
 import { mediaSeconds, sampleTime } from "./source-preview.js";
 
 function FittedMediaPicture({ resource, video }: { readonly resource: string; readonly video: boolean }) {
@@ -14,9 +15,10 @@ function FittedMediaPicture({ resource, video }: { readonly resource: string; re
     className: "studio-thumbnail-picture",
     style: { "--studio-thumbnail-aspect": aspect } as CSSProperties,
   };
-  return video ? <video {...frame} src={resource} muted playsInline preload="metadata"
+  const resolved = resolveStudioUrl(resource);
+  return video ? <video {...frame} src={resolved} muted playsInline preload="metadata"
     onLoadedData={({ currentTarget }) => ready(currentTarget.videoWidth, currentTarget.videoHeight)}/>
-    : <img {...frame} src={resource} alt="" draggable={false}
+    : <img {...frame} src={resolved} alt="" draggable={false}
       onLoad={({ currentTarget }) => ready(currentTarget.naturalWidth, currentTarget.naturalHeight)}/>;
 }
 

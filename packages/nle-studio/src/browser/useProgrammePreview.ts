@@ -1,7 +1,8 @@
 import type { NlePictureExtent } from "@hypit/nle";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { nleStudioPreviewTierScale, programmeAudioSampleRate } from "../programme-transport.js";
+import { nleStudioPreviewTierScale, programmeAudioSampleRate, type ProgrammeCacheCoverage } from "../programme-transport.js";
 import type { NleStudioProgrammeProjection } from "../protocol.js";
+import { resolveStudioUrl } from "./api.js";
 import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
 
 type Mounted = {
@@ -29,6 +30,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const updating = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
+  const [cacheCoverage, setCacheCoverage] = useState<ProgrammeCacheCoverage>();
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const mounted = useRef(new Map<string, Mounted>());
   const sequence = useRef(0);
@@ -79,7 +81,18 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
           setInstallation(value => value + 1);
           return;
         }
-        mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${latest.document}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        return;
+      }
+      if (data?.kind === "programme-cache-coverage" && shared !== undefined && data.generation === current.current.programme?.generation) {
+        if (Array.isArray(data.exact) && Array.isArray(data.approx)) {
+          setCacheCoverage({
+            exact: data.exact,
+            approx: data.approx,
+            bytes: typeof data.bytes === "number" ? data.bytes : 0,
+            count: typeof data.count === "number" ? data.count : 0,
+          });
+        }
         return;
       }
       if (data?.kind !== "programme-presented" && data?.kind !== "programme-error") return;
@@ -135,9 +148,9 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const visibleGeneration = visible?.generation;
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
-    if (programme === undefined) { setSurface(undefined); mounted.current.clear(); updating.current = undefined; }
+    if (programme === undefined) { setSurface(undefined); setCacheCoverage(undefined); mounted.current.clear(); updating.current = undefined; }
     else if (surface === undefined || surface.composition !== programme.composition) {
-      mounted.current.clear(); updating.current = undefined; setSurface({ ...programme, document: `${programme.document}?frame=${current.current.target}` });
+      setCacheCoverage(undefined); mounted.current.clear(); updating.current = undefined; setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
     }
   }, [programme, surface]);
   useEffect(() => {
@@ -146,7 +159,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     if (page === undefined || page.generation === programme.generation) return;
     updating.current = programme.generation;
     page.element.contentWindow?.postMessage({ kind: "programme-update", generation: programme.generation,
-      frame: current.current.target, base: new URL("./", new URL(programme.document, location.href)).href }, "*");
+      frame: current.current.target, base: new URL("./", new URL(resolveStudioUrl(programme.document), location.href)).href }, "*");
   }, [programme, surface, installation]);
   useEffect(() => {
     if (programme === undefined) return;
@@ -187,7 +200,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
 
   useEffect(() => {
     if (visibleGeneration === undefined || visible === undefined) return;
-    void fetch(new URL("activate", new URL(visible.document, location.href)), { method: "POST" }).catch(() => undefined);
+    void fetch(new URL("activate", new URL(resolveStudioUrl(visible.document), location.href)), { method: "POST" }).catch(() => undefined);
   }, [visibleGeneration, visible]);
 
   const unlockAudio = useCallback(() => {
@@ -226,7 +239,8 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         const request = { frame, sequence: ++sequence.current, transport };
         page.sent = request;
         const kind = mode === "render-locked" ? "programme-seek" : (advancing ? "programme-play" : "programme-seek");
-        page.element.contentWindow?.postMessage({ kind, generation, ...request }, "*");
+        const policyMode = mode === "render-locked" ? "render-locked" : (advancing ? "realtime" : "paused");
+        page.element.contentWindow?.postMessage({ kind, generation, policyMode, ...request }, "*");
         progress.current.sent += 1;
         callbacks.current.onProgress?.({ ...progress.current });
         if (mode === "realtime") {
@@ -269,9 +283,24 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     return () => window.clearTimeout(timer);
   }, [waiting, generation, target]);
 
+  const refreshCache = useCallback(() => {
+    const activeProg = current.current.programme;
+    if (activeProg === undefined) return;
+    const page = mounted.current.get(activeProg.generation);
+    page?.element.contentWindow?.postMessage({ kind: "programme-cache-refresh", generation: activeProg.generation }, "*");
+  }, []);
+
+  const clearCache = useCallback(() => {
+    const activeProg = current.current.programme;
+    if (activeProg === undefined) return;
+    const page = mounted.current.get(activeProg.generation);
+    page?.element.contentWindow?.postMessage({ kind: "programme-clear-cache", generation: activeProg.generation }, "*");
+    setCacheCoverage(undefined);
+  }, []);
+
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, sourceExtent,
+    visible, loaded, unlockAudio, failure, sourceExtent, cacheCoverage, refreshCache, clearCache,
     mountRevision,
     documents: surface === undefined ? [] : [surface],
   };

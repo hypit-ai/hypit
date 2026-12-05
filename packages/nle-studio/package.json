@@ -19,7 +19,8 @@
       "hypit-source": "./src/node-adapter.ts",
       "types": "./dist/node-adapter.d.ts",
       "import": "./dist/node-adapter.js"
-    }
+    },
+    "./browser": "./src/browser/NleWorkspace.tsx"
   },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {

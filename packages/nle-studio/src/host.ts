@@ -1,5 +1,6 @@
 import type { NleDraftRequest } from "@hypit/nle/surface";
 import type { NleStudioDraftResponse } from "./protocol.js";
+export { ProjectPictureCache, projectPictureCache, type PictureCacheEntryMeta, type PictureCacheLookupHit, type PictureCacheLookupQuery, type PictureCachePutInput } from "./picture-cache.js";
 import { mediaFileLabel } from "./media-label.js";
 import { openNodeFeedback } from "@hypit/feedback/node";
 import { randomUUID } from "node:crypto";
@@ -296,6 +297,10 @@ export class NleStudioProductSession {
       : acquireNleAutoSave(this.#context, this.#projectDocument, this.#projectLease.service, value.autoSave?.delayMs ?? 200,
         () => this.#emit({ scope: "product", kind: "document.persistence", status: this.#status(), invalidated: [] }));
     this.#unsubscribeMedia = this.#project.subscribe((event) => {
+      if (event.kind === "picture.cache") {
+        this.#emit({ scope: "project", kind: "picture.cache", status: this.#status(), invalidated: [] });
+        return;
+      }
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
         return;

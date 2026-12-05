@@ -4,9 +4,16 @@ import type { NlePictureExtent } from "@hypit/nle";
 export const programmeAudioFrames = (fps: number): number => Math.max(1, Math.floor(4 * fps));
 export const programmeAudioSampleRate = 48_000;
 
-/** Product preview policy, independent of Component inputs and logical programme duration. */
-export const programmePictureFrames = (fps: number): number => Math.max(1, Math.ceil(2 * fps));
-export const programmePictureWindowLimit = 4;
+/** Product preview policy: 15-second continuous windows avoid frequent boundary resets while keeping compilation bounded. */
+export const programmePictureFrames = (fps: number): number => Math.max(1, Math.ceil(15 * fps));
+export const programmePictureWindowLimit = 8;
+
+export type ProgrammeCacheCoverage = {
+  readonly exact: readonly (readonly [number, number])[];
+  readonly approx: readonly (readonly [number, number])[];
+  readonly bytes: number;
+  readonly count: number;
+};
 
 /** Monitor output tier. It is a Studio preference, never a Project fact, and delivery always uses the full resolution. */
 export type NleStudioPreviewTier = "full" | "half" | "quarter";

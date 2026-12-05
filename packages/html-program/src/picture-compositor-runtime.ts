@@ -505,13 +505,350 @@ function createPictureCompositor(canvas) {
     fboBuckets.clear();
   }
 
-  // Media texture caches
+  // Media & L0 leaf texture caches
   const imageTextures = new Map();
   const videoTextures = new Map();
-  const leafTextures = new Map();
+  const leafTextureLru = new Map(); // key -> { tex, nodeId, width, height, bytes }
+  let leafTextureBytes = 0;
+  const maxLeafTextureBytes = 96 * 1024 * 1024;
+  const maxLeafTextureCount = 64;
   const canvasTextures = new Map();
   const customPrograms = new Map();
   const evaluatorCache = new Map();
+
+  function touchLeafCache(key) {
+    const entry = leafTextureLru.get(key);
+    if (!entry) return null;
+    leafTextureLru.delete(key);
+    leafTextureLru.set(key, entry);
+    return entry;
+  }
+  function putLeafCache(key, nodeId, tex, width, height) {
+    const existing = leafTextureLru.get(key);
+    if (existing) {
+      if (existing.tex !== tex) gl.deleteTexture(existing.tex);
+      leafTextureBytes -= existing.bytes;
+      leafTextureLru.delete(key);
+    }
+    const bytes = width * height * 4;
+    leafTextureLru.set(key, { tex, nodeId, width, height, bytes });
+    leafTextureBytes += bytes;
+    while ((leafTextureBytes > maxLeafTextureBytes || leafTextureLru.size > maxLeafTextureCount) && leafTextureLru.size > 1) {
+      const [oldKey, oldEntry] = leafTextureLru.entries().next().value;
+      leafTextureLru.delete(oldKey);
+      leafTextureBytes -= oldEntry.bytes;
+      gl.deleteTexture(oldEntry.tex);
+    }
+  }
+
+  // L1 RAM FrameCache (GPU texture LRU indexed by SegmentSignature + reduced rational time t + density)
+  const frameCacheLru = new Map(); // id -> entry
+  const frameCacheByBucket = new Map(); // bucketKey -> entry[] (sorted by timeSec)
+  let frameCacheBytes = 0;
+  let frameCacheSeq = 0;
+  const maxFrameCacheBytes = 256 * 1024 * 1024;
+  let cacheWriteFbo = null;
+  let encodeCanvas = null;
+  let currentFrameProvisional = false;
+
+  function bigGcd(a, b) {
+    a = a < 0n ? -a : a;
+    b = b < 0n ? -b : b;
+    while (b !== 0n) { const t = a % b; a = b; b = t; }
+    return a === 0n ? 1n : a;
+  }
+
+  function rationalFrameTime(frame) {
+    const pf = BigInt(programmeFrameAt(frame));
+    const num = pf * BigInt(state.frameRate.denominator);
+    const den = BigInt(state.frameRate.numerator);
+    const g = bigGcd(num, den);
+    const rn = num / g;
+    const rd = den / g;
+    return { num: rn.toString(), den: rd.toString(), sec: Number(rn) / Number(rd) };
+  }
+
+  function segmentAt(frame) {
+    const segs = state.document.segments;
+    if (!segs || segs.length === 0) return null;
+    let lo = 0, hi = segs.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const seg = segs[mid];
+      if (frame < seg.startFrame) hi = mid - 1;
+      else if (frame >= seg.endFrameExclusive) lo = mid + 1;
+      else return seg;
+    }
+    return null;
+  }
+
+  function removeFrameCacheEntry(entry) {
+    frameCacheLru.delete(entry.id);
+    frameCacheBytes -= entry.bytes;
+    const list = frameCacheByBucket.get(entry.bucketKey);
+    if (list) {
+      const idx = list.indexOf(entry);
+      if (idx >= 0) list.splice(idx, 1);
+      if (list.length === 0) frameCacheByBucket.delete(entry.bucketKey);
+    }
+    gl.deleteTexture(entry.tex);
+  }
+
+  function insertFrameCacheEntry(bucketKey, seg, reqTime, density, tex, width, height) {
+    const list = frameCacheByBucket.get(bucketKey) ?? [];
+    if (!frameCacheByBucket.has(bucketKey)) frameCacheByBucket.set(bucketKey, list);
+    // Replace existing entry at identical (time, density) or static+density
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      const sameTime = seg.static ? e.isStatic : (e.timeNum === reqTime.num && e.timeDen === reqTime.den);
+      if (sameTime && Math.abs(e.density - density) < 1e-4) {
+        removeFrameCacheEntry(e);
+      }
+    }
+    const bytes = width * height * 4;
+    const entry = {
+      id: ++frameCacheSeq,
+      bucketKey,
+      isStatic: seg.static,
+      timeNum: seg.static ? 'static' : reqTime.num,
+      timeDen: seg.static ? '1' : reqTime.den,
+      timeSec: seg.static ? 0 : reqTime.sec,
+      density,
+      tex,
+      width,
+      height,
+      bytes,
+    };
+    // Insert sorted by timeSec
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].timeSec < entry.timeSec) lo = mid + 1;
+      else hi = mid;
+    }
+    list.splice(lo, 0, entry);
+    frameCacheLru.set(entry.id, entry);
+    frameCacheBytes += bytes;
+    while (frameCacheBytes > maxFrameCacheBytes && frameCacheLru.size > 1) {
+      const oldest = frameCacheLru.values().next().value;
+      if (!oldest || oldest === entry) break;
+      removeFrameCacheEntry(oldest);
+    }
+  }
+
+  function lookupFrameCache(frame, requestedDensity, policy, touchLru = true) {
+    if (!policy || policy.mode === 'draft' || policy.mode === 'delivery') return null;
+    const seg = segmentAt(frame);
+    if (!seg) return null;
+    const alpha = state.canvas.alpha ?? 'opaque';
+    const bucketKey = seg.signature + '|' + (policy.renditionKey ?? '') + '|' + alpha;
+    const list = frameCacheByBucket.get(bucketKey);
+    if (!list || list.length === 0) return null;
+
+    const reqDensity = (typeof requestedDensity === 'number' && Number.isFinite(requestedDensity) && requestedDensity > 0)
+      ? Math.max(0.05, Math.min(4, requestedDensity)) : 1;
+    const tol = typeof policy.temporalToleranceSec === 'number' && policy.temporalToleranceSec > 0 ? policy.temporalToleranceSec : 0;
+    const allowLower = policy.allowLowerDensityFallback === true;
+
+    let hit = null;
+    let kind = null;
+
+    if (seg.static) {
+      // Static segment: any cached entry with density >= reqDensity is an exact hit
+      for (const e of list) {
+        if (e.density >= reqDensity - 1e-4) {
+          if (!hit || e.density < hit.density) { hit = e; kind = 'exact'; }
+        }
+      }
+      if (!hit && allowLower) {
+        for (const e of list) {
+          if (!hit || e.density > hit.density) { hit = e; kind = 'approx'; }
+        }
+      }
+    } else {
+      const reqTime = rationalFrameTime(frame);
+      // Binary search neighborhood around reqTime.sec
+      let lo = 0, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].timeSec < reqTime.sec - tol - 1e-7) lo = mid + 1;
+        else hi = mid;
+      }
+      let bestExact = null;
+      let bestNearHigh = null;
+      let bestNearHighDist = Infinity;
+      let bestLowerExact = null;
+      let bestLowerNear = null;
+      let bestLowerNearDist = Infinity;
+
+      for (let i = lo; i < list.length; i++) {
+        const e = list[i];
+        if (e.timeSec > reqTime.sec + tol + 1e-7) break;
+        const isExactTime = e.timeNum === reqTime.num && e.timeDen === reqTime.den;
+        const dist = isExactTime ? 0 : Math.abs(e.timeSec - reqTime.sec);
+        if (e.density >= reqDensity - 1e-4) {
+          if (isExactTime) {
+            if (!bestExact || e.density < bestExact.density) bestExact = e;
+          } else if (dist <= tol + 1e-9) {
+            if (dist < bestNearHighDist - 1e-9 || (Math.abs(dist - bestNearHighDist) <= 1e-9 && (!bestNearHigh || e.density < bestNearHigh.density))) {
+              bestNearHigh = e;
+              bestNearHighDist = dist;
+            }
+          }
+        } else if (allowLower) {
+          if (isExactTime) {
+            if (!bestLowerExact || e.density > bestLowerExact.density) bestLowerExact = e;
+          } else if (dist <= tol + 1e-9) {
+            if (!bestLowerNear || e.density > bestLowerNear.density || (e.density === bestLowerNear.density && dist < bestLowerNearDist)) {
+              bestLowerNear = e;
+              bestLowerNearDist = dist;
+            }
+          }
+        }
+      }
+      if (bestExact) { hit = bestExact; kind = 'exact'; }
+      else if (bestNearHigh) { hit = bestNearHigh; kind = 'approx'; }
+      else if (bestLowerExact) { hit = bestLowerExact; kind = 'approx'; }
+      else if (bestLowerNear) { hit = bestLowerNear; kind = 'approx'; }
+    }
+
+    if (!hit) return null;
+    if (touchLru) {
+      frameCacheLru.delete(hit.id);
+      frameCacheLru.set(hit.id, hit);
+    }
+    return { kind, entry: hit };
+  }
+
+  function hasExactCached(frame, outputDensity = 1, policy = null) {
+    const res = lookupFrameCache(frame, outputDensity, policy, false);
+    return res !== null && res.kind === 'exact';
+  }
+
+  function tryPresentCached(frame, outputDensity = 1, policy = null) {
+    const res = lookupFrameCache(frame, outputDensity, policy, true);
+    if (!res) return null;
+    const { width: canvasW, height: canvasH } = state.canvas;
+    const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
+      ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
+    const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
+    const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+    const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    if (canvas.width !== pixelW) canvas.width = pixelW;
+    if (canvas.height !== pixelH) canvas.height = pixelH;
+    clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+    drawQuad(null, canvasRegion, pixelW, pixelH, res.entry.tex, canvasRegion, mat4Identity(), 1, null, true);
+    gl.flush();
+    return { hit: res.kind, cachedDensity: res.entry.density, provisional: false };
+  }
+
+  function getCacheCoverage(outputDensity = 1, policy = null) {
+    const exact = [];
+    const approx = [];
+    const checkPolicy = {
+      mode: 'realtime',
+      renditionKey: policy?.renditionKey ?? '',
+      temporalToleranceSec: policy?.temporalToleranceSec ?? Math.min(0.25 * state.frameRate.denominator / state.frameRate.numerator, 0.010),
+      allowLowerDensityFallback: true,
+    };
+    const pushSpan = (arr, f) => {
+      const prev = arr.length > 0 ? arr[arr.length - 1] : null;
+      if (prev && prev[1] === f) prev[1] = f + 1;
+      else arr.push([f, f + 1]);
+    };
+    for (let f = 0; f < state.frameCount; f++) {
+      const res = lookupFrameCache(f, outputDensity, checkPolicy, false);
+      if (!res) continue;
+      if (res.kind === 'exact') pushSpan(exact, f);
+      else pushSpan(approx, f);
+    }
+    return { exact, approx, bytes: frameCacheBytes, count: frameCacheLru.size };
+  }
+
+  function getCacheKeyMeta(frame, outputDensity = 1, policy = null) {
+    const seg = segmentAt(frame);
+    if (!seg) return null;
+    const { width: canvasW, height: canvasH, alpha } = state.canvas;
+    const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
+      ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
+    const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
+    const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+    const rootDensity = pixelW / canvasW;
+    const reqTime = rationalFrameTime(frame);
+    const bucketKey = seg.signature + '|' + (policy?.renditionKey ?? '') + '|' + (alpha ?? 'opaque');
+    return {
+      bucketKey,
+      isStatic: seg.static,
+      timeNum: seg.static ? 'static' : reqTime.num,
+      timeDen: seg.static ? '1' : reqTime.den,
+      timeSec: seg.static ? 0 : reqTime.sec,
+      density: rootDensity,
+      width: pixelW,
+      height: pixelH,
+    };
+  }
+
+  function hydrateCachedFrame(meta, source, outputDensity = 1, presentToScreen = true) {
+    const tex = gl.createTexture();
+    uploadDomTexture(tex, source);
+    const fakeSeg = { static: meta.isStatic };
+    const reqTime = { num: meta.timeNum, den: meta.timeDen, sec: meta.timeSec };
+    insertFrameCacheEntry(meta.bucketKey, fakeSeg, reqTime, meta.density, tex, meta.width, meta.height);
+    if (presentToScreen) {
+      const { width: canvasW, height: canvasH } = state.canvas;
+      const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
+        ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
+      const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
+      const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+      const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+      if (canvas.width !== pixelW) canvas.width = pixelW;
+      if (canvas.height !== pixelH) canvas.height = pixelH;
+      clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+      drawQuad(null, canvasRegion, pixelW, pixelH, tex, canvasRegion, mat4Identity(), 1, null, true);
+      gl.flush();
+    }
+  }
+
+  function encodeCachedBlob(tex, width, height, fromVisibleCanvas) {
+    if (!encodeCanvas) encodeCanvas = document.createElement('canvas');
+    if (encodeCanvas.width !== width) encodeCanvas.width = width;
+    if (encodeCanvas.height !== height) encodeCanvas.height = height;
+    const ctx = encodeCanvas.getContext('2d');
+    if (!ctx) return null;
+    if (fromVisibleCanvas && canvas.width === width && canvas.height === height) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(canvas, 0, 0);
+    } else {
+      const pixels = new Uint8Array(width * height * 4);
+      if (!readbackFbo) readbackFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, readbackFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      // Unpremultiply straight alpha for WebP/PNG encoding
+      for (let i = 0; i < pixels.length; i += 4) {
+        const a = pixels[i + 3];
+        if (a > 0 && a < 255) {
+          const inv = 255 / a;
+          pixels[i] = Math.min(255, Math.round(pixels[i] * inv));
+          pixels[i + 1] = Math.min(255, Math.round(pixels[i + 1] * inv));
+          pixels[i + 2] = Math.min(255, Math.round(pixels[i + 2] * inv));
+        }
+      }
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height), 0, 0);
+    }
+    return new Promise(resolve => {
+      encodeCanvas.toBlob(blob => resolve(blob), 'image/webp', 0.92);
+    });
+  }
+
+  function clearFrameCache() {
+    for (const entry of frameCacheLru.values()) gl.deleteTexture(entry.tex);
+    frameCacheLru.clear();
+    frameCacheByBucket.clear();
+    frameCacheBytes = 0;
+  }
 
   function uploadDomTexture(tex, source) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -646,12 +983,16 @@ function createPictureCompositor(canvas) {
     const fontCss = await getInlinedFontCss(signal);
     const rawLeafCss = state.document.styles[nodeId] || '';
     const hasSlots = Boolean(slotSurfaces && slotSurfaces.size > 0);
-    const staticKey = !node.hasSetup && !hasSlots
-      ? 'static|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + rawLeafCss + '|' + (state.document.nodes[nodeId]?.html || '')
+    const hasNestedCanvas = el.querySelector('canvas') !== null;
+    const fastKey = !hasSlots && !hasNestedCanvas
+      ? nodeId + '|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + rawLeafCss + '|'
+        + (!node.hasSetup ? (state.document.nodes[nodeId]?.html || '') : (el.getAttribute('style') || '') + '|' + el.innerHTML)
       : null;
-    const cached = leafTextures.get(nodeId);
-    if (staticKey !== null && cached && cached.key === staticKey) {
-      return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
+    if (fastKey !== null) {
+      const hit = touchLeafCache(fastKey);
+      if (hit) {
+        return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region: node.reference, pooled: false };
+      }
     }
 
     const clone = el.cloneNode(true);
@@ -675,16 +1016,18 @@ function createPictureCompositor(canvas) {
     }
 
     // Inline any nested canvases from component DOM
-    const origCanvases = el.querySelectorAll('canvas');
-    const cloneCanvases = clone.querySelectorAll('canvas');
-    for (let i = 0; i < origCanvases.length && i < cloneCanvases.length; i++) {
-      const c = origCanvases[i];
-      if (c.width > 0 && c.height > 0) {
-        const img = document.createElement('img');
-        img.src = c.toDataURL('image/png');
-        img.className = c.className;
-        img.style.cssText = c.style.cssText;
-        cloneCanvases[i].replaceWith(img);
+    if (hasNestedCanvas) {
+      const origCanvases = el.querySelectorAll('canvas');
+      const cloneCanvases = clone.querySelectorAll('canvas');
+      for (let i = 0; i < origCanvases.length && i < cloneCanvases.length; i++) {
+        const c = origCanvases[i];
+        if (c.width > 0 && c.height > 0) {
+          const img = document.createElement('img');
+          img.src = c.toDataURL('image/png');
+          img.className = c.className;
+          img.style.cssText = c.style.cssText;
+          cloneCanvases[i].replaceWith(img);
+        }
       }
     }
 
@@ -706,9 +1049,10 @@ function createPictureCompositor(canvas) {
 
     const leafCss = await inlineCssUrls(rawLeafCss, signal);
     const xhtml = xmlSerializer.serializeToString(clone);
-    const cacheKey = staticKey ?? (pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + leafCss + '|' + xhtml);
-    if (cached && cached.key === cacheKey) {
-      return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
+    const cacheKey = fastKey ?? (nodeId + '|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + leafCss + '|' + xhtml);
+    const slowHit = fastKey === null ? touchLeafCache(cacheKey) : null;
+    if (slowHit) {
+      return { fbo: null, tex: slowHit.tex, width: slowHit.width, height: slowHit.height, region: node.reference, pooled: false };
     }
 
     const safeCss = ('*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}' + fontCss + '\n' + leafCss).replaceAll(']]>', ']]]]><![CDATA[>');
@@ -724,9 +1068,9 @@ function createPictureCompositor(canvas) {
     img.src = svgUrl;
     await waitForFrame(img.decode(), signal);
     signal?.throwIfAborted();
-    const tex = cached ? cached.tex : gl.createTexture();
+    const tex = gl.createTexture();
     uploadDomTexture(tex, img);
-    leafTextures.set(nodeId, { tex, key: cacheKey, width: pw, height: ph });
+    putLeafCache(cacheKey, nodeId, tex, pw, ph);
     return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
   }
 
@@ -739,6 +1083,7 @@ function createPictureCompositor(canvas) {
     const leaf = rendersById.get(nodeId);
     const cached = canvasTextures.get(nodeId);
     if (!leaf || !leaf.ready) {
+      currentFrameProvisional = true;
       if (cached) return { fbo: null, tex: cached.tex, width: cached.width, height: cached.height, region: node.reference, pooled: false };
       return null;
     }
@@ -1080,9 +1425,10 @@ function createPictureCompositor(canvas) {
     }));
   }
 
-  async function renderFrame(frame, signal, outputDensity = 1) {
+  async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true) {
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
+    currentFrameProvisional = false;
     const { width: canvasW, height: canvasH, background, alpha } = state.canvas;
     const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
@@ -1676,28 +2022,87 @@ function createPictureCompositor(canvas) {
     }
 
     // Compose the whole frame offscreen at requested outputDensity, then present it with one synchronous blit.
-    // Clearing or resizing the visible canvas before the awaited traversal would let the browser
-    // composite a blank frame while leaves rasterize, which reads as a flash on every seek/resize.
+    // When L1 caching is enabled for this policy, render directly into a fresh cache texture to avoid extra GPU copies.
     const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    const seg = policy?.writeBackL1 === true ? segmentAt(frame) : null;
+    if (seg !== null) {
+      if (!cacheWriteFbo) cacheWriteFbo = gl.createFramebuffer();
+      const cacheTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, cacheTex);
+      setTexParams(gl.TEXTURE_2D, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, pixelW, pixelH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cacheTex, 0);
+      let stored = false;
+      let l2Meta = null;
+      let l2BlobPromise = null;
+      try {
+        clearTarget(cacheWriteFbo, pixelW, pixelH, bgRgba);
+        await renderIntoTarget(comp.root, cacheWriteFbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
+        signal?.throwIfAborted();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+        if (presentToScreen) {
+          if (canvas.width !== pixelW) canvas.width = pixelW;
+          if (canvas.height !== pixelH) canvas.height = pixelH;
+          clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+          drawQuad(null, canvasRegion, pixelW, pixelH, cacheTex, canvasRegion, mat4Identity(), 1, null, true);
+        }
+        if (!currentFrameProvisional) {
+          const reqTime = rationalFrameTime(frame);
+          const bucketKey = seg.signature + '|' + (policy?.renditionKey ?? '') + '|' + (alpha ?? 'opaque');
+          insertFrameCacheEntry(bucketKey, seg, reqTime, rootDensity, cacheTex, pixelW, pixelH);
+          stored = true;
+          if (policy?.writeBackL2 === true) {
+            l2Meta = {
+              bucketKey,
+              isStatic: seg.static,
+              timeNum: seg.static ? 'static' : reqTime.num,
+              timeDen: seg.static ? '1' : reqTime.den,
+              timeSec: seg.static ? 0 : reqTime.sec,
+              density: rootDensity,
+              width: pixelW,
+              height: pixelH,
+            };
+            l2BlobPromise = encodeCachedBlob(cacheTex, pixelW, pixelH, presentToScreen);
+          }
+        }
+      } finally {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        if (!stored) gl.deleteTexture(cacheTex);
+      }
+      gl.flush();
+      return { hit: 'miss', provisional: currentFrameProvisional, cached: stored, l2Meta, l2BlobPromise };
+    }
     const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
     try {
       clearTarget(rootSurf.fbo, pixelW, pixelH, bgRgba);
       await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
       signal?.throwIfAborted();
-      if (canvas.width !== pixelW) canvas.width = pixelW;
-      if (canvas.height !== pixelH) canvas.height = pixelH;
-      clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
-      drawQuad(null, canvasRegion, pixelW, pixelH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+      if (presentToScreen) {
+        if (canvas.width !== pixelW) canvas.width = pixelW;
+        if (canvas.height !== pixelH) canvas.height = pixelH;
+        clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+        drawQuad(null, canvasRegion, pixelW, pixelH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+      }
     } finally {
       releaseSurface(rootSurf);
     }
     gl.flush();
+    return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
   }
 
   function invalidateLeaf(nodeId) {
-    const entry = leafTextures.get(nodeId);
-    if (entry) { gl.deleteTexture(entry.tex); leafTextures.delete(nodeId); }
+    for (const [key, entry] of [...leafTextureLru]) {
+      if (entry.nodeId === nodeId) {
+        gl.deleteTexture(entry.tex);
+        leafTextureBytes -= entry.bytes;
+        leafTextureLru.delete(key);
+      }
+    }
     const canvasEntry = canvasTextures.get(nodeId);
     if (canvasEntry) { gl.deleteTexture(canvasEntry.tex); canvasTextures.delete(nodeId); }
     const img = imageTextures.get(nodeId);
@@ -1706,8 +2111,9 @@ function createPictureCompositor(canvas) {
   }
 
   function invalidateAllLeaves() {
-    for (const entry of leafTextures.values()) gl.deleteTexture(entry.tex);
-    leafTextures.clear();
+    for (const entry of leafTextureLru.values()) gl.deleteTexture(entry.tex);
+    leafTextureLru.clear();
+    leafTextureBytes = 0;
     for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
     canvasTextures.clear();
   }
@@ -1719,13 +2125,22 @@ function createPictureCompositor(canvas) {
   }
 
   function pruneLive(liveNodeIds, liveSourceIds) {
-    for (const [id, entry] of leafTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); leafTextures.delete(id); }
+    for (const [key, entry] of [...leafTextureLru]) {
+      if (!liveNodeIds.has(entry.nodeId)) {
+        gl.deleteTexture(entry.tex);
+        leafTextureBytes -= entry.bytes;
+        leafTextureLru.delete(key);
+      }
+    }
     for (const [id, entry] of canvasTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); canvasTextures.delete(id); }
     for (const [id, entry] of imageTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); imageTextures.delete(id); }
     for (const [id, tex] of videoTextures) if (!liveSourceIds.has(id)) { gl.deleteTexture(tex); videoTextures.delete(id); }
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
   }
 
-  return { renderFrame, invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool };
+  return {
+    renderFrame, tryPresentCached, hasExactCached, getCacheKeyMeta, hydrateCachedFrame, getCacheCoverage, clearFrameCache,
+    invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
+  };
 }
 `;

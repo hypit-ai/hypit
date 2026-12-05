@@ -42,6 +42,12 @@ export function subscribeStudioLocale(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+export function syncStudioLocale(value: string): void {
+  const normalized = normalize(value);
+  if (normalized === undefined) return;
+  updateLocale(normalized);
+}
+
 export function setStudioLocale(value: string): void {
   if (value !== "zh-CN" && value !== "en") return;
   updateLocale(value);

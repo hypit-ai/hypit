@@ -1,6 +1,6 @@
 import type { NleDraftRequest, NleDraftEdit } from "@hypit/nle/surface";
 import { createReadStream, createWriteStream, readdirSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
@@ -705,6 +705,97 @@ async function sendProgramme(
   if (request.method === "GET" && route === "renditions.json") {
     response.setHeader("access-control-allow-origin", "*");
     sendJson(response, 200, await programme.renditions(generation, url.searchParams.get("window") ?? ""));
+    return true;
+  }
+  if (request.method === "OPTIONS" && (route === "cache/frame" || route === "cache/clear" || route === "cache/coverage.json")) {
+    response.writeHead(204, {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET, PUT, POST, OPTIONS",
+      "access-control-allow-headers": "content-type",
+      "access-control-max-age": "600",
+      "cache-control": "no-store",
+    }).end();
+    return true;
+  }
+  if (request.method === "GET" && route === "cache/frame") {
+    response.setHeader("access-control-allow-origin", "*");
+    const bucketKey = url.searchParams.get("bucket") ?? "";
+    const isStatic = url.searchParams.get("static") === "1";
+    const timeNum = url.searchParams.get("num") ?? "0";
+    const timeDen = url.searchParams.get("den") ?? "1";
+    const timeSec = Number(url.searchParams.get("sec") ?? "0");
+    const density = Number(url.searchParams.get("density") ?? "1");
+    const temporalToleranceSec = Number(url.searchParams.get("tol") ?? "0");
+    const allowLowerDensityFallback = url.searchParams.get("lower") === "1";
+    const hit = bucketKey.length === 0 ? undefined : await programme.lookupCachedFrame({
+      bucketKey, isStatic, timeNum, timeDen, timeSec, density, temporalToleranceSec, allowLowerDensityFallback,
+    });
+    if (hit === undefined) {
+      response.writeHead(204, { "cache-control": "no-store" }).end();
+      return true;
+    }
+    const bytes = await readFile(hit.address).catch(() => undefined);
+    if (bytes === undefined) {
+      response.writeHead(204, { "cache-control": "no-store" }).end();
+      return true;
+    }
+    response.writeHead(200, {
+      "content-type": hit.entry.mediaType,
+      "content-length": bytes.byteLength,
+      "cache-control": "no-store",
+      "access-control-expose-headers": "x-hypit-cache-kind,x-hypit-cache-density,x-hypit-cache-time-num,x-hypit-cache-time-den,x-hypit-cache-time-sec",
+      "x-hypit-cache-kind": hit.kind,
+      "x-hypit-cache-density": String(hit.entry.density),
+      "x-hypit-cache-time-num": hit.entry.timeNum,
+      "x-hypit-cache-time-den": hit.entry.timeDen,
+      "x-hypit-cache-time-sec": String(hit.entry.timeSec),
+    }).end(bytes);
+    return true;
+  }
+  if (request.method === "PUT" && route === "cache/frame") {
+    response.setHeader("access-control-allow-origin", "*");
+    const bucketKey = url.searchParams.get("bucket") ?? "";
+    const isStatic = url.searchParams.get("static") === "1";
+    const timeNum = url.searchParams.get("num") ?? "0";
+    const timeDen = url.searchParams.get("den") ?? "1";
+    const timeSec = Number(url.searchParams.get("sec") ?? "0");
+    const density = Number(url.searchParams.get("density") ?? "1");
+    const width = Number(url.searchParams.get("width") ?? "0");
+    const height = Number(url.searchParams.get("height") ?? "0");
+    const mediaType = typeof request.headers["content-type"] === "string" && request.headers["content-type"].length > 0
+      ? request.headers["content-type"].split(";")[0]!.trim()
+      : "image/webp";
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of request) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.byteLength;
+      if (total > 32 * 1024 * 1024) {
+        response.writeHead(413, { "cache-control": "no-store" }).end();
+        return true;
+      }
+      chunks.push(buf);
+    }
+    if (bucketKey.length > 0 && total > 0) {
+      await programme.storeCachedFrame(generation, {
+        bucketKey, isStatic, timeNum, timeDen, timeSec, density, width, height, mediaType,
+      }, Buffer.concat(chunks));
+    }
+    response.writeHead(204, { "cache-control": "no-store" }).end();
+    return true;
+  }
+  if (request.method === "GET" && route === "cache/coverage.json") {
+    response.setHeader("access-control-allow-origin", "*");
+    const win = url.searchParams.get("window") ?? "";
+    const density = Number(url.searchParams.get("density") ?? "1");
+    const renditionKey = url.searchParams.get("renditionKey") ?? "";
+    sendJson(response, 200, await programme.cachedCoverage(generation, win, renditionKey, density));
+    return true;
+  }
+  if (request.method === "POST" && route === "cache/clear") {
+    response.setHeader("access-control-allow-origin", "*");
+    await programme.clearPictureCache(generation);
+    response.writeHead(204, { "cache-control": "no-store" }).end();
     return true;
   }
   if (request.method === "POST" && route === "activate") {

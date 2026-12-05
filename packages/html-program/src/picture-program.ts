@@ -136,6 +136,17 @@ export type HtmlPictureProgramInput = {
   readonly root: HtmlPictureElement;
 };
 
+export type HtmlPictureSegment = {
+  /** Inclusive start frame in this batch's local frame index. */
+  readonly startFrame: number;
+  /** Exclusive end frame in this batch's local frame index. */
+  readonly endFrameExclusive: number;
+  /** Frame-rate-independent deterministic signature of the active subtree and parameters in this segment. */
+  readonly signature: string;
+  /** True when every active node in this segment is time-invariant (all frames collapse to one cached surface). */
+  readonly static: boolean;
+};
+
 export type HtmlDocumentNode = { readonly html: string; readonly children: readonly string[] };
 export type HtmlPictureDocument = {
   readonly root: string;
@@ -144,6 +155,7 @@ export type HtmlPictureDocument = {
   readonly styles: Readonly<Record<string, string>>;
   readonly transforms: Readonly<Record<string, string>>;
   readonly compositor: PictureCompositorDocument;
+  readonly segments?: readonly HtmlPictureSegment[];
   readonly entries: readonly {
     readonly id: string;
     readonly kind?: "html" | "canvas";
@@ -165,13 +177,286 @@ export type HtmlPictureDocument = {
   readonly lutTables: readonly ReturnType<typeof packHtmlLut3d>[];
 };
 
+function hash128(text: string): string {
+  const words = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
+  for (let index = 0; index < text.length; index++) {
+    const ch = text.charCodeAt(index);
+    words[0] = Math.imul(words[0]! ^ ch, 0x01000193);
+    words[1] = Math.imul(words[1]! ^ ch, 0x85ebca6b);
+    words[2] = Math.imul(words[2]! ^ ch, 0xc2b2ae35);
+    words[3] = Math.imul(words[3]! ^ ch, 0x27d4eb2d);
+  }
+  return words.map(value => (value >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+function exactTimeSec(value: ExactTemporalValue): number {
+  return Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
+}
+
+/** Frame-rate-independent motion fingerprint (slope + intercept) for a sampled time series across [start, end). */
+function motionFingerprint(
+  startFrame: number,
+  endFrameExclusive: number,
+  frameRate: { readonly numerator: number; readonly denominator: number },
+  outputFrames: readonly number[] | null,
+  readAt: (frame: number) => ExactTemporalValue | null | undefined,
+): { readonly constant: boolean; readonly key: unknown } {
+  const progSec = (frame: number) => (outputFrames === null ? frame : outputFrames[frame]!) * frameRate.denominator / frameRate.numerator;
+  const first = readAt(startFrame);
+  if (first == null) return { constant: true, key: null };
+  const s0 = exactTimeSec(first);
+  const t0 = progSec(startFrame);
+  const lastFrame = endFrameExclusive - 1;
+  if (lastFrame <= startFrame) return { constant: true, key: ["const", Math.round(s0 * 1e4)] };
+  const last = readAt(lastFrame);
+  if (last == null) return { constant: false, key: ["partial", Math.round(s0 * 1e4)] };
+  const s1 = exactTimeSec(last);
+  const t1 = progSec(lastFrame);
+  const dt = t1 - t0;
+  const slope = dt > 1e-9 ? (s1 - s0) / dt : 0;
+  const intercept = s0 - slope * t0;
+  let constant = Math.abs(s1 - s0) <= 1e-6;
+  let linear = true;
+  const midFrame = (startFrame + lastFrame) >> 1;
+  if (midFrame > startFrame && midFrame < lastFrame) {
+    const mid = readAt(midFrame);
+    if (mid == null) { linear = false; constant = false; }
+    else {
+      const sm = exactTimeSec(mid);
+      const expected = intercept + slope * progSec(midFrame);
+      if (Math.abs(sm - expected) > 1e-3) linear = false;
+      if (Math.abs(sm - s0) > 1e-6) constant = false;
+    }
+  }
+  if (constant) return { constant: true, key: ["const", Math.round(s0 * 1e4)] };
+  if (linear) return { constant: false, key: ["affine", Math.round(slope * 1e5), Math.round(intercept * 1e4)] };
+  const samples: number[] = [];
+  const step = Math.max(1, Math.floor((lastFrame - startFrame) / 8));
+  for (let f = startFrame; f <= lastFrame; f += step) {
+    const v = readAt(f);
+    samples.push(v == null ? -1 : Math.round(exactTimeSec(v) * 1e4));
+  }
+  return { constant: false, key: ["curve", samples] };
+}
+
+/** Partition a PictureProgram into frame-rate-independent continuous Segments with deterministic active-subtree signatures. */
+export function computeHtmlPictureSegments(input: {
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly frameCount: number;
+  readonly canvas: HtmlCanvas;
+  readonly document: Omit<HtmlPictureDocument, "segments">;
+  readonly artifacts: readonly HtmlArtifact[];
+  readonly videoSources: readonly HtmlVideoSource[];
+}): readonly HtmlPictureSegment[] {
+  const { frameRate, frameCount, canvas, document: doc, artifacts, videoSources } = input;
+  const cutSet = new Set<number>([0, frameCount]);
+  for (const nodeSpans of Object.values(doc.spans)) {
+    for (const span of nodeSpans) {
+      if (span.startFrame > 0 && span.startFrame < frameCount) cutSet.add(span.startFrame);
+      if (span.endFrameExclusive > 0 && span.endFrameExclusive < frameCount) cutSet.add(span.endFrameExclusive);
+    }
+  }
+  const cuts = [...cutSet].sort((a, b) => a - b);
+  const artifactByUrl = new Map(artifacts.map(a => [
+    htmlArtifactUrl(a.id),
+    { address: a.resource.address, mediaType: a.resource.mediaType, size: a.resource.size, ...(a.kind === "picture" ? { picture: a.picture } : {}) },
+  ] as const));
+  const videoById = new Map(videoSources.map(v => [v.id, v] as const));
+  const entryById = new Map(doc.entries.map(e => [e.id, e] as const));
+  const lutHashes = doc.lutTables.map(table => {
+    const data = table.rgb;
+    const step = Math.max(1, Math.floor(data.length / 256));
+    let sample = String(table.size) + ":" + data.length + ":";
+    for (let i = 0; i < data.length; i += step) sample += data[i];
+    return hash128(sample);
+  });
+  const sharedFontStyles = Object.entries(doc.styles)
+    .filter(([id]) => doc.nodes[id] === undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, css]) => css);
+
+  const isActiveAt = (nodeId: string, frame: number): boolean => {
+    const s = doc.spans[nodeId];
+    return s !== undefined && s.some(span => frame >= span.startFrame && frame < span.endFrameExclusive);
+  };
+
+  const segments: HtmlPictureSegment[] = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const startFrame = cuts[i]!;
+    const endFrameExclusive = cuts[i + 1]!;
+    if (endFrameExclusive <= startFrame) continue;
+    let isStatic = true;
+    const activeParts: unknown[] = [];
+
+    const visit = (nodeId: string): void => {
+      if (!isActiveAt(nodeId, startFrame)) return;
+      const node = doc.compositor.nodes[nodeId];
+      if (node === undefined) return;
+      if (node.kind === "box") {
+        activeParts.push(["box", nodeId, node.opacity, node.blendMode]);
+        for (const childId of node.children) visit(childId);
+        return;
+      }
+      if (node.kind === "crop") {
+        activeParts.push(["crop", nodeId, node.rect]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "remap") {
+        activeParts.push(["remap", nodeId, node.matrix]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "image") {
+        activeParts.push(["image", nodeId, node.reference, artifactByUrl.get(node.url) ?? node.url]);
+        return;
+      }
+      if (node.kind === "video") {
+        const src = videoById.get(node.sourceId);
+        const motion = src === undefined ? { constant: true, key: null }
+          : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => src.sourceFrames[f]?.position);
+        if (!motion.constant) isStatic = false;
+        activeParts.push([
+          "video", nodeId, node.reference,
+          src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
+          src?.interpretation, src?.reconstruction, motion.key,
+        ]);
+        return;
+      }
+      if (node.kind === "html-leaf") {
+        const entry = entryById.get(nodeId);
+        let motionKey: unknown = null;
+        if (node.hasSetup) {
+          if (entry?.sourceTimes !== undefined) {
+            const motion = motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
+            if (!motion.constant) isStatic = false;
+            motionKey = motion.key;
+          } else {
+            isStatic = false;
+          }
+        }
+        const entryResources = entry === undefined ? undefined
+          : Object.fromEntries(Object.entries(entry.resources).map(([k, u]) => [k, artifactByUrl.get(u) ?? u]));
+        const controlKeys = entry?.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(entry.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "html-leaf", nodeId, node.reference, node.hasSetup, node.spatial,
+          doc.nodes[nodeId]?.html, doc.styles[nodeId], doc.transforms[nodeId],
+          entry?.setup === undefined ? undefined : doc.setups[entry.setup],
+          entry?.data, entryResources, motionKey, controlKeys,
+        ]);
+        if (node.slots !== undefined) {
+          for (const childId of Object.values(node.slots)) visit(childId);
+        }
+        return;
+      }
+      if (node.kind === "canvas-leaf") {
+        isStatic = false;
+        const entry = entryById.get(nodeId);
+        const motion = entry?.sourceTimes === undefined ? { constant: false, key: "programme" }
+          : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
+        const entryResources = entry === undefined ? undefined
+          : Object.fromEntries(Object.entries(entry.resources).map(([k, u]) => [k, artifactByUrl.get(u) ?? u]));
+        activeParts.push([
+          "canvas-leaf", nodeId, node.reference, node.temporal,
+          entry?.prepare === undefined ? undefined : doc.setups[entry.prepare],
+          entry?.setup === undefined ? undefined : doc.setups[entry.setup],
+          entry?.data, entryResources, motion.key,
+        ]);
+        return;
+      }
+      if (node.kind === "rgb-transfer") {
+        const transfer = doc.transfers[node.transfer];
+        if (node.evaluate !== undefined || (transfer?.detail?.grain ?? 0) > 0) isStatic = false;
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "rgb-transfer", nodeId, node.reference,
+          transfer === undefined ? undefined : { ...transfer, lut: transfer.lut === undefined ? undefined : { hash: lutHashes[transfer.lut.table], amount: transfer.lut.amount } },
+          node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
+          node.data, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "spatial") {
+        if (node.evaluate !== undefined) isStatic = false;
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "spatial", nodeId, node.reference, node.state,
+          node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
+          node.data, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "shader") {
+        const passSources = node.passes.map(p => doc.compositor.shaders[p.shader] ?? "");
+        if (node.evaluate !== undefined || passSources.some(s => s.includes("u_source_time") || s.includes("u_frame"))) {
+          isStatic = false;
+        }
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        const motion = node.sourceTimes === undefined ? null
+          : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => node.sourceTimes![f]).key;
+        activeParts.push([
+          "shader", nodeId, node.reference, node.uniforms, node.spatial,
+          node.passes.map((p, idx) => [p.id, p.inputs, p.scale, p.outset, passSources[idx]]),
+          node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
+          node.data, controlKeys, motion,
+        ]);
+        for (const childId of Object.values(node.inputs)) visit(childId);
+        return;
+      }
+      if (node.kind === "temporal") {
+        isStatic = false;
+        const shutterSec = Math.round((node.shutter * frameRate.denominator / frameRate.numerator) * 1e5);
+        activeParts.push(["temporal", nodeId, node.reference, node.samples, shutterSec, node.anchor, node.weights, node.decay, node.mode]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "alpha-mask") {
+        activeParts.push(["alpha-mask", nodeId, node.reference, node.mode, node.invert]);
+        visit(node.content);
+        visit(node.matte);
+        return;
+      }
+      if (node.kind === "alpha-mix") {
+        activeParts.push(["alpha-mix", nodeId, node.reference, node.mode, node.invert]);
+        visit(node.content);
+        visit(node.effect);
+        visit(node.matte);
+        return;
+      }
+      if (node.kind === "raster-reference") {
+        activeParts.push(["raster-reference", nodeId, node.snapshot]);
+      }
+    };
+
+    visit(doc.compositor.root);
+    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, sharedFontStyles, activeParts]));
+    const prev = segments.at(-1);
+    if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.static === isStatic) {
+      segments[segments.length - 1] = { ...prev, endFrameExclusive };
+    } else {
+      segments.push({ startFrame, endFrameExclusive, signature, static: isStatic });
+    }
+  }
+  return segments;
+}
+
 /** Stable bounded execution address; duplicate addresses are rejected while building the node table. */
 export function htmlPictureElementId(id: string): string {
-  const words = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
-  for (let index = 0; index < id.length; index++) for (let lane = 0; lane < words.length; lane++) {
-    words[lane] = Math.imul(words[lane]! ^ id.charCodeAt(index), [0x01000193, 0x85ebca6b, 0xc2b2ae35, 0x27d4eb2d][lane]!);
-  }
-  return "picture-" + words.map(value => (value >>> 0).toString(16).padStart(8, "0")).join("");
+  return "picture-" + hash128(id);
 }
 
 const escapeHtml = (value: string): string => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;")
@@ -729,7 +1014,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   const transfers = [...rgbTransfers.keys()].map(({ lut, ...stages }) => ({
     ...stages, lut: lut === undefined ? undefined : { table: lutTables.get(lut.table)!, amount: lut.amount },
   }));
-  const document: HtmlPictureDocument = {
+  const baseDocument: Omit<HtmlPictureDocument, "segments"> = {
     root: rootId, nodes, spans, transforms,
     compositor: {
       root: rootId,
@@ -743,6 +1028,11 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     outputFrames: input.outputFrames ?? null, outputFrameCount, drawableVisualAssets,
     transfers, lutTables: [...lutTables.keys()].map(packHtmlLut3d),
   };
+  const segments = computeHtmlPictureSegments({
+    frameRate: input.frameRate, frameCount: input.frameCount, canvas: input.canvas,
+    document: baseDocument, artifacts, videoSources,
+  });
+  const document: HtmlPictureDocument = { ...baseDocument, segments };
   const program: HtmlProgram = {
     frameRate: structuredClone(input.frameRate), frameCount: input.frameCount,
     canvas: structuredClone(input.canvas), artifacts, videoSources, document,
@@ -988,12 +1278,18 @@ export class HtmlPictureCompilation {
           ...(pictures[0] === undefined ? { kind: "bytes" } : { kind: "picture", picture: pictures[0] }) });
       }
     }
+    const nextArtifacts = dirtyArtifacts.size ? [...artifacts.values()].sort((a, b) => resourceKey(a.resource).localeCompare(resourceKey(b.resource))) : old.artifacts;
+    const baseNextDocument: Omit<HtmlPictureDocument, "segments"> = {
+      ...old.document, nodes, spans, styles, transforms, entries, transfers, lutTables, drawableVisualAssets,
+      compositor: { ...old.document.compositor, nodes: compositorNodes },
+    };
+    const segments = computeHtmlPictureSegments({
+      frameRate: old.frameRate, frameCount: old.frameCount, canvas: old.canvas,
+      document: baseNextDocument, artifacts: nextArtifacts, videoSources: old.videoSources,
+    });
     this.#program = { ...old,
-      artifacts: dirtyArtifacts.size ? [...artifacts.values()].sort((a, b) => resourceKey(a.resource).localeCompare(resourceKey(b.resource))) : old.artifacts,
-      document: {
-        ...old.document, nodes, spans, styles, transforms, entries, transfers, lutTables, drawableVisualAssets,
-        compositor: { ...old.document.compositor, nodes: compositorNodes },
-      },
+      artifacts: nextArtifacts,
+      document: { ...baseNextDocument, segments },
     };
     recordHtmlProgramSuccessor(old, this.#program);
     return this.#program;

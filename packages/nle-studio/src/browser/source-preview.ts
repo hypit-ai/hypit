@@ -3,7 +3,7 @@ import type { ProjectMediaPreviewResource } from "@hypit/media-asset/service";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { NleStudioActionRequest, NleStudioRenderedPictureTarget } from "../protocol.js";
-import { runAction } from "./api.js";
+import { resolveStudioUrl, runAction } from "./api.js";
 
 export const mediaSeconds = (time: ExactTemporalValue): number => Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
 export const sampleTime = (seconds: number): ExactTemporalValue => ({ ticks: String(Math.round(seconds * 1_000_000)),
@@ -54,7 +54,7 @@ function trim(): void {
 }
 
 async function loadResource(resource: string, waveform: boolean, signal: AbortSignal): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
-  const response = await fetch(resource, { signal });
+  const response = await fetch(resolveStudioUrl(resource), { signal });
   if (!response.ok) throw new Error("Source preview resource is unavailable.");
   if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
   const url = URL.createObjectURL(await response.blob());

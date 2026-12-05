@@ -6,7 +6,7 @@ import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "../protocol.js";
-import { cancelAction, readAction, startAction } from "./api.js";
+import { cancelAction, readAction, resolveStudioUrl, startAction } from "./api.js";
 import { NumberField, Row, SelectField } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
 
@@ -29,7 +29,19 @@ function destinationError(path: string): string | undefined {
   if (!/\.mp4$/iu.test(path)) return localize("输出文件名须以 .mp4 结尾。", "The output filename must end in .mp4.");
 }
 
-export function ExportVideo({ session, disabled }: { session: NleStudioOpenProjection; disabled: boolean }) {
+export function ExportVideo({
+  session,
+  disabled,
+  open,
+  onOpenChange,
+  hideTrigger = false,
+}: {
+  session: NleStudioOpenProjection;
+  disabled: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  hideTrigger?: boolean;
+}) {
   const [action, setAction] = useState<NleStudioDeliveryActionObservation>();
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState("");
@@ -126,10 +138,10 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
     : `${rendererLabels[execution.renderer]} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
   const progressLabel = visual === undefined ? undefined
     : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
-  return <Dialog.Root>
-    <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
+  return <Dialog.Root {...(open === undefined ? {} : { open })} {...(onOpenChange === undefined ? {} : { onOpenChange })}>
+    {!hideTrigger && <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
       <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>{localize("导出", "Export")}
-    </Dialog.Trigger>
+    </Dialog.Trigger>}
     <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal nle-export-dialog">
       <Dialog.Title>{localize("导出 MP4", "Export MP4")}</Dialog.Title>
       <form onSubmit={event => { event.preventDefault(); void begin(); }}>
@@ -172,7 +184,7 @@ export function ExportVideo({ session, disabled }: { session: NleStudioOpenProje
           <Dialog.Close className="button">{localize("关闭", "Close")}</Dialog.Close>
           {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{localize("取消导出", "Cancel export")}</button>
             : <>
-              {action?.state === "complete" && <a className="button" href={action.result.resource}
+              {action?.state === "complete" && <a className="button" href={resolveStudioUrl(action.result.resource)}
                 download={submittedPath?.split("/").at(-1)}>{localize("下载 MP4", "Download MP4")}</a>}
               <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
                 {action?.state === "complete" ? localize("再次导出", "Export again") : localize("开始导出", "Start export")}

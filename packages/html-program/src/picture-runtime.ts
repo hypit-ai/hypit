@@ -304,6 +304,34 @@ function startDecoder(entry,options){
   entry.liveFrame=undefined;
   entry.element.src=url;
 }
+const sourceFrameCache=new Map();
+let sourceFrameCacheBytes=0;
+const maxSourceFrameCacheBytes=96*1024*1024;
+const maxSourceFrameCacheCount=48;
+function getCachedSourceFrame(url){
+  const cached=sourceFrameCache.get(url);
+  if(!cached)return null;
+  sourceFrameCache.delete(url);
+  sourceFrameCache.set(url,cached);
+  return cached.bitmap;
+}
+function putCachedSourceFrame(url,bitmap){
+  const existing=sourceFrameCache.get(url);
+  if(existing){
+    if(existing.bitmap!==bitmap)existing.bitmap.close();
+    sourceFrameCacheBytes-=existing.bytes;
+    sourceFrameCache.delete(url);
+  }
+  const bytes=Math.max(1,bitmap.width*bitmap.height*4);
+  sourceFrameCache.set(url,{bitmap,bytes});
+  sourceFrameCacheBytes+=bytes;
+  while((sourceFrameCacheBytes>maxSourceFrameCacheBytes||sourceFrameCache.size>maxSourceFrameCacheCount)&&sourceFrameCache.size>1){
+    const [oldKey,oldEntry]=sourceFrameCache.entries().next().value;
+    sourceFrameCache.delete(oldKey);
+    sourceFrameCacheBytes-=oldEntry.bytes;
+    oldEntry.bitmap.close();
+  }
+}
 async function prepareSeekSource(entry,frame,options,signal){
   const sample=entry.frames[frame];
   if(sample===null)return;
@@ -323,10 +351,14 @@ async function prepareSeekSource(entry,frame,options,signal){
       releaseDecoder(entry);
     }
   }
-  const response=await fetch(options.frameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png',{signal});
+  const frameUrl=options.frameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';
+  const cached=getCachedSourceFrame(frameUrl);
+  if(cached)return {entry,source:cached};
+  const response=await fetch(frameUrl,{signal});
   if(!response.ok)throw new Error('Cannot read preview source '+entry.id+' at frame '+frame+'.');
   const source=await createImageBitmap(await response.blob());
-  return {entry,source,release:()=>source.close()};
+  putCachedSourceFrame(frameUrl,source);
+  return {entry,source};
 }
 // Keep a few previously visible decoders warm for repeated seeks across cuts.
 const idleDecoders=new Set();
@@ -427,8 +459,129 @@ function showPlayingSource(value){
 const presentation=document.getElementById('hypit-presentation');
 let compositor;
 const getCompositor=()=>compositor??(compositor=createPictureCompositor(presentation));
-async function presentFrame(frame,options,signal,playing){
+function computeRenditionKey(options){
+  const renditions=options?.sourceRenditions;
+  if(!renditions||typeof renditions!=='object')return '';
+  const keys=Object.keys(renditions).sort();
+  let out='';
+  for(const k of keys){
+    const r=renditions[k];
+    if(r?.url)out+=k+'='+r.url+';';
+  }
+  return out;
+}
+function samplingPolicyFor(options,playing){
+  const dt=state.frameRate.denominator/state.frameRate.numerator;
+  const mode=options?.draft===true?'draft':(options?.policyMode??(playing?'realtime':'paused'));
+  const renditionKey=computeRenditionKey(options);
+  const canL2=Boolean(options?.l2CacheBase);
+  if(mode==='draft')return {mode:'draft',renditionKey,temporalToleranceSec:0,allowLowerDensityFallback:false,writeBackL1:false,writeBackL2:false};
+  if(mode==='delivery')return {mode:'delivery',renditionKey,temporalToleranceSec:0,allowLowerDensityFallback:false,writeBackL1:false,writeBackL2:false};
+  if(mode==='render-locked')return {mode:'render-locked',renditionKey,temporalToleranceSec:0,allowLowerDensityFallback:false,writeBackL1:true,writeBackL2:canL2};
+  if(mode==='scrub')return {mode:'scrub',renditionKey,temporalToleranceSec:Math.min(0.5*dt,0.020),allowLowerDensityFallback:true,writeBackL1:false,writeBackL2:false};
+  if(mode==='realtime')return {mode:'realtime',renditionKey,temporalToleranceSec:Math.min(0.25*dt,0.010),allowLowerDensityFallback:true,writeBackL1:true,writeBackL2:canL2};
+  return {mode:'paused',renditionKey,temporalToleranceSec:Math.min(0.5*dt,0.020),allowLowerDensityFallback:true,writeBackL1:true,writeBackL2:canL2};
+}
+const l2WriteQueue=[];
+let l2Writing=false;
+function drainL2Writes(){
+  if(l2Writing||l2WriteQueue.length===0)return;
+  l2Writing=true;
+  const item=l2WriteQueue.shift();
+  void Promise.resolve(item.blobPromise).then(async blob=>{
+    if(!blob||blob.size===0)return;
+    const params=new URLSearchParams({
+      bucket:item.meta.bucketKey,
+      static:item.meta.isStatic?'1':'0',
+      num:item.meta.timeNum,
+      den:item.meta.timeDen,
+      sec:String(item.meta.timeSec),
+      density:String(item.meta.density),
+      width:String(item.meta.width),
+      height:String(item.meta.height),
+    });
+    await fetch(item.base+'/frame?'+params,{
+      method:'PUT',
+      headers:{'content-type':blob.type||'image/webp'},
+      body:blob,
+    }).catch(()=>{});
+  }).catch(()=>{}).finally(()=>{l2Writing=false;drainL2Writes();});
+}
+function enqueueL2Write(base,meta,blobPromise){
+  if(!base||!meta||!blobPromise)return;
+  if(l2WriteQueue.length>=6)l2WriteQueue.shift();
+  l2WriteQueue.push({base,meta,blobPromise});
+  drainL2Writes();
+}
+async function tryFetchL2Cached(frame,density,policy,options,signal,presentToScreen){
+  const base=options?.l2CacheBase;
+  if(!base||policy.mode==='draft'||policy.mode==='delivery')return null;
+  const comp=getCompositor();
+  const meta=comp.getCacheKeyMeta(frame,density,policy);
+  if(!meta)return null;
+  const params=new URLSearchParams({
+    bucket:meta.bucketKey,
+    static:meta.isStatic?'1':'0',
+    num:meta.timeNum,
+    den:meta.timeDen,
+    sec:String(meta.timeSec),
+    density:String(density),
+    tol:String(policy.temporalToleranceSec??0),
+    lower:policy.allowLowerDensityFallback?'1':'0',
+  });
+  let response;
+  try{response=await fetch(base+'/frame?'+params,{signal});}
+  catch(error){if(signal?.aborted)throw error;return null;}
+  if(response.status!==200)return null;
+  const hitKind=response.headers.get('x-hypit-cache-kind')==='approx'?'approx':'exact';
+  const cachedDensity=Number(response.headers.get('x-hypit-cache-density'))||density;
+  const cachedNum=response.headers.get('x-hypit-cache-time-num')||meta.timeNum;
+  const cachedDen=response.headers.get('x-hypit-cache-time-den')||meta.timeDen;
+  const cachedSec=Number(response.headers.get('x-hypit-cache-time-sec'));
+  const blob=await response.blob();
+  signal?.throwIfAborted();
+  const bitmap=await createImageBitmap(blob);
+  try{
+    signal?.throwIfAborted();
+    comp.hydrateCachedFrame({
+      bucketKey:meta.bucketKey,
+      isStatic:meta.isStatic,
+      timeNum:cachedNum,
+      timeDen:cachedDen,
+      timeSec:Number.isFinite(cachedSec)?cachedSec:meta.timeSec,
+      density:cachedDensity,
+      width:bitmap.width,
+      height:bitmap.height,
+    },bitmap,density,presentToScreen);
+  }finally{
+    bitmap.close();
+  }
+  return {hit:hitKind,source:'l2',cachedDensity,provisional:false,cached:true};
+}
+async function presentFrame(frame,options,signal,playing,presentToScreen=true){
   assertFrame(frame);
+  const density=options?.density??1;
+  const policy=samplingPolicyFor(options,playing);
+  const comp=getCompositor();
+  if(!presentToScreen){
+    const exactPolicy={...policy,temporalToleranceSec:0,allowLowerDensityFallback:false};
+    if(comp.hasExactCached(frame,density,exactPolicy))return {hit:'exact',cached:true,provisional:false};
+    const l2Pre=await tryFetchL2Cached(frame,density,exactPolicy,options,signal,false);
+    if(l2Pre&&l2Pre.hit==='exact')return l2Pre;
+  }else if(policy.mode!=='draft'&&policy.mode!=='delivery'){
+    const cachedHit=comp.tryPresentCached(frame,density,policy);
+    if(cachedHit){
+      if(cachedHit.hit==='exact'||policy.mode==='realtime'||policy.mode==='scrub'){
+        return cachedHit;
+      }
+      // In paused mode, an approx hit has already been blitted immediately (<0.1ms); continue to refine with exact frame.
+    }else{
+      const l2Hit=await tryFetchL2Cached(frame,density,policy,options,signal,true);
+      if(l2Hit&&(l2Hit.hit==='exact'||policy.mode==='realtime'||policy.mode==='scrub')){
+        return l2Hit;
+      }
+    }
+  }
   const prepared=[];
   try{
     const results=await Promise.allSettled([
@@ -451,12 +604,16 @@ async function presentFrame(frame,options,signal,playing){
       signal.throwIfAborted();
     }
     for(const entry of activeEntries)renderEntry(entry,frame);
-    warmDecoder(frame,options);
+    if(presentToScreen)warmDecoder(frame,options);
     await waitForFrame(Promise.all(frameEvents(frame,signal)),signal);
     await Promise.all([decodeImages(frame,signal),document.fonts.ready]);
     signal.throwIfAborted();
     checkVisual();
-    await getCompositor().renderFrame(frame,signal,options?.density??1);
+    const rendered=await comp.renderFrame(frame,signal,density,policy,presentToScreen);
+    if(rendered?.l2Meta&&rendered?.l2BlobPromise&&options?.l2CacheBase){
+      enqueueL2Write(options.l2CacheBase,rendered.l2Meta,rendered.l2BlobPromise);
+    }
+    return rendered;
   }finally{
     for(const value of prepared){
       if(value.release){
@@ -511,7 +668,7 @@ function applyProgramUpdate(update){
     &&(sharedStyleChanged||styleRoots.some(root=>root.contains(document.getElementById(entry.id))));
   if(Object.keys(update.state).length===0&&Object.keys(update.nodes.upsert).length===0&&update.nodes.remove.length===0
     &&Object.keys(update.spans.upsert).length===0&&update.spans.remove.length===0
-    &&Object.keys(update.document).every(key=>key==='lutTables'||key==='compositor')&&!entries.some(changedSetupStyle)){
+    &&Object.keys(update.document).every(key=>key==='lutTables'||key==='compositor'||key==='segments')&&!entries.some(changedSetupStyle)){
     const styles={...state.document.styles,...update.styles.upsert};
     for(const id of update.styles.remove)delete styles[id];
     state={...state,document:{...state.document,...update.document,spans:nodeSpans,styles,transfers,transforms}};
@@ -609,8 +766,11 @@ window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
   pausePlayback(){for(const entry of videos)pauseVideo(entry);},
-  seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false);},
-  playFrame(frame,options,signal){return presentFrame(frame,options,signal,true);},
+  seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false,true);},
+  playFrame(frame,options,signal){return presentFrame(frame,options,signal,true,true);},
+  preRenderFrame(frame,options,signal){return presentFrame(frame,{...options,policyMode:'render-locked'},signal,false,false);},
+  getCacheCoverage(options){return getCompositor().getCacheCoverage(options?.density??1,samplingPolicyFor(options,true));},
+  clearFrameCache(){compositor?.clearFrameCache();},
   cancelFrame(){captureController?.abort(new DOMException('HTML frame demand cancelled.','AbortError'));},
   async applyFrame(frame,options){
     assertFrame(frame);

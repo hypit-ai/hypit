@@ -1,4 +1,5 @@
 import { programmeAudioFrames } from "../programme-transport.js";
+import { resolveStudioUrl } from "./api.js";
 
 /** Realtime keeps the media clock; render-locked advances it one presented frame at a time. */
 export type ProgrammePlaybackMode = "realtime" | "render-locked";
@@ -38,11 +39,33 @@ function playLocked(input: ProgrammePlaybackInput): () => void {
   return () => controller.abort();
 }
 
+/** Bounded LRU of decoded programme audio buffers keyed by chunk URL so rewinds replay with zero HTTP/decode latency. */
+const audioChunkCache = new Map<string, AudioBuffer>();
+const audioChunkCacheLimit = 16;
+
+function readCachedAudioChunk(key: string): AudioBuffer | undefined {
+  const hit = audioChunkCache.get(key);
+  if (hit === undefined) return undefined;
+  audioChunkCache.delete(key);
+  audioChunkCache.set(key, hit);
+  return hit;
+}
+
+function writeCachedAudioChunk(key: string, buffer: AudioBuffer): void {
+  audioChunkCache.delete(key);
+  audioChunkCache.set(key, buffer);
+  while (audioChunkCache.size > audioChunkCacheLimit) {
+    const oldest = audioChunkCache.keys().next().value;
+    if (oldest === undefined) break;
+    audioChunkCache.delete(oldest);
+  }
+}
+
 /** Queue bounded mix buffers on the audio clock and advance Picture on the same edit grid. */
 function playRealtime(input: ProgrammePlaybackInput): () => void {
   const { audio, start, end, fps } = input;
   const interval = programmeAudioFrames(fps);
-  const document = new URL(input.document, location.href);
+  const document = new URL(resolveStudioUrl(input.document), location.href);
   const controller = new AbortController();
   const sources = new Set<AudioBufferSourceNode>();
   let animation = 0;
@@ -68,21 +91,27 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
   const enqueue = async (frame: number) => {
     loading = true;
     try {
-      const response = await fetch(new URL(`audio/${frame}.wav`, document), { signal: controller.signal });
-      if (response.status === 204) {
-        silent = true;
-        available = end;
-        anchor = { frame: start, time: performance.now() / 1000 };
-        return;
-      }
-      if (!response.ok) {
-        const issue = await response.json().catch(() => undefined);
-        throw new Error(typeof issue?.error === "string" ? issue.error : "无法准备节目音频。");
+      const chunkUrl = new URL(`audio/${frame}.wav`, document);
+      let buffer = readCachedAudioChunk(chunkUrl.href);
+      if (buffer === undefined) {
+        const response = await fetch(chunkUrl, { signal: controller.signal });
+        if (response.status === 204) {
+          silent = true;
+          available = end;
+          anchor = { frame: start, time: performance.now() / 1000 };
+          return;
+        }
+        if (!response.ok) {
+          const issue = await response.json().catch(() => undefined);
+          throw new Error(typeof issue?.error === "string" ? issue.error : "无法准备节目音频。");
+        }
+        if (audio === undefined) throw new Error("当前浏览器无法播放节目音频。");
+        buffer = await audio.context.decodeAudioData(await response.arrayBuffer());
+        controller.signal.throwIfAborted();
+        writeCachedAudioChunk(chunkUrl.href, buffer);
       }
       if (audio === undefined) throw new Error("当前浏览器无法播放节目音频。");
       const { context, output } = audio;
-      const buffer = await context.decodeAudioData(await response.arrayBuffer());
-      controller.signal.throwIfAborted();
       if (context.state !== "running") await context.resume();
       controller.signal.throwIfAborted();
 

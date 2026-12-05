@@ -36,6 +36,7 @@ import {
   readOpen,
   refreshOpen,
   reloadSession,
+  resolveStudioUrl,
   saveSession,
   setPreviewTier as reportPreviewTier,
 } from "./api.js";
@@ -155,7 +156,14 @@ function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasD
   });
 }
 
-export function Studio() {
+export type StudioProps = {
+  readonly embedded?: boolean;
+  readonly mode?: "timeline" | "comments";
+  readonly onModeChange?: (mode: "timeline" | "comments") => void;
+  readonly onRegisterExport?: (trigger: (() => void) | undefined) => void;
+};
+
+export function Studio({ embedded = false, mode, onModeChange, onRegisterExport }: StudioProps = {}) {
   const locale = useSyncExternalStore(subscribeStudioLocale, getStudioLocale);
   const observedLocale = useRef(locale);
   const reduced = useReducedMotion();
@@ -289,7 +297,16 @@ export function Studio() {
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
+  const [reviewingState, setReviewing] = useState(mode === "comments");
+  const reviewing = embedded && mode !== undefined ? mode === "comments" : reviewingState;
+  const [exportOpen, setExportOpen] = useState(false);
+  const openExportDialog = useCallback(() => setExportOpen(true), []);
+  const canOpenExport = session?.delivery.state === "available" && session.delivery.hasProgramme;
+  useEffect(() => {
+    if (!embedded || onRegisterExport === undefined) return;
+    onRegisterExport(canOpenExport ? openExportDialog : undefined);
+    return () => onRegisterExport(undefined);
+  }, [canOpenExport, embedded, onRegisterExport, openExportDialog]);
   const review = useReviewComments(reviewing ? session?.timeline.scene.composition : undefined);
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
@@ -358,6 +375,8 @@ export function Studio() {
       onError: message => { setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
     },
   );
+  const refreshCacheRef = useRef<() => void>(() => {});
+  refreshCacheRef.current = programme.refreshCache;
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
     if (sessionTier === undefined) return;
@@ -605,6 +624,10 @@ export function Studio() {
       ready: () => { setFailure(undefined); open = true; schedule(); },
       change: event => {
         if (event.scope === "action") return;
+        if (event.scope === "project" && event.kind === "picture.cache") {
+          refreshCacheRef.current();
+          return;
+        }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
         latestStatus = event.status;
         for (const projection of event.invalidated) pending.add(projection);
@@ -982,6 +1005,10 @@ export function Studio() {
   const changeReviewMode = (next: boolean) => {
     if (next === reviewing) return;
     if (next) { showProgramme(); select([]); }
+    if (embedded && onModeChange !== undefined) {
+      onModeChange(next ? "comments" : "timeline");
+      return;
+    }
     setReviewing(next);
   };
   const reviewFrame = (at: Parameters<typeof studioFramePosition>[0]) => Math.max(0,
@@ -1266,7 +1293,7 @@ export function Studio() {
     }
     else if (selection[0] !== undefined) drafts.preview({ kind: "inspector.edit", item: selection[0], section, field, value });
   };
-  return <InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
+  return <InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded={embedded || undefined} data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
     if (!event.dataTransfer.types.includes("Files")) return;
     const intoTimeline = !editingDisabled && isTimelineFileTarget(event.target);
     const intoLibrary = !editingDisabled && event.defaultPrevented;
@@ -1290,7 +1317,7 @@ export function Studio() {
     "--nle-bin-preferred": `${panelWidths.bin}px`,
     "--nle-properties-preferred": `${panelWidths.properties}px`,
   } as React.CSSProperties}>
-      <div className="nle-titlebar">
+      {!embedded ? <div className="nle-titlebar">
         <div className="nle-titlebar-side nle-titlebar-start">
           <HypitBrand/>
           <StudioPreferences locale={locale}/>
@@ -1314,7 +1341,7 @@ export function Studio() {
           </div>
           <ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>
         </div>
-      </div>
+      </div> : <ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict} open={exportOpen} onOpenChange={setExportOpen} hideTrigger/>}
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
         <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal">
           <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
@@ -1370,8 +1397,8 @@ export function Studio() {
                       width: `${layout.width / canvas.width * 100}%`, height: `${layout.height / canvas.height * 100}%`,
                       transform: `rotate(${layout.rotationDegrees ?? 0}deg) scaleX(${layout.mirrored ? -1 : 1})`,
                     }}>
-                    {media?.resource && media.mediaType?.startsWith("image/") ? <img src={media.resource} style={{ objectFit: layout.fit }}/>
-                      : media?.resource && media.mediaType?.startsWith("video/") ? <video src={media.resource} muted playsInline style={{ objectFit: layout.fit }}/> : undefined}
+                    {media?.resource && media.mediaType?.startsWith("image/") ? <img src={resolveStudioUrl(media.resource)} style={{ objectFit: layout.fit }}/>
+                      : media?.resource && media.mediaType?.startsWith("video/") ? <video src={resolveStudioUrl(media.resource)} muted playsInline style={{ objectFit: layout.fit }}/> : undefined}
                     <span>{layer.title}</span>
                   </button>;
                 })}
@@ -1425,6 +1452,7 @@ export function Studio() {
         onTrackLocked={(track, locked) => place({ ...operationContext, kind: "track-lock.set", track, locked })}
         onTrackLayoutLinked={(track, linked) => place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
         canvasDragging={canvasDragging}
+        cacheCoverage={programme.cacheCoverage}
         onCompositionCreate={(name, canvas) => void perform(async () => {
           const id = `composition-${crypto.randomUUID()}`;
           const result = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,

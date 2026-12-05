@@ -17,13 +17,41 @@ import type { NleStudioPreviewTier } from "../programme-transport.js";
 const recentActionCompletions = new Set<string>();
 const actionWaiters = new Map<string, () => void>();
 let actionEventConnection = 0;
+let studioApiBase = "";
+let studioSurfaceId: string | undefined;
+
+function normalizeStudioBase(base: string): string {
+  if (base.length === 0) return "";
+  return base.endsWith("/") ? base : `${base}/`;
+}
+
+export function configureStudioApi(options: { readonly apiBase?: string; readonly surfaceId?: string }): void {
+  if (options.apiBase !== undefined) studioApiBase = normalizeStudioBase(options.apiBase);
+  studioSurfaceId = options.surfaceId;
+}
+
+export function resolveStudioUrl(path: string): string {
+  if (studioApiBase.length === 0 || /^(?:[a-z][a-z0-9+.-]*:|\/)/iu.test(path)) return path;
+  return `${studioApiBase}${path.replace(/^\/+/u, "")}`;
+}
+
+function studioHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    ...(extra ?? {}),
+    ...(studioSurfaceId === undefined ? {} : { "x-hypit-surface": studioSurfaceId }),
+  };
+}
 
 export function connectStudioEvents(input: {
   readonly ready: () => void;
   readonly change: (event: NleStudioEvent) => void;
   readonly invalid: (error: Error) => void;
 }): () => void {
-  const source = new EventSource("api/events");
+  const baseUrl = resolveStudioUrl("api/events");
+  const eventsUrl = studioSurfaceId === undefined
+    ? baseUrl
+    : `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}surface=${encodeURIComponent(studioSurfaceId)}`;
+  const source = new EventSource(eventsUrl);
   source.addEventListener("ready", () => {
     actionEventConnection += 1;
     for (const check of actionWaiters.values()) check();
@@ -53,11 +81,14 @@ export function connectStudioEvents(input: {
 export class NleStudioSaveConflict extends Error {}
 
 export async function request<T>(path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, body === undefined ? undefined : {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const headers = studioHeaders(body === undefined ? undefined : { "content-type": "application/json" });
+  const response = await fetch(resolveStudioUrl(path), body === undefined
+    ? (Object.keys(headers).length === 0 ? undefined : { headers })
+    : {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+    });
   const value = await response.json() as T & Partial<NleStudioErrorResponse>;
   if (!response.ok) {
     const message = value.error ?? `NLE Studio request failed with ${response.status}.`;
@@ -210,9 +241,9 @@ export function editMediaAsset(value: ProjectMediaAssetEdit): Promise<NleStudioO
 export async function importMedia(file: File, folder: string | null): Promise<NleStudioOperationReceipt> {
   const query = new URLSearchParams({ name: file.name });
   if (folder !== null) query.set("folder", folder);
-  const response = await fetch(`api/media/import?${query}`, {
+  const response = await fetch(resolveStudioUrl(`api/media/import?${query}`), {
     method: "POST",
-    headers: { "content-type": file.type || "application/octet-stream" },
+    headers: studioHeaders({ "content-type": file.type || "application/octet-stream" }),
     body: file,
   });
   const value = await response.json() as NleStudioOperationReceipt & { error?: string };
@@ -279,7 +310,10 @@ export async function runAction(request: NleStudioActionRequest, signal?: AbortS
 }
 
 export async function cancelAction(handle: string): Promise<NleStudioActionObservation> {
-  const response = await fetch(`api/actions/${encodeURIComponent(handle)}`, { method: "DELETE" });
+  const response = await fetch(resolveStudioUrl(`api/actions/${encodeURIComponent(handle)}`), {
+    method: "DELETE",
+    headers: studioHeaders(),
+  });
   const value = await response.json() as NleStudioActionObservation & { error?: string };
   if (!response.ok) throw new Error(value.error ?? `NLE Studio Action cancellation failed with ${response.status}.`);
   return value;
@@ -298,8 +332,8 @@ export function observeFonts(sources: readonly string[]) {
 }
 
 export async function importFont(file: File): Promise<import("@hypit/project").ProjectFontEntry> {
-  const response = await fetch(`api/fonts/import?${new URLSearchParams({ name: file.name })}`, {
-    method: "POST", headers: { "content-type": "application/octet-stream" }, body: file,
+  const response = await fetch(resolveStudioUrl(`api/fonts/import?${new URLSearchParams({ name: file.name })}`), {
+    method: "POST", headers: studioHeaders({ "content-type": "application/octet-stream" }), body: file,
   });
   const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
   if (!response.ok) throw new Error(value.error ?? `字体导入失败（${response.status}）。`);

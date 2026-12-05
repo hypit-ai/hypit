@@ -22,6 +22,7 @@ import { EditorDialog } from "./EditorDialog.js";
 import { LibraryDisplayOptions } from "./LibraryDisplayOptions.js";
 import { arrangeLibraryItems, filterLibraryFolders, type LibraryFilter, type LibrarySort } from "./library-media.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
+import { resolveStudioUrl } from "./api.js";
 import { studioIcons } from "./studio-icons.js";
 
 type ProcessSignals = Readonly<Record<"picture" | "audio", boolean>>;
@@ -59,7 +60,7 @@ function BinCategories({ choices, current, onSelect }: {
 
 function CatalogMotionPreview({ source }: { readonly source: string }) {
   const [playing, setPlaying] = useState(false);
-  return <video className={playing ? "is-playing" : undefined} src={source} autoPlay muted loop playsInline
+  return <video className={playing ? "is-playing" : undefined} src={resolveStudioUrl(source)} autoPlay muted loop playsInline
     onPlaying={() => setPlaying(true)} onError={() => setPlaying(false)}/>;
 }
 
@@ -98,7 +99,7 @@ function CatalogCard({ entry, disabled, unavailable, onBeginDrag, onActivate }: 
     <span className="nle-preset-preview" aria-hidden="true">
       {(poster === undefined || readyPoster !== poster) && <Icon size={22}/>}
       {poster !== undefined && <img key={poster} className={readyPoster === poster ? "is-ready" : undefined}
-        src={poster} alt="" loading="lazy" decoding="async"
+        src={resolveStudioUrl(poster)} alt="" loading="lazy" decoding="async"
         onLoad={() => setReadyPoster(poster)} onError={() => setReadyPoster(undefined)}/>}
       {playMotion && motion !== undefined && <CatalogMotionPreview key={motion} source={motion}/>}
     </span>

@@ -4,15 +4,16 @@
 * {
   box-sizing: border-box;
 }
-html,
-body,
-#root {
+html:has(#studio),
+body:has(#studio),
+#studio {
   margin: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
 }
-body {
+body:has(#studio),
+.nle-workspace {
   font-family:
     "Hanken Grotesk Variable",
     -apple-system,
@@ -22,11 +23,13 @@ body {
     sans-serif;
   font-size: var(--font-size-body);
   line-height: var(--line-height-ui);
-  color: var(--text);
-  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   -webkit-user-select: none;
   user-select: none;
+}
+body:has(#studio) {
+  color: var(--text);
+  background: var(--bg);
 }
 input,
 textarea,

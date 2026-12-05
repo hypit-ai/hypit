@@ -9,6 +9,7 @@ import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { libraryMediaType } from "./library-media.js";
+import { resolveStudioUrl } from "./api.js";
 import { timecode } from "./timecode.js";
 
 type SourcePlayback = {
@@ -226,11 +227,11 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
         {playback.failed || source.resource === undefined || sourceType === undefined
           ? <div className="nle-source-error" role="alert"><p>{source.diagnostic ?? `无法预览素材：${title}`}</p>
             {playback.failed && <button type="button" className="button" onClick={playback.retry}>{localize("重试", "Retry")}</button>}</div>
-          : sourceType === "image" ? <img src={source.resource} alt={title} key={elementKey} onError={playback.fail}/>
-          : sourceType === "video" ? <video key={elementKey} src={source.resource} ref={playback.attach} muted={muted} preload="auto" playsInline
+          : sourceType === "image" ? <img src={resolveStudioUrl(source.resource)} alt={title} key={elementKey} onError={playback.fail}/>
+          : sourceType === "video" ? <video key={elementKey} src={resolveStudioUrl(source.resource)} ref={playback.attach} muted={muted} preload="auto" playsInline
             onClick={playback.toggle} {...playback.events}/>
           : <div className="nle-monitor-waveform">
-            <audio key={elementKey} src={source.resource} ref={playback.attach} muted={muted} preload="metadata" {...playback.events}/>
+            <audio key={elementKey} src={resolveStudioUrl(source.resource)} ref={playback.attach} muted={muted} preload="metadata" {...playback.events}/>
             <SourceWaveform source={{ media: source.id, generation: mediaGeneration, version: source.audioVersion }}
               duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             {canSeek && <span className="nle-waveform-playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true"/>}

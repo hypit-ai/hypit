@@ -33,6 +33,7 @@ import { useTrackReorder } from "./useTrackReorder.js";
 import { useItemGesture, type ItemDropContinuation, type ItemDropIntent } from "./useItemGesture.js";
 import { TimelineSourcePreview, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
 import { TimelineRuler } from "./TimelineRuler.js";
+import { resolveStudioUrl } from "./api.js";
 
 import { readCompositionActions, readDropDestination, readRelationSources, readTimelineCuts } from "./api.js";
 import { useTimelineViewport } from "./useTimelineViewport.js";
@@ -42,6 +43,7 @@ import { CompositionTabs } from "./CompositionTabs.js";
 import { TrackMenu } from "./TrackMenu.js";
 import { ClipMenu, type ClipMenuAction } from "./ClipMenu.js";
 import { directionalSelection, editableSelection, resolveGroupSelection, selectionAtFrame } from "./selection.js";
+import type { ProgrammeCacheCoverage } from "../programme-transport.js";
 import { fadeMotion, softEase } from "./motion.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
@@ -132,7 +134,7 @@ function FloatingFilmstrip({ picture }: { readonly picture: HTMLCanvasElement })
   return <span ref={host} aria-hidden="true"/>;
 }
 
-export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, cacheCoverage, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
   onItemEnabled, onTrackSignal, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
@@ -169,6 +171,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
   readonly busy: boolean;
   readonly gestureBlocked: boolean;
   readonly canvasDragging: boolean;
+  readonly cacheCoverage?: ProgrammeCacheCoverage | undefined;
   readonly onSeek: (frame: number) => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
@@ -316,7 +319,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
     if (pictureProgramme === undefined) return;
     const endpoints = readTransitionEndpoints();
     const controller = new AbortController();
-    const address = new URL("transition-pictures.json", new URL(pictureProgramme, window.location.href));
+    const address = new URL("transition-pictures.json", new URL(resolveStudioUrl(pictureProgramme), window.location.href));
     void fetch(address, { signal: controller.signal }).then(async response => {
       if (!response.ok) return;
       const values = await response.json() as NleStudioTransitionPictureRoom;
@@ -712,7 +715,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
       <div className="nle-tracks" style={{ width: timelineOrigin + width, minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
         "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
         <TimelineRuler width={width} viewportLeft={timeViewport.left} viewportWidth={timeViewport.width} endFrame={endFrame}
-          pixels={pixels} fps={fps} frame={frame} onSeek={seek.start}/>
+          pixels={pixels} fps={fps} frame={frame} cacheCoverage={cacheCoverage} onSeek={seek.start}/>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
         <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
           const TrackIcon = studioIcons[track.role];
