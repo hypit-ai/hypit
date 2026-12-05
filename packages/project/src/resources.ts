@@ -1,5 +1,5 @@
-import type { MediaAssetReference } from "@hypit/media-asset";
-import type { ProjectMediaService } from "@hypit/media-asset/service";
+import type { MediaAssetReference } from "@hypit/media/asset";
+import type { ProjectMediaService } from "@hypit/media/asset/service";
 
 export type ProjectHostResource = {
   readonly token: string;

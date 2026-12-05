@@ -20,6 +20,6 @@
   },
   "dependencies": {
     "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/timed-transcript": "workspace:^0.1.0"
+    "@hypit/script": "workspace:^0.1.0"
   }
 }

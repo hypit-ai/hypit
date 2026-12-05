@@ -2,114 +2,59 @@
 
 Hypit is a federated, modular, local-first video production system.
 
-A local Project Boundary holds the work's owner documents, accepted media, project components and explicit
-references. Agents, applications, CLIs and project programs use owner Services and specialized Executors.
-Typed references, Publications, adoption and Published Surfaces connect owners while preserving their
-individual meanings and lifecycles.
+A local Project Boundary (`hypit.project.json`) holds canonical root documents (`timeline.svml`, `canvas.json`,
+`comments.json`, lazily initialized on first use), accepted `media/`, optional project `packages/`, `exports/`,
+and explicit references. Studio, Desktop shells, CLI, Agents and project programs call the same single-engine
+`ApplicationHost` through owner Services and specialized Executors.
 
-Repository work follows [AGENTS.md](AGENTS.md).
-
-The authoring and delivery path separates source, editable document and compiled programs.
+Repository work follows [AGENTS.md](AGENTS.md) and the 12 authority docs in [design/README.md](design/README.md).
 
 ```text
-TSX author program -> NLE Project document -> HtmlProgram + AudioProgram -> video delivery
+TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioProgram -> video delivery
 ```
 
-TSX supplies ordinary modules and reusable component declarations. The NLE Project is the durable editable
-authority, serialized as SVML. The NLE delivery compiler reads one accepted snapshot and prepares execution programs.
-AIGC, semantic and Scene results enter through explicit Publication, Adoption, Reference or Materialization.
+## Workspace architecture (14 packages + `@hypit/hypit` CLI)
 
-Ordinary project programs can call the NLE document and delivery APIs directly. The
-[Jensen example](examples/ranking-jensen/README.md#import-this-cut-from-tsx) uses the Composition Source materializer
-to create an editable SVML from accepted Media, a [Script](packages/script/README.md) and aligned transcripts.
+- `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
+- `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and shared Project Media Service (`./asset/service`).
+- `@hypit/script` — script documents, speech timing (`./timing`), and timed transcripts (`./transcript`).
+- `@hypit/execution` — data-driven Capability Catalog (JSON model descriptors), protocols (`./protocol`), durable Capability Invocations and Publications.
+- `@hypit/provider-hypihub` — HypiHub Provider Endpoint and credential integration.
+- `@hypit/project` — Project Boundary (`hypit.project.json`), package environment, unified Error envelope, and project comments (`./comments`).
+- `@hypit/picture-program` — picture, audio (`./audio`), and video (`./video`) terminal programme IR and GPU compositor runtime.
+- `@hypit/render-local` — local Chromium (`./chromium`) and Electron (`./electron`) capture, FFmpeg video delivery (`./video`), and local media probing/proxy encoding (`./media`).
+- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, embedded local Execution Environment).
+- `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
+- `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
+- `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build and shared design tokens.
+- `@hypit/text-fine` & `@hypit/picture-elements` — official typography and parametric shape component packages.
+- `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
 
-## Initial production paths
+## Quick start
 
-The implementation begins with two complete paths:
-
-1. accepted project media and a project component enter an NLE Project and compile to terminal programs for
-   a video delivery;
-2. an explicit Capability Invocation runs through its selected Execution Environment, closes a Publication,
-   enters a target owner through adoption, and participates in an NLE delivery.
-
-Generation Canvas, Scene, semantic understanding, feedback and future owners join through their own facts,
-Services and Actions.
-
-TypeScript project programs provide the executable automation surface over Host operations.
-
-## Current implementation
-
-The working core covers Media, NLE editing, video delivery and recoverable local AIGC execution.
-
-- `@hypit/temporal` provides exact clock-free temporal domains and relations;
-- `@hypit/media` inspects, selects and interprets picture and audio members;
-- `@hypit/media-asset` reads, validates, adopts and resolves portable Media Asset documents;
-- `@hypit/script` reads authored speech, captions and named boundaries, and binds them to an explicitly selected
-  `@hypit/timed-transcript` document through `@hypit/script/timing`;
-- `@hypit/application` provides the long-lived ProjectHost, Product Session and AIGC Execution Directory registries plus
-  the loopback application adapter;
-- `@hypit/application-home` provides the application-level browser Surface for opening a Project Boundary and launching
-  a registered product;
-- `@hypit/project` opens one Project Boundary, activates its explicit package environment and shares one Media
-  Service plus typed owner-document lifetimes among product sessions;
-- `@hypit/execution` runs independent Capability Invocations, reopens Provider receipts and streams typed
-  Publication resources. Model family packages declare exact image, video, speech and transcription Capabilities.
-  `@hypit/provider-hypihub` binds those Capabilities to a configured HypiHub account;
-- `@hypit/media-local` implements bounded container-index and explicitly selected decoded-unit inspection
-  with local ffprobe;
-- `@hypit/nle-delivery` compiles an accepted snapshot and selected package implementations into portable
-  `HtmlProgram` and `AudioProgram` outputs and owns the delivery Action;
-- `@hypit/html-chromium-local` and `@hypit/html-electron-local` execute the same frame-addressed HTML document through
-  frame-buffer or shared-texture capture;
-- `@hypit/html-video-local` provides an operating-system `HtmlVideoExecutor` using explicitly selected browser and
-  local media tools;
-- `@hypit/nle` owns durable direct composition, exact Project transactions and the
-  `@hypit/nle/surface` editing port;
-- `@hypit/nle-studio` registers an NLE Product Provider, leases one NLE Project Service from its selected ProjectHost, and projects shared Project Media through its session adapter;
-- `@hypit/canvas` owns recipe cards, their input links and result selection. `@hypit/canvas-studio` opens them through
-  the same ProjectHost and exposes the board, generation history and explicit adoption into Project Media;
-- `@hypit/hypit` composes the default ApplicationHost distribution, publishes its local endpoint and supplies the local
-  HTML Video Executor as an NLE Studio Product dependency.
-
-Media Asset documents use the unversioned `hypit.media-asset` format kind. npm semver and the project lockfile
-version implementations; the Media Asset Reader accepts the current owner shape.
-
-Run `pnpm build`, then `pnpm studio` to open the [Jensen example](examples/ranking-jensen/README.md) through the
-shared ApplicationHost.
-Use `pnpm application` to run the same Host in the foreground. An npm installation exposes `hypit` for
-the same operations. See `hypit --help` for its command surface.
+Run `pnpm build`, then `pnpm studio` to open the [Jensen example](examples/ranking-jensen/README.md) in the unified Studio App through the local `ApplicationHost`.
+Use `pnpm application` to run the Engine in the foreground, or `hypit --help` for the full CLI surface:
 
 ```sh
-hypit nle inspect edits/main.svml --project /path/to/project
-hypit nle export edits/main.svml --project /path/to/project --to exports/draft.mp4
-hypit canvas create generation/opening.canvas.json --name Opening
-hypit canvas open generation/opening.canvas.json
+hypit open examples/ranking-jensen
+hypit nle inspect timeline.svml --project examples/ranking-jensen
+hypit nle export timeline.svml --project examples/ranking-jensen --to exports/draft.mp4
+hypit canvas open canvas.json --project examples/ranking-jensen
 hypit auth login
 hypit execution doctor
+hypit execution capabilities
 hypit execution quote openai/gpt-image-2 --input request.json
 ```
 
-The execution service runs independently on the local machine. Use `hypit execution start` to run it
-in the foreground. ApplicationHost and the execution CLI connect to the same default HypiHub environment.
-Use `hypit execution resource <invocation> --output <name> --resource <name> --to <file>` to save an exact published file.
-
-`hypit execution capabilities` lists the Environment's model Catalog and, per model, which Endpoints can run it.
-For Canvas models, see [Canvas Studio setup](packages/canvas-studio/README.md).
-
-The Node Host uses ordinary `PATH` lookup for FFmpeg/FFprobe and the local browser
-defaults. An embedding or launcher may select explicit executables with `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`,
-`HYPIT_CHROME_PATH` and `HYPIT_ELECTRON_PATH`; these configure the local Executor used by NLE Studio delivery.
+Local media and render executors look up `ffmpeg`, `ffprobe`, Chrome/Chromium, and Electron from `PATH` by default,
+or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, `HYPIT_CHROME_PATH`, and `HYPIT_ELECTRON_PATH`.
 
 ## Run AIGC from a Node project program
 
-`hypit execution start` opens the local deployment independently. The Application discovers the selected
-endpoint when a project needs generation. A fresh data root gets a new Environment ID. Save the exact
-address returned by `submit` or `canvas invoke` to reopen its Publication.
-
-Supply a HypiHub API key or select a connected account. This program owns a dedicated execution root and
-supplies the result of one image Invocation to a video Invocation as its first frame. To share the running
-distribution's capacity, connect to its Environment with `NodeExecutionHostClient`. See
-[HypiHub account authorization](packages/provider-hypihub/README.md#connect-a-hypihub-account).
+In local single-user setups, `ApplicationHost` embeds the default local Execution Environment directly; use
+`hypit execution start` only for a dedicated headless/remote `ExecutionHost`. See
+[packages/execution/README.md](packages/execution/README.md) and
+[packages/provider-hypihub/README.md](packages/provider-hypihub/README.md) for the invocation and credential contracts.
 
 ```ts
 import { createWriteStream } from "node:fs";
@@ -150,8 +95,3 @@ try {
   await environment.close();
 }
 ```
-
-The resulting file can enter the Project through the existing Media import. Until explicitly adopted,
-the generated assets remain in their Publications. Retain the Invocation addresses to reopen those
-Publications after a restart. See the [Execution API](packages/execution/README.md) for the lifecycle
-and resource contract.

@@ -1,5 +1,5 @@
-import { htmlTextBackdropCss } from "@hypit/html-program";
-import { nleTextFragment, type NleComponentPicture, type NleComponentPreparation, type NleTextNode } from "@hypit/nle-delivery";
+import { htmlTextBackdropCss } from "@hypit/picture-program";
+import { nleTextFragment, type NleComponentPicture, type NleComponentPreparation, type NleTextNode } from "@hypit/nle/delivery";
 import { assertTextFineParameters } from "./parameters.js";
 import { htmlPathTextRuntime } from "./path-text.js";
 import { htmlTextSequenceRuntime } from "./text-sequence.js";

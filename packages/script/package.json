@@ -14,12 +14,22 @@
       "hypit-source": "./src/timing.ts",
       "types": "./dist/timing.d.ts",
       "import": "./dist/timing.js"
+    },
+    "./transcript": {
+      "hypit-source": "./src/transcript/index.ts",
+      "types": "./dist/transcript/index.d.ts",
+      "import": "./dist/transcript/index.js"
     }
   },
-  "files": ["dist", "README.md", "LICENSE"],
-  "scripts": { "build": "tsc -p tsconfig.build.json" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
   "dependencies": {
-    "@hypit/temporal": "workspace:^0.1.0",
-    "@hypit/timed-transcript": "workspace:^0.1.0"
+    "@hypit/temporal": "workspace:^0.1.0"
   }
 }

@@ -1,12 +1,12 @@
 import { realpath, stat } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media-asset/service";
+import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
 import {
   openNodeProjectMediaService,
   type NodeProjectMediaService,
   type ProjectMediaInspector,
-} from "@hypit/media-asset/service/node";
+} from "@hypit/media/asset/service/node";
 import {
   openProjectHost,
   openProjectResourceGateway,

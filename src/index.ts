@@ -1,9 +1,9 @@
-export * as audioProgram from "@hypit/audio-program";
 export * as application from "@hypit/application";
-export * as htmlProgram from "@hypit/html-program";
-export * as htmlVideo from "@hypit/html-video";
+export * as canvas from "@hypit/canvas";
+export * as execution from "@hypit/execution";
 export * as media from "@hypit/media";
-export * as mediaAsset from "@hypit/media-asset";
-export * as mediaLocal from "@hypit/media-local";
 export * as nle from "@hypit/nle";
+export * as pictureProgram from "@hypit/picture-program";
 export * as project from "@hypit/project";
+export * as renderLocal from "@hypit/render-local";
+export * as script from "@hypit/script";

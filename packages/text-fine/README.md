@@ -27,7 +27,7 @@ available to authored text programs at their original precision and range.
 font file, or a system family. For example, `["@fontsource-variable/montserrat", "sans-serif"]` selects the project's
 installed Montserrat with a system sans-serif fallback. The Font picker selects a primary source and opens Font Order
 to replace, append, reorder or remove sources. Imported font files become choices in the same picker.
-[Font source formats](../nle-delivery/README.md#text-fonts)
+[Font source formats](../nle/README.md)
 
 - `flow` sets its own `size` and supports padding, alignment, wrapping, columns and overflow within that extent.
 - `point` places a text block at a local point with horizontal and vertical anchors in an explicit `size`.

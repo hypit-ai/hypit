@@ -1,4 +1,4 @@
-import { assertNleTextTypography } from "@hypit/nle-delivery";
+import { assertNleTextTypography } from "@hypit/nle/delivery";
 import { captionMotionRate, captionTypographyDefaults, oneShotMotions } from "./component.js";
 
 const styleButtons = [

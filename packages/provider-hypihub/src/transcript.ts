@@ -1,5 +1,5 @@
-import { timedTranscript } from "@hypit/timed-transcript";
-import type { TimedTranscript, TimedTranscriptWord } from "@hypit/timed-transcript";
+import { timedTranscript } from "@hypit/script/transcript";
+import type { TimedTranscript, TimedTranscriptWord } from "@hypit/script/transcript";
 
 type RawWord = {
   readonly text?: unknown;

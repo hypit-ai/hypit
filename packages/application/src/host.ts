@@ -235,11 +235,6 @@ export function workspaceSurfaceDescriptor(
   };
 }
 
-export function semanticDocumentRoute(projectId: ApplicationProjectId, segment: string, document: string): string {
-  const encodedPath = document.split("/").map((part) => encodeURIComponent(part)).join("/");
-  return `/projects/${encodeURIComponent(projectId)}/${encodeURIComponent(segment)}/${encodedPath}/`;
-}
-
 function normalizeSurfaceId(surfaceId?: string): string | undefined {
   if (surfaceId === undefined) return undefined;
   const trimmed = surfaceId.trim();

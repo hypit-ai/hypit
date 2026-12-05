@@ -1,1 +1,1 @@
-export * from "@hypit/nle-delivery";
+export * from "@hypit/nle/delivery";

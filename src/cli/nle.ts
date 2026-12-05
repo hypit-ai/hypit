@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { resolveNodeProjectBoundary } from "@hypit/project/node";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { NleStudioActionRequest, NleStudioDeliveryActionObservation, NleStudioObservation } from "@hypit/nle-studio/protocol";
+import type { NleStudioActionRequest, NleStudioDeliveryActionObservation, NleStudioObservation } from "@hypit/nle/session/protocol";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, readJsonInput, type CliResult } from "./io.js";
 import { openBrowser } from "./terminal.js";
@@ -31,8 +31,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
   const relativeDocument = projectPath(root, documentPath);
   if (action === "open") {
     const registered = await host.registerProject(root, signal);
-    const { semanticDocumentRoute } = await import("@hypit/application");
-    const route = semanticDocumentRoute(registered.id, "nle", relativeDocument);
+    const route = `/projects/${encodeURIComponent(registered.id)}/timeline`;
     const semanticUrl = new URL(route, host.endpoint.origin).href;
     const bootstrap = await host.bootstrapUrl(route, signal);
     if (!options.noOpen) openBrowser(bootstrap.url);
@@ -42,7 +41,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
     };
   }
   const project = await host.openProject(root, signal);
-  const { nleStudioProduct } = await import("@hypit/nle-studio");
+  const { nleStudioProduct } = await import("@hypit/nle/session");
   let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
   try {
     const input = { document: relativeDocument };

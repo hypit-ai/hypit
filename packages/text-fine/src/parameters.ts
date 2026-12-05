@@ -1,5 +1,5 @@
-import { htmlTextDecorationLines, type HtmlTextDecoration } from "@hypit/html-program";
-import { assertNleTextFragment } from "@hypit/nle-delivery";
+import { htmlTextDecorationLines, type HtmlTextDecoration } from "@hypit/picture-program";
+import { assertNleTextFragment } from "@hypit/nle/delivery";
 import type { TextFineParameters, TextFinePathCommand, TextFinePlacement, TextFineSequence, TextFineSequenceState } from "./types.js";
 
 export function textFineHasMotion(parameters: Pick<TextFineParameters, "placement" | "sequences">): boolean {

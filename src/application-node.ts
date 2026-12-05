@@ -18,27 +18,27 @@ import {
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
 } from "@hypit/application/node";
-import { studioAppNodeAdapter } from "@hypit/studio-app/node";
+import { studioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas } from "@hypit/canvas/node";
-import { createCanvasStudioProductProvider } from "@hypit/canvas-studio";
-import { canvasStudioNodeProductAdapter } from "@hypit/canvas-studio/node";
+import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
+import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
 import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   createNleStudioProductProvider,
-} from "@hypit/nle-studio";
-import { nleStudioNodeProductAdapter } from "@hypit/nle-studio/node";
+} from "@hypit/nle/session";
+import { nleStudioNodeProductAdapter } from "@hypit/nle/session/node";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   createLocalHtmlVideoExecutor,
   type LocalHtmlVideoTools,
-} from "@hypit/html-video-local";
+} from "@hypit/render-local/video";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
-import { LocalMediaSourcePreviews, generateLocalMediaProxy, inspectMediaFileForAdoption, renderLocalMediaView } from "@hypit/media-local";
+import { LocalMediaSourcePreviews, generateLocalMediaProxy, inspectMediaFileForAdoption, renderLocalMediaView } from "@hypit/render-local/media";
 
 export * from "@hypit/application/node";
 export {

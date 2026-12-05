@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { alignTranscript, assertTimedTranscript, encodeTimedTranscript } from "@hypit/timed-transcript";
+import { alignTranscript, assertTimedTranscript, encodeTimedTranscript } from "@hypit/script/transcript";
 import { CliUsageError, readJsonInput, writeNewFile, type CliResult } from "./io.js";
 
 export async function transcriptAlignCommand(

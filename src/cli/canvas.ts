@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   type CanvasAdoptionReceipt, type CanvasInvokeReceipt, type CanvasObservation, type CanvasQuoteReceipt,
-} from "@hypit/canvas-studio/protocol";
+} from "@hypit/canvas/session/protocol";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, readJsonInput, type CliResult } from "./io.js";
 import { projectRoot } from "./nle.js";
@@ -51,8 +51,7 @@ export async function canvasCommand(
   const path = local.split(sep).join("/");
   if (action === "open") {
     const registered = await host.registerProject(root, signal);
-    const { semanticDocumentRoute } = await import("@hypit/application");
-    const route = semanticDocumentRoute(registered.id, "canvas", path);
+    const route = `/projects/${encodeURIComponent(registered.id)}/canvas`;
     const semanticUrl = new URL(route, host.endpoint.origin).href;
     const bootstrap = await host.bootstrapUrl(route, signal);
     if (!options.noOpen) openBrowser(bootstrap.url);

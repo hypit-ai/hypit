@@ -11,7 +11,7 @@ import {
 } from "@hypit/temporal/algebra";
 import type { ScriptDocument } from "@hypit/script";
 import { bindScriptTiming, type ScriptTiming } from "@hypit/script/timing";
-import type { TimedTranscript } from "@hypit/timed-transcript";
+import type { TimedTranscript } from "@hypit/script/transcript";
 import { groups } from "./broll.js";
 import { captionStyle, revealFlash, titleStyle } from "./look.js";
 import { subjects, type Take } from "./takes.js";

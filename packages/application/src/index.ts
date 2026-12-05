@@ -14,7 +14,6 @@ export {
   defaultApplicationPort,
   openApplicationHost,
   productRouteSegment,
-  semanticDocumentRoute,
   workspaceRoute,
   workspaceSurfaceDescriptor,
   type OpenApplicationHostOptions,

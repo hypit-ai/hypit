@@ -17,11 +17,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./audio/program": {
-      "hypit-source": "./src/audio-program.ts",
-      "types": "./dist/audio-program.d.ts",
-      "import": "./dist/audio-program.js"
-    },
     "./application": {
       "hypit-source": "./src/application.ts",
       "types": "./dist/application.d.ts",
@@ -47,61 +42,6 @@
       "types": "./dist/media.d.ts",
       "import": "./dist/media.js"
     },
-    "./media/asset": {
-      "hypit-source": "./src/media-asset.ts",
-      "types": "./dist/media-asset.d.ts",
-      "import": "./dist/media-asset.js"
-    },
-    "./media/asset/node": {
-      "hypit-source": "./src/media-asset-node.ts",
-      "types": "./dist/media-asset-node.d.ts",
-      "import": "./dist/media-asset-node.js"
-    },
-    "./media/asset/service": {
-      "hypit-source": "./src/media-asset-service.ts",
-      "types": "./dist/media-asset-service.d.ts",
-      "import": "./dist/media-asset-service.js"
-    },
-    "./media/asset/service/node": {
-      "hypit-source": "./src/media-asset-service-node.ts",
-      "types": "./dist/media-asset-service-node.d.ts",
-      "import": "./dist/media-asset-service-node.js"
-    },
-    "./media/local": {
-      "hypit-source": "./src/media-local.ts",
-      "types": "./dist/media-local.d.ts",
-      "import": "./dist/media-local.js"
-    },
-    "./html/program": {
-      "hypit-source": "./src/html-program.ts",
-      "types": "./dist/html-program.d.ts",
-      "import": "./dist/html-program.js"
-    },
-    "./html/render/local": {
-      "hypit-source": "./src/html-render-local.ts",
-      "types": "./dist/html-render-local.d.ts",
-      "import": "./dist/html-render-local.js"
-    },
-    "./html/render/chromium": {
-      "hypit-source": "./src/html-chromium-local.ts",
-      "types": "./dist/html-chromium-local.d.ts",
-      "import": "./dist/html-chromium-local.js"
-    },
-    "./html/render/electron": {
-      "hypit-source": "./src/html-electron-local.ts",
-      "types": "./dist/html-electron-local.d.ts",
-      "import": "./dist/html-electron-local.js"
-    },
-    "./html/video": {
-      "hypit-source": "./src/html-video.ts",
-      "types": "./dist/html-video.d.ts",
-      "import": "./dist/html-video.js"
-    },
-    "./html/video/local": {
-      "hypit-source": "./src/html-video-local.ts",
-      "types": "./dist/html-video-local.d.ts",
-      "import": "./dist/html-video-local.js"
-    },
     "./nle": {
       "hypit-source": "./src/nle.ts",
       "types": "./dist/nle.d.ts",
@@ -117,6 +57,11 @@
       "types": "./dist/nle-delivery.d.ts",
       "import": "./dist/nle-delivery.js"
     },
+    "./picture-program": {
+      "hypit-source": "./src/picture-program.ts",
+      "types": "./dist/picture-program.d.ts",
+      "import": "./dist/picture-program.js"
+    },
     "./project": {
       "hypit-source": "./src/project.ts",
       "types": "./dist/project.d.ts",
@@ -126,6 +71,11 @@
       "hypit-source": "./src/project-node.ts",
       "types": "./dist/project-node.d.ts",
       "import": "./dist/project-node.js"
+    },
+    "./render-local": {
+      "hypit-source": "./src/render-local.ts",
+      "types": "./dist/render-local.d.ts",
+      "import": "./dist/render-local.js"
     }
   },
   "files": [
@@ -143,27 +93,17 @@
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@hypit/audio-program": "workspace:^0.1.0",
     "@hypit/application": "workspace:^0.1.0",
-    "@hypit/studio-app": "workspace:^0.1.0",
     "@hypit/canvas": "workspace:^0.1.0",
-    "@hypit/canvas-studio": "workspace:^0.1.0",
     "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/provider-hypihub": "workspace:^0.1.0",
-    "@hypit/html-chromium-local": "workspace:^0.1.0",
-    "@hypit/html-electron-local": "workspace:^0.1.0",
-    "@hypit/html-program": "workspace:^0.1.0",
-    "@hypit/html-render-local": "workspace:^0.1.0",
-    "@hypit/html-video": "workspace:^0.1.0",
-    "@hypit/html-video-local": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
-    "@hypit/media-asset": "workspace:^0.1.0",
-    "@hypit/media-local": "workspace:^0.1.0",
     "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/nle-delivery": "workspace:^0.1.0",
-    "@hypit/nle-studio": "workspace:^0.1.0",
+    "@hypit/picture-program": "workspace:^0.1.0",
     "@hypit/project": "workspace:^0.1.0",
-    "@hypit/timed-transcript": "workspace:^0.1.0"
+    "@hypit/provider-hypihub": "workspace:^0.1.0",
+    "@hypit/render-local": "workspace:^0.1.0",
+    "@hypit/script": "workspace:^0.1.0",
+    "@hypit/studio": "workspace:^0.1.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

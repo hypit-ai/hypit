@@ -1,7 +1,7 @@
 import { transcriptResource, type Capability, type SpeechSynthesisRequest, type TranscriptionRequest, type VoiceCloneRequest,
   type VoiceDesignRequest } from "@hypit/execution/model";
 import { bindProviderEndpoint, type ProviderDirectContext, type ProviderEndpoint, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
-import { encodeTimedTranscript } from "@hypit/timed-transcript";
+import { encodeTimedTranscript } from "@hypit/script/transcript";
 import { failed, record, rejectedSubmission, transient, type HypiHubClient, type HypiHubInputs } from "./client.js";
 import { verifyOffering, type HypiHubCard } from "./catalog.js";
 import { HypiHubHttpError } from "./errors.js";

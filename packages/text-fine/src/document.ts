@@ -1,4 +1,4 @@
-import type { NleTextNode } from "@hypit/nle-delivery";
+import type { NleTextNode } from "@hypit/nle/delivery";
 import type { NleInspectorTextReplacement } from "@hypit/nle/surface";
 import type { TextFineParameters } from "./types.js";
 

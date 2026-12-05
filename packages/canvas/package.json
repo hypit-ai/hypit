@@ -5,16 +5,45 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "exports": {
-    ".": { "hypit-source": "./src/index.ts", "types": "./dist/index.d.ts", "import": "./dist/index.js" },
-    "./node": { "hypit-source": "./src/node.ts", "types": "./dist/node.d.ts", "import": "./dist/node.js" }
+    ".": {
+      "hypit-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "hypit-source": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    },
+    "./session": {
+      "hypit-source": "./src/session/host.ts",
+      "types": "./dist/session/host.d.ts",
+      "import": "./dist/session/host.js"
+    },
+    "./session/protocol": {
+      "hypit-source": "./src/session/protocol.ts",
+      "types": "./dist/session/protocol.d.ts",
+      "import": "./dist/session/protocol.js"
+    },
+    "./session/node": {
+      "hypit-source": "./src/session/node-adapter.ts",
+      "types": "./dist/session/node-adapter.d.ts",
+      "import": "./dist/session/node-adapter.js"
+    }
   },
-  "files": ["dist", "README.md", "LICENSE"],
-  "scripts": { "build": "tsc -p tsconfig.build.json" },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
   "dependencies": {
+    "@hypit/application": "workspace:^0.1.0",
     "@hypit/execution": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
-    "@hypit/media-asset": "workspace:^0.1.0",
-    "@hypit/media-local": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0"
+    "@hypit/project": "workspace:^0.1.0",
+    "@hypit/render-local": "workspace:^0.1.0"
   }
 }

@@ -1,5 +1,5 @@
 import type { InvocationAddress, JsonValue } from "@hypit/execution";
-import { verifyMediaAssetReference } from "@hypit/media-asset";
+import { verifyMediaAssetReference } from "@hypit/media/asset";
 import { isCapabilityId } from "@hypit/execution/model";
 import type { ErrorCategory } from "@hypit/project";
 

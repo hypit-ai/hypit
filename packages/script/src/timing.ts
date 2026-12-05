@@ -2,7 +2,7 @@ import {
   assertExactTemporalValue, compareExactTemporalValues as compare, exactTemporalRational, exactTemporalValue,
   exactTemporalZero, type ExactTemporalValue, type TemporalRange,
 } from "@hypit/temporal/algebra";
-import { assertTimedTranscript, type TimedTranscript } from "@hypit/timed-transcript";
+import { assertTimedTranscript, type TimedTranscript } from "./transcript/index.js";
 import type { ScriptBoundary, ScriptCue, ScriptSegment, ScriptUnit, SpokenRange } from "./types.js";
 
 export type TimedScriptWord = TemporalRange & { readonly word: string };

@@ -1,4 +1,4 @@
-import type { HtmlTextPaintLayer } from "@hypit/html-program";
+import type { HtmlTextPaintLayer } from "@hypit/picture-program";
 import type { NleInspectorFieldDraft, NleInspectorFormDraft } from "@hypit/nle/surface";
 import type { TextFineBackdrop } from "./types.js";
 

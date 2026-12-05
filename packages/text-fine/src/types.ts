@@ -1,8 +1,8 @@
 import type {
   HtmlTextPaintLayer,
   HtmlTextDecoration,
-} from "@hypit/html-program";
-import type { NleTextNode, NleTextTypography } from "@hypit/nle-delivery";
+} from "@hypit/picture-program";
+import type { NleTextNode, NleTextTypography } from "@hypit/nle/delivery";
 
 type TextFineExtent = { readonly width: number; readonly height: number };
 

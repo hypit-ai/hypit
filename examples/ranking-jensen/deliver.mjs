@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
-import { createLocalHtmlVideoExecutor } from "@hypit/html-video-local";
+import { createLocalHtmlVideoExecutor } from "@hypit/render-local/video";
 import {
   openNleDeliveryService,
-} from "@hypit/nle-delivery";
+} from "@hypit/nle/delivery";
 import { openNodeProjectHost, readNodeProjectManifest } from "@hypit/project/node";
 
 const root = fileURLToPath(new URL(".", import.meta.url));

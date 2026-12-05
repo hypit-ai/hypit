@@ -9,7 +9,7 @@ import { serializeNleProject } from "@hypit/nle";
 import { materializeComposition } from "@hypit/nle/authoring";
 import { openNodeProjectHost, prepareNodeProjectFile } from "@hypit/project/node";
 import { parseScript } from "@hypit/script";
-import { decodeTimedTranscript } from "@hypit/timed-transcript";
+import { decodeTimedTranscript } from "@hypit/script/transcript";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 const { values } = parseArgs({ options: { to: { type: "string", default: "film.from-source.svml" } } });

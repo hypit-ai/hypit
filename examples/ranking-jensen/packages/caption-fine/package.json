@@ -3,14 +3,16 @@
   "version": "0.1.0",
   "type": "module",
   "dependencies": {
-    "@hypit/html-program": "link:../../../../packages/html-program",
     "@hypit/nle": "link:../../../../packages/nle",
-    "@hypit/nle-delivery": "link:../../../../packages/nle-delivery",
+    "@hypit/picture-program": "link:../../../../packages/picture-program",
     "@hypit/script": "link:../../../../packages/script",
     "@hypit/temporal": "link:../../../../packages/temporal"
   },
   "exports": {
     "./hypit": "./hypit.js",
-    "./authoring": { "types": "./authoring.d.ts", "import": "./authoring.js" }
+    "./authoring": {
+      "types": "./authoring.d.ts",
+      "import": "./authoring.js"
+    }
   }
 }

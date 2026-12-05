@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "jsx": "react-jsx",
-    "types": ["vite/client"],
-    "noEmit": true
-  },
-  "include": ["src/browser/**/*.ts", "src/browser/**/*.tsx", "src/protocol.ts"]
-}

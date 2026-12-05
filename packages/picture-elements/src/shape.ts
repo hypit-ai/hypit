@@ -1,5 +1,5 @@
 import type { NleInspectorFieldDraft, NleInspectorFormDraft } from "@hypit/nle/surface";
-import type { NleComponentPicture } from "@hypit/nle-delivery";
+import type { NleComponentPicture } from "@hypit/nle/delivery";
 
 const sourceSize = 100;
 

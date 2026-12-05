@@ -14,14 +14,28 @@
       "hypit-source": "./src/node/index.ts",
       "types": "./dist/node/index.d.ts",
       "import": "./dist/node/index.js"
+    },
+    "./comments": {
+      "hypit-source": "./src/comments/index.ts",
+      "types": "./dist/comments/index.d.ts",
+      "import": "./dist/comments/index.js"
+    },
+    "./comments/node": {
+      "hypit-source": "./src/comments/node.ts",
+      "types": "./dist/comments/node.d.ts",
+      "import": "./dist/comments/node.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
     "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/media-asset": "workspace:^0.1.0"
+    "@hypit/media": "workspace:^0.1.0",
+    "@hypit/temporal": "workspace:^0.1.0"
   }
 }

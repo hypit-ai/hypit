@@ -1,7 +1,7 @@
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
-import type { MediaAssetReference } from "@hypit/media-asset";
+import type { MediaAssetReference } from "@hypit/media/asset";
 import { indexNleProject, readNleProject, type NleProject } from "@hypit/nle";
 import { nleProjectOwnerProvider } from "@hypit/nle/node";
 import type { ProjectHost } from "@hypit/project";

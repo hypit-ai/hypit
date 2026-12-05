@@ -1,5 +1,5 @@
-import { htmlLineUnionRuntime, htmlTextBackdropCss } from "@hypit/html-program";
-import { assertNleTextTypography, nleTextFragment } from "@hypit/nle-delivery";
+import { htmlLineUnionRuntime, htmlTextBackdropCss } from "@hypit/picture-program";
+import { assertNleTextTypography, nleTextFragment } from "@hypit/nle/delivery";
 import { captionFineHtmlRuntime } from "./runtime.js";
 import { readCaptionContent } from "./content.js";
 import { captionSegmentsInPlaybackOrder } from "./timing.js";

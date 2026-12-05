@@ -1,0 +1,295 @@
+import { mediaPreviewSampleRate, waveformPeaksPerBlock, type MediaAudioPeaks, type MediaSourcePreviewRequest } from "@hypit/media";
+import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import type { NleStudioActionRequest, NleStudioRenderedPictureTarget } from "@hypit/nle/session/protocol";
+import { resolveStudioUrl, runAction } from "./api.js";
+
+export const mediaSeconds = (time: ExactTemporalValue): number => Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+export const sampleTime = (seconds: number): ExactTemporalValue => ({ ticks: String(Math.round(seconds * 1_000_000)),
+  timeBase: { numerator: 1, denominator: 1_000_000 } });
+
+export type SourcePreviewBlock = Omit<ProjectMediaPreviewResource, "resource"> & {
+  readonly image?: HTMLImageElement;
+  readonly envelope?: MediaAudioPeaks;
+  readonly start: number;
+  readonly end: number;
+};
+
+type Selection = DistributiveOmit<MediaSourcePreviewRequest, "kind">;
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type PreviewSource =
+  | { readonly media: string | undefined; readonly generation: number | undefined; readonly version?: string | undefined; readonly target?: never }
+  | { readonly target: NleStudioRenderedPictureTarget; readonly version: string; readonly media?: never; readonly generation?: never };
+type PreviewPriority = "picture" | "waveform" | "nearby-picture" | "detail";
+const refinementPriority = 3;
+type Request = PreviewSource & { readonly key: string; readonly selection: Selection; readonly priority: PreviewPriority };
+type Demand = Request & { readonly attempted: Set<number> };
+type Lane = "media" | "rendered-picture" | "rendered-audio";
+type Job = { readonly lane: Lane; readonly priority: number; readonly request: Request };
+const laneLimits = { media: 3, "rendered-picture": 1, "rendered-audio": 1 };
+const empty: readonly SourcePreviewBlock[] = [];
+const cache = new Map<string, readonly SourcePreviewBlock[]>();
+const listeners = new Map<string, Set<() => void>>();
+const demandsByJob = new Map<string, Map<symbol, Demand>>();
+const running = new Map<string, Job & { readonly controller: AbortController }>();
+const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
+const retainedBlocks = 192;
+let pumpScheduled = false;
+const blockBytes = ({ image, envelope }: SourcePreviewBlock) =>
+  (image === undefined ? 0 : image.naturalWidth * image.naturalHeight * 4) + (envelope?.peaks.length ?? 0) * 8;
+
+export function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: number): SourcePreviewBlock | undefined {
+  return blocks.find(block => seconds >= block.start && seconds < block.end);
+}
+
+function trim(): void {
+  let bytes = [...cache.values()].flat().reduce((size, block) => size + blockBytes(block), 0);
+  for (const [key, blocks] of cache) {
+    if (bytes <= 128 * 1024 * 1024 && cache.size <= 48) break;
+    if (listeners.has(key)) continue;
+    cache.delete(key);
+    for (const block of blocks) bytes -= blockBytes(block);
+  }
+}
+
+async function loadResource(resource: string, waveform: boolean, signal: AbortSignal): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
+  const response = await fetch(resolveStudioUrl(resource), { signal });
+  if (!response.ok) throw new Error("Source preview resource is unavailable.");
+  if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return { image };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function merge(previous: Selection | undefined, next: Selection): Selection {
+  if (previous?.preset === "filmstrip" && next.preset === "filmstrip") {
+    const times = new Map([...previous.positions, ...next.positions].map(position => [mediaSeconds(position), position]));
+    return { ...next, positions: [...times.values()] };
+  }
+  if (previous?.preset === "waveform" && next.preset === "waveform") {
+    return { ...next, blocks: [...new Set([...previous.blocks, ...next.blocks])] };
+  }
+  return next;
+}
+
+function missing(selection: Selection, current: readonly SourcePreviewBlock[]): Selection | undefined {
+  if (selection.preset === "filmstrip") {
+    const positions = selection.positions.filter(position => sourceBlock(current, mediaSeconds(position)) === undefined);
+    return positions.length === 0 ? undefined : { ...selection, positions };
+  }
+  const blockSeconds = selection.samplesPerPeak * waveformPeaksPerBlock / mediaPreviewSampleRate;
+  const indices = new Set(current.filter(block => block.samplesPerPeak === selection.samplesPerPeak)
+    .map(block => Math.round(block.start / blockSeconds)));
+  const blocks = selection.blocks.filter(index => !indices.has(index));
+  return blocks.length === 0 ? undefined : { ...selection, blocks };
+}
+
+async function load({ key, media, generation, target, version, selection }: Request, signal: AbortSignal): Promise<void> {
+  const needed = missing(selection, cache.get(key) ?? empty);
+  if (needed === undefined) return;
+  let request: NleStudioActionRequest;
+  if (target !== undefined) {
+    if (needed.preset === "filmstrip") {
+      request = { kind: "picture.source-preview", target, version, positions: needed.positions,
+        ...(needed.samplesPerSecond === undefined ? {} : { samplesPerSecond: needed.samplesPerSecond }) };
+    } else {
+      if (target.kind !== "composition") return;
+      request = { kind: "audio.source-preview", target, version,
+        samplesPerPeak: needed.samplesPerPeak, blocks: needed.blocks };
+    }
+  } else {
+    if (media === undefined || generation === undefined) return;
+    request = { kind: "media.source-preview", media, expectedMediaGeneration: generation, ...needed };
+  }
+  const action = await runAction(request, signal);
+  signal.throwIfAborted();
+  if (action.state === "failed") throw new Error(action.diagnostic);
+  if (action.state !== "complete" || !("blocks" in action.result) || !action.result.blocks?.length) return;
+  const waveform = needed.preset === "waveform";
+  const decoded: SourcePreviewBlock[] = [];
+  const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
+  await Promise.all(action.result.blocks.map(async ({ resource, ...block }) => {
+    try {
+      decoded.push({ ...block,
+        start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
+        end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
+        ...(resource === undefined ? {} : await loadResource(resource, waveform, signal)),
+      });
+      if (decoded.length === 1) queueMicrotask(publish);
+    } catch (error) { if (!signal.aborted) console.warn("Source preview resource could not be read.", error); }
+  }));
+  publish();
+}
+
+function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]): void {
+  if (blocks.length === 0) return;
+  const previous = cache.get(key) ?? empty;
+  cache.delete(key);
+  const updated = [...previous.filter(old => !blocks.some(block => block.start === old.start
+    && block.samplesPerPeak === old.samplesPerPeak)), ...blocks];
+  const oldest = Math.max(0, updated.length - retainedBlocks);
+  // The history limit can evict old blocks while a large visible window is still filling.
+  const demanded = new Set<SourcePreviewBlock>();
+  if (oldest > 0) {
+    for (const demand of visibleFilmstrips.get(key) ?? []) for (const position of demand.positions) {
+      const block = sourceBlock(updated, mediaSeconds(position));
+      if (block !== undefined) demanded.add(block);
+    }
+  }
+  cache.set(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
+  listeners.get(key)?.forEach(listener => listener());
+  trim();
+}
+
+function requested(selection: Selection): readonly number[] {
+  return selection.preset === "filmstrip" ? selection.positions.map(mediaSeconds) : selection.blocks;
+}
+
+function planJob(demands: ReadonlyMap<symbol, Demand>): Job | undefined {
+  let request: Request | undefined;
+  let priority = refinementPriority;
+  for (const demand of demands.values()) {
+    if (!listeners.has(demand.key)) continue;
+    const blocks = cache.get(demand.key) ?? empty;
+    const pending = demand.selection.preset === "filmstrip" ? { ...demand.selection,
+      positions: demand.selection.positions.filter(position => !demand.attempted.has(mediaSeconds(position))) }
+      : { ...demand.selection, blocks: demand.selection.blocks.filter(index => !demand.attempted.has(index)) };
+    let selection = missing(pending, blocks);
+    if (selection === undefined) continue;
+    let rank = refinementPriority;
+    if ((demand.priority === "picture" || demand.priority === "nearby-picture")
+      && selection.preset === "filmstrip" && demand.selection.preset === "filmstrip"
+      && !demand.selection.positions.some(position => sourceBlock(blocks, mediaSeconds(position))?.image !== undefined)) {
+      const seed = selection.positions[Math.floor(selection.positions.length / 2)]!;
+      selection = { ...selection, positions: [seed] };
+      rank = demand.priority === "picture" ? 0 : 2;
+    } else if (demand.priority === "waveform") {
+      rank = 1;
+    }
+    if (rank > priority) continue;
+    request = { ...demand, selection: merge(rank === priority ? request?.selection : undefined, selection) };
+    priority = rank;
+  }
+  if (request === undefined) return;
+  const lane = request.target === undefined ? "media" : request.selection.preset === "filmstrip" ? "rendered-picture" : "rendered-audio";
+  const { selection } = request;
+  const firstPictures = request.priority === "picture" || request.priority === "nearby-picture";
+  const limited = selection.preset === "filmstrip"
+    // A shared source can have several visible occurrences. Return its first few blocks promptly.
+    ? { ...selection, positions: selection.positions.slice(0,
+      firstPictures && priority < refinementPriority ? 2 : lane === "rendered-picture" ? 24 : 64) }
+    : { ...selection, blocks: selection.blocks.slice(0, 64) };
+  request = { ...request, selection: limited };
+  return { request, lane, priority };
+}
+
+function pump(): void {
+  for (const [id, job] of running) {
+    const positions = new Set(requested(job.request.selection));
+    const wanted = [...(demandsByJob.get(id)?.values() ?? [])].some(demand => listeners.has(demand.key)
+      && requested(demand.selection).some(position => positions.has(position)));
+    if (!wanted) job.controller.abort();
+  }
+  const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
+  for (const [id, demands] of demandsByJob) {
+    if (running.has(id)) continue;
+    const job = planJob(demands);
+    if (job !== undefined) jobs.push({ id, job, demands });
+  }
+  const counts = { media: 0, "rendered-picture": 0, "rendered-audio": 0 };
+  let refining = false;
+  for (const job of running.values()) {
+    counts[job.lane] += 1;
+    if (job.priority === refinementPriority) refining = true;
+  }
+  for (const { id, job, demands } of jobs.sort((left, right) => left.job.priority - right.job.priority)) {
+    if (running.size >= 4) break;
+    if (counts[job.lane] >= laneLimits[job.lane] || (job.priority === refinementPriority && refining)) continue;
+    const positions = requested(job.request.selection);
+    for (const demand of demands.values()) for (const position of positions) demand.attempted.add(position);
+    const controller = new AbortController();
+    running.set(id, { ...job, controller });
+    counts[job.lane] += 1;
+    if (job.priority === refinementPriority) refining = true;
+    void load(job.request, controller.signal).catch(error => {
+      if (!controller.signal.aborted) console.warn("Source preview request failed.", error);
+    }).finally(() => {
+      if (controller.signal.aborted) {
+        for (const demand of demandsByJob.get(id)?.values() ?? []) {
+          for (const position of positions) demand.attempted.delete(position);
+        }
+      }
+      running.delete(id);
+      schedulePump();
+    });
+  }
+}
+
+function schedulePump(): void {
+  if (pumpScheduled) return;
+  pumpScheduled = true;
+  queueMicrotask(() => {
+    pumpScheduled = false;
+    pump();
+  });
+}
+
+export function useSourcePreview(source: PreviewSource, selection: Selection | undefined, active: boolean,
+  priority: PreviewPriority = "detail"): readonly SourcePreviewBlock[] {
+  const { media, generation, target, version } = source;
+  const density = selection?.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
+  const key = selection === undefined ? undefined : target !== undefined
+    ? JSON.stringify([selection.preset, target, version, density])
+    : media === undefined || generation === undefined ? undefined : JSON.stringify(["media", media, version ?? generation, selection.preset, density]);
+  const positions = selection?.preset === "filmstrip" ? selection.positions : undefined;
+  useLayoutEffect(() => {
+    if (!active || key === undefined || positions === undefined) return;
+    const demands = visibleFilmstrips.get(key) ?? new Set();
+    const demand = { positions };
+    demands.add(demand);
+    visibleFilmstrips.set(key, demands);
+    return () => {
+      demands.delete(demand);
+      if (demands.size === 0) visibleFilmstrips.delete(key);
+    };
+  }, [active, key, positions]);
+  const subscribe = useCallback((listener: () => void) => {
+    if (key === undefined || !active) return () => {};
+    const owners = listeners.get(key) ?? new Set<() => void>();
+    listeners.set(key, owners);
+    owners.add(listener);
+    const held = cache.get(key);
+    if (held !== undefined) { cache.delete(key); cache.set(key, held); }
+    return () => {
+      owners.delete(listener);
+      if (owners.size > 0) return;
+      listeners.delete(key);
+      trim();
+      schedulePump();
+    };
+  }, [active, key]);
+  const snapshot = useCallback(() => key === undefined ? empty : cache.get(key) ?? empty, [key]);
+  const blocks = useSyncExternalStore(subscribe, snapshot);
+  useEffect(() => {
+    if (!active || key === undefined || selection === undefined) return;
+    const job = JSON.stringify([key, selection.preset === "waveform" ? selection.samplesPerPeak : null]);
+    const demands = demandsByJob.get(job) ?? new Map<symbol, Demand>();
+    const owner = Symbol();
+    const attempted = new Set<number>();
+    demands.set(owner, target === undefined ? { key, media, generation, selection, priority, attempted }
+      : { key, target, version, selection, priority, attempted });
+    demandsByJob.set(job, demands);
+    schedulePump();
+    return () => {
+      demands.delete(owner);
+      if (demands.size === 0) demandsByJob.delete(job);
+      schedulePump();
+    };
+  }, [active, target, generation, key, media, priority, selection, version]);
+  return blocks;
+}

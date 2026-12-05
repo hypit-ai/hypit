@@ -1,7 +1,7 @@
 import type { NleCanvas, NlePictureLayout } from "@hypit/nle";
 import type { NleAuthoringContribution, NleComponentDefinitionContribution,
   NleInspectorPresentationContribution } from "@hypit/nle/surface";
-import type { NleRenderContribution } from "@hypit/nle-delivery";
+import type { NleRenderContribution } from "@hypit/nle/delivery";
 import type { HypitPackageModule } from "@hypit/project";
 import { editShape, inspectShape, readElementColor, renderShape, shapePresets } from "./shape.js";
 

@@ -24,15 +24,48 @@
       "hypit-source": "./src/authoring.ts",
       "types": "./dist/authoring.d.ts",
       "import": "./dist/authoring.js"
+    },
+    "./delivery": {
+      "hypit-source": "./src/delivery/index.ts",
+      "types": "./dist/delivery/index.d.ts",
+      "import": "./dist/delivery/index.js"
+    },
+    "./session": {
+      "hypit-source": "./src/session/host.ts",
+      "types": "./dist/session/host.d.ts",
+      "import": "./dist/session/host.js"
+    },
+    "./session/protocol": {
+      "hypit-source": "./src/session/protocol.ts",
+      "types": "./dist/session/protocol.d.ts",
+      "import": "./dist/session/protocol.js"
+    },
+    "./session/shared": {
+      "hypit-source": "./src/session/shared.ts",
+      "types": "./dist/session/shared.d.ts",
+      "import": "./dist/session/shared.js"
+    },
+    "./session/node": {
+      "hypit-source": "./src/session/node-adapter.ts",
+      "types": "./dist/session/node-adapter.d.ts",
+      "import": "./dist/session/node-adapter.js"
     }
   },
-  "files": ["dist", "README.md", "SVML.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "SVML.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@hypit/application": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
+    "@hypit/picture-program": "workspace:^0.1.0",
     "@hypit/project": "workspace:^0.1.0",
+    "@hypit/render-local": "workspace:^0.1.0",
     "@hypit/temporal": "workspace:^0.1.0"
   }
 }

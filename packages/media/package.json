@@ -9,9 +9,32 @@
       "hypit-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./asset": {
+      "hypit-source": "./src/asset/index.ts",
+      "types": "./dist/asset/index.d.ts",
+      "import": "./dist/asset/index.js"
+    },
+    "./asset/node": {
+      "hypit-source": "./src/asset/node/index.ts",
+      "types": "./dist/asset/node/index.d.ts",
+      "import": "./dist/asset/node/index.js"
+    },
+    "./asset/service": {
+      "hypit-source": "./src/asset/service/index.ts",
+      "types": "./dist/asset/service/index.d.ts",
+      "import": "./dist/asset/service/index.js"
+    },
+    "./asset/service/node": {
+      "hypit-source": "./src/asset/service/node/index.ts",
+      "types": "./dist/asset/service/node/index.d.ts",
+      "import": "./dist/asset/service/node/index.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
   },

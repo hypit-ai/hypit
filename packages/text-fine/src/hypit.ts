@@ -1,6 +1,6 @@
-import { htmlTextDecorationLines } from "@hypit/html-program";
+import { htmlTextDecorationLines } from "@hypit/picture-program";
 import type { NleCanvas, PackageSymbol } from "@hypit/nle";
-import { type NleRenderContribution, type NleTextTypography } from "@hypit/nle-delivery";
+import { type NleRenderContribution, type NleTextTypography } from "@hypit/nle/delivery";
 import {
   createNleAuthoringContribution,
   createNleInspectorPresentationContribution,

@@ -9,8 +9,8 @@ import {
   type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
 } from "@hypit/execution";
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
-import { NodeProjectMediaService } from "@hypit/media-asset/service/node";
-import { mediaFileExtension } from "@hypit/media-local";
+import { NodeProjectMediaService } from "@hypit/media/asset/service/node";
+import { mediaFileExtension } from "@hypit/render-local/media";
 import { errorCategory, type ProjectHostContext } from "@hypit/project";
 import {
   CanvasError, bindingValues, identity, readAddress, readModelId, readMediaReference, readSelection, record, sameAddress, text,

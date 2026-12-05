@@ -20,18 +20,12 @@ importers:
       '@hypit/caption-fine':
         specifier: workspace:*
         version: link:packages/caption-fine
-      '@hypit/html-video-local':
-        specifier: link:../../packages/html-video-local
-        version: link:../../packages/html-video-local
       '@hypit/media':
         specifier: link:../../packages/media
         version: link:../../packages/media
       '@hypit/nle':
         specifier: link:../../packages/nle
         version: link:../../packages/nle
-      '@hypit/nle-delivery':
-        specifier: link:../../packages/nle-delivery
-        version: link:../../packages/nle-delivery
       '@hypit/picture-effects':
         specifier: workspace:*
         version: link:packages/picture-effects
@@ -41,6 +35,9 @@ importers:
       '@hypit/project':
         specifier: link:../../packages/project
         version: link:../../packages/project
+      '@hypit/render-local':
+        specifier: link:../../packages/render-local
+        version: link:../../packages/render-local
       '@hypit/script':
         specifier: link:../../packages/script
         version: link:../../packages/script
@@ -53,9 +50,6 @@ importers:
       '@hypit/text-fine':
         specifier: link:../../packages/text-fine
         version: link:../../packages/text-fine
-      '@hypit/timed-transcript':
-        specifier: link:../../packages/timed-transcript
-        version: link:../../packages/timed-transcript
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -69,15 +63,12 @@ importers:
 
   packages/caption-fine:
     dependencies:
-      '@hypit/html-program':
-        specifier: link:../../../../packages/html-program
-        version: link:../../../../packages/html-program
       '@hypit/nle':
         specifier: link:../../../../packages/nle
         version: link:../../../../packages/nle
-      '@hypit/nle-delivery':
-        specifier: link:../../../../packages/nle-delivery
-        version: link:../../../../packages/nle-delivery
+      '@hypit/picture-program':
+        specifier: link:../../../../packages/picture-program
+        version: link:../../../../packages/picture-program
       '@hypit/script':
         specifier: link:../../../../packages/script
         version: link:../../../../packages/script

@@ -1,4 +1,4 @@
-import type { ProjectMediaCatalog, ProjectMediaService } from "@hypit/media-asset/service";
+import type { ProjectMediaCatalog, ProjectMediaService } from "@hypit/media/asset/service";
 import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";

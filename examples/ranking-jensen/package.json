@@ -9,21 +9,21 @@
   },
   "dependencies": {
     "@fontsource-variable/montserrat": "5.3.0",
-    "@hypit/html-video-local": "link:../../packages/html-video-local",
+    "@hypit-example/ranking-football-components": "workspace:*",
     "@hypit/audio-effects": "workspace:*",
     "@hypit/caption-fine": "workspace:*",
-    "@hypit/picture-elements": "link:../../packages/picture-elements",
-    "@hypit/picture-effects": "workspace:*",
-    "@hypit/nle": "link:../../packages/nle",
-    "@hypit/nle-delivery": "link:../../packages/nle-delivery",
     "@hypit/media": "link:../../packages/media",
+    "@hypit/nle": "link:../../packages/nle",
+    "@hypit/picture-effects": "workspace:*",
+    "@hypit/picture-elements": "link:../../packages/picture-elements",
     "@hypit/project": "link:../../packages/project",
+    "@hypit/render-local": "link:../../packages/render-local",
     "@hypit/script": "link:../../packages/script",
     "@hypit/studio-components": "workspace:*",
     "@hypit/temporal": "link:../../packages/temporal",
-    "@hypit/text-fine": "link:../../packages/text-fine",
-    "@hypit/timed-transcript": "link:../../packages/timed-transcript",
-    "@hypit-example/ranking-football-components": "workspace:*"
+    "@hypit/text-fine": "link:../../packages/text-fine"
   },
-  "devDependencies": { "typescript": "5.9.3" }
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
 }

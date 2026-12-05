@@ -1,0 +1,9 @@
+import { createRoot } from "react-dom/client";
+import "@fontsource-variable/hanken-grotesk";
+import "./shared/theme.css";
+import "./shared/motion.css";
+import "./shared/dropdowns.css";
+import "./style.css";
+import { App } from "./App.js";
+
+createRoot(document.getElementById("root")!).render(<App />);
