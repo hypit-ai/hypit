@@ -12,7 +12,6 @@
     "@hypit/html-video-local": "link:../../packages/html-video-local",
     "@hypit/audio-effects": "workspace:*",
     "@hypit/caption-fine": "workspace:*",
-    "@hypit/picture-adjustments": "link:../../packages/picture-adjustments",
     "@hypit/picture-elements": "link:../../packages/picture-elements",
     "@hypit/picture-effects": "workspace:*",
     "@hypit/nle": "link:../../packages/nle",

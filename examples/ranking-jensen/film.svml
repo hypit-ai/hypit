@@ -775,11 +775,20 @@
       </adjust>
     </track>
     <track id="programme-adjustments" name="调节轨道" kind="picture" role="adjustment" picture-enabled="true" audio-enabled="true">
-      <adjust id="programme-base-adjustment" name="基础调节" package="@hypit/picture-adjustments" symbol="grade" start="0/1" duration="5/1" enabled="true">
-        <parameters>{"light":{"exposure":0,"contrast":0},"color":{"temperature":0,"tint":0,"saturation":0},"hsl":[{"id":"range-1","select":{"color":"#F04343","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-2","select":{"color":"#F58F34","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-3","select":{"color":"#EBC623","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-4","select":{"color":"#4ABE52","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-5","select":{"color":"#39C6C8","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-6","select":{"color":"#428CF1","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-7","select":{"color":"#905AE4","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-8","select":{"color":"#E044B2","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}}],"curves":{},"wheels":{"shadows":{"a":0.03,"b":0.006,"lightness":0.085},"midtones":{"lightness":0.18,"a":0.029,"b":-0.011},"highlights":{"lightness":0.25}}}</parameters>
-        <control-time>
-          <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-        </control-time>
+      <adjust id="programme-base-adjustment" name="基础调节" start="0/1" duration="5/1" enabled="true">
+        <grade>
+          <wheel name="shadows" a="0.03" b="0.006" lightness="0.085" />
+          <wheel name="midtones" a="0.029" b="-0.011" lightness="0.18" />
+          <wheel name="highlights" lightness="0.25" />
+          <hsl-range id="range-1" color="#F04343" range="hue" radius="45" />
+          <hsl-range id="range-2" color="#F58F34" range="hue" radius="45" />
+          <hsl-range id="range-3" color="#EBC623" range="hue" radius="45" />
+          <hsl-range id="range-4" color="#4ABE52" range="hue" radius="45" />
+          <hsl-range id="range-5" color="#39C6C8" range="hue" radius="45" />
+          <hsl-range id="range-6" color="#428CF1" range="hue" radius="45" />
+          <hsl-range id="range-7" color="#905AE4" range="hue" radius="45" />
+          <hsl-range id="range-8" color="#E044B2" range="hue" radius="45" />
+        </grade>
       </adjust>
     </track>
     <track id="title-background-track" name="Title background" kind="picture" role="shape" picture-enabled="true" audio-enabled="true">
@@ -1434,7 +1443,7 @@
         </source-time>
         <audio>
           <process id="wife-tier-reveal-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.2}</parameters>
+            <parameters>{"gain":0.2}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="33/50" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1448,7 +1457,7 @@
         </source-time>
         <audio>
           <process id="trump-tier-reveal-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.2}</parameters>
+            <parameters>{"gain":0.2}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="33/50" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1462,7 +1471,7 @@
         </source-time>
         <audio>
           <process id="kimberly-tier-reveal-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.2}</parameters>
+            <parameters>{"gain":0.2}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="33/50" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1476,7 +1485,7 @@
         </source-time>
         <audio>
           <process id="alice-tier-reveal-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.2}</parameters>
+            <parameters>{"gain":0.2}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="33/50" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1490,7 +1499,7 @@
         </source-time>
         <audio>
           <process id="jacket-tier-reveal-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.2}</parameters>
+            <parameters>{"gain":0.2}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="33/50" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1578,7 +1587,7 @@
         </source-time>
         <audio>
           <process id="thank-you-opening-envelope" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"keyframes","keyframes":[{"at":{"ticks":"0","timeBase":{"numerator":1,"denominator":1}},"gain":0.14},{"at":{"ticks":"187","timeBase":{"numerator":1,"denominator":5}},"gain":0.14},{"at":{"ticks":"1804799","timeBase":{"numerator":1,"denominator":48000}},"gain":0}],"interpolation":{"kind":"linear"}}</parameters>
+            <parameters>{"gain":{"keyframes":[{"at":{"ticks":"0","timeBase":{"numerator":1,"denominator":1}},"value":0.14},{"at":{"ticks":"187","timeBase":{"numerator":1,"denominator":5}},"value":0.14},{"at":{"ticks":"1804799","timeBase":{"numerator":1,"denominator":48000}},"value":0}]}}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="188/5" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1594,7 +1603,7 @@
         </source-time>
         <audio>
           <process id="thank-you-return-envelope" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"keyframes","keyframes":[{"at":{"ticks":"0","timeBase":{"numerator":1,"denominator":1}},"gain":0},{"at":{"ticks":"200000","timeBase":{"numerator":1,"denominator":1000000}},"gain":0.14},{"at":{"ticks":"485","timeBase":{"numerator":1,"denominator":24}},"gain":0.14},{"at":{"ticks":"332933","timeBase":{"numerator":1,"denominator":16000}},"gain":0}],"interpolation":{"kind":"linear"}}</parameters>
+            <parameters>{"gain":{"keyframes":[{"at":{"ticks":"0","timeBase":{"numerator":1,"denominator":1}},"value":0},{"at":{"ticks":"200000","timeBase":{"numerator":1,"denominator":1000000}},"value":0.14},{"at":{"ticks":"485","timeBase":{"numerator":1,"denominator":24}},"value":0.14},{"at":{"ticks":"332933","timeBase":{"numerator":1,"denominator":16000}},"value":0}]}}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="2497/120" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1831,7 +1840,7 @@
         </source-time>
         <audio>
           <process id="showcase-gain" package="@hypit/audio-effects" symbol="gain" enabled="true">
-            <parameters>{"kind":"constant","gain":0.12}</parameters>
+            <parameters>{"gain":0.12}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1846,15 +1855,9 @@
           <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
         </source-time>
         <picture>
-          <layout x="0" y="0" width="720" height="1280" fit="cover" />
-          <process id="showcase-transform" package="@hypit/picture-effects" symbol="transform" enabled="true">
-            <parameters>{"kind":"constant","state":{"translateX":0,"translateY":0,"scaleX":1.04,"scaleY":1.04,"rotationDegrees":0,"originX":0.5,"originY":0.5}}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
-            </control-time>
-          </process>
+          <layout x="-14.4" y="-25.6" width="748.8" height="1331.2" fit="cover" />
           <process id="showcase-filter" package="@hypit/picture-effects" symbol="filter" enabled="true">
-            <parameters>{"kind":"constant","state":{"opacity":1,"blurRadius":0,"brightness":1,"contrast":1,"saturation":0.85,"hue":0,"grayscale":0,"sepia":0,"invert":0}}</parameters>
+            <parameters>{"saturation":0.85}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1879,28 +1882,26 @@
         </picture>
       </present>
     </track>
-    <track id="showcase-audio-adjust-track" name="音频特效" kind="audio" role="effect" picture-enabled="false" audio-enabled="true">
-      <adjust id="showcase-mix-adjust" name="整体增益" package="@hypit/audio-effects" symbol="gain" start="1/1" duration="2/1" enabled="true">
-        <parameters>{"kind":"constant","gain":0.5}</parameters>
-        <control-time>
-          <linear target-start="0/1" target-end="2/1" source-start="0/1" rate="1/1" />
-        </control-time>
-      </adjust>
-    </track>
     <track id="showcase-picture-adjust-track" name="画面特效" kind="picture" role="effect" picture-enabled="true" audio-enabled="true">
       <adjust id="showcase-invert-adjust" name="反相" package="@hypit/picture-effects" symbol="filter" start="2/1" duration="1/1" enabled="true">
-        <parameters>{"kind":"constant","state":{"opacity":1,"blurRadius":0,"brightness":1,"contrast":1,"saturation":1,"hue":0,"grayscale":0,"sepia":0,"invert":1}}</parameters>
+        <parameters>{"invert":1}</parameters>
         <control-time>
           <linear target-start="0/1" target-end="1/1" source-start="0/1" rate="1/1" />
         </control-time>
       </adjust>
     </track>
     <track id="showcase-lut-track" name="LUT 调节" kind="picture" role="adjustment" picture-enabled="true" audio-enabled="true">
-      <adjust id="showcase-lut" name="LUT 调节" package="@hypit/picture-adjustments" symbol="grade" start="3/1" duration="2/1" enabled="true">
-        <parameters>{"light":{"exposure":0,"contrast":0},"color":{"temperature":0,"tint":0,"saturation":0},"hsl":[{"id":"range-1","select":{"color":"#F04343","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-2","select":{"color":"#F58F34","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-3","select":{"color":"#EBC623","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-4","select":{"color":"#4ABE52","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-5","select":{"color":"#39C6C8","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-6","select":{"color":"#428CF1","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-7","select":{"color":"#905AE4","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}},{"id":"range-8","select":{"color":"#E044B2","range":{"kind":"hue","radius":45}},"adjust":{"hue":0,"saturation":0,"lightness":0}}],"lut":{"path":"looks/warm-highlights.cube","amount":0.65}}</parameters>
-        <control-time>
-          <linear target-start="0/1" target-end="2/1" source-start="0/1" rate="1/1" />
-        </control-time>
+      <adjust id="showcase-lut" name="LUT 调节" start="3/1" duration="2/1" enabled="true">
+        <grade lut="looks/warm-highlights.cube" lut-amount="0.65">
+          <hsl-range id="range-1" color="#F04343" range="hue" radius="45" />
+          <hsl-range id="range-2" color="#F58F34" range="hue" radius="45" />
+          <hsl-range id="range-3" color="#EBC623" range="hue" radius="45" />
+          <hsl-range id="range-4" color="#4ABE52" range="hue" radius="45" />
+          <hsl-range id="range-5" color="#39C6C8" range="hue" radius="45" />
+          <hsl-range id="range-6" color="#428CF1" range="hue" radius="45" />
+          <hsl-range id="range-7" color="#905AE4" range="hue" radius="45" />
+          <hsl-range id="range-8" color="#E044B2" range="hue" radius="45" />
+        </grade>
       </adjust>
     </track>
     <track id="showcase-sticker-track" name="素材贴纸、样式与动画" kind="picture" role="sticker" picture-enabled="true" audio-enabled="true">
@@ -1909,16 +1910,10 @@
         <source-time>
           <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="0/1" />
         </source-time>
-        <picture>
+        <picture opacity="0.7">
           <layout x="488" y="92" width="170" height="170" fit="contain" />
           <process id="showcase-rounding" package="@hypit/picture-effects" symbol="rounding" enabled="true">
             <parameters>{"radius":24}</parameters>
-            <control-time>
-              <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="1/1" />
-            </control-time>
-          </process>
-          <process id="showcase-opacity" package="@hypit/picture-effects" symbol="opacity" enabled="true">
-            <parameters>{"opacity":70}</parameters>
             <control-time>
               <linear target-start="0/1" target-end="3/2" source-start="0/1" rate="1/1" />
             </control-time>
@@ -1934,5 +1929,10 @@
         </picture>
       </present>
     </track>
+    <audio-bus id="master" name="主输出" enabled="true">
+      <process id="showcase-mix-gain" package="@hypit/audio-effects" symbol="gain" enabled="true" active-start="1/1" active-end="3/1">
+        <parameters>{"gain":0.5}</parameters>
+      </process>
+    </audio-bus>
   </composition>
 </svml>

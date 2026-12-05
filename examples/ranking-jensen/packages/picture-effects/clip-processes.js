@@ -139,8 +139,6 @@ const styles = {
         },
       };
     } },
-  opacity: { title: "不透明度", parameters: { opacity: 70 }, fields: { opacity: percent("强度") },
-    effect: ({ opacity }) => ({ spatial: { state: { opacity: opacity / 100 } } }) },
 };
 
 const endHold = percent("完成点", 1);

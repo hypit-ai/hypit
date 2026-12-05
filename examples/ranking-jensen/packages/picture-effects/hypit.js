@@ -1,3 +1,4 @@
+import { assertNleAnimatedNumber, compileNleAnimatedTrack, isNleAnimatedTrack, nleAnimatedEvaluatorHelper } from "@hypit/nle";
 import { spatialProcesses } from "./spatial-processes.js";
 import { clipProcesses, clipProcessRecipes } from "./clip-processes.js";
 
@@ -8,37 +9,17 @@ const fadePreviews = new Map(["fade-in", "fade-out"].map(id => [id, {
   poster: `previews/${id}.webp`, motion: `previews/${id}.webm`,
 }]));
 const symbol = name => ({ package: packageName, symbol: name });
-const neutralPictureControls = {
-  opacity: 1, blurRadius: 0, brightness: 1, contrast: 1, saturation: 1, hue: 0, grayscale: 0, sepia: 0, invert: 0,
-};
-const controlledFields = {
-  transform: [
-    ["translateX", "Translate X", {}],
-    ["translateY", "Translate Y", {}],
-    ["scaleX", "Scale X", { step: 0.01 }],
-    ["scaleY", "Scale Y", { step: 0.01 }],
-    ["rotationDegrees", "Rotation", { step: 1, unit: "°" }],
-    ["originX", "Origin X", { minimum: 0, maximum: 1, step: 0.01 }],
-    ["originY", "Origin Y", { minimum: 0, maximum: 1, step: 0.01 }],
-  ],
-  filter: [
-    ["opacity", "不透明度", { minimum: 0, maximum: 100, step: 1, unit: "%", slider: {} }],
-    ["blurRadius", "Blur", { minimum: 0, step: 0.1, unit: "px" }],
-    ["brightness", "Brightness", { minimum: 0, step: 0.01 }],
-    ["contrast", "Contrast", { minimum: 0, step: 0.01 }],
-    ["saturation", "Saturation", { minimum: 0, step: 0.01 }],
-    ["hue", "Hue", { step: 1, unit: "°" }],
-    ["grayscale", "Grayscale", { minimum: 0, maximum: 1, step: 0.01 }],
-    ["sepia", "Sepia", { minimum: 0, maximum: 1, step: 0.01 }],
-    ["invert", "Invert", { minimum: 0, maximum: 1, step: 0.01 }],
-  ],
-};
-const interpolationOptions = [
-  { value: "linear", label: "Linear" },
-  { value: "ease-in", label: "Ease in" },
-  { value: "ease-out", label: "Ease out" },
-  { value: "ease-in-out", label: "Ease in/out" },
+const filterFields = [
+  ["blurRadius", "模糊", "Blur", { minimum: 0, step: 0.1, unit: "px" }, 0],
+  ["brightness", "亮度", "Brightness", { minimum: 0, step: 0.01 }, 1],
+  ["contrast", "对比度", "Contrast", { minimum: 0, step: 0.01 }, 1],
+  ["saturation", "饱和度", "Saturation", { minimum: 0, step: 0.01 }, 1],
+  ["hue", "色相", "Hue", { step: 1, unit: "°" }, 0],
+  ["grayscale", "灰度", "Grayscale", { minimum: 0, maximum: 1, step: 0.01 }, 0],
+  ["sepia", "怀旧", "Sepia", { minimum: 0, maximum: 1, step: 0.01 }, 0],
+  ["invert", "反相", "Invert", { minimum: 0, maximum: 1, step: 0.01 }, 0],
 ];
+const filterNeutral = Object.fromEntries(filterFields.map(([field, , , , neutral]) => [field, neutral]));
 const transitionEasingOptions = [
   { value: "linear", label: "线性" },
   { value: "ease-in", label: "慢入" },
@@ -109,115 +90,37 @@ function warmFilmShader(parameters) {
   };
 }
 
-function exactLabel(value) {
-  const exact = record(value, "Picture effect keyframe time");
-  const base = record(exact.timeBase, "Picture effect keyframe time base");
-  return `${exact.ticks} × ${base.numerator}/${base.denominator} s`;
-}
-
-function controlledStates(parameters, processId) {
-  if (parameters.kind === "constant") {
-    return [{ id: "state", label: "State", state: record(parameters.state, `${processId} state`) }];
+/** Filter parameters name a subset of its fields; each is a number or an NLE animated track. */
+function filterParameters(value, label) {
+  const parameters = record(value, label);
+  for (const [field, number] of Object.entries(parameters)) {
+    const entry = filterFields.find(([name]) => name === field);
+    if (entry === undefined) throw new Error(`${label} has unknown field ${field}.`);
+    const { minimum, maximum } = entry[3];
+    assertNleAnimatedNumber(number, `${label}.${field}`, { ...(minimum === undefined ? {} : { min: minimum }), ...(maximum === undefined ? {} : { max: maximum }) });
   }
-  if (parameters.kind !== "keyframes" || !Array.isArray(parameters.keyframes)
-      || parameters.keyframes.length === 0) {
-    throw new Error(`Picture effect ${processId} parameters are invalid.`);
-  }
-  return parameters.keyframes.map((keyframe, index) => {
-    const value = record(keyframe, `${processId} keyframe ${index + 1}`);
-    return {
-      id: `keyframe-${index}`,
-      label: `Keyframe ${index + 1}`,
-      at: exactLabel(value.at),
-      state: record(value.state, `${processId} keyframe ${index + 1} state`),
-      index,
-    };
-  });
-}
-
-function controlledInspector(kind, context) {
-  const parameters = record(context.parameters, `${context.process.id} parameters`);
-  const fields = [{ id: "kind", label: "Mode", control: "readout", value: String(parameters.kind) }];
-  if (parameters.kind === "keyframes") {
-    const interpolation = record(parameters.interpolation, `${context.process.id} interpolation`);
-    fields.push({
-      id: "interpolation",
-      label: "Interpolation",
-      control: "select",
-      value: String(interpolation.kind),
-      options: interpolationOptions,
-      operation: value => ({ kind: "interpolation.set", value }),
-    });
-  }
-  for (const entry of controlledStates(parameters, context.process.id)) {
-    if (entry.at !== undefined) {
-      fields.push({ id: `${entry.id}:at`, label: `${entry.label} time`, control: "readout", value: entry.at });
-    }
-    for (const [field, label, options] of controlledFields[kind]) {
-      const value = entry.state[field];
-      if (typeof value !== "number" || !Number.isFinite(value)) continue;
-      const percentage = field === "opacity";
-      fields.push({
-        id: `${entry.id}:${field}`,
-        label: percentage && entry.index === undefined ? label : `${entry.label} ${label}`,
-        control: "number",
-        value: percentage ? value * 100 : value,
-        ...options,
-        operation: next => ({
-          kind: "state.set",
-          ...(entry.index === undefined ? {} : { keyframe: entry.index }),
-          field,
-          value: percentage && typeof next === "number" ? next / 100 : next,
-        }),
-      });
-    }
-  }
-  return {
-    fields,
-  };
-}
-
-function editControlledParameters(operation, context) {
-  const parameters = structuredClone(record(context.parameters, `${context.process.id} parameters`));
-  const selected = record(operation, `${context.process.id} operation`);
-  if (selected.kind === "interpolation.set") {
-    if (parameters.kind !== "keyframes"
-        || !interpolationOptions.some(option => option.value === selected.value)) {
-      throw new Error(`Picture effect ${context.process.id} interpolation operation is invalid.`);
-    }
-    parameters.interpolation = { kind: selected.value };
-    return parameters;
-  }
-  if (selected.kind !== "state.set" || typeof selected.field !== "string"
-      || typeof selected.value !== "number" || !Number.isFinite(selected.value)) {
-    throw new Error(`Picture effect ${context.process.id} state operation is invalid.`);
-  }
-  const allowed = controlledFields[context.process.operator.symbol]?.some(([field]) => field === selected.field);
-  if (allowed !== true) throw new Error(`Picture effect ${context.process.id} field ${selected.field} is unavailable.`);
-  let state;
-  if (parameters.kind === "constant" && selected.keyframe === undefined) {
-    state = record(parameters.state, `${context.process.id} state`);
-  } else if (parameters.kind === "keyframes" && Number.isSafeInteger(selected.keyframe)
-      && selected.keyframe >= 0 && selected.keyframe < parameters.keyframes.length) {
-    state = record(parameters.keyframes[selected.keyframe].state,
-      `${context.process.id} keyframe ${selected.keyframe + 1} state`);
-  } else {
-    throw new Error(`Picture effect ${context.process.id} state address is invalid.`);
-  }
-  state[selected.field] = selected.value;
   return parameters;
 }
-const helpers = `
-const seconds=v=>Number(v.ticks)*v.timeBase.numerator/v.timeBase.denominator;
-const control=(name,frame)=>seconds(context.controlPosition(name,frame)||{ticks:'0',timeBase:{numerator:1,denominator:1}});
-const ease=(x,kind)=>kind==='ease-in'?x*x:kind==='ease-out'?1-(1-x)*(1-x):kind==='ease-in-out'?(x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2):x;
-const valueAt=(p,frame)=>{
- if(p.kind==='constant') return p.state||p;
- const frames=p.keyframes; const t=control('control',frame);
- if(t<=seconds(frames[0].at)) return frames[0].state;
- for(let i=0;i<frames.length-1;i++){const a=frames[i],b=frames[i+1],ta=seconds(a.at),tb=seconds(b.at);if(t<=tb){const q=ease((t-ta)/(tb-ta),p.interpolation?.kind);const out={};for(const k of Object.keys(a.state))out[k]=typeof a.state[k]==='number'?a.state[k]+(b.state[k]-a.state[k])*q:a.state[k];return out;}}
- return frames[frames.length-1].state;
-};`;
+
+function filterInspector({ parameters, process }, text) {
+  const values = filterParameters(parameters, `${process.id} parameters`);
+  return { fields: filterFields.map(([field, zh, en, options, neutral]) => {
+    const value = values[field] ?? neutral;
+    const label = text(`filter.${field}`, zh);
+    return isNleAnimatedTrack(value)
+      ? { id: field, label, control: "readout", value: text("filter.keyframes", `${value.keyframes.length} 个关键帧`) }
+      : { id: field, label, control: "number", value, ...options, operation: next => ({ field, value: next }) };
+  }) };
+}
+
+function editFilter(operation, { parameters, process }) {
+  const values = filterParameters(parameters, `${process.id} parameters`);
+  const edit = record(operation, `${process.id} operation`);
+  if (!filterFields.some(([field]) => field === edit.field) || isNleAnimatedTrack(values[edit.field])) {
+    throw new Error(`Picture filter ${process.id} field ${String(edit.field)} is not a constant value.`);
+  }
+  return filterParameters({ ...values, [edit.field]: edit.value }, `${process.id} parameters`);
+}
 
 const filterBlurXFragment = `
 uniform sampler2D u_signal;
@@ -255,7 +158,6 @@ void main() {
 
 const filterColorFragment = `
 uniform sampler2D u_blurY;
-uniform float u_opacity;
 uniform float u_brightness;
 uniform float u_contrast;
 uniform float u_saturation;
@@ -296,8 +198,7 @@ void main() {
   if (u_invert > 0.0) {
     c = mix(c, 1.0 - c, clamp(u_invert, 0.0, 1.0));
   }
-  float a = px.a * clamp(u_opacity, 0.0, 1.0);
-  fragColor = vec4(clamp(c, 0.0, 1.0) * a, a);
+  fragColor = vec4(clamp(c, 0.0, 1.0) * px.a, px.a);
 }`;
 
 const dissolveFragment = `
@@ -310,34 +211,41 @@ void main() {
   fragColor = outPx * (1.0 - u_progress) + inPx * u_progress;
 }`;
 
-const transformSpatial = parameters => ({
-  data: parameters,
-  evaluate: helpers + `
-return frame=>{const s=valueAt(data,frame),ox=(s.originX??.5)*context.reference.width,oy=(s.originY??.5)*context.reference.height;return { transform: Array.from(new DOMMatrix().translate(ox+(s.translateX||0),oy+(s.translateY||0)).rotate(s.rotationDegrees||0).scale(s.scaleX??1,s.scaleY??1).translate(-ox,-oy).toFloat64Array()) };};`,
-});
+const transitionHelpers = `
+const seconds=v=>Number(v.ticks)*v.timeBase.numerator/v.timeBase.denominator;
+const control=(name,frame)=>seconds(context.controlPosition(name,frame)||{ticks:'0',timeBase:{numerator:1,denominator:1}});
+const ease=(x,kind)=>kind==='ease-in'?x*x:kind==='ease-out'?1-(1-x)*(1-x):kind==='ease-in-out'?(x<.5?2*x*x:1-Math.pow(-2*x+2,2)/2):x;`;
 
-const filterShader = parameters => ({
-  passes: [
-    { id: "blurX", fragment: filterBlurXFragment, inputs: { u_signal: "signal" } },
-    { id: "blurY", fragment: filterBlurYFragment, inputs: { u_blurX: "blurX" } },
-    { id: "color", fragment: filterColorFragment, inputs: { u_blurY: "blurY" } },
-  ],
-  data: parameters,
-  spatial: "render",
-  evaluate: helpers + `
-return frame=>{const s=valueAt(data,frame);const blur=s.blurRadius||0;const radius=3*blur;return {
-  uniforms: {
-    u_opacity: s.opacity??1, u_blur: blur, u_brightness: s.brightness??1, u_contrast: s.contrast??1,
-    u_saturation: s.saturation??1, u_hue: s.hue||0, u_grayscale: s.grayscale||0, u_sepia: s.sepia||0, u_invert: s.invert||0,
-  },
+const filterShader = (parameters, controlDuration) => {
+  const values = filterParameters(parameters, "Picture filter parameters");
+  const base = {}, tracks = {};
+  for (const [field] of filterFields) {
+    const value = values[field] ?? filterNeutral[field];
+    if (isNleAnimatedTrack(value)) tracks[field] = compileNleAnimatedTrack(value, controlDuration);
+    else base[field] = value;
+  }
+  return {
+    passes: [
+      { id: "blurX", fragment: filterBlurXFragment, inputs: { u_signal: "signal" } },
+      { id: "blurY", fragment: filterBlurYFragment, inputs: { u_blurX: "blurX" } },
+      { id: "color", fragment: filterColorFragment, inputs: { u_blurY: "blurY" } },
+    ],
+    data: { base, tracks },
+    spatial: "render",
+    evaluate: `${nleAnimatedEvaluatorHelper}
+return frame=>{const t=ctrlSec(context,"control",frame);const v=k=>data.tracks[k]?evalTrack(data.tracks[k],t):data.base[k];
+const blur=Math.max(0,v("blurRadius"));const radius=3*blur;return {
+  uniforms: { u_blur: blur, u_brightness: v("brightness"), u_contrast: v("contrast"), u_saturation: v("saturation"),
+    u_hue: v("hue"), u_grayscale: v("grayscale"), u_sepia: v("sepia"), u_invert: v("invert") },
   spatial: radius > 0 ? { outset: { left: radius, right: radius, top: radius, bottom: radius } } : {},
 };};`,
-});
+  };
+};
 
 const transitionShader = (parameters, duration) => ({
   passes: [{ id: "dissolve", fragment: dissolveFragment, inputs: { u_outgoing: "outgoing", u_incoming: "incoming" } }],
   data: { ...parameters, domainDuration: duration },
-  evaluate: helpers + `
+  evaluate: transitionHelpers + `
 const duration=seconds(data.domainDuration);return frame=>{let p=Math.max(0,Math.min(1,control('progress',frame)/Math.max(.000001,duration)));p=ease(p,data.easing);return { uniforms: { u_progress: p } };};`,
 });
 
@@ -374,7 +282,6 @@ export const hypitPackage = {
         "catalog.rounding.title": "Rounded Corners",
         "catalog.border.title": "Outline",
         "catalog.shadow.title": "Shadow",
-        "catalog.opacity.title": "Opacity",
         "catalog.fade-in.title": "Fade In",
         "catalog.fade-out.title": "Fade Out",
         "catalog.slide-in.title": "Slide In",
@@ -384,6 +291,12 @@ export const hypitPackage = {
         "catalog.wipe-in.title": "Wipe In",
         "catalog.wipe-out.title": "Wipe Out",
         "catalog.invert.title": "Invert",
+        "catalog.lift-shadows.title": "Soft Light",
+        "filter.title": "Picture adjustments",
+        "filter.keyframes": "Keyframed",
+        "filter.blurRadius": "Blur", "filter.brightness": "Brightness", "filter.contrast": "Contrast",
+        "filter.saturation": "Saturation", "filter.hue": "Hue", "filter.grayscale": "Grayscale",
+        "filter.sepia": "Sepia", "filter.invert": "Invert",
       },
     },
   },
@@ -396,8 +309,7 @@ export const hypitPackage = {
         ...spatialProcesses.map(process => ({ operator: symbol(process.name), editParameters: process.edit })),
         ...clipProcesses.map(process => ({ operator: symbol(process.name), editParameters: process.edit })),
         { operator: symbol("warm-film"), editParameters: editWarmFilm },
-        { operator: symbol("transform"), editParameters: editControlledParameters },
-        { operator: symbol("filter"), editParameters: editControlledParameters },
+        { operator: symbol("filter"), editParameters: editFilter },
       ],
       transitions: [{ operator: symbol("transition"), editParameters: editTransition }],
     } },
@@ -412,8 +324,7 @@ export const hypitPackage = {
           ...(process.animated ? {} : { processTiming: false }),
           ...(process.processTitle === undefined ? {} : { processTitle: process.processTitle }), project: process.project })),
         { operator: symbol("warm-film"), title: warmFilmTitle, titleMessage: "warm-film.title", project: warmFilmInspector, processTiming: false },
-        { operator: symbol("transform"), title: "变换", project: context => controlledInspector("transform", context) },
-        { operator: symbol("filter"), title: "画面处理", project: context => controlledInspector("filter", context) },
+        { operator: symbol("filter"), title: "画面处理", titleMessage: "filter.title", project: filterInspector },
       ],
     } },
     { kind: "hypit.nle-render", value: {
@@ -421,11 +332,8 @@ export const hypitPackage = {
         ...spatialProcesses.map(process => ({ symbol: process.name, render: process.render })),
         ...clipProcesses.map(process => ({ symbol: process.name, render: process.render })),
         { symbol: "warm-film", render: (_process, { parameters }) => ({ shader: warmFilmShader(parameters) }) },
-        { symbol: "transform", render: (_process, { parameters }) => ({
-          controls: ["control"], spatial: transformSpatial(parameters),
-        }) },
-        { symbol: "filter", render: (_process, { parameters }) => ({
-          controls: ["control"], shader: filterShader(parameters),
+        { symbol: "filter", render: (_process, { parameters, controlDuration }) => ({
+          controls: ["control"], shader: filterShader(parameters, controlDuration),
         }) },
       ],
       transitions: [{ symbol: "transition", render: (transition, { domain }) => ({
@@ -442,25 +350,24 @@ export const hypitPackage = {
       operator: symbol("transition"), parameters: { kind: "cross-dissolve", easing: "linear" },
       duration: { ticks: "1", timeBase: { numerator: 1, denominator: 3 } },
     } },
-    { id: "transform", kind: "hypit.nle-process", title: "Transform", value: {
-      medium: "picture", category: "effect", operator: symbol("transform"),
-      parameters: { kind: "constant", state: {
-        translateX: 0, translateY: 0, scaleX: 1, scaleY: 1, rotationDegrees: 0, originX: 0.5, originY: 0.5,
-      } },
-    } },
     { id: "warm-film", kind: "hypit.nle-adjust", title: warmFilmTitle, titleMessage: "warm-film.title", value: {
-      medium: "picture", role: "filter", operator: symbol("warm-film"),
+      role: "filter", operator: symbol("warm-film"),
       parameters: warmFilm,
       onItem: { medium: "picture", operator: symbol("warm-film"), parameters: warmFilm },
       duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
     } },
     { id: "filter", kind: "hypit.nle-process", title: "Picture adjustments", value: {
       medium: "picture", category: "effect", operator: symbol("filter"),
-      parameters: { kind: "constant", state: neutralPictureControls },
+      parameters: {},
+    } },
+    // A look is a set of first-class grade values; NLE owns the grade itself.
+    { id: "lift-shadows", kind: "hypit.nle-adjust", title: "柔和明暗", titleMessage: "catalog.lift-shadows.title", value: {
+      role: "adjustment", grade: { exposure: 0.15, contrast: -0.2, shadows: 0.08, whites: -0.08 },
+      duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } },
     } },
     { id: "invert", kind: "hypit.nle-adjust", title: "反相", titleMessage: "catalog.invert.title", value: {
-      medium: "picture", role: "effect", operator: symbol("filter"),
-      parameters: { kind: "constant", state: { ...neutralPictureControls, invert: 1 } },
+      role: "effect", operator: symbol("filter"),
+      parameters: { invert: 1 },
       duration: { ticks: "1", timeBase: { numerator: 1, denominator: 1 } },
     } },
     ...clipProcessRecipes.map(({ id, title, operator, subcategory, ...recipe }) => ({

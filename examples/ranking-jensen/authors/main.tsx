@@ -1,7 +1,6 @@
 import { captionItemFromScriptCue } from "@hypit/caption-fine/authoring";
 import { selectMediaSourceWindow, type MediaInterpretation } from "@hypit/media";
-import { nleLinearTimeMapping, type NleMediaItem, type NlePictureLayout, type NleProcess } from "@hypit/nle";
-import { gradeOperator, neutralGradeParameters } from "@hypit/picture-adjustments";
+import { neutralNleGrade, nleLinearTimeMapping, type NleMediaItem, type NlePictureLayout, type NleProcess } from "@hypit/nle";
 import {
   Component, Composition, Item, Media, Track, Transition, defineComposition, jsx, mediaItem,
   projectSourceInstant, projectSourceRange, seconds,
@@ -139,9 +138,9 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
 
   const musicCut = seconds("37.4"), firstMusic = seconds("37.6"), secondMusic = subtract(end, musicCut), musicIn = seconds("49.9");
   const sample = seconds("1/48000"), adjustmentDuration = seconds("5");
-  const gainPoint = (at: Time, gain: number) => ({ at, gain });
+  const gainPoint = (at: Time, value: number) => ({ at, value });
   const envelope = (id: string, duration: Time, keyframes: readonly ReturnType<typeof gainPoint>[]) => ({
-    processes: [process(id, audioGain, { kind: "keyframes", keyframes, interpolation: { kind: "linear" } }, nleLinearTimeMapping(duration))],
+    processes: [process(id, audioGain, { gain: { keyframes } }, nleLinearTimeMapping(duration))],
   });
   const openingMusic = mediaWindow(media, music.path, "audio", { duration: firstMusic });
   const returnMusic = mediaWindow(media, music.path, "audio", { start: musicIn, duration: secondMusic });
@@ -165,7 +164,7 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
       <Track id="reveal-sfx" name="Tier reveal sound" kind="audio" role="audio">
         {entries.map(({ id, label, window }) => <Media id={`${id}-tier-reveal-sfx`} name={`${label} tier reveal`}
           asset={revealSound} at={window.start} duration={soundDuration} audio={{
-            processes: [process(`${id}-tier-reveal-gain`, audioGain, { kind: "constant", gain: 0.2 }, nleLinearTimeMapping(soundDuration))],
+            processes: [process(`${id}-tier-reveal-gain`, audioGain, { gain: 0.2 }, nleLinearTimeMapping(soundDuration))],
           }} />)}
       </Track>
       <Track id="ranking" name="Date ranking board" kind="picture" role="picture">
@@ -183,8 +182,7 @@ export default defineComposition(({ media, script, transcripts }: Inputs) => {
       </Track>
       <Track id="programme-adjustments" name="调节轨道" kind="picture" role="adjustment">
         <Item value={{ kind: "adjust", id: "programme-base-adjustment", name: "基础调节", enabled: true,
-          start: zero, duration: adjustmentDuration, controlTime: nleLinearTimeMapping(adjustmentDuration),
-          operator: gradeOperator, parameters: neutralGradeParameters(),
+          start: zero, duration: adjustmentDuration, grade: neutralNleGrade(),
         }} />
       </Track>
       <Track id="title-background-track" name="Title background" kind="picture" role="shape">

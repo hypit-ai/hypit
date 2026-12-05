@@ -82,15 +82,15 @@ twelve Studio categories.
 | 转场 | **叠化** in the B-roll 09 and B-roll 11 child timelines. |
 | 滤镜 | Warm Film above the main edit and the same look attached to the showcase video clip. |
 | 调节 | Basic adjustment in the main opening and a 65% [project LUT](looks/warm-highlights.cube) from 3 to 5 seconds in the showcase. |
-| 特效 | Reveal flash in the main edit. The showcase contains both Picture and Audio Adjusts and Processes. |
+| 特效 | Reveal flash in the main edit. The showcase contains Picture Adjusts, Picture and Audio Processes, and a Bus Process. |
 
 The Effects bin demonstrates three ways an effect can enter an edit.
 
 | Placement | Example |
 | --- | --- |
 | Component Present | The reveal flash produces its own picture on a track in the main timeline. |
-| Adjust | In the showcase, the **画面特效** track inverts the picture from 2 to 3 seconds. The **音频特效** track reduces the combined audio from 1 to 3 seconds. |
-| Process | In the showcase, select the video for Transform and Picture adjustments, or the music for Gain. Each acts on the selected clip and appears in its Inspector. |
+| Adjust | In the showcase, the **画面特效** track inverts the picture from 2 to 3 seconds. Audio has no Adjust; the showcase's **主输出** Bus applies Gain to the mix from 1 to 3 seconds. |
+| Process | In the showcase, select the video for Picture adjustments, or the music for Gain. Their values accept a constant or an NLE animated track, the keyframe form NLE layout animation uses. Each acts on the selected clip and appears in its Inspector. |
 
 ### Prepare a replacement transcript
 
@@ -119,7 +119,8 @@ Run `node deliver.mjs` after accepting the 41 referenced Media Assets. The scrip
 compiles the accepted `film.svml` snapshot to Picture and Audio programs, submits a Delivery Action to the local HTML
 Video Executor and observes it to completion.
 
-The selected `@hypit/picture-effects` package offers **圆角**, **描边**, **阴影** and **不透明度** in Styles.
+The selected `@hypit/picture-effects` package offers **圆角**, **描边** and **阴影** in Styles. Opacity, position, size and
+rotation are NLE Picture properties with their own keyframes, so no Process repeats them.
 Each is an independent Process, with its own controls, enable state and position in the processing chain.
 Animations offers fade, slide, scale and wipe, with entrance and exit presets. Their Inspector controls expose
 the start and end values and easing. NLE owns alignment and duration. On `zero-updates`, **缩放入场** is aligned to
@@ -152,12 +153,14 @@ saturation. The cut uses the look as one full-length Adjust above the A-roll, ra
 captions and reveal flashes are composited above the filter. The Inspector exposes a single strength slider from neutral
 to the full look. The same operator can be attached to an individual Picture Item.
 
-The Adjustments bin offers **新建调节** from neutral values and **柔和明暗** as an editable preset. A neutral **基础调节**
-Item spans the opening five seconds. Select it for light and colour controls, HSL, curves, wheels and picture detail.
-The Inspector offers sliders, colour selections, editable curve graphs and wheels. The showcase's LUT adjustment
-uses `looks/warm-highlights.cube` and exposes its strength. To use another SDR 3D LUT, copy its `.cube` file into
-the project and enter its project-relative path. Place the adjustment below any captions or graphics that should
-keep their original colors. Both offerings come from `@hypit/picture-adjustments`.
+Grading is part of NLE. The Adjustments bin always offers **调节** with neutral values, and the project's
+`@hypit/picture-effects` adds **柔和明暗**, a look made of grade values. **基础调节** spans the opening five seconds
+and lifts the shadows, midtones and highlights through the colour wheels. Select it for light and colour controls,
+HSL, curves, wheels and picture detail. Every Picture clip has the same controls on its **调节** tab, applied before the
+clip's own Processes; dropping a look onto a clip grades that clip. The showcase's LUT adjustment uses
+`looks/warm-highlights.cube` and exposes its strength. To use another SDR 3D LUT, copy its `.cube` file into the project
+and enter its project-relative path. Place the adjustment below any captions or graphics that should keep their
+original colors.
 
 The spy B-roll at about 12.74 seconds uses a Picture Matte. Its source is an ordinary Picture Item named
 椭圆遮罩 on the neighboring track. The project package draws the ellipse. NLE uses the resulting alpha to reveal the

@@ -32,9 +32,6 @@ importers:
       '@hypit/nle-delivery':
         specifier: link:../../packages/nle-delivery
         version: link:../../packages/nle-delivery
-      '@hypit/picture-adjustments':
-        specifier: link:../../packages/picture-adjustments
-        version: link:../../packages/picture-adjustments
       '@hypit/picture-effects':
         specifier: workspace:*
         version: link:packages/picture-effects
@@ -64,7 +61,11 @@ importers:
         specifier: 5.9.3
         version: 5.9.3
 
-  packages/audio-effects: {}
+  packages/audio-effects:
+    dependencies:
+      '@hypit/nle':
+        specifier: link:../../../../packages/nle
+        version: link:../../../../packages/nle
 
   packages/caption-fine:
     dependencies:
@@ -84,7 +85,11 @@ importers:
         specifier: link:../../../../packages/temporal
         version: link:../../../../packages/temporal
 
-  packages/picture-effects: {}
+  packages/picture-effects:
+    dependencies:
+      '@hypit/nle':
+        specifier: link:../../../../packages/nle
+        version: link:../../../../packages/nle
 
   packages/ranking-football-components:
     dependencies:
