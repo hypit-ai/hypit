@@ -15,6 +15,8 @@ export function assertProjectRelativePath(value: string, label = "Project docume
 
 export type ProjectOwnerProvider<Service, Context> = {
   readonly owner: string;
+  /** The owner keeps nothing unsaved in an open Service, so the Service closes a while after its last lease ends. */
+  readonly closeWhenUnused?: boolean;
   open(context: Context, path: string): Service | Promise<Service>;
   close(service: Service): void | Promise<void>;
 };
@@ -36,7 +38,11 @@ type Entry<Context> = {
   readonly provider: ProjectOwnerProvider<unknown, Context>;
   readonly service: unknown;
   leases: number;
+  idle?: ReturnType<typeof setTimeout>;
 };
+
+/** How long an unused Service stays open, so a sequence of short calls shares its open-session state. */
+const unusedGrace = 60_000;
 
 export class ProjectDocumentRegistry<Context> {
   readonly #context: Context;
@@ -82,6 +88,7 @@ export class ProjectDocumentRegistry<Context> {
     assert(entry.provider === provider,
       `Project document ${provider.owner}:${path} is already open with another provider instance.`);
     entry.leases += 1;
+    clearTimeout(entry.idle);
     this.#emit();
     let released = false;
     return {
@@ -92,6 +99,18 @@ export class ProjectDocumentRegistry<Context> {
         if (released) return;
         released = true;
         entry!.leases -= 1;
+        if (entry!.leases === 0 && entry!.provider.closeWhenUnused) {
+          const unused = entry!;
+          const idle = setTimeout(() => {
+            if (unused.leases > 0 || this.#entries.get(key) !== unused) return;
+            this.#entries.delete(key);
+            this.#emit();
+            void Promise.resolve(unused.provider.close(unused.service)).catch(() => undefined);
+          }, unusedGrace);
+          // A pending close never keeps an idle process alive.
+          (idle as unknown as { unref?: () => void }).unref?.();
+          unused.idle = idle;
+        }
         this.#emit();
       },
     };
@@ -128,6 +147,7 @@ export class ProjectDocumentRegistry<Context> {
     this.#listeners.clear();
     await Promise.allSettled(this.#opening.values());
     const entries = [...this.#entries.values()].reverse();
+    for (const entry of entries) clearTimeout(entry.idle);
     this.#entries.clear();
     const results = await Promise.allSettled(entries.map(async (entry) => await entry.provider.close(entry.service)));
     const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");

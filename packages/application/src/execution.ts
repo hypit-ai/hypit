@@ -1,11 +1,27 @@
 import type { ExecutionEnvironment } from "@hypit/execution";
 import type { ProjectBoundary, ProjectExecutionClient, ProjectExecutionClientLease, ProjectExecutionDiscovery } from "@hypit/project";
 
-export type ApplicationExecutionEnvironmentProjection = ExecutionEnvironment["projection"];
+export type ApplicationExecutionAuthStatus = "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
+
+export type ApplicationExecutionEnvironmentProjection = ExecutionEnvironment["projection"] & {
+  readonly online?: boolean;
+  readonly authStatus?: ApplicationExecutionAuthStatus;
+};
+
+export type ApplicationExecutionFinding = {
+  readonly severity: "info" | "warning" | "error";
+  readonly code: string;
+  readonly message: string;
+};
+
+export type ApplicationExecutionObserver = {
+  observe(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]>;
+  doctor?(environment: string, signal?: AbortSignal): Promise<readonly ApplicationExecutionFinding[]>;
+};
 
 /** Selected AIGC Provider/model deployment available to project-scoped Capability Invocation clients. */
 export type ApplicationExecutionEnvironment = {
-  readonly projection: ApplicationExecutionEnvironmentProjection;
+  readonly projection: ExecutionEnvironment["projection"];
   openProjectClient(boundary: ProjectBoundary): ProjectExecutionClientLease | undefined
     | Promise<ProjectExecutionClientLease | undefined>;
   close(): void | Promise<void>;
@@ -32,11 +48,20 @@ function identity(value: string, label: string): void {
 export class ApplicationExecutionDirectory {
   readonly #environments: ReadonlyMap<string, ApplicationExecutionEnvironment>;
   readonly #discover: ((boundary: ProjectBoundary) => ProjectExecutionDiscovery) | undefined;
+  readonly #observer: ApplicationExecutionObserver | undefined;
+  readonly #listeners = new Set<() => void>();
+  #observed: readonly ApplicationExecutionEnvironmentProjection[] = [];
+  #observedSignature = "[]";
+  #refreshing: Promise<readonly ApplicationExecutionEnvironmentProjection[]> | undefined;
   #closePromise: Promise<void> | undefined;
 
-  constructor(environments: readonly ApplicationExecutionEnvironment[] = [],
-    discover?: (boundary: ProjectBoundary) => ProjectExecutionDiscovery) {
+  constructor(
+    environments: readonly ApplicationExecutionEnvironment[] = [],
+    discover?: (boundary: ProjectBoundary) => ProjectExecutionDiscovery,
+    observer?: ApplicationExecutionObserver,
+  ) {
     this.#discover = discover;
+    this.#observer = observer;
     const selected = new Map<string, ApplicationExecutionEnvironment>();
     for (const environment of environments) {
       identity(environment.projection.id, "Execution Environment id");
@@ -52,12 +77,66 @@ export class ApplicationExecutionDirectory {
     this.#environments = selected;
   }
 
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #emit(): void {
+    for (const listener of this.#listeners) {
+      try { listener(); } catch { /* Observers cannot veto an execution refresh. */ }
+    }
+  }
+
   discoveryFor(boundary: ProjectBoundary): ProjectExecutionDiscovery | undefined {
     return this.#discover?.(boundary);
   }
 
   observe(): readonly ApplicationExecutionEnvironmentProjection[] {
-    return [...this.#environments.values()].map(({ projection }) => structuredClone(projection));
+    const merged = new Map<string, ApplicationExecutionEnvironmentProjection>();
+    for (const { projection } of this.#environments.values()) {
+      merged.set(projection.id, { ...structuredClone(projection), online: true });
+    }
+    for (const entry of this.#observed) {
+      if (!merged.has(entry.id)) {
+        merged.set(entry.id, structuredClone(entry));
+      } else {
+        const existing = merged.get(entry.id)!;
+        merged.set(entry.id, {
+          ...existing,
+          ...(entry.online === undefined ? {} : { online: entry.online }),
+          ...(entry.authStatus === undefined ? {} : { authStatus: entry.authStatus }),
+        });
+      }
+    }
+    return [...merged.values()];
+  }
+
+  async refresh(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]> {
+    if (this.#closePromise !== undefined || this.#observer === undefined) return this.observe();
+    const running = this.#refreshing ??= (async () => {
+      const next = await this.#observer!.observe(signal).catch(() => [] as readonly ApplicationExecutionEnvironmentProjection[]);
+      const signature = JSON.stringify(next);
+      if (signature !== this.#observedSignature) {
+        this.#observed = structuredClone(next);
+        this.#observedSignature = signature;
+        this.#emit();
+      }
+      return this.observe();
+    })();
+    try {
+      return await running;
+    } finally {
+      if (this.#refreshing === running) this.#refreshing = undefined;
+    }
+  }
+
+  async doctor(environment: string, signal?: AbortSignal): Promise<readonly ApplicationExecutionFinding[]> {
+    if (this.#closePromise !== undefined) throw new Error("Execution Directory is closed.");
+    if (this.#observer?.doctor === undefined) {
+      throw new Error(`Diagnostics for Execution Environment ${environment} are unavailable.`);
+    }
+    return await this.#observer.doctor(environment, signal);
   }
 
   environment(id: string): ApplicationExecutionEnvironment | undefined {
@@ -87,6 +166,7 @@ export class ApplicationExecutionDirectory {
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
+      this.#listeners.clear();
       const results = await Promise.allSettled([...this.#environments.values()].reverse()
         .map(async (environment) => await environment.close()));
       const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
@@ -99,6 +179,7 @@ export class ApplicationExecutionDirectory {
 export function openApplicationExecutionDirectory(
   environments: readonly ApplicationExecutionEnvironment[] = [],
   discover?: (boundary: ProjectBoundary) => ProjectExecutionDiscovery,
+  observer?: ApplicationExecutionObserver,
 ): ApplicationExecutionDirectory {
-  return new ApplicationExecutionDirectory(environments, discover);
+  return new ApplicationExecutionDirectory(environments, discover, observer);
 }

@@ -2,12 +2,18 @@ export {
   ApplicationExecutionDirectory,
   bindApplicationExecutionEnvironment,
   openApplicationExecutionDirectory,
+  type ApplicationExecutionAuthStatus,
   type ApplicationExecutionEnvironment,
   type ApplicationExecutionEnvironmentProjection,
+  type ApplicationExecutionFinding,
+  type ApplicationExecutionObserver,
 } from "./execution.js";
 export {
   ApplicationHost,
+  defaultApplicationPort,
   openApplicationHost,
+  productRouteSegment,
+  semanticDocumentRoute,
   type OpenApplicationHostOptions,
 } from "./host.js";
 export type {
@@ -23,5 +29,11 @@ export type {
   ApplicationProjectLeaseHandle,
   ApplicationProjectProvider,
   ApplicationProjection,
+  ApplicationSettings,
+  ApplicationStateStore,
+  CreateApplicationProjectInput,
   IdentifiedApplicationProject,
+  ListedApplicationProject,
+  PersistedApplicationProject,
+  RegisteredApplicationProject,
 } from "./types.js";

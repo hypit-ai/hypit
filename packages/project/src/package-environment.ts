@@ -106,9 +106,24 @@ export class ProjectPackageEnvironment {
   readonly #contributions: readonly ProjectPackageContributionResolution[];
   readonly #catalog: readonly ProjectPackageCatalogResolution[];
 
-  constructor(manifest: ProjectManifest, modules: readonly HypitPackageModule[]) {
+  constructor(
+    manifest: ProjectManifest,
+    modules: readonly HypitPackageModule[],
+    bundled: readonly HypitPackageModule[] = [],
+  ) {
     assertProjectManifest(manifest);
     const selected = new Map(manifest.packages.map((selection) => [selection.name, selection]));
+    const includeStandard = manifest.standardLibrary !== "none";
+    const bundledModules: HypitPackageModule[] = [];
+    if (includeStandard) {
+      for (const module of bundled) {
+        assertPackageModule(module);
+        if (selected.has(module.package)) continue;
+        assert(!this.#modules.has(module.package), `Bundled Standard Library repeats ${module.package}.`);
+        this.#modules.set(module.package, module);
+        bundledModules.push(module);
+      }
+    }
     for (const module of modules) {
       assertPackageModule(module);
       assert(selected.has(module.package), `Hypit package ${module.package} is not activated by the Project manifest.`);
@@ -119,22 +134,34 @@ export class ProjectPackageEnvironment {
       assert(this.#modules.has(selection.name),
         `Project manifest requires installed package ${selection.name}, but its Hypit module is unavailable.`);
     }
-    this.#contributions = manifest.packages.flatMap((selection) =>
-      this.#modules.get(selection.name)!.contributions.map((entry) => ({
-        package: selection.name,
-        kind: entry.kind,
-        value: entry.value,
-      })));
-    this.#catalog = manifest.packages.flatMap((selection) => {
-      const module = this.#modules.get(selection.name)!;
-      const offerings = new Map(module.catalog.map((entry) => [entry.id, entry]));
-      return selection.catalog.map((id) => {
-        const offering = offerings.get(id);
-        assert(offering !== undefined,
-          `Project manifest selects missing catalog offering ${selection.name}#${id}.`);
-        return { package: selection.name, ...offering };
-      });
-    });
+    this.#contributions = [
+      ...bundledModules.flatMap((module) =>
+        module.contributions.map((entry) => ({
+          package: module.package,
+          kind: entry.kind,
+          value: entry.value,
+        }))),
+      ...manifest.packages.flatMap((selection) =>
+        this.#modules.get(selection.name)!.contributions.map((entry) => ({
+          package: selection.name,
+          kind: entry.kind,
+          value: entry.value,
+        }))),
+    ];
+    this.#catalog = [
+      ...bundledModules.flatMap((module) =>
+        module.catalog.map((offering) => ({ package: module.package, ...offering }))),
+      ...manifest.packages.flatMap((selection) => {
+        const module = this.#modules.get(selection.name)!;
+        const offerings = new Map(module.catalog.map((entry) => [entry.id, entry]));
+        return selection.catalog.map((id) => {
+          const offering = offerings.get(id);
+          assert(offering !== undefined,
+            `Project manifest selects missing catalog offering ${selection.name}#${id}.`);
+          return { package: selection.name, ...offering };
+        });
+      }),
+    ];
   }
 
   packages(): readonly string[] {
@@ -176,6 +203,7 @@ export class ProjectPackageEnvironment {
 export function createProjectPackageEnvironment(
   manifest: ProjectManifest,
   modules: readonly HypitPackageModule[],
+  bundled: readonly HypitPackageModule[] = [],
 ): ProjectPackageEnvironment {
-  return new ProjectPackageEnvironment(manifest, modules);
+  return new ProjectPackageEnvironment(manifest, modules, bundled);
 }

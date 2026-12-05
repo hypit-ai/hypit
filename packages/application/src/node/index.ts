@@ -1,9 +1,15 @@
 export { createNodeApplicationProjectProvider } from "./project-provider.js";
 export { serveApplicationEventStream } from "./event-stream.js";
 export {
+  loadOrCreateNodeBrowserSessionKey,
+  openNodeApplicationStateStore,
+  type OpenNodeApplicationStateStoreOptions,
+} from "./state.js";
+export {
   NodeApplicationServer,
   NodeApplicationProjectOperationError,
   openNodeApplicationServer,
+  type NodeApplicationDocumentCreator,
   type NodeApplicationHomeAdapter,
   type NodeApplicationHomeRequest,
   type NodeApplicationProductAdapter,

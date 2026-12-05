@@ -41,10 +41,19 @@ function assertSelection(value: unknown, index: number): asserts value is Projec
 
 export function assertProjectManifest(value: unknown): asserts value is ProjectManifest {
   record(value, "Project manifest");
-  exactFields(value, ["format", "name", "packages"], "Project manifest");
+  const required = ["format", "name", "packages"];
+  const allowed = new Set([...required, "standardLibrary"]);
+  const unknown = Object.keys(value).filter((field) => !allowed.has(field));
+  const missing = required.filter((field) => !Object.hasOwn(value, field));
+  assert(unknown.length === 0, `Project manifest has unknown fields: ${unknown.join(", ")}.`);
+  assert(missing.length === 0, `Project manifest is missing fields: ${missing.join(", ")}.`);
   assert(value.format === projectManifestFormat, `Project manifest format must be ${projectManifestFormat}.`);
   assert(typeof value.name === "string" && value.name.trim().length > 0,
     "Project manifest name must be non-empty text.");
+  if (value.standardLibrary !== undefined) {
+    assert(value.standardLibrary === "default" || value.standardLibrary === "none",
+      "Project manifest standardLibrary must be default or none.");
+  }
   assert(Array.isArray(value.packages), "Project manifest packages must be an array.");
   const packages = new Set<string>();
   value.packages.forEach((selection, index) => {
@@ -61,11 +70,13 @@ export function sealProjectManifest(value: ProjectManifest): ProjectManifest {
 
 export function createProjectManifest(value: {
   readonly name: string;
+  readonly standardLibrary?: ProjectManifest["standardLibrary"];
   readonly packages?: readonly ProjectPackageSelection[];
 }): ProjectManifest {
   return sealProjectManifest({
     format: projectManifestFormat,
     name: value.name,
+    ...(value.standardLibrary === undefined ? {} : { standardLibrary: value.standardLibrary }),
     packages: value.packages ?? [],
   });
 }

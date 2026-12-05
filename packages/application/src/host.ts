@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { basename, join } from "node:path";
 import type { ProjectHost } from "@hypit/project";
 import {
   ApplicationExecutionDirectory,
@@ -16,7 +17,13 @@ import type {
   ApplicationProjectLeaseHandle,
   ApplicationProjectProvider,
   ApplicationProjection,
+  ApplicationSettings,
+  ApplicationStateStore,
+  CreateApplicationProjectInput,
   IdentifiedApplicationProject,
+  ListedApplicationProject,
+  PersistedApplicationProject,
+  RegisteredApplicationProject,
 } from "./types.js";
 
 type ProjectEntry = {
@@ -32,23 +39,39 @@ type SessionEntry = {
   readonly project: ProjectEntry;
   readonly product: string;
   readonly session: ApplicationProductSession;
+  readonly document?: string;
+  readonly route?: string;
+  readonly semanticKey?: string;
   readonly browser?: { connections: number; timer?: ReturnType<typeof setTimeout> };
   closing?: Promise<void>;
 };
 
 const browserReconnectMs = 60_000;
 
+export const defaultApplicationPort = 41730;
+
 export type OpenApplicationHostOptions = {
   readonly projects: ApplicationProjectProvider;
   readonly products?: readonly ApplicationProductProvider[];
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
+  readonly state?: ApplicationStateStore;
 };
 
 function productIdentity(value: string): void {
   if (!/^[a-z][a-z0-9.-]{0,191}$/u.test(value)) {
     throw new Error("Application Product identity must be a stable lowercase identity.");
   }
+}
+
+export function productRouteSegment(provider: Pick<ApplicationProductProvider, "product" | "routeSegment">): string {
+  if (provider.routeSegment !== undefined && /^[a-z][a-z0-9-]{0,63}$/u.test(provider.routeSegment)) {
+    return provider.routeSegment;
+  }
+  if (provider.product === "hypit.nle-studio") return "nle";
+  if (provider.product === "hypit.canvas-studio") return "canvas";
+  const tail = provider.product.split(".").at(-1) ?? provider.product;
+  return tail.replace(/-studio$/u, "");
 }
 
 function launchParameters(provider: ApplicationProductProvider): void {
@@ -67,26 +90,134 @@ function launchParameters(provider: ApplicationProductProvider): void {
   }
 }
 
+function slugifyId(name: string, root: string): string {
+  const candidate = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 40);
+  if (candidate.length > 0) return candidate;
+  const folder = basename(root)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 40);
+  return folder.length > 0 ? folder : "project";
+}
+
+function createMemoryStateStore(): ApplicationStateStore {
+  let currentSettings: ApplicationSettings = {
+    defaultProjectsDir: "",
+    preferredPort: defaultApplicationPort,
+  };
+  const projects = new Map<string, PersistedApplicationProject>();
+  const names = new Map<string, string>();
+  const byRoot = new Map<string, string>();
+  const listed = (entry: PersistedApplicationProject): ListedApplicationProject =>
+    ({ ...entry, name: names.get(entry.id) ?? basename(entry.root), exists: true });
+
+  function allocateId(name: string, root: string): string {
+    const base = slugifyId(name, root);
+    if (!projects.has(base)) return base;
+    for (let index = 2; index < 10_000; index += 1) {
+      const candidate = `${base}-${index}`;
+      if (!projects.has(candidate)) return candidate;
+    }
+    return `${base}-${randomUUID().slice(0, 8)}`;
+  }
+
+  return {
+    settings: () => ({ ...currentSettings }),
+    async updateSettings(patch) {
+      currentSettings = { ...currentSettings, ...patch };
+      return { ...currentSettings };
+    },
+    listProjects: () => [...projects.values()].map(listed),
+    projectById: (id) => {
+      const entry = projects.get(id);
+      return entry === undefined ? undefined : listed(entry);
+    },
+    projectByRoot: (root) => {
+      const id = byRoot.get(root);
+      const entry = id === undefined ? undefined : projects.get(id);
+      return entry === undefined ? undefined : listed(entry);
+    },
+    async upsertProject({ root, name, lastOpenedAt }) {
+      const existingId = byRoot.get(root);
+      const id = existingId ?? allocateId(name, root);
+      const entry: PersistedApplicationProject = {
+        id,
+        root,
+        pinned: existingId === undefined ? false : projects.get(existingId)!.pinned,
+        ...(lastOpenedAt === undefined ? {} : { lastOpenedAt }),
+      };
+      projects.set(id, entry);
+      names.set(id, name);
+      byRoot.set(root, id);
+      return listed(entry);
+    },
+    async updateProject(id, patch) {
+      const existing = projects.get(id);
+      if (existing === undefined) throw new Error(`Project ${id} is not registered.`);
+      const updated: PersistedApplicationProject = {
+        ...existing,
+        ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
+        ...(patch.lastOpenedAt === undefined ? {} : { lastOpenedAt: patch.lastOpenedAt }),
+      };
+      projects.set(id, updated);
+      return listed(updated);
+    },
+    async removeProject(id) {
+      const existing = projects.get(id);
+      if (existing === undefined) return;
+      projects.delete(id);
+      names.delete(id);
+      byRoot.delete(existing.root);
+    },
+  };
+}
+
+function extractDocumentInput(input: unknown): string | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const doc = (input as { readonly document?: unknown }).document;
+  return typeof doc === "string" && doc.trim().length > 0 ? doc.trim() : undefined;
+}
+
+export function semanticDocumentRoute(projectId: ApplicationProjectId, segment: string, document: string): string {
+  const encodedPath = document.split("/").map((part) => encodeURIComponent(part)).join("/");
+  return `/projects/${encodeURIComponent(projectId)}/${encodeURIComponent(segment)}/${encodedPath}/`;
+}
+
 export class ApplicationHost {
   readonly execution: ApplicationExecutionDirectory;
   readonly #closeExecution: boolean;
   readonly #projectProvider: ApplicationProjectProvider;
+  readonly #state: ApplicationStateStore;
   readonly #products = new Map<string, ApplicationProductProvider>();
+  readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
   readonly #projectsById = new Map<ApplicationProjectId, ProjectEntry>();
   readonly #projectLeases = new Map<ApplicationProjectLeaseHandle, ProjectEntry>();
   readonly #openingProjects = new Map<string, Promise<ProjectEntry>>();
   readonly #closingProjects = new Map<string, Promise<void>>();
   readonly #sessions = new Map<ApplicationProductSessionHandle, SessionEntry>();
+  readonly #semanticSessions = new Map<string, ApplicationProductSessionHandle>();
+  readonly #attachingSessions = new Map<string, Promise<ApplicationProductSessionLease>>();
   readonly #closingSessions = new Map<ApplicationProductSessionHandle, Promise<void>>();
   readonly #listeners = new Set<ApplicationEventListener>();
+  readonly #unsubscribeExecution: () => void;
   #closed = false;
   #closePromise: Promise<void> | undefined;
 
   constructor(options: OpenApplicationHostOptions) {
     this.#projectProvider = options.projects;
+    this.#state = options.state ?? createMemoryStateStore();
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
+    this.#unsubscribeExecution = this.execution.subscribe(() =>
+      this.#emit({ kind: "execution.changed", invalidated: ["application"] }));
     for (const provider of options.products ?? []) {
       productIdentity(provider.product);
       if (this.#products.has(provider.product)) {
@@ -96,7 +227,12 @@ export class ApplicationHost {
         throw new Error(`Application Product Provider ${provider.product} requires a title.`);
       }
       launchParameters(provider);
+      const segment = productRouteSegment(provider);
+      if (this.#productsBySegment.has(segment)) {
+        throw new Error(`ApplicationHost repeats Product route segment ${segment}.`);
+      }
       this.#products.set(provider.product, provider);
+      this.#productsBySegment.set(segment, provider);
     }
   }
 
@@ -116,14 +252,135 @@ export class ApplicationHost {
     }
   }
 
+  settings(): ApplicationSettings {
+    return this.#state.settings();
+  }
+
+  async updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
+    this.#assertOpen();
+    const updated = await this.#state.updateSettings(patch);
+    this.#emit({ kind: "settings.changed", invalidated: ["application"] });
+    return updated;
+  }
+
+  productByRouteSegment(segment: string): ApplicationProductProvider | undefined {
+    return this.#productsBySegment.get(segment);
+  }
+
+  resolveProjectRoot(id: ApplicationProjectId): string | undefined {
+    return this.#state.projectById(id)?.root;
+  }
+
+  #toRegisteredSummary(entry: ListedApplicationProject): RegisteredApplicationProject {
+    const live = this.#projectsById.get(entry.id) ?? this.#projects.get(entry.root);
+    return {
+      ...entry,
+      name: live?.host.boundary.manifest.name ?? entry.name,
+      open: live !== undefined,
+      leases: live?.leases.size ?? 0,
+      sessions: live === undefined ? [] : [...live.sessions],
+    };
+  }
+
+  async refreshDiscoveredProjects(): Promise<void> {
+    this.#assertOpen();
+    const changed = await this.#state.refreshDiscoveredProjects?.();
+    if (changed) this.#emit({ kind: "projects.changed", invalidated: ["application"] });
+  }
+
+  async registerProject(root: string): Promise<RegisteredApplicationProject> {
+    this.#assertOpen();
+    const identified = await this.#projectProvider.identify({ root });
+    const record = await this.#state.upsertProject({
+      root: identified.boundary.root,
+      name: identified.boundary.manifest.name,
+      lastOpenedAt: new Date().toISOString(),
+    });
+    this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
+    return this.#toRegisteredSummary(record);
+  }
+
+  async createProject(input: CreateApplicationProjectInput): Promise<RegisteredApplicationProject> {
+    this.#assertOpen();
+    if (this.#projectProvider.createBlank === undefined) {
+      throw new Error("Project creation is unavailable on this ApplicationHost.");
+    }
+    const name = input.name.trim();
+    if (name.length === 0) throw new Error("Project name must be non-empty.");
+    let targetRoot = input.root?.trim();
+    if (!targetRoot) {
+      const parent = input.parentDir?.trim() || this.#state.settings().defaultProjectsDir;
+      if (!parent) throw new Error("Choose a destination directory for the new project.");
+      const folder = slugifyId(name, name);
+      targetRoot = join(parent, folder);
+    }
+    const identified = await this.#projectProvider.createBlank({ root: targetRoot, name });
+    const record = await this.#state.upsertProject({
+      root: identified.boundary.root,
+      name: identified.boundary.manifest.name,
+      lastOpenedAt: new Date().toISOString(),
+    });
+    this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
+    return this.#toRegisteredSummary(record);
+  }
+
+  async initializeDirectory(root: string, name?: string): Promise<RegisteredApplicationProject> {
+    this.#assertOpen();
+    if (this.#projectProvider.initializeDirectory === undefined) {
+      throw new Error("Directory initialization is unavailable on this ApplicationHost.");
+    }
+    const identified = await this.#projectProvider.initializeDirectory({
+      root,
+      ...(name === undefined ? {} : { name }),
+    });
+    const record = await this.#state.upsertProject({
+      root: identified.boundary.root,
+      name: identified.boundary.manifest.name,
+      lastOpenedAt: new Date().toISOString(),
+    });
+    this.#emit({ kind: "projects.changed", project: record.id, invalidated: ["application"] });
+    return this.#toRegisteredSummary(record);
+  }
+
+  async updateProjectMeta(
+    id: ApplicationProjectId,
+    patch: { readonly pinned?: boolean },
+  ): Promise<RegisteredApplicationProject> {
+    this.#assertOpen();
+    const updated = await this.#state.updateProject(id, patch);
+    this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
+    return this.#toRegisteredSummary(updated);
+  }
+
+  async unregisterProject(id: ApplicationProjectId): Promise<void> {
+    this.#assertOpen();
+    if (this.#projectsById.has(id)) {
+      throw new Error("Close active sessions for this project before removing it from the project list.");
+    }
+    await this.#state.removeProject(id);
+    this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
+  }
+
   async #openProject(identified: IdentifiedApplicationProject): Promise<ProjectEntry> {
     await this.#closingProjects.get(identified.key);
     this.#assertOpen();
     const found = this.#projects.get(identified.key);
-    if (found !== undefined) return found;
+    if (found !== undefined) {
+      await this.#state.upsertProject({
+        root: identified.boundary.root,
+        name: identified.boundary.manifest.name,
+        lastOpenedAt: new Date().toISOString(),
+      }).catch(() => undefined);
+      return found;
+    }
     let opening = this.#openingProjects.get(identified.key);
     if (opening === undefined) {
       opening = (async () => {
+        const persisted = await this.#state.upsertProject({
+          root: identified.boundary.root,
+          name: identified.boundary.manifest.name,
+          lastOpenedAt: new Date().toISOString(),
+        });
         const clients = await this.execution.openProjectClients(identified.boundary);
         let host: ProjectHost;
         try {
@@ -141,7 +398,7 @@ export class ApplicationHost {
           throw new Error("ApplicationHost closed while opening a Project Boundary.");
         }
         const entry: ProjectEntry = {
-          id: `project_${randomUUID()}`,
+          id: persisted.id,
           key: identified.key,
           host,
           leases: new Set(),
@@ -156,9 +413,23 @@ export class ApplicationHost {
     return await opening;
   }
 
+  #resolveOpenInput(input: unknown): unknown {
+    if (input !== null && typeof input === "object" && !Array.isArray(input) && "id" in input) {
+      const id = (input as { readonly id?: unknown }).id;
+      if (typeof id !== "string" || id.trim().length === 0) {
+        throw new Error("Application Project id must be a non-empty string.");
+      }
+      const root = this.#state.projectById(id)?.root;
+      if (root === undefined) throw new Error(`Project ${id} is not registered.`);
+      return { root };
+    }
+    return input;
+  }
+
   async openProject(input: unknown): Promise<ApplicationProjectLease> {
     this.#assertOpen();
-    const identified = await this.#projectProvider.identify(input);
+    const resolvedInput = this.#resolveOpenInput(input);
+    const identified = await this.#projectProvider.identify(resolvedInput);
     if (identified.key.trim().length === 0) throw new Error("Application Project identity is empty.");
     const entry = await this.#openProject(identified);
     return this.#leaseProject(entry);
@@ -240,10 +511,25 @@ export class ApplicationHost {
       throw new Error("Application Project closed while opening a Product Session.");
     }
     const handle = `session_${randomUUID()}`;
-    const entry: SessionEntry = { handle, project, product: input.product, session,
-      ...(input.browser ? { browser: { connections: 0 } } : {}) };
+    const document = extractDocumentInput(input.input);
+    const segment = productRouteSegment(provider);
+    const route = document === undefined ? undefined : semanticDocumentRoute(project.id, segment, document);
+    const semanticKey = input.browser && document !== undefined ? `${project.id}\u0000${input.product}\u0000${document}` : undefined;
+    const entry: SessionEntry = {
+      handle,
+      project,
+      product: input.product,
+      session,
+      ...(document === undefined ? {} : { document }),
+      ...(route === undefined ? {} : { route }),
+      ...(semanticKey === undefined ? {} : { semanticKey }),
+      ...(input.browser ? { browser: { connections: 0 } } : {}),
+    };
     this.#sessions.set(handle, entry);
     project.sessions.add(handle);
+    if (semanticKey !== undefined && !this.#semanticSessions.has(semanticKey)) {
+      this.#semanticSessions.set(semanticKey, handle);
+    }
     this.#scheduleBrowserRelease(entry);
     this.#emit({ kind: "product.opened", project: project.id, session: handle, invalidated: ["application"] });
     let released = false;
@@ -252,12 +538,64 @@ export class ApplicationHost {
       project: project.id,
       product: input.product,
       session: session as Session,
+      ...(document === undefined ? {} : { document }),
+      ...(route === undefined ? {} : { route }),
       close: async () => {
         if (released) return;
         released = true;
         await this.closeProduct(handle);
       },
     };
+  }
+
+  /**
+   * Find the live browser Product Session behind a semantic document route without opening anything.
+   * Capability routes use this: their address authorizes reading one session's bytes, never launching one.
+   */
+  semanticProductSession(input: {
+    readonly projectId: ApplicationProjectId;
+    readonly product: string;
+    readonly document: string;
+  }): ApplicationProductSessionLease | undefined {
+    this.#assertOpen();
+    const handle = this.#semanticSessions.get(`${input.projectId}\u0000${input.product}\u0000${input.document}`);
+    return handle !== undefined && this.#sessions.has(handle) ? this.session(handle) : undefined;
+  }
+
+  /**
+   * Resolve a stable semantic document route to a live browser Product Session,
+   * reusing an existing browser session for the same (project, product, document)
+   * or opening the project and launching a new session on demand.
+   */
+  async attachSemanticProductSession(input: {
+    readonly projectId: ApplicationProjectId;
+    readonly product: string;
+    readonly document: string;
+  }): Promise<ApplicationProductSessionLease> {
+    this.#assertOpen();
+    const key = `${input.projectId}\u0000${input.product}\u0000${input.document}`;
+    const existingHandle = this.#semanticSessions.get(key);
+    if (existingHandle !== undefined && this.#sessions.has(existingHandle)) {
+      return this.session(existingHandle);
+    }
+    let attaching = this.#attachingSessions.get(key);
+    if (attaching === undefined) {
+      attaching = (async () => {
+        const lease = await this.openProject({ id: input.projectId });
+        try {
+          return await this.launchProduct({
+            project: lease.handle,
+            product: input.product,
+            input: { document: input.document },
+            browser: true,
+          });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+      })().finally(() => this.#attachingSessions.delete(key));
+      this.#attachingSessions.set(key, attaching);
+    }
+    return await attaching;
   }
 
   #scheduleBrowserRelease(entry: SessionEntry): void {
@@ -298,6 +636,8 @@ export class ApplicationHost {
       project: entry.project.id,
       product: entry.product,
       session: entry.session as Session,
+      ...(entry.document === undefined ? {} : { document: entry.document }),
+      ...(entry.route === undefined ? {} : { route: entry.route }),
       close: async () => await this.closeProduct(handle),
     };
   }
@@ -309,6 +649,9 @@ export class ApplicationHost {
       if (entry.browser?.timer !== undefined) clearTimeout(entry.browser.timer);
       this.#sessions.delete(handle);
       entry.project.sessions.delete(handle);
+      if (entry.semanticKey !== undefined && this.#semanticSessions.get(entry.semanticKey) === handle) {
+        this.#semanticSessions.delete(entry.semanticKey);
+      }
       const event = {
         kind: "product.closed", project: entry.project.id, session: handle, invalidated: ["application"],
       } as const;
@@ -333,31 +676,67 @@ export class ApplicationHost {
   }
 
   observe(): ApplicationProjection {
+    const persisted = this.#state.listProjects();
+    const seen = new Set<string>();
+    const projects: RegisteredApplicationProject[] = [];
+    for (const item of persisted) {
+      seen.add(item.id);
+      projects.push(this.#toRegisteredSummary(item));
+    }
+    for (const live of this.#projects.values()) {
+      if (seen.has(live.id)) continue;
+      projects.push({
+        id: live.id,
+        root: live.host.boundary.root,
+        name: live.host.boundary.manifest.name,
+        pinned: false,
+        exists: true,
+        open: true,
+        leases: live.leases.size,
+        sessions: [...live.sessions],
+      });
+    }
+    projects.sort((left, right) => {
+      if (left.pinned !== right.pinned) return left.pinned ? -1 : 1;
+      if (left.open !== right.open) return left.open ? -1 : 1;
+      const time = (right.lastOpenedAt ?? "").localeCompare(left.lastOpenedAt ?? "");
+      return time !== 0 ? time : left.name.localeCompare(right.name);
+    });
     return {
-      products: [...this.#products.values()].map(({ product, title, launchParameters = [] }) => ({
-        product,
-        title,
-        launchParameters: structuredClone(launchParameters),
+      settings: this.#state.settings(),
+      products: [...this.#products.values()].map((provider) => ({
+        product: provider.product,
+        routeSegment: productRouteSegment(provider),
+        title: provider.title,
+        launchParameters: structuredClone(provider.launchParameters ?? []),
       })),
-      projects: [...this.#projects.values()].map((entry) => ({
-        id: entry.id,
-        name: entry.host.boundary.manifest.name,
-        leases: entry.leases.size,
-        sessions: [...entry.sessions],
-      })),
+      projects,
       sessions: [...this.#sessions.values()].map((entry) => ({
         handle: entry.handle,
         project: entry.project.id,
         product: entry.product,
+        ...(entry.document === undefined ? {} : { document: entry.document }),
+        ...(entry.route === undefined ? {} : { route: entry.route }),
       })),
       execution: this.execution.observe(),
     };
+  }
+
+  async refreshExecution(signal?: AbortSignal) {
+    this.#assertOpen();
+    return await this.execution.refresh(signal);
+  }
+
+  async doctorExecution(environment: string, signal?: AbortSignal) {
+    this.#assertOpen();
+    return await this.execution.doctor(environment, signal);
   }
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       if (this.#closed) return;
       this.#closed = true;
+      this.#unsubscribeExecution();
       this.#listeners.clear();
       await Promise.allSettled(this.#openingProjects.values());
       const failures: unknown[] = [];

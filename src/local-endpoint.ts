@@ -10,14 +10,18 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { nodeHypitDataRoot } from "./node-data-root.js";
+import { hypitRelease } from "./release.js";
 
 export type LocalService = "application" | "execution";
 export type LocalServiceEndpoint<Service extends LocalService = LocalService> = {
   readonly format: `hypit.${Service}-endpoint`;
   readonly instance: string;
+  /** Hypit distribution release of the running service. */
+  readonly release: string;
   readonly origin: string;
   readonly token: string;
   readonly home?: string;
+  readonly bootstrap?: string;
   readonly process: number;
 };
 
@@ -49,10 +53,12 @@ function endpoint<Service extends LocalService>(value: unknown, service: Service
   const selected = value as Partial<LocalServiceEndpoint<Service>>;
   if (selected.format !== `hypit.${service}-endpoint`
     || typeof selected.instance !== "string"
+    || typeof selected.release !== "string"
     || typeof selected.origin !== "string"
     || typeof selected.token !== "string"
     || !Number.isSafeInteger(selected.process)
-    || (selected.home !== undefined && typeof selected.home !== "string")) return undefined;
+    || (selected.home !== undefined && typeof selected.home !== "string")
+    || (selected.bootstrap !== undefined && typeof selected.bootstrap !== "string")) return undefined;
   try {
     const origin = new URL(selected.origin);
     if (selected.origin !== origin.origin || origin.protocol !== "http:"
@@ -60,6 +66,7 @@ function endpoint<Service extends LocalService>(value: unknown, service: Service
       return undefined;
     }
     if (selected.home !== undefined && new URL(selected.home).origin !== origin.origin) return undefined;
+    if (selected.bootstrap !== undefined && new URL(selected.bootstrap).origin !== origin.origin) return undefined;
   } catch {
     return undefined;
   }
@@ -139,9 +146,14 @@ export async function reserveLocalServiceEndpoint<Service extends LocalService>(
   };
   return {
     close,
-    async publish(address: Omit<LocalServiceEndpoint, "format" | "process">): Promise<LocalServiceEndpointLease<Service>> {
+    async publish(address: Omit<LocalServiceEndpoint, "format" | "release" | "process">): Promise<LocalServiceEndpointLease<Service>> {
       if (closed || published !== undefined) throw new Error(`Hypit ${service} endpoint publication is unavailable.`);
-      const value: LocalServiceEndpoint<Service> = { format: `hypit.${service}-endpoint`, ...address, process: process.pid };
+      const value: LocalServiceEndpoint<Service> = {
+        format: `hypit.${service}-endpoint`,
+        ...address,
+        release: hypitRelease,
+        process: process.pid,
+      };
       const temporary = `${path}.${randomUUID()}.tmp`;
       try {
         await writeFile(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600, flag: "wx" });

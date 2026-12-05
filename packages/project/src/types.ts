@@ -2,6 +2,8 @@ import type { ExecutionClientLease } from "@hypit/execution";
 
 export const projectManifestFormat = "hypit.project";
 
+export type ProjectStandardLibrarySelection = "default" | "none";
+
 export type ProjectPackageSelection = {
   readonly name: string;
   readonly catalog: readonly string[];
@@ -10,7 +12,24 @@ export type ProjectPackageSelection = {
 export type ProjectManifest = {
   readonly format: typeof projectManifestFormat;
   readonly name: string;
+  readonly standardLibrary?: ProjectStandardLibrarySelection;
   readonly packages: readonly ProjectPackageSelection[];
+};
+
+/** One owner's document kind, declared by the distribution that composes the owner. */
+export type ProjectDocumentKind = {
+  readonly owner: string;
+  readonly suffix: string;
+  /** Reads the display title of one document; the file name is used when absent or unreadable. */
+  readonly title?: (address: string) => Promise<string | undefined>;
+};
+
+export type ProjectDiscoveredDocument = {
+  readonly owner: string;
+  readonly path: string;
+  readonly title: string;
+  readonly modifiedAt: string;
+  readonly open: boolean;
 };
 
 export type HypitPackageContribution = {

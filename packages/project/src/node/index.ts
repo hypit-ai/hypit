@@ -1,5 +1,16 @@
-export { readNodeProjectManifest } from "./manifest.js";
-export { createNodeProjectPackageResolver, loadNodeProjectPackageEnvironment } from "./packages.js";
+export { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
+export {
+  createNodeProjectPackageResolver,
+  loadNodeProjectPackageEnvironment,
+  type BundledNodeHypitPackage,
+} from "./packages.js";
+export { discoverNodeProjectDocuments } from "./discovery.js";
+export {
+  assertNodeProjectBoundaryNotNested,
+  findNodeProjectBoundary,
+  projectManifestFile,
+  resolveNodeProjectBoundary,
+} from "./boundary.js";
 export {
   openNodeProjectHost,
   type NodeProjectHost,
