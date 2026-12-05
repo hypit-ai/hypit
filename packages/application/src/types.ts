@@ -4,9 +4,13 @@ export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
 export type ApplicationProductSessionHandle = string;
 
+export type ApplicationTheme = "light" | "dark" | "system";
+
 export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
   readonly preferredPort: number;
+  readonly theme: ApplicationTheme;
+  readonly locale: string;
   readonly registryUrl?: string;
   readonly storageOrigin?: string;
 };
@@ -37,12 +41,85 @@ export type CreateApplicationProjectInput = {
   readonly root?: string;
 };
 
+export type SurfaceKind = "application" | "project" | "workbench";
+export type SurfacePresentation = "same-surface" | "new-surface";
+
+export type SurfaceDescriptor = {
+  readonly kind: SurfaceKind;
+  readonly route: string;
+  readonly parent?: string;
+  readonly projectId?: ApplicationProjectId;
+  readonly product?: string;
+  readonly document?: string;
+  readonly presentation: SurfacePresentation;
+};
+
+export type SurfaceContextAnchors = {
+  readonly compositionId?: string;
+  readonly playhead?: unknown;
+  readonly itemIds?: readonly string[];
+  readonly nodeIds?: readonly string[];
+  readonly timeRange?: unknown;
+  readonly details?: Readonly<Record<string, unknown>>;
+};
+
+export type SurfaceContextObservation = {
+  readonly surfaceId: string;
+  readonly session: ApplicationProductSessionHandle;
+  readonly projectId: ApplicationProjectId;
+  readonly product: string;
+  readonly document?: string;
+  readonly route?: string;
+  readonly focused: boolean;
+  readonly updatedAt: string;
+  readonly anchors?: SurfaceContextAnchors;
+};
+
+export type AgentHandoffKind = "selection" | "feedback" | "template" | "diagnostic" | "custom";
+export type AgentHandoffStatus = "pending" | "claimed" | "dismissed";
+
+export type AgentHandoffAnchors = {
+  readonly document?: string;
+  readonly compositionId?: string;
+  readonly playhead?: unknown;
+  readonly itemIds?: readonly string[];
+  readonly nodeIds?: readonly string[];
+  readonly feedbackIds?: readonly string[];
+  readonly templateId?: string;
+  readonly diagnosticCode?: string;
+};
+
+export type AgentHandoffInput = {
+  readonly projectId?: ApplicationProjectId;
+  readonly surfaceId?: string;
+  readonly route: string;
+  readonly kind: AgentHandoffKind;
+  readonly prompt?: string;
+  readonly anchors?: AgentHandoffAnchors;
+};
+
+export type AgentHandoffEntry = {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly status: AgentHandoffStatus;
+  readonly claimedBy?: string;
+  readonly claimedAt?: string;
+  readonly projectId?: ApplicationProjectId;
+  readonly surfaceId?: string;
+  readonly route: string;
+  readonly kind: AgentHandoffKind;
+  readonly prompt?: string;
+  readonly anchors: AgentHandoffAnchors;
+};
+
 export type ApplicationEvent = (
   | { readonly kind: "project.lease-opened" | "project.lease-closed"; readonly project: ApplicationProjectId; readonly lease: ApplicationProjectLeaseHandle }
   | { readonly kind: "product.opened" | "product.closed"; readonly project: ApplicationProjectId; readonly session: ApplicationProductSessionHandle }
   | { readonly kind: "projects.changed"; readonly project?: ApplicationProjectId }
   | { readonly kind: "settings.changed" }
   | { readonly kind: "execution.changed" }
+  | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project: ApplicationProjectId }
+  | { readonly kind: "handoff.created" | "handoff.updated"; readonly handoff: string; readonly project?: ApplicationProjectId }
 ) & { readonly invalidated: readonly ["application"] };
 export type ApplicationEventListener = (event: ApplicationEvent) => void;
 
@@ -79,6 +156,8 @@ export type ApplicationStateStore = {
 export type ApplicationProductSession = {
   /** Work or drafts that retain this Session when its browser connection is idle. */
   retainWhenDisconnected?(): boolean;
+  /** Optional live interaction anchors projected for passive Surface-to-Agent context pull. */
+  context?(): SurfaceContextAnchors | undefined | Promise<SurfaceContextAnchors | undefined>;
   close(): void | Promise<void>;
 };
 
@@ -107,11 +186,13 @@ export type ApplicationProjectLease = {
 
 export type ApplicationProductSessionLease<Session extends ApplicationProductSession = ApplicationProductSession> = {
   readonly handle: ApplicationProductSessionHandle;
+  readonly surfaceId: string;
   readonly project: ApplicationProjectId;
   readonly product: string;
   readonly session: Session;
   readonly document?: string;
   readonly route?: string;
+  readonly surface?: SurfaceDescriptor;
   close(): Promise<void>;
 };
 
@@ -126,10 +207,12 @@ export type ApplicationProjection = {
   readonly projects: readonly RegisteredApplicationProject[];
   readonly sessions: readonly {
     readonly handle: ApplicationProductSessionHandle;
+    readonly surfaceId: string;
     readonly project: ApplicationProjectId;
     readonly product: string;
     readonly document?: string;
     readonly route?: string;
+    readonly surface?: SurfaceDescriptor;
   }[];
   readonly execution: readonly {
     readonly id: string;

@@ -14,6 +14,7 @@ import {
   openNodeApplicationServer,
   openNodeApplicationStateStore,
   type NodeApplicationDocumentCreator,
+  type NodeApplicationExecutionAdapter,
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
 } from "@hypit/application/node";
@@ -63,10 +64,14 @@ export type OpenNodeHypitApplicationOptions = {
 export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOptions & {
   readonly application?: ApplicationHost;
   readonly productAdapters?: readonly NodeApplicationProductAdapter[];
+  readonly executionAdapter?: NodeApplicationExecutionAdapter;
   readonly documentCreators?: Readonly<Record<string, NodeApplicationDocumentCreator>>;
   readonly hostname?: string;
   readonly port?: number;
   readonly allowPortFallback?: boolean;
+  readonly socketPath?: string;
+  readonly idleTimeoutMs?: number;
+  readonly onShutdownRequested?: (reason: "handover" | "stop" | "idle") => void;
   readonly token?: string;
   readonly cookieSecret?: string;
 };
@@ -216,10 +221,14 @@ export function openNodeHypitApplicationServer(
     documentRoutes,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
+    ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),
     cookieSecret,
     ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.allowPortFallback === undefined ? {} : { allowPortFallback: options.allowPortFallback }),
+    ...(options.socketPath === undefined ? {} : { socketPath: options.socketPath }),
+    ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
+    ...(options.onShutdownRequested === undefined ? {} : { onShutdownRequested: options.onShutdownRequested }),
     ...(options.token === undefined ? {} : { token: options.token }),
   });
 }

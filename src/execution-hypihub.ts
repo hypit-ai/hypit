@@ -4,7 +4,7 @@ import { openNodeHypiHubEnvironment } from "./execution-node.js";
 import { beginNodeHypiHubAuthorization, openNodeHypiHubOAuthConnection, type NodeHypiHubAuthorization } from "./hypihub-auth-node.js";
 import type { HypiHubOAuthConnection } from "@hypit/provider-hypihub";
 
-function authorization(connection: HypiHubOAuthConnection): ExecutionAuthorization {
+function authorization(connection: HypiHubOAuthConnection, onAuthorizationChanged?: () => void): ExecutionAuthorization {
   let attempt: { readonly transport: NodeHypiHubAuthorization; observation: ExecutionAuthorizationAttempt } | undefined;
   let starting = false;
   let closed = false;
@@ -14,7 +14,10 @@ function authorization(connection: HypiHubOAuthConnection): ExecutionAuthorizati
   }
   return {
     status: () => connection.status(),
-    disconnect: () => connection.disconnect(),
+    async disconnect() {
+      await connection.disconnect();
+      onAuthorizationChanged?.();
+    },
     async begin(manual) {
       if (closed || starting || attempt?.observation.state === "pending") {
         throw new Error("An authorization attempt is already open or its host is closing.");
@@ -30,7 +33,10 @@ function authorization(connection: HypiHubOAuthConnection): ExecutionAuthorizati
         const entry: NonNullable<typeof attempt> = { transport, observation: { ...base, state: "pending" } };
         attempt = entry;
         void transport.result.then(
-          status => { entry.observation = { ...base, state: "complete", connection: status }; },
+          status => {
+            entry.observation = { ...base, state: "complete", connection: status };
+            onAuthorizationChanged?.();
+          },
           error => { entry.observation = { ...base, state: "failed", error: error instanceof Error ? error.message : "HypiHub authorization failed." }; },
         );
         return entry.observation;
@@ -51,9 +57,12 @@ function authorization(connection: HypiHubOAuthConnection): ExecutionAuthorizati
 
 /** Compose the user-level HypiHub account and durable Environment once in the local distribution. */
 export async function openLocalHypiHubDeployment({
-  credential = openNodeHypiHubOAuthConnection(), ...options
+  credential = openNodeHypiHubOAuthConnection(),
+  onAuthorizationChanged,
+  ...options
 }: { readonly credential?: HypiHubOAuthConnection; readonly dataRoot?: string;
-  readonly fetch?: typeof globalThis.fetch; readonly capabilities?: readonly string[] } = {}): Promise<NodeExecutionDeployment> {
+  readonly fetch?: typeof globalThis.fetch; readonly capabilities?: readonly string[];
+  readonly onAuthorizationChanged?: () => void } = {}): Promise<NodeExecutionDeployment> {
   const environment = await openNodeHypiHubEnvironment({ ...options, credential, baseUrl: credential.origin });
-  return { environment, authorization: authorization(credential) };
+  return { environment, authorization: authorization(credential, onAuthorizationChanged) };
 }

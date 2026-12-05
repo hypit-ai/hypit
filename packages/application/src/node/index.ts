@@ -6,10 +6,12 @@ export {
   type OpenNodeApplicationStateStoreOptions,
 } from "./state.js";
 export {
+  applicationProtocolVersion,
   NodeApplicationServer,
   NodeApplicationProjectOperationError,
   openNodeApplicationServer,
   type NodeApplicationDocumentCreator,
+  type NodeApplicationExecutionAdapter,
   type NodeApplicationHomeAdapter,
   type NodeApplicationHomeRequest,
   type NodeApplicationProductAdapter,

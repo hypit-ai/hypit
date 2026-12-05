@@ -85,6 +85,12 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     && raw.preferredPort >= 0 && raw.preferredPort <= 65535
     ? raw.preferredPort
     : defaults.preferredPort;
+  const theme = raw?.theme === "light" || raw?.theme === "dark" || raw?.theme === "system"
+    ? raw.theme
+    : defaults.theme;
+  const locale = typeof raw?.locale === "string" && raw.locale.trim().length > 0
+    ? raw.locale.trim()
+    : defaults.locale;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -94,6 +100,8 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   return {
     defaultProjectsDir: dir,
     preferredPort: port,
+    theme,
+    locale,
     ...(registryUrl === undefined ? {} : { registryUrl }),
     ...(storageOrigin === undefined ? {} : { storageOrigin }),
   };
@@ -127,6 +135,8 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
   const defaults: ApplicationSettings = {
     defaultProjectsDir: resolve(options.defaultProjectsDir),
     preferredPort: options.preferredPort ?? defaultApplicationPort,
+    theme: "system",
+    locale: "zh-CN",
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);

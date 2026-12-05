@@ -9,14 +9,21 @@ export {
   type ApplicationExecutionObserver,
 } from "./execution.js";
 export {
+  ApplicationHandoffError,
   ApplicationHost,
   defaultApplicationPort,
   openApplicationHost,
   productRouteSegment,
   semanticDocumentRoute,
+  workbenchSurfaceDescriptor,
   type OpenApplicationHostOptions,
 } from "./host.js";
 export type {
+  AgentHandoffAnchors,
+  AgentHandoffEntry,
+  AgentHandoffInput,
+  AgentHandoffKind,
+  AgentHandoffStatus,
   ApplicationEvent,
   ApplicationEventListener,
   ApplicationProductProvider,
@@ -31,9 +38,15 @@ export type {
   ApplicationProjection,
   ApplicationSettings,
   ApplicationStateStore,
+  ApplicationTheme,
   CreateApplicationProjectInput,
   IdentifiedApplicationProject,
   ListedApplicationProject,
   PersistedApplicationProject,
   RegisteredApplicationProject,
+  SurfaceContextAnchors,
+  SurfaceContextObservation,
+  SurfaceDescriptor,
+  SurfaceKind,
+  SurfacePresentation,
 } from "./types.js";

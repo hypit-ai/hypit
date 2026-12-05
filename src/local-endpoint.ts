@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
   readFile,
@@ -6,8 +6,9 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { request as httpRequest } from "node:http";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { nodeHypitDataRoot } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
@@ -18,7 +19,9 @@ export type LocalServiceEndpoint<Service extends LocalService = LocalService> = 
   readonly instance: string;
   /** Hypit distribution release of the running service. */
   readonly release: string;
+  readonly protocolVersion?: number;
   readonly origin: string;
+  readonly socket?: string;
   readonly token: string;
   readonly home?: string;
   readonly bootstrap?: string;
@@ -48,13 +51,88 @@ export function localServiceEndpointPath(
   return options.path ?? join(defaultStateDirectory(), service + ".json");
 }
 
+/**
+ * Derive a short per-user local control socket path for an endpoint file.
+ * On macOS/Linux keeps the path within the 104-byte Unix `sun_path` limit;
+ * on Windows returns a user-scoped Named Pipe.
+ */
+export function localControlSocketPath(endpointFile: string): string {
+  const shortTag = createHash("sha256").update(endpointFile).digest("hex").slice(0, 12);
+  if (process.platform === "win32") {
+    const user = userInfo().username.replace(/[^a-zA-Z0-9_-]/gu, "_");
+    return `\\\\.\\pipe\\hypit-engine-${user}-${shortTag}`;
+  }
+  const dir = dirname(endpointFile);
+  const preferredBase = basename(dir) === "runtime" ? dirname(dir) : dir;
+  const preferred = join(preferredBase, "e.sock");
+  if (Buffer.byteLength(preferred) <= 96) return preferred;
+  return join(tmpdir(), `hypit-${shortTag}.sock`);
+}
+
+export function localHttpCall(
+  target: { readonly origin: string; readonly socket?: string; readonly token?: string },
+  path: string,
+  options: {
+    readonly method?: string;
+    readonly body?: unknown;
+    readonly signal?: AbortSignal;
+  } = {},
+): Promise<{ readonly status: number; readonly body: string }> {
+  const method = options.method ?? "GET";
+  const payload = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const headers: Record<string, string> = {
+    ...(target.token === undefined ? {} : { authorization: `Bearer ${target.token}` }),
+    ...(payload === undefined ? {} : {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(payload)),
+    }),
+  };
+
+  if (target.socket !== undefined) {
+    return new Promise((resolve, reject) => {
+      const req = httpRequest({
+        socketPath: target.socket,
+        path,
+        method,
+        headers: { host: "127.0.0.1", ...headers },
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.once("end", () => resolve({
+          status: res.statusCode ?? 500,
+          body: Buffer.concat(chunks).toString("utf8"),
+        }));
+        res.once("error", reject);
+      });
+      req.once("error", reject);
+      req.end(payload);
+    });
+  }
+
+  return (async () => {
+    const url = new URL(path, target.origin);
+    if (url.origin !== target.origin) throw new Error("The Host returned a URL outside its local origin.");
+    const response = await fetch(url, {
+      method,
+      redirect: "error",
+      headers,
+      ...(payload === undefined ? {} : { body: payload }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    });
+    return { status: response.status, body: await response.text() };
+  })();
+}
+
 function endpoint<Service extends LocalService>(value: unknown, service: Service): LocalServiceEndpoint<Service> | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const selected = value as Partial<LocalServiceEndpoint<Service>>;
   if (selected.format !== `hypit.${service}-endpoint`
     || typeof selected.instance !== "string"
     || typeof selected.release !== "string"
+    || (selected.protocolVersion !== undefined && !Number.isSafeInteger(selected.protocolVersion))
     || typeof selected.origin !== "string"
+    || (selected.socket !== undefined && typeof selected.socket !== "string")
     || typeof selected.token !== "string"
     || !Number.isSafeInteger(selected.process)
     || (selected.home !== undefined && typeof selected.home !== "string")
@@ -85,14 +163,12 @@ export function readLocalServiceEndpoint<Service extends LocalService>(service: 
   return readEndpointFile(localServiceEndpointPath(service, options), service);
 }
 
-async function endpointIsLive(value: LocalServiceEndpoint, service: LocalService): Promise<boolean> {
+export async function endpointIsLive(value: LocalServiceEndpoint, service: LocalService): Promise<boolean> {
+  const probePath = service === "application" ? "/api/health" : "/";
   try {
-    const response = await fetch(new URL("/", value.origin), {
-      signal: AbortSignal.timeout(800),
-      redirect: "error",
-    });
-    if (!response.ok) return false;
-    const observation = await response.json() as { service?: unknown; instance?: unknown };
+    const response = await localHttpCall(value, probePath, { signal: AbortSignal.timeout(800) });
+    if (response.status < 200 || response.status >= 300) return false;
+    const observation = JSON.parse(response.body) as { service?: unknown; instance?: unknown };
     return observation.service === `hypit.${service}` && observation.instance === value.instance;
   } catch {
     return false;

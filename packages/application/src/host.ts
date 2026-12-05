@@ -6,6 +6,9 @@ import {
   openApplicationExecutionDirectory,
 } from "./execution.js";
 import type {
+  AgentHandoffEntry,
+  AgentHandoffInput,
+  AgentHandoffStatus,
   ApplicationEvent,
   ApplicationEventListener,
   ApplicationProductProvider,
@@ -24,6 +27,8 @@ import type {
   ListedApplicationProject,
   PersistedApplicationProject,
   RegisteredApplicationProject,
+  SurfaceContextObservation,
+  SurfaceDescriptor,
 } from "./types.js";
 
 type ProjectEntry = {
@@ -36,17 +41,28 @@ type ProjectEntry = {
 
 type SessionEntry = {
   readonly handle: ApplicationProductSessionHandle;
+  readonly surfaceId: string;
   readonly project: ProjectEntry;
   readonly product: string;
   readonly session: ApplicationProductSession;
   readonly document?: string;
   readonly route?: string;
+  readonly surface?: SurfaceDescriptor;
   readonly semanticKey?: string;
   readonly browser?: { connections: number; timer?: ReturnType<typeof setTimeout> };
+  focused: boolean;
+  updatedAt: string;
   closing?: Promise<void>;
 };
 
 const browserReconnectMs = 60_000;
+const maxHandoffEntries = 200;
+
+export class ApplicationHandoffError extends Error {
+  constructor(message: string, readonly kind: "not-found" | "conflict") {
+    super(message);
+  }
+}
 
 export const defaultApplicationPort = 41730;
 
@@ -111,6 +127,8 @@ function createMemoryStateStore(): ApplicationStateStore {
   let currentSettings: ApplicationSettings = {
     defaultProjectsDir: "",
     preferredPort: defaultApplicationPort,
+    theme: "system",
+    locale: "zh-CN",
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
@@ -190,6 +208,42 @@ export function semanticDocumentRoute(projectId: ApplicationProjectId, segment: 
   return `/projects/${encodeURIComponent(projectId)}/${encodeURIComponent(segment)}/${encodedPath}/`;
 }
 
+export function workbenchSurfaceDescriptor(
+  projectId: ApplicationProjectId,
+  segment: string,
+  document: string,
+): SurfaceDescriptor {
+  return {
+    kind: "workbench",
+    route: semanticDocumentRoute(projectId, segment, document),
+    parent: `/projects/${encodeURIComponent(projectId)}`,
+    projectId,
+    product: segment,
+    document,
+    presentation: "new-surface",
+  };
+}
+
+function normalizeSurfaceId(surfaceId?: string): string | undefined {
+  if (surfaceId === undefined) return undefined;
+  const trimmed = surfaceId.trim();
+  if (trimmed.length === 0 || trimmed.length > 128 || !/^[A-Za-z0-9._-]+$/u.test(trimmed)) {
+    throw new Error("Surface id must be 1–128 URL-safe characters.");
+  }
+  return trimmed;
+}
+
+function semanticSessionKey(
+  projectId: ApplicationProjectId,
+  product: string,
+  document: string,
+  surfaceId?: string,
+): string {
+  return surfaceId === undefined
+    ? `${projectId}\u0000${product}\u0000${document}`
+    : `surface:${surfaceId}\u0000${projectId}\u0000${product}\u0000${document}`;
+}
+
 export class ApplicationHost {
   readonly execution: ApplicationExecutionDirectory;
   readonly #closeExecution: boolean;
@@ -206,8 +260,10 @@ export class ApplicationHost {
   readonly #semanticSessions = new Map<string, ApplicationProductSessionHandle>();
   readonly #attachingSessions = new Map<string, Promise<ApplicationProductSessionLease>>();
   readonly #closingSessions = new Map<ApplicationProductSessionHandle, Promise<void>>();
+  readonly #handoffs = new Map<string, AgentHandoffEntry>();
   readonly #listeners = new Set<ApplicationEventListener>();
   readonly #unsubscribeExecution: () => void;
+  #generation = 0;
   #closed = false;
   #closePromise: Promise<void> | undefined;
 
@@ -240,6 +296,10 @@ export class ApplicationHost {
     if (this.#closed) throw new Error("ApplicationHost is closed.");
   }
 
+  generation(): number {
+    return this.#generation;
+  }
+
   subscribe(listener: ApplicationEventListener): () => void {
     this.#assertOpen();
     this.#listeners.add(listener);
@@ -247,6 +307,7 @@ export class ApplicationHost {
   }
 
   #emit(event: ApplicationEvent): void {
+    this.#generation += 1;
     for (const listener of this.#listeners) {
       try { listener(structuredClone(event)); } catch { /* Observers cannot veto a registry change. */ }
     }
@@ -254,6 +315,29 @@ export class ApplicationHost {
 
   settings(): ApplicationSettings {
     return this.#state.settings();
+  }
+
+  /** Active runtime work summary used by graceful handover and idle-exit checks. */
+  activeWorkSummary(): {
+    readonly projects: number;
+    readonly projectLeases: number;
+    readonly sessions: number;
+    readonly retainedSessions: number;
+  } {
+    let retainedSessions = 0;
+    for (const entry of this.#sessions.values()) {
+      try {
+        if (entry.session.retainWhenDisconnected?.() === true) retainedSessions += 1;
+      } catch {
+        retainedSessions += 1;
+      }
+    }
+    return {
+      projects: this.#projects.size,
+      projectLeases: this.#projectLeases.size,
+      sessions: this.#sessions.size,
+      retainedSessions,
+    };
   }
 
   async updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
@@ -492,12 +576,14 @@ export class ApplicationHost {
     readonly product: string;
     readonly input: unknown;
     readonly browser?: boolean;
+    readonly surfaceId?: string;
   }): Promise<ApplicationProductSessionLease<Session>> {
     this.#assertOpen();
     const project = this.#projectLeases.get(input.project);
     if (project === undefined) throw new Error(`Application Project lease ${input.project} is not open.`);
     const provider = this.#products.get(input.product);
     if (provider === undefined) throw new Error(`Application Product Provider ${input.product} is not registered.`);
+    const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
     const session = await provider.open(project.host, input.input);
     if (session === null || typeof session !== "object" || typeof session.close !== "function") {
       throw new Error(`Application Product Provider ${input.product} returned an invalid session.`);
@@ -511,20 +597,32 @@ export class ApplicationHost {
       throw new Error("Application Project closed while opening a Product Session.");
     }
     const handle = `session_${randomUUID()}`;
+    const surfaceId = normalizedSurfaceId ?? `surface_${randomUUID()}`;
     const document = extractDocumentInput(input.input);
     const segment = productRouteSegment(provider);
     const route = document === undefined ? undefined : semanticDocumentRoute(project.id, segment, document);
-    const semanticKey = input.browser && document !== undefined ? `${project.id}\u0000${input.product}\u0000${document}` : undefined;
+    const surface = document === undefined ? undefined : workbenchSurfaceDescriptor(project.id, segment, document);
+    const semanticKey = input.browser && document !== undefined
+      ? semanticSessionKey(project.id, input.product, document, normalizedSurfaceId)
+      : undefined;
+    const now = new Date().toISOString();
     const entry: SessionEntry = {
       handle,
+      surfaceId,
       project,
       product: input.product,
       session,
       ...(document === undefined ? {} : { document }),
       ...(route === undefined ? {} : { route }),
+      ...(surface === undefined ? {} : { surface }),
       ...(semanticKey === undefined ? {} : { semanticKey }),
       ...(input.browser ? { browser: { connections: 0 } } : {}),
+      focused: input.browser === true,
+      updatedAt: now,
     };
+    if (entry.focused) {
+      for (const other of this.#sessions.values()) other.focused = false;
+    }
     this.#sessions.set(handle, entry);
     project.sessions.add(handle);
     if (semanticKey !== undefined && !this.#semanticSessions.has(semanticKey)) {
@@ -535,11 +633,13 @@ export class ApplicationHost {
     let released = false;
     return {
       handle,
+      surfaceId,
       project: project.id,
       product: input.product,
       session: session as Session,
       ...(document === undefined ? {} : { document }),
       ...(route === undefined ? {} : { route }),
+      ...(surface === undefined ? {} : { surface }),
       close: async () => {
         if (released) return;
         released = true;
@@ -556,26 +656,43 @@ export class ApplicationHost {
     readonly projectId: ApplicationProjectId;
     readonly product: string;
     readonly document: string;
+    readonly surfaceId?: string;
   }): ApplicationProductSessionLease | undefined {
     this.#assertOpen();
-    const handle = this.#semanticSessions.get(`${input.projectId}\u0000${input.product}\u0000${input.document}`);
-    return handle !== undefined && this.#sessions.has(handle) ? this.session(handle) : undefined;
+    const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
+    const exact = this.#semanticSessions.get(semanticSessionKey(input.projectId, input.product, input.document, normalizedSurfaceId));
+    if (exact !== undefined && this.#sessions.has(exact)) return this.session(exact);
+    // Capability routes (such as sandboxed preview iframes) carry no surfaceId header;
+    // locate any open browser session on the same document so multi-Surface sessions keep serving capability assets.
+    if (normalizedSurfaceId === undefined) {
+      for (const entry of this.#sessions.values()) {
+        if (entry.browser !== undefined && entry.project.id === input.projectId
+          && entry.product === input.product && entry.document === input.document) {
+          return this.session(entry.handle);
+        }
+      }
+    }
+    return undefined;
   }
 
   /**
-   * Resolve a stable semantic document route to a live browser Product Session,
-   * reusing an existing browser session for the same (project, product, document)
-   * or opening the project and launching a new session on demand.
+   * Resolve a stable semantic document route to a live browser Product Session.
+   * Supplying a `surfaceId` binds an independent per-Surface Product Session over the shared ProjectHost
+   * and Owner Service; omitting `surfaceId` reuses the default document-scoped browser session.
    */
   async attachSemanticProductSession(input: {
     readonly projectId: ApplicationProjectId;
     readonly product: string;
     readonly document: string;
+    readonly surfaceId?: string;
   }): Promise<ApplicationProductSessionLease> {
     this.#assertOpen();
-    const key = `${input.projectId}\u0000${input.product}\u0000${input.document}`;
+    const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
+    const key = semanticSessionKey(input.projectId, input.product, input.document, normalizedSurfaceId);
     const existingHandle = this.#semanticSessions.get(key);
     if (existingHandle !== undefined && this.#sessions.has(existingHandle)) {
+      const existing = this.#sessions.get(existingHandle)!;
+      existing.updatedAt = new Date().toISOString();
       return this.session(existingHandle);
     }
     let attaching = this.#attachingSessions.get(key);
@@ -588,6 +705,7 @@ export class ApplicationHost {
             product: input.product,
             input: { document: input.document },
             browser: true,
+            ...(normalizedSurfaceId === undefined ? {} : { surfaceId: normalizedSurfaceId }),
           });
         } finally {
           await lease.close().catch(() => undefined);
@@ -596,6 +714,151 @@ export class ApplicationHost {
       this.#attachingSessions.set(key, attaching);
     }
     return await attaching;
+  }
+
+  /** Mark one open Product Session as the currently focused Surface for passive context pull. */
+  focusSurface(handle: ApplicationProductSessionHandle): SurfaceContextObservation {
+    this.#assertOpen();
+    const entry = this.#sessions.get(handle);
+    if (entry === undefined) throw new Error(`Application Product Session ${handle} is not open.`);
+    for (const other of this.#sessions.values()) other.focused = false;
+    entry.focused = true;
+    entry.updatedAt = new Date().toISOString();
+    this.#emit({ kind: "context.changed", surfaceId: entry.surfaceId, project: entry.project.id, invalidated: ["application"] });
+    return {
+      surfaceId: entry.surfaceId,
+      session: entry.handle,
+      projectId: entry.project.id,
+      product: entry.product,
+      ...(entry.document === undefined ? {} : { document: entry.document }),
+      ...(entry.route === undefined ? {} : { route: entry.route }),
+      focused: entry.focused,
+      updatedAt: entry.updatedAt,
+    };
+  }
+
+  /** Pull passive live interaction context from open Surfaces (ordered focused-first, then most recent). */
+  async observeContext(filter: {
+    readonly projectId?: ApplicationProjectId;
+    readonly surfaceId?: string;
+  } = {}): Promise<readonly SurfaceContextObservation[]> {
+    this.#assertOpen();
+    const entries = [...this.#sessions.values()].filter((entry) => {
+      if (filter.projectId !== undefined && entry.project.id !== filter.projectId) return false;
+      if (filter.surfaceId !== undefined && entry.surfaceId !== filter.surfaceId) return false;
+      return true;
+    });
+    entries.sort((left, right) => {
+      if (left.focused !== right.focused) return left.focused ? -1 : 1;
+      return right.updatedAt.localeCompare(left.updatedAt);
+    });
+    return await Promise.all(entries.map(async (entry): Promise<SurfaceContextObservation> => {
+      let anchors;
+      if (entry.session.context !== undefined) {
+        try {
+          anchors = await entry.session.context();
+        } catch {
+          // A failing session context hook must not block observing other Surfaces.
+        }
+      }
+      return {
+        surfaceId: entry.surfaceId,
+        session: entry.handle,
+        projectId: entry.project.id,
+        product: entry.product,
+        ...(entry.document === undefined ? {} : { document: entry.document }),
+        ...(entry.route === undefined ? {} : { route: entry.route }),
+        focused: entry.focused,
+        updatedAt: entry.updatedAt,
+        ...(anchors === undefined ? {} : { anchors: structuredClone(anchors) }),
+      };
+    }));
+  }
+
+  /** Record an explicit Surface-to-Agent Handoff in Engine runtime state and broadcast to shells. */
+  createHandoff(input: AgentHandoffInput): AgentHandoffEntry {
+    this.#assertOpen();
+    const route = input.route.trim();
+    if (!route.startsWith("/")) throw new Error("Handoff route must be a hostless semantic path starting with '/'.");
+    const entry: AgentHandoffEntry = {
+      id: `handoff_${randomUUID()}`,
+      createdAt: new Date().toISOString(),
+      status: "pending",
+      ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+      ...(input.surfaceId === undefined ? {} : { surfaceId: normalizeSurfaceId(input.surfaceId)! }),
+      route,
+      kind: input.kind,
+      ...(input.prompt !== undefined && input.prompt.trim().length > 0 ? { prompt: input.prompt.trim() } : {}),
+      anchors: structuredClone(input.anchors ?? {}),
+    };
+    this.#handoffs.set(entry.id, entry);
+    while (this.#handoffs.size > maxHandoffEntries) {
+      const oldest = this.#handoffs.keys().next().value;
+      if (oldest === undefined) break;
+      this.#handoffs.delete(oldest);
+    }
+    this.#emit({
+      kind: "handoff.created",
+      handoff: entry.id,
+      ...(entry.projectId === undefined ? {} : { project: entry.projectId }),
+      invalidated: ["application"],
+    });
+    return structuredClone(entry);
+  }
+
+  listHandoffs(filter: {
+    readonly status?: AgentHandoffStatus | "all";
+    readonly projectId?: ApplicationProjectId;
+  } = {}): readonly AgentHandoffEntry[] {
+    this.#assertOpen();
+    const desired = filter.status ?? "pending";
+    return [...this.#handoffs.values()]
+      .filter((entry) => {
+        if (desired !== "all" && entry.status !== desired) return false;
+        if (filter.projectId !== undefined && entry.projectId !== filter.projectId) return false;
+        return true;
+      })
+      .reverse()
+      .map((entry) => structuredClone(entry));
+  }
+
+  claimHandoff(id: string, claimedBy?: string): AgentHandoffEntry {
+    this.#assertOpen();
+    const existing = this.#handoffs.get(id);
+    if (existing === undefined) throw new ApplicationHandoffError(`Handoff ${id} was not found.`, "not-found");
+    if (existing.status !== "pending") {
+      throw new ApplicationHandoffError(`Handoff ${id} is already ${existing.status}.`, "conflict");
+    }
+    const updated: AgentHandoffEntry = {
+      ...existing,
+      status: "claimed",
+      claimedAt: new Date().toISOString(),
+      ...(claimedBy !== undefined && claimedBy.trim().length > 0 ? { claimedBy: claimedBy.trim() } : {}),
+    };
+    this.#handoffs.set(id, updated);
+    this.#emit({
+      kind: "handoff.updated",
+      handoff: id,
+      ...(updated.projectId === undefined ? {} : { project: updated.projectId }),
+      invalidated: ["application"],
+    });
+    return structuredClone(updated);
+  }
+
+  dismissHandoff(id: string): AgentHandoffEntry {
+    this.#assertOpen();
+    const existing = this.#handoffs.get(id);
+    if (existing === undefined) throw new ApplicationHandoffError(`Handoff ${id} was not found.`, "not-found");
+    if (existing.status === "dismissed") return structuredClone(existing);
+    const updated: AgentHandoffEntry = { ...existing, status: "dismissed" };
+    this.#handoffs.set(id, updated);
+    this.#emit({
+      kind: "handoff.updated",
+      handoff: id,
+      ...(updated.projectId === undefined ? {} : { project: updated.projectId }),
+      invalidated: ["application"],
+    });
+    return structuredClone(updated);
   }
 
   #scheduleBrowserRelease(entry: SessionEntry): void {
@@ -633,11 +896,13 @@ export class ApplicationHost {
     if (entry === undefined) throw new Error(`Application Product Session ${handle} is not open.`);
     return {
       handle,
+      surfaceId: entry.surfaceId,
       project: entry.project.id,
       product: entry.product,
       session: entry.session as Session,
       ...(entry.document === undefined ? {} : { document: entry.document }),
       ...(entry.route === undefined ? {} : { route: entry.route }),
+      ...(entry.surface === undefined ? {} : { surface: entry.surface }),
       close: async () => await this.closeProduct(handle),
     };
   }
@@ -713,10 +978,12 @@ export class ApplicationHost {
       projects,
       sessions: [...this.#sessions.values()].map((entry) => ({
         handle: entry.handle,
+        surfaceId: entry.surfaceId,
         project: entry.project.id,
         product: entry.product,
         ...(entry.document === undefined ? {} : { document: entry.document }),
         ...(entry.route === undefined ? {} : { route: entry.route }),
+        ...(entry.surface === undefined ? {} : { surface: entry.surface }),
       })),
       execution: this.execution.observe(),
     };

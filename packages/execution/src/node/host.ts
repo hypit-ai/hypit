@@ -18,6 +18,16 @@ export type NodeExecutionHostOptions = {
   readonly port?: number;
 };
 
+export type NodeExecutionRouterOptions = {
+  readonly environments: readonly NodeExecutionDeployment[];
+  readonly onAuthorizationChanged?: (environmentId: string) => void;
+};
+
+export type NodeExecutionRouter = {
+  handle(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean>;
+  closeDeployments(): Promise<void>;
+};
+
 type Reply = { readonly status: number; readonly value: unknown };
 
 function send(response: ServerResponse, status: number, value: unknown): void {
@@ -33,24 +43,17 @@ function reply(status: number, category: string, code: string, message: string):
   return { status, value: envelope(category, code, message) };
 }
 
-export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
+/** Mountable HTTP router for `/api/execution` and `/api/execution/*` endpoints. */
+export function createNodeExecutionRouter(options: NodeExecutionRouterOptions): NodeExecutionRouter {
   const deployments = new Map<string, NodeExecutionDeployment>();
   for (const deployment of options.environments) {
     const id = identity(deployment.environment.projection.id, "Environment id");
     if (deployments.has(id)) throw new Error(`Execution Host repeats Environment ${id}.`);
     deployments.set(id, deployment);
   }
-  const instance = `execution_${randomUUID()}`;
-  const token = randomBytes(32).toString("base64url");
-  const stop = new AbortController();
 
-  async function route(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<Reply | undefined> {
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  async function route(request: IncomingMessage, response: ServerResponse, url: URL, signal: AbortSignal): Promise<Reply | undefined> {
     const { method } = request;
-    if (url.pathname === "/" && method === "GET") return { status: 200, value: { service: "hypit.execution", instance } };
-    if (request.headers.authorization !== `Bearer ${token}`) {
-      return reply(401, "unauthorized", "authorization-required", "Execution Host authorization is required.");
-    }
     if (url.pathname === "/api/execution" && method === "GET") {
       return { status: 200, value: [...deployments.values()].map(({ environment }) => environment.projection) };
     }
@@ -75,6 +78,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
       if (detail === undefined && method === "GET") return { status: 200, value: await auth.status() };
       if (detail === undefined && method === "DELETE") {
         await auth.disconnect();
+        options.onAuthorizationChanged?.(id);
         return { status: 200, value: await auth.status() };
       }
       if (detail === "attempt" && action === undefined && method === "POST") {
@@ -92,7 +96,9 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
         if (method === "POST") {
           const { proof } = object(await body(), "Authorization proof", ["proof"]);
           if (typeof proof !== "string" || proof.length > 2048) throw new Error("Invalid authorization proof.");
-          return { status: 200, value: await auth.complete(attempt, proof) };
+          const completed = await auth.complete(attempt, proof);
+          options.onAuthorizationChanged?.(id);
+          return { status: 200, value: completed };
         }
       }
       return reply(404, "not-found", "route-unavailable", "Unknown Execution authorization route.");
@@ -156,19 +162,57 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
     }
   }
 
+  return {
+    async handle(request, response, signal) {
+      const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      if (url.pathname !== "/api/execution" && !url.pathname.startsWith("/api/execution/")) return false;
+      try {
+        const result = await route(request, response, url, signal);
+        if (result !== undefined && !response.destroyed) send(response, result.status, result.value);
+      } catch (error) {
+        if (response.destroyed) return true;
+        if (response.headersSent) response.destroy();
+        else if (error instanceof InvocationIdentityConflict) send(response, 409, envelope("conflict", "invocation-conflict", error.message));
+        else if (error instanceof InvocationRejected) send(response, 422, envelope("rejected", "invocation-rejected", error.message));
+        else send(response, 500, envelope("internal", "failed", error instanceof Error ? error.message : String(error)));
+      } finally {
+        request.resume();
+      }
+      return true;
+    },
+    async closeDeployments() {
+      const results = await Promise.allSettled(options.environments.flatMap(({ authorization, environment }) => [
+        Promise.resolve().then(() => authorization?.close()), Promise.resolve().then(() => environment.close()),
+      ]));
+      const failure = results.find(result => result.status === "rejected");
+      if (failure !== undefined) throw failure.reason;
+    },
+  };
+}
+
+export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
+  const router = createNodeExecutionRouter({ environments: options.environments });
+  const instance = `execution_${randomUUID()}`;
+  const token = randomBytes(32).toString("base64url");
+  const stop = new AbortController();
+
   const server = createServer(async (request, response) => {
     const disconnected = new AbortController();
     response.once("close", () => disconnected.abort());
-    try {
-      const reply = await route(request, response, AbortSignal.any([stop.signal, disconnected.signal]));
-      if (reply !== undefined && !response.destroyed) send(response, reply.status, reply.value);
-    } catch (error) {
-      if (response.destroyed) return;
-      if (response.headersSent) response.destroy();
-      else if (error instanceof InvocationIdentityConflict) send(response, 409, envelope("conflict", "invocation-conflict", error.message));
-      else if (error instanceof InvocationRejected) send(response, 422, envelope("rejected", "invocation-rejected", error.message));
-      else send(response, 500, envelope("internal", "failed", error instanceof Error ? error.message : String(error)));
-    } finally {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    if (url.pathname === "/" && request.method === "GET") {
+      send(response, 200, { service: "hypit.execution", instance });
+      request.resume();
+      return;
+    }
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      send(response, 401, envelope("unauthorized", "authorization-required", "Execution Host authorization is required."));
+      request.resume();
+      return;
+    }
+    const handled = await router.handle(request, response, AbortSignal.any([stop.signal, disconnected.signal]));
+    if (!handled && !response.destroyed) {
+      send(response, 404, envelope("not-found", "route-unavailable", "Unknown Execution route."));
       request.resume();
     }
   });
@@ -198,13 +242,7 @@ export function openNodeExecutionHost(options: NodeExecutionHostOptions) {
             await stopped;
           }
         } finally {
-          if (options.closeDeployments) {
-            const results = await Promise.allSettled(options.environments.flatMap(({ authorization, environment }) => [
-              Promise.resolve().then(() => authorization?.close()), Promise.resolve().then(() => environment.close()),
-            ]));
-            const failure = results.find(result => result.status === "rejected");
-            if (failure !== undefined) throw failure.reason;
-          }
+          if (options.closeDeployments) await router.closeDeployments();
         }
       })();
     },

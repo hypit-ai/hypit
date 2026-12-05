@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   findNodeHypitApplicationEndpoint, waitForLocalApplication,
   type NodeHypitApplicationEndpoint, type NodeHypitApplicationEndpointOptions,
 } from "../application-endpoint.js";
+import { endpointIsLive, localHttpCall } from "../local-endpoint.js";
 import { errorCategory, type ErrorCategory } from "@hypit/project";
 import { hypitRelease } from "../release.js";
 
@@ -18,17 +20,15 @@ export class LocalHostClient {
   constructor(readonly endpoint: NodeHypitApplicationEndpoint) {}
 
   async request<Result>(path: string, options: { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal } = {}): Promise<Result> {
-    const url = new URL(path, this.endpoint.origin);
-    if (url.origin !== this.endpoint.origin) throw new Error("The Host returned a URL outside its local origin.");
-    const response = await fetch(url, {
-      method: options.method ?? "GET", redirect: "error",
-      headers: { authorization: `Bearer ${this.endpoint.token}`, ...(options.body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-    });
+    const response = await localHttpCall(this.endpoint, path, options);
     if (response.status === 204) return undefined as Result;
-    const value: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) {
+    let value: unknown;
+    try {
+      value = response.body.length > 0 ? JSON.parse(response.body) : undefined;
+    } catch {
+      value = undefined;
+    }
+    if (response.status < 200 || response.status >= 300) {
       const message = typeof value === "object" && value !== null && "error" in value && typeof value.error === "string" ? value.error : undefined;
       const body = typeof value === "object" && value !== null ? value as Record<string, unknown> : undefined;
       throw new LocalHostError(message ?? `Hypit Host returned HTTP ${response.status}.`, response.status,
@@ -37,6 +37,20 @@ export class LocalHostClient {
         typeof body?.retryAfterMs === "number" ? body.retryAfterMs : undefined);
     }
     return value as Result;
+  }
+
+  async handover(
+    options: { readonly reason?: "upgrade" | "stop"; readonly force?: boolean } = {},
+    signal?: AbortSignal,
+  ): Promise<{ readonly status: string; readonly instance: string; readonly release: string }> {
+    return await this.request("/api/application/handover", {
+      method: "POST",
+      body: {
+        reason: options.reason ?? "upgrade",
+        ...(options.force === true ? { force: true } : {}),
+      },
+      ...(signal === undefined ? {} : { signal }),
+    });
   }
 
   async openProject(root: string, signal: AbortSignal) {
@@ -59,21 +73,64 @@ export class LocalHostClient {
   }
 }
 
-/** Rejects a running Host of another release instead of operating on a contract this command does not know. */
-function sameRelease(endpoint: NodeHypitApplicationEndpoint): NodeHypitApplicationEndpoint {
-  if (endpoint.release === hypitRelease) return endpoint;
-  throw new Error(`The running Hypit Host (process ${endpoint.process}) is release ${endpoint.release}; this hypit command `
-    + `is release ${hypitRelease}. Stop that Host or run the hypit command of release ${endpoint.release}.`);
+async function waitForShutdown(endpoint: NodeHypitApplicationEndpoint, signal?: AbortSignal): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    if (!await endpointIsLive(endpoint, "application")) return;
+    await delay(100, undefined, { signal });
+  }
+  throw new Error(`Hypit Host (process ${endpoint.process}) did not finish shutting down within 5 seconds.`);
 }
 
-/** Attaches to the user's Host, starting it as a detached process when none is running. */
+/** Requests graceful release handover when a running Host is from a different release. */
+async function ensureCompatibleRelease(
+  found: NodeHypitApplicationEndpoint,
+  signal: AbortSignal,
+): Promise<NodeHypitApplicationEndpoint | undefined> {
+  if (found.release === hypitRelease) return found;
+  const client = new LocalHostClient(found);
+  try {
+    await client.handover({ reason: "upgrade" }, signal);
+  } catch (error) {
+    if (error instanceof LocalHostError && error.code === "handover-blocked") {
+      throw new Error(`Running Hypit Host (release ${found.release}, process ${found.process}) cannot hand over to ${hypitRelease}: ${error.message}`);
+    }
+    throw new Error(`The running Hypit Host (process ${found.process}) is release ${found.release}; this hypit command `
+      + `is release ${hypitRelease}. Stop that Host (hypit host stop) or run release ${found.release}.`);
+  }
+  await waitForShutdown(found, signal);
+  return undefined;
+}
+
+/** Stops a running Host cleanly (returns false when no Host is running). */
+export async function stopLocalHost(
+  options: NodeHypitApplicationEndpointOptions & { readonly force?: boolean },
+  signal: AbortSignal,
+): Promise<NodeHypitApplicationEndpoint | undefined> {
+  const found = await findNodeHypitApplicationEndpoint(options);
+  if (found === undefined) return undefined;
+  const client = new LocalHostClient(found);
+  await client.handover({ reason: "stop", ...(options.force === true ? { force: true } : {}) }, signal);
+  await waitForShutdown(found, signal);
+  return found;
+}
+
+/** Attaches to the user's Host, triggering graceful release handover or starting it detached when needed. */
 export async function connectLocalHost(options: NodeHypitApplicationEndpointOptions, signal: AbortSignal): Promise<LocalHostClient> {
   const found = await findNodeHypitApplicationEndpoint(options);
-  if (found !== undefined) return new LocalHostClient(sameRelease(found));
+  if (found !== undefined) {
+    const compatible = await ensureCompatibleRelease(found, signal);
+    if (compatible !== undefined) return new LocalHostClient(compatible);
+  }
   const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
   const child = spawn(process.execPath, [entry, "host", "start", ...(options.path === undefined ? [] : ["--endpoint-file", options.path])],
     { detached: true, stdio: "ignore", windowsHide: true });
   const failed = new Promise<never>((_resolve, reject) => { child.once("error", reject); });
   child.unref();
-  return new LocalHostClient(sameRelease(await Promise.race([failed, waitForLocalApplication(options, signal)])));
+  const started = await Promise.race([failed, waitForLocalApplication(options, signal)]);
+  if (started.release !== hypitRelease) {
+    throw new Error(`Started Hypit Host reported release ${started.release}, expected ${hypitRelease}.`);
+  }
+  return new LocalHostClient(started);
 }

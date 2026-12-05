@@ -1,3 +1,4 @@
+import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +8,7 @@ import {
 } from "../index.js";
 import { encodeInvocation, invocationContentType } from "./transport.js";
 
-type Destination = { readonly origin: string; readonly token: string };
+type Destination = { readonly origin: string; readonly token: string; readonly socket?: string };
 export type NodeExecutionHostDestination = Destination | (() => Promise<Destination>);
 
 function localDestination(endpoint: Destination): Destination {
@@ -15,7 +16,54 @@ function localDestination(endpoint: Destination): Destination {
   if (origin.origin !== endpoint.origin || origin.protocol !== "http:" || origin.hostname !== "127.0.0.1") {
     throw new Error("Execution Host requires a local loopback origin.");
   }
-  return { origin: origin.origin, token: endpoint.token };
+  return {
+    origin: origin.origin,
+    token: endpoint.token,
+    ...(endpoint.socket === undefined ? {} : { socket: endpoint.socket }),
+  };
+}
+
+function sendOverSocket(
+  socketPath: string,
+  path: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | AsyncIterable<Uint8Array> | undefined,
+  signal?: AbortSignal,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      socketPath,
+      path,
+      method,
+      headers: { host: "127.0.0.1", ...headers },
+      ...(signal === undefined ? {} : { signal }),
+    }, (res) => {
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) {
+        if (Array.isArray(value)) {
+          for (const item of value) responseHeaders.append(key, item);
+        } else if (value !== undefined) {
+          responseHeaders.set(key, value);
+        }
+      }
+      const status = res.statusCode ?? 500;
+      const bodyInit = method === "HEAD" || status === 204 || status === 304
+        ? null
+        : Readable.toWeb(res) as ReadableStream<Uint8Array>;
+      resolve(new Response(bodyInit, { status, headers: responseHeaders }));
+    });
+    req.once("error", reject);
+    if (body === undefined) {
+      req.end();
+    } else if (typeof body === "string") {
+      req.end(body);
+    } else {
+      const source = Readable.from(body);
+      source.once("error", (error) => req.destroy(error));
+      source.pipe(req);
+    }
+  });
 }
 type RequestOptions = { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal };
 type EnvironmentDescription = {
@@ -44,13 +92,28 @@ export class NodeExecutionHostClient {
     const endpoint = typeof this.#endpoint === "function" ? localDestination(await this.#endpoint()) : this.#endpoint;
     const url = new URL(path, endpoint.origin);
     if (url.origin !== endpoint.origin) throw new Error("Execution request left the Host origin.");
-    const headers = { authorization: `Bearer ${endpoint.token}` };
-    const body = upload === undefined
-      ? options.body === undefined ? {} : { body: JSON.stringify(options.body), headers: { ...headers, "content-type": "application/json" } }
-      : { body: Readable.toWeb(Readable.from(upload)) as ReadableStream<Uint8Array>, duplex: "half" as const,
-          headers: { ...headers, "content-type": invocationContentType } };
-    const response = await fetch(url, { method: options.method ?? "GET", redirect: "error", headers,
-      ...body, ...(options.signal === undefined ? {} : { signal: options.signal }) });
+    const headers: Record<string, string> = { authorization: `Bearer ${endpoint.token}` };
+    const method = options.method ?? "GET";
+    let response: Response;
+    if (endpoint.socket !== undefined) {
+      const socketPathTarget = `${url.pathname}${url.search}`;
+      if (upload !== undefined) {
+        headers["content-type"] = invocationContentType;
+        response = await sendOverSocket(endpoint.socket, socketPathTarget, method, headers, upload, options.signal);
+      } else if (options.body !== undefined) {
+        headers["content-type"] = "application/json";
+        response = await sendOverSocket(endpoint.socket, socketPathTarget, method, headers, JSON.stringify(options.body), options.signal);
+      } else {
+        response = await sendOverSocket(endpoint.socket, socketPathTarget, method, headers, undefined, options.signal);
+      }
+    } else {
+      const body = upload === undefined
+        ? options.body === undefined ? {} : { body: JSON.stringify(options.body), headers: { ...headers, "content-type": "application/json" } }
+        : { body: Readable.toWeb(Readable.from(upload)) as ReadableStream<Uint8Array>, duplex: "half" as const,
+            headers: { ...headers, "content-type": invocationContentType } };
+      response = await fetch(url, { method, redirect: "error", headers,
+        ...body, ...(options.signal === undefined ? {} : { signal: options.signal }) });
+    }
     if (!response.ok) {
       const error = await response.json().catch(() => undefined) as
         { error?: string; code?: string; category?: string; owner?: string; retryAfterMs?: number } | undefined;

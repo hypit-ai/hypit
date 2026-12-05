@@ -2,12 +2,17 @@
 import { realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { semanticDocumentRoute, type ApplicationProjection } from "@hypit/application";
-import { ExecutionHostError } from "@hypit/execution/node";
+import {
+  semanticDocumentRoute,
+  type AgentHandoffEntry,
+  type ApplicationProjection,
+  type SurfaceContextObservation,
+} from "@hypit/application";
+import { ExecutionHostError, NodeExecutionHostClient } from "@hypit/execution/node";
 import { exitStatus, hypitError } from "@hypit/project";
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
 import { canvasCommand } from "./cli/canvas.js";
-import { LocalHostError, connectLocalHost } from "./cli/client.js";
+import { LocalHostError, connectLocalHost, stopLocalHost } from "./cli/client.js";
 import { authCommand, executionCommand } from "./cli/execution.js";
 import { CliUsageError, type CliResult } from "./cli/io.js";
 import { nleCommand, projectRoot } from "./cli/nle.js";
@@ -16,7 +21,9 @@ import { openBrowser } from "./cli/terminal.js";
 const usage = `Usage: hypit <command> [options]
 
   open [project|file.svml|file.canvas.json] [--no-open]
-  host start|status [--port <port>]
+  context [--project <directory>] [--surface <id>]
+  inbox [list|claim|dismiss] [<handoff-id>] [--project <directory>] [--all]
+  host start|status|stop [--port <port>] [--force]
   project list
   project create <name> [--dir <parent>] [--root <directory>]
   project init [directory] [--name <name>]
@@ -54,13 +61,23 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...common,
     ...(group !== "transcript" ? { "endpoint-file": { type: "string" } } as const : {}),
     ...(group === "open" ? { "no-open": { type: "boolean" } } as const : {}),
+    ...(group === "context" ? { project: { type: "string" }, surface: { type: "string" } } as const : {}),
+    ...(group === "inbox" ? { project: { type: "string" }, all: { type: "boolean" }, "claimed-by": { type: "string" } } as const : {}),
     ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
     ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
     ...(group === "transcript" ? {
       words: { type: "string" }, start: { type: "string" }, end: { type: "string" }, to: { type: "string" },
     } as const : {}),
     ...(action === "start" ? { port: { type: "string" } } as const : {}),
-    ...(group === "host" && action === "start" ? { "execution-endpoint-file": { type: "string" } } as const : {}),
+    ...(group === "host" && action === "stop" ? { force: { type: "boolean" } } as const : {}),
+    ...(group === "host" && action === "start" ? {
+      "execution-endpoint-file": { type: "string" },
+      "hypihub-credential-slot": { type: "string" },
+      "hypihub-client-id": { type: "string" },
+      "hypihub-scopes": { type: "string" },
+    } as const : {}),
+    ...((group === "auth" || (group === "execution" && !["start", "status"].includes(action)))
+      ? { "execution-endpoint-file": { type: "string" } } as const : {}),
     ...(group === "execution" && action === "start" ? {
       "data-root": { type: "string" },
       "hypihub-credential-slot": { type: "string" },
@@ -99,12 +116,19 @@ async function command(args: string[]): Promise<void> {
   }
 
   const isTopLevelOpen = group === "open";
-  const action = isTopLevelOpen ? "open" : maybeAction;
-  const rest = isTopLevelOpen ? args.slice(1) : tail;
+  const isTopLevelContext = group === "context";
+  const isDefaultInboxList = group === "inbox" && (maybeAction === undefined || maybeAction.startsWith("-"));
+  const action = isTopLevelOpen ? "open"
+    : isTopLevelContext ? "context"
+    : isDefaultInboxList ? "list"
+    : maybeAction;
+  const rest = isTopLevelOpen || isTopLevelContext || isDefaultInboxList ? args.slice(1) : tail;
 
   const actions: Readonly<Record<string, readonly string[]>> = {
     open: ["open"],
-    host: ["start", "status"],
+    context: ["context"],
+    inbox: ["list", "claim", "dismiss"],
+    host: ["start", "status", "stop"],
     project: ["list", "create", "init", "inspect"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "resource"],
@@ -122,6 +146,7 @@ async function command(args: string[]): Promise<void> {
   };
   const [subject, canvasNode] = positionals;
   const takesSubject = group === "open"
+    || (group === "inbox" && (action === "claim" || action === "dismiss"))
     || group === "canvas"
     || group === "nle"
     || (group === "project" && action !== "list")
@@ -130,6 +155,9 @@ async function command(args: string[]): Promise<void> {
   const takesNode = group === "canvas" && ["node", "history", "quote", "invoke", "adopt"].includes(action);
   if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
   if ((group === "nle" || group === "canvas") && subject === undefined) throw new CliUsageError(group + " requires a document path.");
+  if (group === "inbox" && (action === "claim" || action === "dismiss") && subject === undefined) {
+    throw new CliUsageError(`inbox ${action} requires a handoff id.`);
+  }
   if (group === "project" && action === "create" && subject === undefined) throw new CliUsageError("project create requires a project name.");
   const endpointFile = text("endpoint-file");
   const endpoint = endpointFile === undefined ? {} : { path: resolve(endpointFile) };
@@ -139,6 +167,24 @@ async function command(args: string[]): Promise<void> {
   function output(result: CliResult) {
     process.stdout.write((!values.json && result.text !== undefined ? result.text : JSON.stringify(result.value, null, 2)) + "\n");
     if (result.failed) process.exitCode = 1;
+  }
+
+  if (group === "host" && action === "stop") {
+    const interruption = new AbortController();
+    const interrupt = () => interruption.abort(new Error("Interrupted."));
+    process.once("SIGINT", interrupt);
+    try {
+      const stopped = await stopLocalHost({ ...endpoint, force: values.force === true }, interruption.signal);
+      output(stopped === undefined
+        ? { value: { status: "stopped" }, text: "Hypit Host is already stopped." }
+        : {
+            value: { status: "stopped", instance: stopped.instance, release: stopped.release, process: stopped.process },
+            text: `Stopped Hypit Host (release ${stopped.release} · process ${stopped.process}).`,
+          });
+    } finally {
+      process.off("SIGINT", interrupt);
+    }
+    return;
   }
 
   if (group === "host" || group === "execution" && ["start", "status"].includes(action)) {
@@ -151,12 +197,18 @@ async function command(args: string[]): Promise<void> {
             value: {
               status: "running",
               origin: current.origin,
+              ...(current.socket === undefined ? {} : { socket: current.socket }),
               instance: current.instance,
               release: current.release,
+              ...(current.protocolVersion === undefined ? {} : { protocolVersion: current.protocolVersion }),
               process: current.process,
               ...(current.home === undefined ? {} : { home: current.home }),
             },
-            text: `${current.origin}\nrelease ${current.release} · process ${current.process}`,
+            text: [
+              current.socket ?? current.origin,
+              `http ${current.origin}`,
+              `release ${current.release} · process ${current.process}`,
+            ].join("\n"),
           });
       return;
     }
@@ -175,19 +227,31 @@ async function command(args: string[]): Promise<void> {
       ...(scopes === undefined ? {} : { scopes }),
     };
     const executionEndpointFile = text("execution-endpoint-file");
+    let watch: ReturnType<typeof setInterval> | undefined;
+    let detachSignals: (() => void) | undefined;
+    const onShutdown = () => {
+      if (watch !== undefined) {
+        clearInterval(watch);
+        watch = undefined;
+      }
+      detachSignals?.();
+    };
     const started = service === "execution"
       ? await (await import("./local-execution.js")).startLocalExecution({ ...endpoint, port: port ?? 0,
           ...(dataRoot === undefined ? {} : { dataRoot: resolve(dataRoot) }),
           ...(Object.keys(oauth).length ? { oauth } : {}) })
       : await (await import("./local-application.js")).startLocalApplication({ ...endpoint,
           ...(port === undefined ? {} : { port }),
-          ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }) });
+          ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
+          ...(Object.keys(oauth).length ? { oauth } : {}),
+          onShutdown });
     const close = started.close;
     if (close !== undefined) {
       let closing = false;
       const shutdown = () => {
         if (closing) return;
         closing = true;
+        onShutdown();
         void close().catch(error => {
           process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
           process.exitCode = 1;
@@ -195,21 +259,37 @@ async function command(args: string[]): Promise<void> {
       };
       process.once("SIGINT", shutdown);
       process.once("SIGTERM", shutdown);
+      detachSignals = () => {
+        process.off("SIGINT", shutdown);
+        process.off("SIGTERM", shutdown);
+      };
       if (service === "application" && endpoint.path !== undefined) {
         // An explicitly selected Host lives exactly as long as its endpoint record.
         const instance = started.endpoint.instance;
-        const watch = setInterval(() => {
+        watch = setInterval(() => {
           void readLocalServiceEndpoint(service, endpoint).then((current) => {
             if (current?.instance === instance) return;
-            clearInterval(watch);
             shutdown();
           });
         }, 1_000);
+        watch.unref();
       }
     }
     const path = localServiceEndpointPath(service, endpoint);
-    output({ value: { origin: started.endpoint.origin, path, ...(started.endpoint.home === undefined ? {} : { home: started.endpoint.home }) },
-      text: `${name} ${started.endpoint.origin}\n${path}${started.endpoint.home === undefined ? "" : `\n${started.endpoint.home}`}` });
+    output({
+      value: {
+        origin: started.endpoint.origin,
+        ...(started.endpoint.socket === undefined ? {} : { socket: started.endpoint.socket }),
+        path,
+        ...(started.endpoint.home === undefined ? {} : { home: started.endpoint.home }),
+      },
+      text: [
+        `${name} ${started.endpoint.socket ?? started.endpoint.origin}`,
+        `http ${started.endpoint.origin}`,
+        path,
+        ...(started.endpoint.home === undefined ? [] : [started.endpoint.home]),
+      ].join("\n"),
+    });
     return;
   }
 
@@ -224,8 +304,24 @@ async function command(args: string[]): Promise<void> {
       return;
     }
     if (group === "auth" || group === "execution") {
-      const { connectLocalExecution } = await import("./local-execution.js");
-      const host = await connectLocalExecution(endpoint, signal);
+      const explicitExecutionEndpoint = text("execution-endpoint-file");
+      const targetStandaloneExecution = explicitExecutionEndpoint !== undefined
+        || (endpoint.path !== undefined && await readLocalServiceEndpoint("execution", endpoint) !== undefined);
+      let host: NodeExecutionHostClient;
+      if (targetStandaloneExecution) {
+        const { connectLocalExecution } = await import("./local-execution.js");
+        host = await connectLocalExecution(
+          explicitExecutionEndpoint === undefined ? endpoint : { path: resolve(explicitExecutionEndpoint) },
+          signal,
+        );
+      } else {
+        const localHost = await connectLocalHost(endpoint, signal);
+        host = new NodeExecutionHostClient({
+          origin: localHost.endpoint.origin,
+          token: localHost.endpoint.token,
+          ...(localHost.endpoint.socket === undefined ? {} : { socket: localHost.endpoint.socket }),
+        });
+      }
       if (group === "auth") {
         output(await authCommand(host, action, { ...environmentOption, manual: values.manual === true, noOpen: values["no-open"] === true }, signal));
       } else {
@@ -243,6 +339,63 @@ async function command(args: string[]): Promise<void> {
     }
 
     const host = await connectLocalHost(endpoint, signal);
+    if (group === "context") {
+      const params = new URLSearchParams();
+      const projectPath = text("project");
+      if (projectPath !== undefined) {
+        const root = await projectRoot(resolve(projectPath));
+        const app = await host.request<ApplicationProjection>("/api/application", { signal });
+        const matched = app.projects.find((item) => item.root === root);
+        params.set("projectId", matched?.id ?? projectPath);
+      }
+      const surface = text("surface");
+      if (surface !== undefined) params.set("surfaceId", surface);
+      const query = params.size > 0 ? `?${params.toString()}` : "";
+      const { contexts } = await host.request<{ readonly contexts: readonly SurfaceContextObservation[] }>(`/api/application/context${query}`, { signal });
+      const textOut = contexts.length === 0
+        ? "No active Surfaces."
+        : contexts.map((ctx) =>
+          `${ctx.focused ? "*" : " "} ${ctx.surfaceId}  ${ctx.projectId} · ${ctx.product}${ctx.document ? ` (${ctx.document})` : ""}`).join("\n");
+      output({ value: contexts, text: textOut });
+      return;
+    }
+    if (group === "inbox") {
+      if (action === "list") {
+        const params = new URLSearchParams();
+        if (values.all === true) params.set("status", "all");
+        const projectPath = text("project");
+        if (projectPath !== undefined) {
+          const root = await projectRoot(resolve(projectPath));
+          const app = await host.request<ApplicationProjection>("/api/application", { signal });
+          const matched = app.projects.find((item) => item.root === root);
+          params.set("projectId", matched?.id ?? projectPath);
+        }
+        const query = params.size > 0 ? `?${params.toString()}` : "";
+        const { handoffs } = await host.request<{ readonly handoffs: readonly AgentHandoffEntry[] }>(`/api/application/handoffs${query}`, { signal });
+        const textOut = handoffs.length === 0
+          ? "No pending handoffs."
+          : handoffs.map((item) =>
+            `${item.id}  [${item.status}] ${item.kind}  ${item.route}${item.prompt ? `\n  ${item.prompt}` : ""}`).join("\n");
+        output({ value: handoffs, text: textOut });
+        return;
+      }
+      if (action === "claim") {
+        const claimedBy = text("claimed-by");
+        const claimed = await host.request<AgentHandoffEntry>(`/api/application/handoffs/${encodeURIComponent(subject!)}/claim`, {
+          method: "POST",
+          body: claimedBy === undefined ? {} : { claimedBy },
+          signal,
+        });
+        output({ value: claimed, text: `${claimed.id}  [claimed] ${claimed.kind}  ${claimed.route}` });
+        return;
+      }
+      const dismissed = await host.request<AgentHandoffEntry>(`/api/application/handoffs/${encodeURIComponent(subject!)}`, {
+        method: "DELETE",
+        signal,
+      });
+      output({ value: dismissed, text: `${dismissed.id}  [dismissed]` });
+      return;
+    }
     if (group === "open") {
       let route = "/new-tab";
       if (subject !== undefined) {

@@ -1,19 +1,31 @@
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  bindApplicationExecutionEnvironment,
   openApplicationExecutionDirectory,
   type ApplicationExecutionAuthStatus,
   type ApplicationExecutionEnvironmentProjection,
   type ApplicationExecutionObserver,
 } from "@hypit/application";
-import { NodeExecutionHostClient } from "@hypit/execution/node";
+import {
+  createNodeExecutionRouter,
+  NodeExecutionHostClient,
+  type NodeExecutionDeployment,
+  type NodeExecutionRouter,
+} from "@hypit/execution/node";
 import { openNodeHypitApplication, openNodeHypitApplicationServer } from "./application-node.js";
 import {
   findNodeHypitApplicationEndpoint, reserveNodeHypitApplicationEndpoint,
   type NodeHypitApplicationEndpointOptions,
 } from "./application-endpoint.js";
-import { findLocalServiceEndpoint, type LocalServiceEndpointOptions } from "./local-endpoint.js";
-import { connectLocalExecution, discoverLocalExecution } from "./local-execution.js";
+import type { OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
+import {
+  findLocalServiceEndpoint,
+  localControlSocketPath,
+  localServiceEndpointPath,
+  type LocalServiceEndpointOptions,
+} from "./local-endpoint.js";
+import { discoverLocalExecution } from "./local-execution.js";
 
 function parseAuthStatus(value: unknown): ApplicationExecutionAuthStatus {
   if (value === "connected" || value === "disconnected" || value === "needs-refresh" || value === "reconnect") {
@@ -22,7 +34,35 @@ function parseAuthStatus(value: unknown): ApplicationExecutionAuthStatus {
   return "unavailable";
 }
 
-function createLocalExecutionObserver(options: LocalServiceEndpointOptions): ApplicationExecutionObserver {
+function createEmbeddedExecutionObserver(deployments: readonly NodeExecutionDeployment[]): ApplicationExecutionObserver {
+  return {
+    async observe(signal) {
+      signal?.throwIfAborted();
+      return await Promise.all(deployments.map(async ({ environment, authorization }): Promise<ApplicationExecutionEnvironmentProjection> => {
+        let authStatus: ApplicationExecutionAuthStatus = "unavailable";
+        if (authorization !== undefined) {
+          try {
+            const auth = await authorization.status();
+            authStatus = parseAuthStatus(auth.status);
+          } catch {
+            // Keep authStatus unavailable if credential inspection fails.
+          }
+        }
+        return { ...environment.projection, online: true, authStatus };
+      }));
+    },
+    async doctor(environmentId, signal) {
+      const deployment = deployments.find((entry) => entry.environment.projection.id === environmentId);
+      if (deployment === undefined) {
+        return [{ severity: "error", code: "environment-unavailable", message: `Execution Environment ${environmentId} is unavailable.` }];
+      }
+      if (deployment.environment.doctor === undefined) return [];
+      return await deployment.environment.doctor(undefined, signal ?? AbortSignal.timeout(8_000));
+    },
+  };
+}
+
+function createExternalExecutionObserver(options: LocalServiceEndpointOptions): ApplicationExecutionObserver {
   async function liveClient(signal?: AbortSignal): Promise<NodeExecutionHostClient | undefined> {
     const endpoint = await findLocalServiceEndpoint("execution", options);
     if (endpoint === undefined) return undefined;
@@ -51,7 +91,7 @@ function createLocalExecutionObserver(options: LocalServiceEndpointOptions): App
     async doctor(environmentId, signal) {
       const client = await liveClient(signal);
       if (client === undefined) {
-        return [{ severity: "warning", code: "execution-stopped", message: "Local ExecutionHost is not running." }];
+        return [{ severity: "warning", code: "execution-stopped", message: "External ExecutionHost is not running." }];
       }
       const env = await client.environment(environmentId, signal);
       try {
@@ -64,8 +104,25 @@ function createLocalExecutionObserver(options: LocalServiceEndpointOptions): App
   };
 }
 
+function resolveIdleTimeoutMs(explicit?: number): number | undefined {
+  if (explicit !== undefined) return explicit > 0 ? explicit : undefined;
+  const raw = process.env.HYPIT_IDLE_TIMEOUT_MS?.trim();
+  if (raw !== undefined && raw.length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed > 0 ? parsed : undefined;
+  }
+  return 10 * 60_000;
+}
+
 export async function startLocalApplication(
-  options: NodeHypitApplicationEndpointOptions & { readonly port?: number; readonly executionEndpointFile?: string },
+  options: NodeHypitApplicationEndpointOptions & {
+    readonly port?: number;
+    readonly socketPath?: string;
+    readonly idleTimeoutMs?: number;
+    readonly onShutdown?: (reason: "handover" | "stop" | "idle") => void;
+    readonly executionEndpointFile?: string;
+    readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
+  },
 ) {
   const deadline = Date.now() + 8_000;
   let reservation;
@@ -82,14 +139,40 @@ export async function startLocalApplication(
   let application: ReturnType<typeof openNodeHypitApplication> | undefined;
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   let execution: ReturnType<typeof openApplicationExecutionDirectory> | undefined;
+  let executionRouter: NodeExecutionRouter | undefined;
   const lifetime = new AbortController();
   try {
-    const execOptions: LocalServiceEndpointOptions = options.executionEndpointFile === undefined
-      ? {}
-      : { path: options.executionEndpointFile };
-    const discover = discoverLocalExecution(execOptions);
-    const observer = createLocalExecutionObserver(execOptions);
-    execution = openApplicationExecutionDirectory([], () => discover, observer);
+    if (options.executionEndpointFile === undefined) {
+      // Unified local Engine: embed the default local Execution Environment directly in ApplicationHost.
+      const { openLocalHypiHubDeployment } = await import("./execution-hypihub.js");
+      const credential = options.oauth === undefined ? undefined
+        : (await import("./hypihub-auth-node.js")).openNodeHypiHubOAuthConnection(options.oauth);
+      const notifyAuthChanged = () => {
+        if (!lifetime.signal.aborted) {
+          void application?.refreshExecution(lifetime.signal).catch(() => undefined);
+        }
+      };
+      const embedded = await openLocalHypiHubDeployment({
+        ...(credential === undefined ? {} : { credential }),
+        onAuthorizationChanged: notifyAuthChanged,
+      });
+      executionRouter = createNodeExecutionRouter({
+        environments: [embedded],
+        onAuthorizationChanged: notifyAuthChanged,
+      });
+      const observer = createEmbeddedExecutionObserver([embedded]);
+      execution = openApplicationExecutionDirectory(
+        [bindApplicationExecutionEnvironment(embedded.environment)],
+        undefined,
+        observer,
+      );
+    } else {
+      const execOptions: LocalServiceEndpointOptions = { path: options.executionEndpointFile };
+      const discover = discoverLocalExecution(execOptions);
+      const observer = createExternalExecutionObserver(execOptions);
+      execution = openApplicationExecutionDirectory([], () => discover, observer);
+    }
+
     const localHtmlVideo = {
       ...(process.env.HYPIT_FFMPEG_PATH?.trim() ? { ffmpegPath: process.env.HYPIT_FFMPEG_PATH.trim() } : {}),
       ...(process.env.HYPIT_FFPROBE_PATH?.trim() ? { ffprobePath: process.env.HYPIT_FFPROBE_PATH.trim() } : {}),
@@ -99,40 +182,43 @@ export async function startLocalApplication(
     application = openNodeHypitApplication({ localHtmlVideo, execution, closeExecution: true });
     const explicitPort = options.port !== undefined;
     const port = options.port ?? application.settings().preferredPort;
+    const endpointFile = localServiceEndpointPath("application", options);
+    const socketPath = options.socketPath ?? localControlSocketPath(endpointFile);
+    const idleTimeoutMs = resolveIdleTimeoutMs(options.idleTimeoutMs);
+    let closeHost: (() => Promise<void>) | undefined;
     server = openNodeHypitApplicationServer({
       application,
       port,
       allowPortFallback: !explicitPort,
+      socketPath,
+      ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
+      onShutdownRequested: (reason) => {
+        void closeHost?.().catch(() => undefined).finally(() => {
+          options.onShutdown?.(reason);
+        });
+      },
       localHtmlVideo,
+      ...(executionRouter === undefined ? {} : { executionAdapter: executionRouter }),
     });
     const selectedServer = server;
     const selectedApplication = application;
-    const publication = await reservation.publish(await server.listen());
-
-    // Non-blocking local ExecutionHost discovery & default background bootstrap.
-    // Closing ApplicationHost intentionally preserves ExecutionHost so in-flight jobs finish.
-    void (async () => {
+    const selectedExecutionRouter = executionRouter;
+    closeHost = async () => {
+      lifetime.abort();
       try {
-        if (options.executionEndpointFile === undefined) {
-          await connectLocalExecution(execOptions, lifetime.signal);
-        }
-        await selectedApplication.refreshExecution(lifetime.signal);
-      } catch {
-        // Non-fatal: authoring and NLE workflows remain usable even if ExecutionHost is offline.
+        await selectedServer.close();
+        await selectedApplication.close();
+        if (selectedExecutionRouter !== undefined) await selectedExecutionRouter.closeDeployments();
+      } finally {
+        await reservation.close();
       }
-    })();
+    };
+    await selectedApplication.refreshExecution(lifetime.signal).catch(() => undefined);
+    const publication = await reservation.publish(await selectedServer.listen());
 
     return {
       endpoint: publication.endpoint,
-      close: async () => {
-        lifetime.abort();
-        try {
-          await selectedServer.close();
-          await selectedApplication.close();
-        } finally {
-          await reservation.close();
-        }
-      },
+      close: closeHost,
     };
   } catch (error) {
     lifetime.abort();
@@ -140,6 +226,7 @@ export async function startLocalApplication(
       if (server !== undefined) await server.close();
       if (application !== undefined) await application.close();
       else await execution?.close();
+      if (executionRouter !== undefined) await executionRouter.closeDeployments();
     } finally {
       await reservation.close();
     }
