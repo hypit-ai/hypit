@@ -7,8 +7,6 @@ references. Agents, applications, CLIs and project programs use owner Services a
 Typed references, Publications, adoption and Published Surfaces connect owners while preserving their
 individual meanings and lifecycles.
 
-The [architecture walkthrough](design/package-architecture.md) connects project files, package contracts and
-source code to the editable timeline. The [design index](design/README.md) leads to the owner specifications.
 Repository work follows [AGENTS.md](AGENTS.md).
 
 The authoring and delivery path separates source, editable document and compiled programs.
