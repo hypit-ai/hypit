@@ -10,6 +10,15 @@ export function nodeHypitDataRoot(): string {
   return join(xdgDataHome && isAbsolute(xdgDataHome) ? xdgDataHome : join(homedir(), ".local", "share"), "hypit");
 }
 
+export function nodeHypitCacheRoot(): string {
+  const override = process.env.HYPIT_CACHE_ROOT?.trim();
+  if (override && override.length > 0) return resolve(override);
+  if (process.platform === "darwin") return join(homedir(), "Library", "Caches", "Hypit");
+  if (process.platform === "win32") return join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Hypit", "cache");
+  const xdgCacheHome = process.env.XDG_CACHE_HOME;
+  return join(xdgCacheHome && isAbsolute(xdgCacheHome) ? xdgCacheHome : join(homedir(), ".cache"), "hypit");
+}
+
 export function nodeHypitDefaultProjectsDir(): string {
   const override = process.env.HYPIT_PROJECTS_DIR?.trim();
   if (override && override.length > 0) return resolve(override);

@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { realpath, stat } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
-  semanticDocumentRoute,
+  workspaceRoute,
   type AgentHandoffEntry,
   type ApplicationProjection,
   type SurfaceContextObservation,
 } from "@hypit/application";
 import { ExecutionHostError, NodeExecutionHostClient } from "@hypit/execution/node";
-import { exitStatus, hypitError } from "@hypit/project";
+import { defaultProjectWorkspaceMode, exitStatus, hypitError, type ProjectWorkspaceMode } from "@hypit/project";
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
 import { canvasCommand } from "./cli/canvas.js";
 import { LocalHostError, connectLocalHost, stopLocalHost } from "./cli/client.js";
@@ -20,7 +20,7 @@ import { openBrowser } from "./cli/terminal.js";
 
 const usage = `Usage: hypit <command> [options]
 
-  open [project|file.svml|file.canvas.json] [--no-open]
+  open [project] [--mode canvas|timeline|comments] [--no-open]
   context [--project <directory>] [--surface <id>]
   inbox [list|claim|dismiss] [<handoff-id>] [--project <directory>] [--all]
   host start|status|stop [--port <port>] [--force]
@@ -60,7 +60,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
   const options = {
     ...common,
     ...(group !== "transcript" ? { "endpoint-file": { type: "string" } } as const : {}),
-    ...(group === "open" ? { "no-open": { type: "boolean" } } as const : {}),
+    ...(group === "open" ? { "no-open": { type: "boolean" }, mode: { type: "string" } } as const : {}),
     ...(group === "context" ? { project: { type: "string" }, surface: { type: "string" } } as const : {}),
     ...(group === "inbox" ? { project: { type: "string" }, all: { type: "boolean" }, "claimed-by": { type: "string" } } as const : {}),
     ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
@@ -398,26 +398,26 @@ async function command(args: string[]): Promise<void> {
     }
     if (group === "open") {
       let route = "/new-tab";
+      const requestedMode = text("mode");
+      if (requestedMode !== undefined && requestedMode !== "canvas" && requestedMode !== "timeline" && requestedMode !== "comments") {
+        throw new CliUsageError("hypit open --mode must be canvas, timeline or comments.");
+      }
       if (subject !== undefined) {
         const resolvedTarget = await realpath(resolve(subject));
         const info = await stat(resolvedTarget);
+        let root: string;
+        let inferredMode: ProjectWorkspaceMode | undefined;
         if (info.isDirectory()) {
-          const registered = await host.registerProject(resolvedTarget, signal);
-          route = `/projects/${encodeURIComponent(registered.id)}`;
+          root = resolvedTarget;
         } else if (info.isFile()) {
           const lower = resolvedTarget.toLowerCase();
-          const segment = lower.endsWith(".svml") ? "nle" : lower.endsWith(".canvas.json") ? "canvas" : undefined;
-          if (segment === undefined) throw new CliUsageError("hypit open supports a project directory, .svml or .canvas.json file.");
-          const root = await projectRoot(dirname(resolvedTarget));
-          const local = relative(root, resolvedTarget);
-          if (local === "" || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) {
-            throw new CliUsageError("Choose a document inside a Hypit project.");
-          }
-          const registered = await host.registerProject(root, signal);
-          route = semanticDocumentRoute(registered.id, segment, local.split(sep).join("/"));
+          inferredMode = lower.endsWith(".svml") ? "timeline" : lower.endsWith(".json") ? "canvas" : undefined;
+          root = await projectRoot(dirname(resolvedTarget));
         } else {
           throw new CliUsageError(`Unsupported target ${subject}.`);
         }
+        const registered = await host.registerProject(root, signal);
+        route = workspaceRoute(registered.id, (requestedMode as ProjectWorkspaceMode | undefined) ?? inferredMode ?? defaultProjectWorkspaceMode);
       }
       const semanticUrl = new URL(route, host.endpoint.origin).href;
       const bootstrap = await host.bootstrapUrl(route, signal);

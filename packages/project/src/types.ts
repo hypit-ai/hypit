@@ -2,6 +2,19 @@ import type { ExecutionClientLease } from "@hypit/execution";
 
 export const projectManifestFormat = "hypit.project";
 
+export const projectTimelineFile = "timeline.svml";
+export const projectCanvasFile = "canvas.json";
+export const projectCommentsFile = "comments.json";
+
+export type ProjectWorkspaceMode = "canvas" | "timeline" | "comments";
+export const defaultProjectWorkspaceMode: ProjectWorkspaceMode = "timeline";
+
+export type ProjectCanonicalFiles = {
+  readonly timeline: boolean;
+  readonly canvas: boolean;
+  readonly comments: boolean;
+};
+
 export type ProjectStandardLibrarySelection = "default" | "none";
 
 export type ProjectPackageSelection = {
@@ -14,22 +27,6 @@ export type ProjectManifest = {
   readonly name: string;
   readonly standardLibrary?: ProjectStandardLibrarySelection;
   readonly packages: readonly ProjectPackageSelection[];
-};
-
-/** One owner's document kind, declared by the distribution that composes the owner. */
-export type ProjectDocumentKind = {
-  readonly owner: string;
-  readonly suffix: string;
-  /** Reads the display title of one document; the file name is used when absent or unreadable. */
-  readonly title?: (address: string) => Promise<string | undefined>;
-};
-
-export type ProjectDiscoveredDocument = {
-  readonly owner: string;
-  readonly path: string;
-  readonly title: string;
-  readonly modifiedAt: string;
-  readonly open: boolean;
 };
 
 export type HypitPackageContribution = {

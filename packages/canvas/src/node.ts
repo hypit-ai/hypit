@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InvocationAddress } from "@hypit/execution";
-import type { ProjectHost, ProjectHostContext, ProjectOwnerProvider } from "@hypit/project";
+import { projectCanvasFile, type ProjectHost, type ProjectHostContext, type ProjectOwnerProvider } from "@hypit/project";
 import { CanvasError, encodeCanvas, readAddress, readSelection, record, identity, text } from "./document.js";
 import { mediaReaders } from "./dependencies.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
@@ -69,13 +69,31 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
 };
 
 export async function createNodeCanvas(project: ProjectHost, path: string, name: string): Promise<void> {
-  if (!path.endsWith(".canvas.json")) throw new CanvasError("invalid-path", "Canvas path must end in .canvas.json.");
+  if (!path.endsWith(".json")) throw new CanvasError("invalid-path", "Canvas path must end in .json.");
   const contents = encodeCanvas({ format: "hypit.canvas", id: "canvas-" + randomUUID(), name: text(name, "Canvas name"),
     nodes: [], layout: {}, results: {} });
   await writeNewDocument(await prepareProjectDestination(project.boundary.root, path), contents);
 }
 
-export async function openNodeCanvas(project: ProjectHost, path: string) {
+/** Ensures the project's canonical canvas file exists, lazily creating an empty board when absent. */
+export async function ensureNodeCanvas(
+  project: ProjectHost,
+  path: string = projectCanvasFile,
+  name: string = project.boundary.manifest.name,
+): Promise<string> {
+  try {
+    return await canvasPath(project.boundary.root, path);
+  } catch {
+    try {
+      await createNodeCanvas(project, path, name);
+    } catch (error) {
+      if (!(error instanceof CanvasError) || error.code !== "destination-exists") throw error;
+    }
+    return await canvasPath(project.boundary.root, path);
+  }
+}
+
+export async function openNodeCanvas(project: ProjectHost, path: string = projectCanvasFile) {
   const document = await canvasPath(project.boundary.root, path);
   const lease = await project.documents.open(canvasOwnerProvider, document);
   const { service, operations, reconcile, settled } = lease.service;

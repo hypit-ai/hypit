@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
-import type { ProjectHost } from "@hypit/project";
+import {
+  defaultProjectWorkspaceMode,
+  type ProjectHost,
+  type ProjectWorkspaceMode,
+} from "@hypit/project";
 import {
   ApplicationExecutionDirectory,
   openApplicationExecutionDirectory,
@@ -9,6 +13,7 @@ import type {
   AgentHandoffEntry,
   AgentHandoffInput,
   AgentHandoffStatus,
+  ApplicationCapabilities,
   ApplicationEvent,
   ApplicationEventListener,
   ApplicationProductProvider,
@@ -35,6 +40,7 @@ type ProjectEntry = {
   readonly id: ApplicationProjectId;
   readonly key: string;
   readonly host: ProjectHost;
+  readonly unsubscribeHost: () => void;
   readonly leases: Set<ApplicationProjectLeaseHandle>;
   readonly sessions: Set<ApplicationProductSessionHandle>;
 };
@@ -72,6 +78,9 @@ export type OpenApplicationHostOptions = {
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   readonly state?: ApplicationStateStore;
+  readonly capabilities?: ApplicationCapabilities;
+  /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
+  readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
 };
 
 function productIdentity(value: string): void {
@@ -203,25 +212,32 @@ function extractDocumentInput(input: unknown): string | undefined {
   return typeof doc === "string" && doc.trim().length > 0 ? doc.trim() : undefined;
 }
 
+export function workspaceRoute(projectId: ApplicationProjectId, mode?: ProjectWorkspaceMode): string {
+  const base = `/projects/${encodeURIComponent(projectId)}`;
+  return mode === undefined ? base : `${base}/${mode}`;
+}
+
+export function workspaceSurfaceDescriptor(
+  projectId: ApplicationProjectId,
+  mode: ProjectWorkspaceMode = defaultProjectWorkspaceMode,
+  product?: string,
+  document?: string,
+): SurfaceDescriptor {
+  return {
+    kind: "workspace",
+    route: workspaceRoute(projectId, mode),
+    parent: "/new-tab",
+    projectId,
+    mode,
+    ...(product === undefined ? {} : { product }),
+    ...(document === undefined ? {} : { document }),
+    presentation: "new-surface",
+  };
+}
+
 export function semanticDocumentRoute(projectId: ApplicationProjectId, segment: string, document: string): string {
   const encodedPath = document.split("/").map((part) => encodeURIComponent(part)).join("/");
   return `/projects/${encodeURIComponent(projectId)}/${encodeURIComponent(segment)}/${encodedPath}/`;
-}
-
-export function workbenchSurfaceDescriptor(
-  projectId: ApplicationProjectId,
-  segment: string,
-  document: string,
-): SurfaceDescriptor {
-  return {
-    kind: "workbench",
-    route: semanticDocumentRoute(projectId, segment, document),
-    parent: `/projects/${encodeURIComponent(projectId)}`,
-    projectId,
-    product: segment,
-    document,
-    presentation: "new-surface",
-  };
 }
 
 function normalizeSurfaceId(surfaceId?: string): string | undefined {
@@ -249,6 +265,8 @@ export class ApplicationHost {
   readonly #closeExecution: boolean;
   readonly #projectProvider: ApplicationProjectProvider;
   readonly #state: ApplicationStateStore;
+  readonly #capabilities: ApplicationCapabilities;
+  readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
   readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
@@ -270,6 +288,8 @@ export class ApplicationHost {
   constructor(options: OpenApplicationHostOptions) {
     this.#projectProvider = options.projects;
     this.#state = options.state ?? createMemoryStateStore();
+    this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
+    this.#ensureDocument = options.ensureDocument;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.#unsubscribeExecution = this.execution.subscribe(() =>
@@ -481,10 +501,21 @@ export class ApplicationHost {
           await host.close();
           throw new Error("ApplicationHost closed while opening a Project Boundary.");
         }
+        const unsubscribeHost = host.subscribe((event) => {
+          if (event.kind === "picture.cache") {
+            this.#emit({
+              kind: "picture.cache",
+              project: persisted.id,
+              ...(event.composition === undefined ? {} : { composition: event.composition }),
+              invalidated: ["application"],
+            });
+          }
+        });
         const entry: ProjectEntry = {
           id: persisted.id,
           key: identified.key,
           host,
+          unsubscribeHost,
           leases: new Set(),
           sessions: new Set(),
         };
@@ -556,6 +587,7 @@ export class ApplicationHost {
 
   async #closeUnusedProject(entry: ProjectEntry): Promise<void> {
     if (entry.leases.size > 0 || entry.sessions.size > 0 || !this.#projects.has(entry.key)) return;
+    entry.unsubscribeHost();
     this.#projects.delete(entry.key);
     this.#projectsById.delete(entry.id);
     const closing = entry.host.close().finally(() => {
@@ -584,6 +616,10 @@ export class ApplicationHost {
     const provider = this.#products.get(input.product);
     if (provider === undefined) throw new Error(`Application Product Provider ${input.product} is not registered.`);
     const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
+    const document = extractDocumentInput(input.input);
+    if (document !== undefined && this.#ensureDocument !== undefined) {
+      await this.#ensureDocument(project.host, input.product, document);
+    }
     const session = await provider.open(project.host, input.input);
     if (session === null || typeof session !== "object" || typeof session.close !== "function") {
       throw new Error(`Application Product Provider ${input.product} returned an invalid session.`);
@@ -598,10 +634,10 @@ export class ApplicationHost {
     }
     const handle = `session_${randomUUID()}`;
     const surfaceId = normalizedSurfaceId ?? `surface_${randomUUID()}`;
-    const document = extractDocumentInput(input.input);
     const segment = productRouteSegment(provider);
-    const route = document === undefined ? undefined : semanticDocumentRoute(project.id, segment, document);
-    const surface = document === undefined ? undefined : workbenchSurfaceDescriptor(project.id, segment, document);
+    const mode: ProjectWorkspaceMode = segment === "canvas" ? "canvas" : "timeline";
+    const route = workspaceRoute(project.id, mode);
+    const surface = workspaceSurfaceDescriptor(project.id, mode, segment, document);
     const semanticKey = input.browser && document !== undefined
       ? semanticSessionKey(project.id, input.product, document, normalizedSurfaceId)
       : undefined;
@@ -940,6 +976,15 @@ export class ApplicationHost {
     return this.closeProduct(handle);
   }
 
+  notifyProjectsChanged(projectId?: ApplicationProjectId): void {
+    if (this.#closed) return;
+    this.#emit({
+      kind: "projects.changed",
+      ...(projectId === undefined ? {} : { project: projectId }),
+      invalidated: ["application"],
+    });
+  }
+
   observe(): ApplicationProjection {
     const persisted = this.#state.listProjects();
     const seen = new Set<string>();
@@ -968,6 +1013,7 @@ export class ApplicationHost {
       return time !== 0 ? time : left.name.localeCompare(right.name);
     });
     return {
+      capabilities: this.#capabilities,
       settings: this.#state.settings(),
       products: [...this.#products.values()].map((provider) => ({
         product: provider.product,

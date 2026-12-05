@@ -1,4 +1,11 @@
 export type * from "./types.js";
+export {
+  defaultProjectWorkspaceMode,
+  projectCanvasFile,
+  projectCommentsFile,
+  projectManifestFormat,
+  projectTimelineFile,
+} from "./types.js";
 export * from "./errors.js";
 export {
   assertNpmPackageName,
@@ -27,7 +34,7 @@ export {
   ProjectHost,
   openProjectHost,
   type OpenProjectHostOptions,
-  type ProjectDocumentDiscovery,
+  type ProjectCanonicalFileObserver,
   type ProjectHostContext,
   type ProjectHostEvent,
   type ProjectHostEventListener,

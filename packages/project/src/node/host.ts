@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media-asset/service";
 import {
   openNodeProjectMediaService,
@@ -10,15 +10,31 @@ import {
 import {
   openProjectHost,
   openProjectResourceGateway,
+  projectCanvasFile,
+  projectCommentsFile,
+  projectTimelineFile,
+  type ProjectCanonicalFiles,
   type ProjectExecutionClient,
-  type ProjectDocumentKind,
   type ProjectExecutionDiscovery,
   type ProjectHost,
 } from "../index.js";
 import { readNodeProjectManifest } from "./manifest.js";
 import { loadNodeProjectPackageEnvironment, type BundledNodeHypitPackage } from "./packages.js";
 import { createNodeProjectFiles } from "./files.js";
-import { discoverNodeProjectDocuments } from "./discovery.js";
+
+async function filePresent(root: string, relativePath: string): Promise<boolean> {
+  const info = await stat(join(root, relativePath)).catch(() => undefined);
+  return info !== undefined && info.isFile();
+}
+
+export async function observeNodeCanonicalFiles(root: string): Promise<ProjectCanonicalFiles> {
+  const [timeline, canvas, comments] = await Promise.all([
+    filePresent(root, projectTimelineFile),
+    filePresent(root, projectCanvasFile),
+    filePresent(root, projectCommentsFile),
+  ]);
+  return { timeline, canvas, comments };
+}
 
 export type OpenNodeProjectHostOptions = {
   readonly root: string;
@@ -26,13 +42,13 @@ export type OpenNodeProjectHostOptions = {
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
   readonly mediaProxyExecutor?: ProjectMediaProxyExecutor;
+  /** Directory this project's derived L2 picture preview cache lives in, outside the Project Boundary. */
+  readonly pictureCacheDirectory?: string;
   /** The Media Executor step this Host binds for adoption. */
   readonly mediaInspector?: ProjectMediaInspector;
   readonly bundledPackages?: readonly BundledNodeHypitPackage[];
   readonly executionClients?: readonly ProjectExecutionClient[];
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
-  /** Owner document kinds listed in the project document index. */
-  readonly documentKinds?: readonly ProjectDocumentKind[];
 };
 
 export type NodeProjectHost = ProjectHost & {
@@ -69,13 +85,15 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     const { address, size } = installed.resolve(path);
     return { address, size };
   });
+  const pictureCacheDirectory = options.pictureCacheDirectory === undefined ? undefined : resolve(options.pictureCacheDirectory);
   return openProjectHost({
     boundary: { root, manifest },
     packages,
     media,
     files,
     resources,
-    discoverDocuments: () => discoverNodeProjectDocuments(root, options.documentKinds ?? []),
+    ...(pictureCacheDirectory === undefined ? {} : { pictureCacheDirectory }),
+    observeCanonicalFiles: () => observeNodeCanonicalFiles(root),
     executionClients: options.executionClients ?? [],
     ...(options.discoverExecutionClients === undefined ? {} : { discoverExecutionClients: options.discoverExecutionClients }),
   }) as NodeProjectHost;

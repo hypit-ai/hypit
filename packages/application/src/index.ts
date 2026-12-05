@@ -15,7 +15,8 @@ export {
   openApplicationHost,
   productRouteSegment,
   semanticDocumentRoute,
-  workbenchSurfaceDescriptor,
+  workspaceRoute,
+  workspaceSurfaceDescriptor,
   type OpenApplicationHostOptions,
 } from "./host.js";
 export type {
@@ -24,6 +25,7 @@ export type {
   AgentHandoffInput,
   AgentHandoffKind,
   AgentHandoffStatus,
+  ApplicationCapabilities,
   ApplicationEvent,
   ApplicationEventListener,
   ApplicationProductProvider,

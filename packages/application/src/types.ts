@@ -1,10 +1,21 @@
-import type { ProjectBoundary, ProjectExecutionClient, ProjectExecutionDiscovery, ProjectHost } from "@hypit/project";
+import type {
+  ProjectBoundary,
+  ProjectExecutionClient,
+  ProjectExecutionDiscovery,
+  ProjectHost,
+  ProjectWorkspaceMode,
+} from "@hypit/project";
 
 export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
 export type ApplicationProductSessionHandle = string;
 
 export type ApplicationTheme = "light" | "dark" | "system";
+
+export type ApplicationCapabilities = {
+  readonly deployment: "local" | "remote";
+  readonly localFilesystem: boolean;
+};
 
 export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
@@ -41,7 +52,7 @@ export type CreateApplicationProjectInput = {
   readonly root?: string;
 };
 
-export type SurfaceKind = "application" | "project" | "workbench";
+export type SurfaceKind = "application" | "workspace";
 export type SurfacePresentation = "same-surface" | "new-surface";
 
 export type SurfaceDescriptor = {
@@ -49,6 +60,7 @@ export type SurfaceDescriptor = {
   readonly route: string;
   readonly parent?: string;
   readonly projectId?: ApplicationProjectId;
+  readonly mode?: ProjectWorkspaceMode;
   readonly product?: string;
   readonly document?: string;
   readonly presentation: SurfacePresentation;
@@ -120,6 +132,7 @@ export type ApplicationEvent = (
   | { readonly kind: "execution.changed" }
   | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project: ApplicationProjectId }
   | { readonly kind: "handoff.created" | "handoff.updated"; readonly handoff: string; readonly project?: ApplicationProjectId }
+  | { readonly kind: "picture.cache"; readonly project: ApplicationProjectId; readonly composition?: string }
 ) & { readonly invalidated: readonly ["application"] };
 export type ApplicationEventListener = (event: ApplicationEvent) => void;
 
@@ -197,6 +210,7 @@ export type ApplicationProductSessionLease<Session extends ApplicationProductSes
 };
 
 export type ApplicationProjection = {
+  readonly capabilities: ApplicationCapabilities;
   readonly settings: ApplicationSettings;
   readonly products: readonly {
     readonly product: string;

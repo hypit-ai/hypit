@@ -7,9 +7,9 @@ import { CanvasError, decodeCanvas, encodeCanvas, type CanvasDocument } from "./
 import type { CanvasSnapshot, CanvasStore } from "./service.js";
 
 export async function canvasPath(root: string, path: string): Promise<string> {
-  if (!path.endsWith(".canvas.json")) throw new CanvasError("invalid-path", "Canvas path must end in .canvas.json.");
+  if (!path.endsWith(".json")) throw new CanvasError("invalid-path", "Canvas path must end in .json.");
   const { path: canonical } = await resolveNodeProjectFile(root, path, "Canvas document");
-  if (!canonical.endsWith(".canvas.json")) throw new CanvasError("invalid-path", "Canvas path must address a .canvas.json file.");
+  if (!canonical.endsWith(".json")) throw new CanvasError("invalid-path", "Canvas path must address a .json file.");
   return canonical;
 }
 

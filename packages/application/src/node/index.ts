@@ -10,7 +10,6 @@ export {
   NodeApplicationServer,
   NodeApplicationProjectOperationError,
   openNodeApplicationServer,
-  type NodeApplicationDocumentCreator,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationHomeAdapter,
   type NodeApplicationHomeRequest,

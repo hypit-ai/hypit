@@ -3,7 +3,7 @@ import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
 import type { ProjectResourceGateway } from "./resources.js";
-import type { ProjectBoundary, ProjectDiscoveredDocument, ProjectExecutionClient } from "./types.js";
+import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient } from "./types.js";
 
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
@@ -11,6 +11,8 @@ export type ProjectHostContext = {
   readonly media: ProjectMediaService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
+  /** Optional OS-cache directory allocated for this project's rebuildable L2 picture preview cache. */
+  readonly pictureCacheDirectory?: string;
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
 };
@@ -20,11 +22,11 @@ export type ProjectExecutionDiscovery = (known: ReadonlySet<string>, signal: Abo
   readonly clients: readonly ProjectExecutionClient[];
 }>;
 
-export type ProjectDocumentDiscovery = () => Promise<readonly Omit<ProjectDiscoveredDocument, "open">[]>;
+export type ProjectCanonicalFileObserver = () => Promise<ProjectCanonicalFiles>;
 
 export type OpenProjectHostOptions = Omit<ProjectHostContext, "refreshExecutionClients"> & {
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
-  readonly discoverDocuments?: ProjectDocumentDiscovery;
+  readonly observeCanonicalFiles?: ProjectCanonicalFileObserver;
 };
 
 export type ProjectHostEvent =
@@ -34,7 +36,8 @@ export type ProjectHostEvent =
       readonly entries?: readonly string[];
     }
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
-  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] };
+  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
+  | { readonly kind: "picture.cache"; readonly invalidated: readonly ["picture-cache"]; readonly composition?: string };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 
@@ -44,7 +47,7 @@ export type ProjectHostProjection = {
   readonly executionEnvironments: readonly string[];
   readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
   readonly documents: readonly OpenProjectDocumentObservation[];
-  readonly documentIndex: readonly ProjectDiscoveredDocument[];
+  readonly canonicalFiles: ProjectCanonicalFiles;
   readonly media: ProjectMediaCatalog;
 };
 
@@ -54,10 +57,11 @@ export class ProjectHost {
   readonly media: ProjectMediaService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
+  readonly pictureCacheDirectory?: string;
   readonly #initialExecutionClients: readonly ProjectExecutionClient[];
   readonly #executionClients = new Map<string, ProjectExecutionClient>();
   readonly #discoverExecutionClients: ProjectExecutionDiscovery | undefined;
-  readonly #discoverDocuments: ProjectDocumentDiscovery | undefined;
+  readonly #observeCanonicalFiles: ProjectCanonicalFileObserver | undefined;
   readonly #lifetime = new AbortController();
   #refreshingExecution: Promise<readonly ProjectExecutionClient[]> | undefined;
   readonly documents: ProjectDocumentRegistry<ProjectHostContext>;
@@ -85,9 +89,10 @@ export class ProjectHost {
     this.media = options.media;
     this.files = options.files;
     this.resources = options.resources;
+    if (options.pictureCacheDirectory !== undefined) this.pictureCacheDirectory = options.pictureCacheDirectory;
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;
-    this.#discoverDocuments = options.discoverDocuments;
+    this.#observeCanonicalFiles = options.observeCanonicalFiles;
     this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
     let catalogEntries: ReadonlyMap<string, string> | undefined;
     const unsubscribeCatalog = this.media.subscribe(({ generation, entries }) => {
@@ -130,25 +135,30 @@ export class ProjectHost {
   }
 
   async observe(): Promise<ProjectHostProjection> {
-    const [media, discovered] = await Promise.all([
+    const [media, canonicalFiles] = await Promise.all([
       this.media.observe(),
-      this.#discoverDocuments?.() ?? Promise.resolve([]),
+      this.#observeCanonicalFiles?.() ?? Promise.resolve({ timeline: false, canvas: false, comments: false }),
     ]);
     const documents = this.documents.observe();
-    const openKeys = new Set(documents.map((entry) => `${entry.owner}\u0000${entry.path}`));
-    const documentIndex: ProjectDiscoveredDocument[] = discovered.map((entry) => ({
-      ...entry,
-      open: openKeys.has(`${entry.owner}\u0000${entry.path}`),
-    }));
     return {
       name: this.boundary.manifest.name,
       packages: this.packages.packages(),
       executionEnvironments: this.executionClients.map(entry => entry.environment),
       catalog: this.packages.catalog().map(({ package: name, id, kind, title }) => ({ package: name, id, kind, title })),
       documents,
-      documentIndex,
+      canonicalFiles,
       media,
     };
+  }
+
+  /** Broadcasts a rebuildable preview-cache update for all Surfaces attached to this ProjectHost. */
+  emitPictureCache(composition?: string): void {
+    if (this.#closePromise !== undefined) return;
+    this.#emit({
+      kind: "picture.cache",
+      invalidated: ["picture-cache"],
+      ...(composition === undefined ? {} : { composition }),
+    });
   }
 
   executionClient(environment: string): ProjectExecutionClient | undefined {

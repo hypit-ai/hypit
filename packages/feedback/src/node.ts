@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { ProjectHost, ProjectHostContext, ProjectOwnerProvider } from "@hypit/project";
+import { projectCommentsFile, type ProjectHost, type ProjectHostContext, type ProjectOwnerProvider } from "@hypit/project";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import { readFeedbackDocument, readFeedbackEdit, type FeedbackComment, type FeedbackSubject } from "./index.js";
 
@@ -75,6 +75,6 @@ const feedbackProvider: ProjectOwnerProvider<NodeFeedbackService, ProjectHostCon
   close: service => service.close(),
 };
 
-export function openNodeFeedback(project: ProjectHost, path = "feedback/project.feedback.json") {
+export function openNodeFeedback(project: ProjectHost, path = projectCommentsFile) {
   return project.documents.open(feedbackProvider, path);
 }

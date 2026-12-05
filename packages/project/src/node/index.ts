@@ -4,7 +4,6 @@ export {
   loadNodeProjectPackageEnvironment,
   type BundledNodeHypitPackage,
 } from "./packages.js";
-export { discoverNodeProjectDocuments } from "./discovery.js";
 export {
   assertNodeProjectBoundaryNotNested,
   findNodeProjectBoundary,
@@ -12,6 +11,7 @@ export {
   resolveNodeProjectBoundary,
 } from "./boundary.js";
 export {
+  observeNodeCanonicalFiles,
   openNodeProjectHost,
   type NodeProjectHost,
   type OpenNodeProjectHostOptions,

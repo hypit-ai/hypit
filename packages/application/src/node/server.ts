@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
-import { chmod, mkdir, realpath, unlink } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { dirname, extname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import {
   ApplicationHandoffError,
-  semanticDocumentRoute,
-  workbenchSurfaceDescriptor,
+  workspaceRoute,
+  workspaceSurfaceDescriptor,
   type AgentHandoffKind,
   type AgentHandoffStatus,
   type ApplicationHost,
@@ -14,7 +16,18 @@ import {
   type ApplicationProjectLease,
   type ApplicationProductSessionHandle,
 } from "../index.js";
-import { httpStatus, hypitError, type ErrorCategory, type ProjectHost } from "@hypit/project";
+import {
+  createProjectManifest,
+  defaultProjectWorkspaceMode,
+  httpStatus,
+  hypitError,
+  projectCanvasFile,
+  projectTimelineFile,
+  type ErrorCategory,
+  type ProjectHost,
+  type ProjectWorkspaceMode,
+} from "@hypit/project";
+import { readNodeProjectManifest, writeNodeProjectManifest } from "@hypit/project/node";
 import { serveApplicationEventStream } from "./event-stream.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
@@ -74,11 +87,6 @@ export type NodeApplicationProjectAdapter = {
   operate(request: NodeApplicationProjectRequest): Promise<unknown>;
 };
 
-export type NodeApplicationDocumentCreator = (
-  project: ProjectHost,
-  input: { readonly name: string; readonly path?: string },
-) => Promise<{ readonly path: string; readonly title: string }>;
-
 export type NodeApplicationExecutionAdapter = {
   handle(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean>;
 };
@@ -90,10 +98,6 @@ export type OpenNodeApplicationServerOptions = {
   readonly projectAdapters?: readonly NodeApplicationProjectAdapter[];
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
-  /** Document creators keyed by Product route segment. */
-  readonly documentCreators?: Readonly<Record<string, NodeApplicationDocumentCreator>>;
-  /** Product route segment that opens each indexed document owner. */
-  readonly documentRoutes?: Readonly<Record<string, string>>;
   readonly home?: NodeApplicationHomeAdapter;
   readonly hostname?: string;
   readonly port?: number;
@@ -208,27 +212,53 @@ function secretsEqual(actual: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function parseSemanticProductRoute(pathname: string): {
-  readonly projectId: string;
-  readonly segment: string;
-  readonly document: string;
-  readonly hasTrailingSlash: boolean;
-  readonly subpath: string;
-} | undefined {
-  const match = /^\/projects\/([^/]+)\/([^/]+)\/(.+?\.(?:svml|canvas\.json))(\/.*)?$/iu.exec(pathname);
-  if (match === null) return undefined;
-  const projectId = decodeURIComponent(match[1]!);
-  const segment = decodeURIComponent(match[2]!);
-  const rawDoc = match[3]!;
-  const document = rawDoc.split("/").map((part) => decodeURIComponent(part)).join("/");
-  const rest = match[4];
-  return {
-    projectId,
-    segment,
-    document,
-    hasTrailingSlash: rest !== undefined,
-    subpath: rest ?? "/",
-  };
+function coverContentType(filePath: string): string | undefined {
+  switch (extname(filePath).toLowerCase()) {
+    case ".webp": return "image/webp";
+    case ".jpg":
+    case ".jpeg": return "image/jpeg";
+    case ".png": return "image/png";
+    default: return undefined;
+  }
+}
+
+async function findProjectCoverFile(root: string): Promise<{ readonly path: string; readonly contentType: string; readonly size: number } | undefined> {
+  for (const name of ["cover.webp", "cover.jpg", "cover.jpeg", "cover.png"]) {
+    const candidate = join(root, ".hypit", "cache", name);
+    const info = await stat(candidate).catch(() => undefined);
+    const contentType = coverContentType(candidate);
+    if (info !== undefined && info.isFile() && info.size > 0 && contentType !== undefined) {
+      return { path: candidate, contentType, size: info.size };
+    }
+  }
+  for (const base of [join(root, ".hypit", "cache", "media"), join(root, "media")]) {
+    const entries = await readdir(base, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries.slice(0, 32)) {
+      const full = join(base, entry.name);
+      if (entry.isFile()) {
+        const contentType = coverContentType(full);
+        if (contentType === undefined) continue;
+        const info = await stat(full).catch(() => undefined);
+        if (info !== undefined && info.isFile() && info.size > 0) return { path: full, contentType, size: info.size };
+      } else if (entry.isDirectory()) {
+        const nested = await readdir(full, { withFileTypes: true }).catch(() => []);
+        for (const item of nested.slice(0, 16)) {
+          if (!item.isFile()) continue;
+          const filePath = join(full, item.name);
+          const contentType = coverContentType(filePath);
+          if (contentType === undefined) continue;
+          const info = await stat(filePath).catch(() => undefined);
+          if (info !== undefined && info.isFile() && info.size > 0) return { path: filePath, contentType, size: info.size };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+function parseWorkspaceMode(raw: string | null | undefined): ProjectWorkspaceMode | undefined {
+  if (raw === "canvas" || raw === "timeline" || raw === "comments") return raw;
+  return undefined;
 }
 
 function isLoopbackHost(hostHeader: string | undefined): boolean {
@@ -252,9 +282,7 @@ export class NodeApplicationServer {
   readonly #idleTimeoutMs: number | undefined;
   readonly #onShutdownRequested: ((reason: "handover" | "stop" | "idle") => void) | undefined;
   readonly #projectAdapters = new Map<string, NodeApplicationProjectAdapter>();
-  readonly #documentCreators = new Map<string, NodeApplicationDocumentCreator>();
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
-  readonly #documentRoutes: Readonly<Record<string, string>>;
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
   readonly #bootstrapCodes = new Map<string, BootstrapEntry>();
@@ -290,7 +318,6 @@ export class NodeApplicationServer {
     this.cookieSecret = options.cookieSecret ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
     this.#executionAdapter = options.executionAdapter;
-    this.#documentRoutes = options.documentRoutes ?? {};
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
       if (this.#products.has(product.product)) {
@@ -301,9 +328,6 @@ export class NodeApplicationServer {
     for (const adapter of options.projectAdapters ?? []) {
       if (this.#projectAdapters.has(adapter.owner)) throw new Error(`Application server repeats Project adapter ${adapter.owner}.`);
       this.#projectAdapters.set(adapter.owner, adapter);
-    }
-    for (const [segment, creator] of Object.entries(options.documentCreators ?? {})) {
-      this.#documentCreators.set(segment, creator);
     }
     const dispatch = (trustedSocket: boolean) => async (request: IncomingMessage, response: ServerResponse) => {
       this.#inFlightRequests += 1;
@@ -494,30 +518,18 @@ export class NodeApplicationServer {
     }
     const root = url.searchParams.get("root")?.trim();
     const idParam = url.searchParams.get("project")?.trim();
-    const productSegment = url.searchParams.get("product")?.trim();
-    const document = url.searchParams.get("document")?.trim();
+    const mode = parseWorkspaceMode(url.searchParams.get("mode")?.trim());
 
     let projectId = idParam;
-    let documentPath = document;
     if (root) {
       const registered = await this.application.registerProject(root);
       projectId = registered.id;
-      if (documentPath) {
-        const selected = await realpath(resolve(root));
-        documentPath = relative(registered.root, resolve(selected, documentPath)).split(sep).join("/");
-      }
     }
     if (!projectId) {
       sendRedirect(response, "/new-tab");
       return true;
     }
-    if (productSegment && documentPath) {
-      const provider = this.application.productByRouteSegment(productSegment);
-      if (provider === undefined) throw new Error(`Product route ${productSegment} is unavailable.`);
-      sendRedirect(response, semanticDocumentRoute(projectId, productSegment, documentPath));
-      return true;
-    }
-    sendRedirect(response, `/projects/${encodeURIComponent(projectId)}`);
+    sendRedirect(response, workspaceRoute(projectId, mode ?? defaultProjectWorkspaceMode));
     return true;
   }
 
@@ -661,7 +673,6 @@ export class NodeApplicationServer {
     if (url.pathname.startsWith(registeredProjectPrefix)) {
       const parts = url.pathname.slice(registeredProjectPrefix.length).split("/");
       const projectId = pathPart(parts[0]!, "Project id");
-      const subroute = parts[1];
       if (parts.length === 1 && request.method === "GET") {
         const lease = await this.application.openProject({ id: projectId });
         try {
@@ -669,22 +680,8 @@ export class NodeApplicationServer {
           sendJson(response, 200, {
             id: projectId,
             root: lease.host.boundary.root,
-            surface: {
-              kind: "project",
-              route: `/projects/${encodeURIComponent(projectId)}`,
-              parent: "/new-tab",
-              projectId,
-              presentation: "same-surface",
-            },
+            surface: workspaceSurfaceDescriptor(projectId),
             ...projection,
-            documentIndex: projection.documentIndex.map((entry) => {
-              const product = this.#documentRoutes[entry.owner];
-              return {
-                ...entry,
-                product,
-                ...(product === undefined ? {} : { surface: workbenchSurfaceDescriptor(projectId, product, entry.path) }),
-              };
-            }),
           });
         } finally {
           await lease.close().catch(() => undefined);
@@ -703,31 +700,6 @@ export class NodeApplicationServer {
         await this.application.unregisterProject(projectId);
         response.writeHead(204, { "cache-control": "no-store" });
         response.end();
-        return true;
-      }
-      if (parts.length === 2 && subroute === "documents" && request.method === "POST") {
-        const body = record(await jsonBody(request), "Create document request");
-        if (typeof body.product !== "string" || typeof body.name !== "string") {
-          throw new Error("Document creation requires product and name.");
-        }
-        const creator = this.#documentCreators.get(body.product);
-        if (creator === undefined) {
-          throw new Error(`Document creation for product ${body.product} is unavailable.`);
-        }
-        const lease = await this.application.openProject({ id: projectId });
-        try {
-          const created = await creator(lease.host, {
-            name: body.name,
-            ...(typeof body.path === "string" ? { path: body.path } : {}),
-          });
-          sendJson(response, 201, {
-            ...created,
-            product: body.product,
-            route: semanticDocumentRoute(projectId, body.product, created.path),
-          });
-        } finally {
-          await lease.close().catch(() => undefined);
-        }
         return true;
       }
     }
@@ -937,53 +909,149 @@ export class NodeApplicationServer {
     return true;
   }
 
-  async #handleSemanticProduct(request: IncomingMessage, response: ServerResponse, url: URL, trustedSocket: boolean): Promise<boolean> {
-    const parsed = parseSemanticProductRoute(url.pathname);
-    if (parsed === undefined) return false;
-    const provider = this.application.productByRouteSegment(parsed.segment);
-    if (provider === undefined) return false;
-    const adapter = this.#products.get(provider.product);
-    if (adapter === undefined) throw new Error(`Product ${provider.product} has no local HTTP adapter.`);
+  async #handleUnifiedProjectApi(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL,
+    trustedSocket: boolean,
+  ): Promise<boolean> {
+    const match = /^\/api\/projects\/([^/]+)\/([^/]+)(\/.*)?$/u.exec(url.pathname);
+    if (match === null) return false;
+    const projectId = pathPart(match[1]!, "Project id");
+    const namespace = pathPart(match[2]!, "Project namespace");
+    const rest = match[3] ?? "";
 
-    if (!parsed.hasTrailingSlash && (request.method === "GET" || request.method === "HEAD")) {
-      sendRedirect(response, `${url.pathname}/${url.search}`);
+    if (namespace === "cover" && rest === "" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const entry = this.application.observe().projects.find((item) => item.id === projectId);
+      if (entry === undefined || !entry.exists) {
+        fail(response, "not-found", "project-not-found", `Project ${projectId} was not found.`);
+        return true;
+      }
+      const cover = await findProjectCoverFile(entry.root);
+      if (cover === undefined) {
+        response.writeHead(404, { "cache-control": "no-store" });
+        response.end();
+        return true;
+      }
+      response.writeHead(200, {
+        "content-type": cover.contentType,
+        "content-length": cover.size,
+        "cache-control": "private, max-age=30",
+        "x-content-type-options": "nosniff",
+      });
+      await pipeline(createReadStream(cover.path), response);
       return true;
     }
-    const surfaceHeader = request.headers["x-hypit-surface"];
-    const surfaceId = (typeof surfaceHeader === "string" && surfaceHeader.trim().length > 0 ? surfaceHeader.trim() : undefined)
-      ?? (url.searchParams.get("surface")?.trim() || undefined);
-    const target = {
-      projectId: parsed.projectId,
-      product: provider.product,
-      document: parsed.document,
-      ...(surfaceId === undefined ? {} : { surfaceId }),
-    };
-    let attached;
-    if (adapter.capabilityRoute?.(parsed.subpath) === true) {
-      attached = this.application.semanticProductSession(target);
-      if (attached === undefined) {
-        fail(response, "not-found", "session-not-open", "Product Session is not open.");
-        return true;
-      }
-    } else {
+
+    if (namespace === "packages" && rest === "" && request.method === "GET") {
       if (!this.#authorized(request, trustedSocket)) {
-        fail(response, "unauthorized", "authorization-required", "Application authorization is required. Open Hypit via hypit open or your shell.");
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
       }
-      attached = await this.application.attachSemanticProductSession(target);
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const projection = await lease.host.observe();
+        sendJson(response, 200, {
+          id: projectId,
+          name: lease.host.boundary.manifest.name,
+          root: lease.host.boundary.root,
+          standardLibrary: lease.host.boundary.manifest.standardLibrary ?? "default",
+          manifestPackages: lease.host.boundary.manifest.packages,
+          packages: projection.packages,
+          catalog: projection.catalog,
+          canonicalFiles: projection.canonicalFiles,
+        });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
     }
-    response.once("close", this.application.connectProduct(attached.handle));
-    const handled = await adapter.handle({
-      request,
-      response,
-      session: attached.session,
-      sessionHandle: attached.handle,
-      pathname: parsed.subpath,
-      url,
-      signal: this.#shutdown.signal,
-    });
-    if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
-    return true;
+
+    if (namespace === "manifest" && rest === "" && request.method === "PATCH") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Project manifest patch");
+      if (typeof body.name !== "string" || body.name.trim().length === 0) {
+        throw new Error("Project name must be non-empty text.");
+      }
+      const entry = this.application.observe().projects.find((item) => item.id === projectId);
+      if (entry === undefined || !entry.exists) {
+        fail(response, "not-found", "project-not-found", `Project ${projectId} was not found.`);
+        return true;
+      }
+      const current = await readNodeProjectManifest(entry.root);
+      const updated = createProjectManifest({
+        name: body.name.trim(),
+        ...(current.standardLibrary === undefined ? {} : { standardLibrary: current.standardLibrary }),
+        packages: current.packages,
+      });
+      await writeNodeProjectManifest(entry.root, updated);
+      this.application.notifyProjectsChanged(projectId);
+      sendJson(response, 200, { id: projectId, name: updated.name, manifest: updated });
+      return true;
+    }
+
+    if (namespace === "canvas" || namespace === "timeline" || namespace === "comments") {
+      const productSegment = namespace === "canvas" ? "canvas" : "nle";
+      const provider = this.application.productByRouteSegment(productSegment);
+      if (provider === undefined) {
+        fail(response, "not-found", "product-unavailable", `Product ${productSegment} is unavailable.`);
+        return true;
+      }
+      const adapter = this.#products.get(provider.product);
+      if (adapter === undefined) throw new Error(`Product ${provider.product} has no local HTTP adapter.`);
+      const canonicalDoc = namespace === "canvas" ? projectCanvasFile : projectTimelineFile;
+      const subpath = namespace === "comments"
+        ? "/api/feedback"
+        : rest === "" || rest === "/"
+          ? "/"
+          : rest.startsWith("/api/")
+            ? rest
+            : `/api${rest}`;
+      const surfaceHeader = request.headers["x-hypit-surface"];
+      const surfaceId = (typeof surfaceHeader === "string" && surfaceHeader.trim().length > 0 ? surfaceHeader.trim() : undefined)
+        ?? (url.searchParams.get("surface")?.trim() || undefined);
+      const target = {
+        projectId,
+        product: provider.product,
+        document: canonicalDoc,
+        ...(surfaceId === undefined ? {} : { surfaceId }),
+      };
+      let attached;
+      if (adapter.capabilityRoute?.(subpath) === true) {
+        attached = this.application.semanticProductSession(target);
+        if (attached === undefined) {
+          fail(response, "not-found", "session-not-open", "Product Session is not open.");
+          return true;
+        }
+      } else {
+        if (!this.#authorized(request, trustedSocket)) {
+          fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+          return true;
+        }
+        attached = await this.application.attachSemanticProductSession(target);
+      }
+      response.once("close", this.application.connectProduct(attached.handle));
+      const handled = await adapter.handle({
+        request,
+        response,
+        session: attached.session,
+        sessionHandle: attached.handle,
+        pathname: subpath,
+        url,
+        signal: this.#shutdown.signal,
+      });
+      if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
+      return true;
+    }
+
+    return false;
   }
 
   async #handleHome(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
@@ -992,7 +1060,7 @@ export class NodeApplicationServer {
     const pathname = url.pathname;
     const isSpaRoute = pathname === "/new-tab"
       || pathname === "/settings"
-      || /^\/projects\/[^/]+\/?$/u.test(pathname);
+      || /^\/projects\/[^/]+(?:\/(?:canvas|timeline|comments))?\/?$/u.test(pathname);
     const isHomeAsset = pathname.startsWith("/assets/");
     if (!isSpaRoute && !isHomeAsset) return false;
 
@@ -1002,24 +1070,33 @@ export class NodeApplicationServer {
       pathname: isSpaRoute ? "/" : pathname,
       url,
     });
-    if (!handled) fail(response, "not-found", "route-unavailable", "Application Home route is unavailable.");
+    if (!handled) fail(response, "not-found", "route-unavailable", "Application route is unavailable.");
     return true;
   }
 
-  async #handleProduct(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+  async #handleProduct(request: IncomingMessage, response: ServerResponse, url: URL, trustedSocket: boolean): Promise<boolean> {
     const match = /^\/(?:api\/)?sessions\/([^/]+)(\/.*)?$/u.exec(url.pathname);
     if (match === null) return false;
     const handle = pathPart(match[1]!, "Product Session handle");
     const selected = this.application.session(handle);
     const adapter = this.#products.get(selected.product);
     if (adapter === undefined) throw new Error(`Product ${selected.product} has no local HTTP adapter.`);
+    const subpath = match[2] ?? "/";
+    if (match[2] === undefined && (request.method === "GET" || request.method === "HEAD")) {
+      sendRedirect(response, `${url.pathname}/${url.search}`);
+      return true;
+    }
+    if (adapter.capabilityRoute?.(subpath) !== true && !this.#authorized(request, trustedSocket)) {
+      fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+      return true;
+    }
     response.once("close", this.application.connectProduct(handle));
     const handled = await adapter.handle({
       request,
       response,
       session: selected.session,
       sessionHandle: handle,
-      pathname: match[2] ?? "/",
+      pathname: subpath,
       url,
       signal: this.#shutdown.signal,
     });
@@ -1070,9 +1147,9 @@ export class NodeApplicationServer {
     if (await this.#handleDeepLinkOpen(request, response, url, trustedSocket)) return;
     if (await this.#handleExecution(request, response, url, trustedSocket)) return;
     if (await this.#handleControl(request, response, url, trustedSocket)) return;
-    if (await this.#handleSemanticProduct(request, response, url, trustedSocket)) return;
+    if (await this.#handleUnifiedProjectApi(request, response, url, trustedSocket)) return;
     if (await this.#handleHome(request, response, url)) return;
-    if (await this.#handleProduct(request, response, url)) return;
+    if (await this.#handleProduct(request, response, url, trustedSocket)) return;
     if (request.method === "GET" && url.pathname === "/") {
       const accept = request.headers.accept ?? "";
       if (this.#home !== undefined && accept.includes("text/html")) {
