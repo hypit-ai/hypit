@@ -47,5 +47,4 @@ endpoints for every spoken word. Numeric transcript seconds resolve to a 100 ns 
 A Unit spans the earliest start and latest end of its spoken words. A Cue spans the Units it displays, in source order.
 
 Callers choose the recording and the transcript clock, project named times through the selected placement with
-`@hypit/nle/authoring`, and choose styling and visibility. For a concrete subtitle import, see the
-[Jensen Composition Source](../../examples/ranking-jensen/README.md#import-this-cut-from-tsx).
+`@hypit/nle/authoring`, and choose styling and visibility.

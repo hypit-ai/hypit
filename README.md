@@ -32,14 +32,14 @@ TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + A
 
 ## Quick start
 
-Run `pnpm build`, then `pnpm studio` to open the [Jensen example](examples/ranking-jensen/README.md) in the unified Studio App through the local `ApplicationHost`.
+Run `pnpm build`, then `pnpm studio` to launch the unified Studio App through the local `ApplicationHost`.
 Use `pnpm application` to run the Engine in the foreground, or `hypit --help` for the full CLI surface:
 
 ```sh
-hypit open examples/ranking-jensen
-hypit nle inspect timeline.svml --project examples/ranking-jensen
-hypit nle export timeline.svml --project examples/ranking-jensen --to exports/draft.mp4
-hypit canvas open canvas.json --project examples/ranking-jensen
+hypit open /path/to/project
+hypit nle inspect timeline.svml --project /path/to/project
+hypit nle export timeline.svml --project /path/to/project --to exports/draft.mp4
+hypit canvas open canvas.json --project /path/to/project
 hypit auth login
 hypit execution doctor
 hypit execution capabilities

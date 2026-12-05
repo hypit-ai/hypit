@@ -89,7 +89,7 @@
     "build:root": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "application": "node dist/cli.js host start",
-    "studio": "node dist/cli.js open examples/ranking-jensen",
+    "studio": "node dist/cli.js open",
     "prepack": "pnpm build"
   },
   "dependencies": {

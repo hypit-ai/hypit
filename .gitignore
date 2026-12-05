@@ -7,4 +7,5 @@ packages/*/dist/
 .env.*
 .claude/
 design/
+examples/
 
