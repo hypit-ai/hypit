@@ -3,6 +3,7 @@ import { indexNleProject } from "../indexing.js";
 import { planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
 import type {
   NleAdjustItem,
+  NleOperatorAdjustItem,
   NleComponentItem,
   NleComposition,
   NleMediaInterpretation,
@@ -332,7 +333,7 @@ export function createNleAuthoringHost(
       assertImplementationBinding({ implementation: context.process.operator, parameters },
         `NLE Operator ${key} edited parameters`);
       if (address.kind === "adjust") {
-        const adjustItem = context.item as NleAdjustItem;
+        const adjustItem = context.item as NleOperatorAdjustItem;
         return planNleProcessParameters(context.project, adjustItem, structuredClone(parameters), local => ({
           kind: "item.replace",
           item: { ...structuredClone(adjustItem), parameters: local },

@@ -45,7 +45,8 @@ Operators expose `render(value, context)` with their closed processing inputs.
   reference rectangle and input geometry independently of content support. Package callbacks return one transform
   state per requested Control sample; terminal rendering and support propagation consume that same state.
   These records are execution data, not SVML facts. Source Components cannot declare processing geometry.
-- An Audio Process or Adjust returns an audio filter expression and its control names. Source reads use accepted Project Media.
+- An Audio Process, including a Bus Process, returns an audio filter expression and its control names. Bus Processes
+  receive auxiliary `busInputs` (such as `sidechain`) beside `signal`. Source reads use accepted Project Media.
 - A Picture Reconstruction returns the sampling implementation for one timed Media Picture.
 
 The compiler binds inputs and computes exact control mappings from the edit. Authoring, Inspector and Timeline

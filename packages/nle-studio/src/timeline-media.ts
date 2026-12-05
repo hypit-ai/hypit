@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ProjectMediaCatalog } from "@hypit/media-asset/service";
-import { nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
+import { acceptsNleMediaTrackRole, nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
   type NleComposition, type NlePresentItem, type NleProject } from "@hypit/nle";
 import { compareExactTemporalValues, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
@@ -46,7 +46,7 @@ export function timelinePreviewSources(
   };
   const result: [string, NleStudioTimelinePreview][] = [];
   for (const track of composition.tracks) {
-    const pictureRole = track.role === "picture";
+    const pictureRole = acceptsNleMediaTrackRole(track.role);
     if (!pictureRole && track.role !== "audio") continue;
     for (const item of track.items) {
       if (item.kind !== "present") continue;

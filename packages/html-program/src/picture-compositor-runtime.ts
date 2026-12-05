@@ -450,9 +450,10 @@ function createPictureCompositor(canvas) {
   const bindCorrection = createCorrectionTextures(gl, rgbProg);
   const lutTexCache = new Map();
 
-  // FBO Pool
+  // FBO Pool (LRU-bounded across sizes so animated dimensions never pin stale slots)
   const fboBuckets = new Map();
-  let pooledTotal = 0;
+  const fboLru = [];
+  const fboPoolMax = 24;
   function acquireSurface(width, height, region) {
     const w = Math.max(1, Math.min(maxTexSize, Math.round(width)));
     const h = Math.max(1, Math.min(maxTexSize, Math.round(height)));
@@ -460,7 +461,9 @@ function createPictureCompositor(canvas) {
     const bucket = fboBuckets.get(key);
     if (bucket && bucket.length > 0) {
       const entry = bucket.pop();
-      pooledTotal--;
+      const idx = fboLru.indexOf(entry);
+      if (idx >= 0) fboLru.splice(idx, 1);
+      if (bucket.length === 0) fboBuckets.delete(key);
       entry.region = region;
       return entry;
     }
@@ -476,23 +479,28 @@ function createPictureCompositor(canvas) {
   }
   function releaseSurface(surface) {
     if (!surface || !surface.pooled) return;
-    if (pooledTotal >= 24) {
-      gl.deleteFramebuffer(surface.fbo);
-      gl.deleteTexture(surface.tex);
-      return;
+    while (fboLru.length >= fboPoolMax) {
+      const oldest = fboLru.shift();
+      const oldKey = oldest.width + 'x' + oldest.height;
+      const oldBucket = fboBuckets.get(oldKey);
+      if (oldBucket) {
+        const i = oldBucket.indexOf(oldest);
+        if (i >= 0) oldBucket.splice(i, 1);
+        if (oldBucket.length === 0) fboBuckets.delete(oldKey);
+      }
+      gl.deleteFramebuffer(oldest.fbo);
+      gl.deleteTexture(oldest.tex);
     }
     const key = surface.width + 'x' + surface.height;
     let bucket = fboBuckets.get(key);
     if (!bucket) { bucket = []; fboBuckets.set(key, bucket); }
     bucket.push(surface);
-    pooledTotal++;
+    fboLru.push(surface);
   }
   function clearFboPool() {
-    for (const bucket of fboBuckets.values()) {
-      for (const s of bucket) { gl.deleteFramebuffer(s.fbo); gl.deleteTexture(s.tex); }
-    }
+    for (const s of fboLru) { gl.deleteFramebuffer(s.fbo); gl.deleteTexture(s.tex); }
+    fboLru.length = 0;
     fboBuckets.clear();
-    pooledTotal = 0;
   }
 
   // Media texture caches
@@ -550,7 +558,7 @@ function createPictureCompositor(canvas) {
     if (!url || url.startsWith('data:')) return url;
     let promise = dataUrlCache.get(url);
     if (!promise) {
-      promise = fetch(url, { signal }).then(res => {
+      promise = fetch(url).then(res => {
         if (!res.ok) throw new Error('Cannot inline asset ' + url);
         return res.blob();
       }).then(blob => new Promise((resolve, reject) => {
@@ -591,11 +599,19 @@ function createPictureCompositor(canvas) {
   }
 
   const readbackCanvas = document.createElement('canvas');
+  let readbackFbo = null;
   function surfaceToDataUrl(surface) {
-    const { width, height, fbo } = surface;
+    const { width, height, fbo, tex } = surface;
     const pixels = new Uint8Array(width * height * 4);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    if (fbo) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    } else {
+      if (!readbackFbo) readbackFbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, readbackFbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    }
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    if (!fbo) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     for (let i = 0; i < pixels.length; i += 4) {
       const a = pixels[i + 3];
@@ -617,8 +633,24 @@ function createPictureCompositor(canvas) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
     const refW = node.reference.width, refH = node.reference.height;
-    const pw = Math.max(1, Math.min(maxTexSize, Math.round(targetW)));
-    const ph = Math.max(1, Math.min(maxTexSize, Math.round(targetH)));
+    let pw = Math.max(1, Math.round(targetW));
+    let ph = Math.max(1, Math.round(targetH));
+    if (pw > maxTexSize || ph > maxTexSize) {
+      const k = Math.min(maxTexSize / pw, maxTexSize / ph);
+      pw = Math.max(1, Math.floor(pw * k));
+      ph = Math.max(1, Math.floor(ph * k));
+    }
+    const fontCss = await getInlinedFontCss(signal);
+    const rawLeafCss = state.document.styles[nodeId] || '';
+    const hasSlots = Boolean(slotSurfaces && slotSurfaces.size > 0);
+    const staticKey = !node.hasSetup && !hasSlots
+      ? 'static|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + rawLeafCss + '|' + (state.document.nodes[nodeId]?.html || '')
+      : null;
+    const cached = leafTextures.get(nodeId);
+    if (staticKey !== null && cached && cached.key === staticKey) {
+      return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
+    }
+
     const clone = el.cloneNode(true);
     clone.style.display = '';
     clone.style.visibility = 'visible';
@@ -628,7 +660,7 @@ function createPictureCompositor(canvas) {
     clone.style.width = refW + 'px';
     clone.style.height = refH + 'px';
 
-    if (slotSurfaces && slotSurfaces.size > 0) {
+    if (hasSlots) {
       for (const [childId, surf] of slotSurfaces) {
         const slotEl = clone.querySelector('#' + CSS.escape(childId));
         if (!slotEl) continue;
@@ -669,11 +701,9 @@ function createPictureCompositor(canvas) {
       }
     }));
 
-    const fontCss = await getInlinedFontCss(signal);
-    const leafCss = await inlineCssUrls(state.document.styles[nodeId] || '', signal);
+    const leafCss = await inlineCssUrls(rawLeafCss, signal);
     const xhtml = xmlSerializer.serializeToString(clone);
-    const cacheKey = pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey.length + '|' + leafCss + '|' + xhtml;
-    const cached = leafTextures.get(nodeId);
+    const cacheKey = staticKey ?? (pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + leafCss + '|' + xhtml);
     if (cached && cached.key === cacheKey) {
       return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
     }
@@ -803,7 +833,8 @@ function createPictureCompositor(canvas) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, inputSurf.tex);
     gl.activeTexture(gl.TEXTURE1);
-    if (table && table.size <= maxCubeSize) {
+    const hasValidLut = Boolean(table && table.size <= maxCubeSize);
+    if (hasValidLut) {
       let lutTex = lutTexCache.get(table);
       if (!lutTex) {
         lutTex = gl.createTexture();
@@ -824,7 +855,7 @@ function createPictureCompositor(canvas) {
       gl.uniform1f(rgbLoc.pivot, linear.pivot);
       gl.uniform1f(rgbLoc.saturation, linear.saturation);
     }
-    gl.uniform1f(rgbLoc.amount, table ? amount : 0);
+    gl.uniform1f(rgbLoc.amount, hasValidLut ? amount : 0);
     bindCorrection(prepared);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -920,8 +951,6 @@ function createPictureCompositor(canvas) {
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
     const { width: canvasW, height: canvasH, background, alpha } = state.canvas;
-    if (canvas.width !== canvasW) canvas.width = canvasW;
-    if (canvas.height !== canvasH) canvas.height = canvasH;
 
     const pFrame = programmeFrameAt(frame);
     const timeSec = pFrame * state.frameRate.denominator / state.frameRate.numerator;
@@ -1070,64 +1099,74 @@ function createPictureCompositor(canvas) {
       if (node.kind === 'rgb-transfer') {
         const q = quantizeRegion(target, density);
         const inp = acquireSurface(q.width, q.height, q.region);
-        clearTarget(inp.fbo, inp.width, inp.height, [0, 0, 0, 0]);
-        await renderIntoTarget(node.input, inp.fbo, inp.region, inp.width, inp.height, mat4Identity(), 1, null, density, false);
-        const override = node.evaluate !== undefined ? (evalDynamic(nodeId, node) ?? null) : null;
-        return runRgbTransfer(inp, node.transfer, frame, node.reference, override);
+        try {
+          clearTarget(inp.fbo, inp.width, inp.height, [0, 0, 0, 0]);
+          await renderIntoTarget(node.input, inp.fbo, inp.region, inp.width, inp.height, mat4Identity(), 1, null, density, false);
+          const override = node.evaluate !== undefined ? (evalDynamic(nodeId, node) ?? null) : null;
+          return runRgbTransfer(inp, node.transfer, frame, node.reference, override);
+        } catch (err) {
+          releaseSurface(inp);
+          throw err;
+        }
       }
       if (node.kind === 'alpha-mask') {
         const q = quantizeRegion(target, density);
         const contentSurf = acquireSurface(q.width, q.height, q.region);
         const matteSurf = acquireSurface(q.width, q.height, q.region);
-        clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-        clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-        await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-        await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-        const out = acquireSurface(q.width, q.height, q.region);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
-        gl.viewport(0, 0, q.width, q.height);
-        gl.disable(gl.BLEND);
-        gl.useProgram(matteProg);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, contentSurf.tex); gl.uniform1i(matteLoc.u_content, 0);
-        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, matteSurf.tex); gl.uniform1i(matteLoc.u_matte, 1);
-        gl.uniform1i(matteLoc.u_mode, node.mode === 'luma' ? 1 : 0);
-        gl.uniform1i(matteLoc.u_invert, node.invert ? 1 : 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        releaseSurface(contentSurf);
-        releaseSurface(matteSurf);
-        return out;
+        try {
+          clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+          clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          const out = acquireSurface(q.width, q.height, q.region);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+          gl.viewport(0, 0, q.width, q.height);
+          gl.disable(gl.BLEND);
+          gl.useProgram(matteProg);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, contentSurf.tex); gl.uniform1i(matteLoc.u_content, 0);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, matteSurf.tex); gl.uniform1i(matteLoc.u_matte, 1);
+          gl.uniform1i(matteLoc.u_mode, node.mode === 'luma' ? 1 : 0);
+          gl.uniform1i(matteLoc.u_invert, node.invert ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          return out;
+        } finally {
+          releaseSurface(contentSurf);
+          releaseSurface(matteSurf);
+        }
       }
       if (node.kind === 'alpha-mix') {
         const q = quantizeRegion(target, density);
         const contentSurf = acquireSurface(q.width, q.height, q.region);
-        clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-        await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-        activeSnapshots.set(nodeId, { ...contentSurf, pooled: false });
-        const effectSurf = acquireSurface(q.width, q.height, q.region);
-        const matteSurf = acquireSurface(q.width, q.height, q.region);
-        clearTarget(effectSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-        clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+        let effectSurf = null;
+        let matteSurf = null;
         try {
+          clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          activeSnapshots.set(nodeId, { ...contentSurf, pooled: false });
+          effectSurf = acquireSurface(q.width, q.height, q.region);
+          matteSurf = acquireSurface(q.width, q.height, q.region);
+          clearTarget(effectSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+          clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
           await renderIntoTarget(node.effect, effectSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
           await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          const out = acquireSurface(q.width, q.height, q.region);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+          gl.viewport(0, 0, q.width, q.height);
+          gl.disable(gl.BLEND);
+          gl.useProgram(alphaMixProg);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, contentSurf.tex); gl.uniform1i(alphaMixLoc.u_content, 0);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, effectSurf.tex); gl.uniform1i(alphaMixLoc.u_effect, 1);
+          gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, matteSurf.tex); gl.uniform1i(alphaMixLoc.u_matte, 2);
+          gl.uniform1i(alphaMixLoc.u_mode, node.mode === 'luma' ? 1 : 0);
+          gl.uniform1i(alphaMixLoc.u_invert, node.invert ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          return out;
         } finally {
           activeSnapshots.delete(nodeId);
+          releaseSurface(contentSurf);
+          if (effectSurf) releaseSurface(effectSurf);
+          if (matteSurf) releaseSurface(matteSurf);
         }
-        const out = acquireSurface(q.width, q.height, q.region);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
-        gl.viewport(0, 0, q.width, q.height);
-        gl.disable(gl.BLEND);
-        gl.useProgram(alphaMixProg);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, contentSurf.tex); gl.uniform1i(alphaMixLoc.u_content, 0);
-        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, effectSurf.tex); gl.uniform1i(alphaMixLoc.u_effect, 1);
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, matteSurf.tex); gl.uniform1i(alphaMixLoc.u_matte, 2);
-        gl.uniform1i(alphaMixLoc.u_mode, node.mode === 'luma' ? 1 : 0);
-        gl.uniform1i(alphaMixLoc.u_invert, node.invert ? 1 : 0);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        releaseSurface(contentSurf);
-        releaseSurface(effectSurf);
-        releaseSurface(matteSurf);
-        return out;
       }
       if (node.kind === 'shader') {
         const ev = evalDynamic(nodeId, node);
@@ -1207,9 +1246,14 @@ function createPictureCompositor(canvas) {
       // General fallback: render node into a tight pooled FBO
       const q = quantizeRegion(target, density);
       const out = acquireSurface(q.width, q.height, q.region);
-      clearTarget(out.fbo, q.width, q.height, [0, 0, 0, 0]);
-      await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-      return out;
+      try {
+        clearTarget(out.fbo, q.width, q.height, [0, 0, 0, 0]);
+        await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+        return out;
+      } catch (err) {
+        releaseSurface(out);
+        throw err;
+      }
     }
 
     async function renderIntoTarget(nodeId, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, toScreen) {
@@ -1271,8 +1315,8 @@ function createPictureCompositor(canvas) {
           return;
         }
 
-        // Group isolation needed if boxOpacity < 1 with multiple children, or non-axis-aligned clip
-        const needIsolation = (boxOpacity < 1 && node.children.length > 1)
+        // Group isolation needed if effective opacity < 1 with multiple children, or non-axis-aligned clip
+        const needIsolation = (opacity * boxOpacity < 1 && node.children.length > 1)
           || (node.clip && !isAxisAligned2d(nextWorld));
         if (needIsolation) {
           const childRect = node.clip ? rectIntersect(rectUnion(node.children.map(nodeSupport)), node.reference) : rectUnion(node.children.map(nodeSupport));
@@ -1363,7 +1407,7 @@ function createPictureCompositor(canvas) {
         const localClip = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
         const inputNode = comp.nodes[node.input];
         const isGroup = inputNode?.kind === 'box' && inputNode.children.length > 1;
-        const needIsolation = (op < 1 && isGroup) || (clipRect !== null && !isAxisAligned2d(m));
+        const needIsolation = (opacity * op < 1 && isGroup) || (clipRect !== null && !isAxisAligned2d(m));
         if (needIsolation) {
           let inputRect = nodeSupport(node.input);
           if (localClip) inputRect = rectIntersect(inputRect, localClip);
@@ -1443,15 +1487,18 @@ function createPictureCompositor(canvas) {
     }
 
     // Compose the whole frame offscreen, then present it with one synchronous clear and blit.
-    // Clearing the visible canvas before the awaited traversal would let the browser composite
-    // a background-only frame while leaves rasterize, which reads as a flash on every seek.
+    // Clearing or resizing the visible canvas before the awaited traversal would let the browser
+    // composite a blank frame while leaves rasterize, which reads as a flash on every seek/resize.
     const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
     const rootSurf = acquireSurface(canvasW, canvasH, canvasRegion);
     try {
       clearTarget(rootSurf.fbo, canvasW, canvasH, bgRgba);
       await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, canvasW, canvasH, mat4Identity(), 1, null, 1, false);
-      clearTarget(null, canvasW, canvasH, bgRgba);
+      signal?.throwIfAborted();
+      if (canvas.width !== canvasW) canvas.width = canvasW;
+      if (canvas.height !== canvasH) canvas.height = canvasH;
+      clearTarget(null, canvasW, canvasH, [0, 0, 0, 0]);
       drawQuad(null, canvasRegion, canvasW, canvasH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
     } finally {
       releaseSurface(rootSurf);
@@ -1467,6 +1514,11 @@ function createPictureCompositor(canvas) {
     evaluatorCache.delete(nodeId);
   }
 
+  function invalidateAllLeaves() {
+    for (const entry of leafTextures.values()) gl.deleteTexture(entry.tex);
+    leafTextures.clear();
+  }
+
   function clearTables() {
     for (const tex of lutTexCache.values()) gl.deleteTexture(tex);
     lutTexCache.clear();
@@ -1480,6 +1532,6 @@ function createPictureCompositor(canvas) {
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
   }
 
-  return { renderFrame, invalidateLeaf, clearTables, pruneLive, clearFboPool };
+  return { renderFrame, invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool };
 }
 `;

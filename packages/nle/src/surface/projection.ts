@@ -174,7 +174,7 @@ export function projectNleTimeline(
     });
     return {
       id: track.id,
-      name: track.name,
+      ...(track.name === undefined ? {} : { name: track.name }),
       layoutCount: track.items.filter(isNlePicturePresent).length,
       layoutLinked: editing.layoutLinkedTracks?.has(track.id) === true,
       kind: track.kind,

@@ -114,7 +114,12 @@ export type PictureGraph = {
 
 export type AudioNodeId = string;
 export type AudioNode =
-  | ({ readonly kind: "composition"; readonly boundaries?: readonly ExactTemporalValue[] } & CompositionRead)
+  | ({
+      readonly kind: "composition";
+      /** The child's Audio Bus stem read by this occurrence. */
+      readonly stem: string;
+      readonly boundaries?: readonly ExactTemporalValue[];
+    } & CompositionRead)
   | { readonly kind: "silence" }
   | { readonly kind: "use"; readonly occurrence: string }
   | { readonly kind: "restrict"; readonly input: AudioNodeId; readonly range: TemporalRange }
@@ -128,7 +133,10 @@ export type AudioNode =
 
 export type AudioGraph = {
   readonly nodes: Readonly<Record<AudioNodeId, AudioNode>>;
+  /** The delivered mix: the sum of every stem. */
   readonly root: AudioNodeId;
+  /** One output stem per Audio Bus leaving this Composition. */
+  readonly stems: Readonly<Record<string, AudioNodeId>>;
 };
 
 /** Source motion past one edge, with the cut offsets served by its current affine read. */

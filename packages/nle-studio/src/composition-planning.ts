@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleCompositionSourceMap,
-  nleItemEnd, nleVisibleCompositionTime,
+  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime, resolveNleItemAudioBus,
   type NleCommand, type NleComposition, type NleCompositionItem, type NleItem, type NlePresentItem, type NleProject, type NleTrack,
 } from "@hypit/nle";
 import {
@@ -62,7 +62,7 @@ const compare = compareExactTemporalValues;
 const label = (item: NleItem) => item.name ?? item.id;
 
 function assertWritable(track: NleTrack, locks: ReadonlySet<string>) {
-  if (locks.has(track.id)) throw new Error(`轨道「${track.name}」已锁定`);
+  if (locks.has(track.id)) throw new Error(`轨道「${track.name ?? track.id}」已锁定`);
 }
 
 type ReplacementSlot =
@@ -76,7 +76,6 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
   let minimum = 0, maximum = entries.length;
   let lower: NleItem | undefined, upper: NleItem | undefined;
   // Each overlapping stationary contribution constrains the replacement to the original side of that contribution.
-  // Audio Presents mix additively; only the position of an Audio Adjust can change their processing.
   for (const { item, track, order } of selected) {
     if (!item.enabled || item.kind !== "present") continue;
     const picture = track.pictureEnabled && item.picture !== undefined && !matteSources.has(item.id);
@@ -86,9 +85,7 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
         || compare(item.start, nleItemEnd(other.item)) >= 0 || compare(other.item.start, end) >= 0) continue;
       const sharesPicture = picture && other.track.pictureEnabled && (other.item.kind === "adjust"
         || (other.item.kind === "present" && other.item.picture !== undefined && !matteSources.has(other.item.id)));
-      const crossesAudioAdjust = track.audioEnabled && item.audio !== undefined && other.track.audioEnabled
-        && other.track.kind === "audio" && other.item.kind === "adjust";
-      if (!sharesPicture && !crossesAudioAdjust) continue;
+      if (!sharesPicture) continue;
       if (index < order && index + 1 > minimum) {
         minimum = index + 1;
         lower = other.item;
@@ -221,9 +218,9 @@ export function planCopyComposition(project: NleProject, id: string) {
   const names = new Set(project.compositions.map(entry => entry.name));
   const commands: NleCommand[] = [...ids].map(([source, copy]) => {
     const definition = copyDefinition(sources.get(source)!, copy, ids);
-    const base = `${definition.name} · 副本`;
-    let name = base;
-    for (let number = 2; names.has(name); number++) name = `${base} ${number}`;
+    // A language-neutral ordinal keeps persisted names out of any one locale.
+    let name = `${definition.name} 2`;
+    for (let number = 3; names.has(name); number++) name = `${definition.name} ${number}`;
     names.add(name);
     return { kind: "composition.add", composition: { ...definition, name } };
   });
@@ -285,6 +282,8 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   if (childItems.length === 0) throw new Error("内部时间线没有片段");
   const adjust = childItems.find(member => member.kind === "adjust");
   if (adjust !== undefined) throw new Error(`内部调节「${label(adjust)}」的作用范围需要保留在复合片段内`);
+  const bus = source.audioBuses?.[0];
+  if (bus !== undefined) throw new Error(`内部音频 Bus「${bus.name}」的处理需要保留在复合片段内`);
   if (item.audio.processes?.some(process => process.enabled) || item.picture.processes?.some(process => process.enabled)) {
     throw new Error("请先停用复合片段外层的效果");
   }
@@ -293,18 +292,37 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   if (index.transitionParticipants(id).length > 0) throw new Error("请先移除复合片段外层的转场");
   if (index.matteParticipants(id).length > 0) throw new Error("请先移除复合片段外层的遮罩关系");
   const copy = copyDefinition(source, source.id);
-  const tracks = copy.tracks.filter(childTrack => childTrack.items.length > 0).map(childTrack => ({
+  // Expanded sound keeps its Bus: the nested `master` stem followed this occurrence's route.
+  const route = resolveNleItemAudioBus(track, item);
+  const parentBus = (bus: string) => bus === defaultNleAudioBusId ? route : bus;
+  const expanded = copy.tracks.filter(childTrack => childTrack.items.length > 0).map(childTrack => ({
     ...childTrack,
     pictureEnabled: track.pictureEnabled && childTrack.pictureEnabled,
     audioEnabled: track.audioEnabled && childTrack.audioEnabled,
     items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
   }));
+  const [first] = expanded;
+  const reuse = expanded.length === 1 && first !== undefined && first.kind === track.kind && first.role === track.role
+    && first.pictureEnabled === track.pictureEnabled && first.audioEnabled === track.audioEnabled;
+  const routeTo = (childTrack: NleTrack, destination: string | undefined): NleTrack => ({
+    ...childTrack,
+    items: childTrack.items.map(member => {
+      if (member.kind !== "present" || member.audio === undefined) return member;
+      const target = parentBus(resolveNleItemAudioBus(childTrack, member));
+      const { bus: _bus, ...audio } = member.audio;
+      return { ...member, audio: target === (destination ?? defaultNleAudioBusId) ? audio : { ...audio, bus: target } };
+    }),
+  });
+  const tracks = expanded.map((childTrack): NleTrack => {
+    const { audioBus: _audioBus, ...rest } = childTrack;
+    if (reuse) return { ...rest, items: routeTo(childTrack, track.audioBus).items };
+    const destination = parentBus(childTrack.audioBus ?? defaultNleAudioBusId);
+    const { items } = routeTo(childTrack, destination);
+    return destination === defaultNleAudioBusId ? { ...rest, items } : { ...rest, audioBus: destination, items };
+  });
   const items = tracks.flatMap(childTrack => childTrack.items);
   const group = parent.groups.find(group => group.items.includes(item.id));
   if (group !== undefined) for (const member of group.items) assertWritable(index.item(member)!.track, locks);
-  const [first] = tracks;
-  const reuse = tracks.length === 1 && first !== undefined && first.kind === track.kind && first.role === track.role
-    && first.pictureEnabled === track.pictureEnabled && first.audioEnabled === track.audioEnabled;
   const slot = replacementSlot(parent, new Set([item.id]), track, reuse);
   const commands: NleCommand[] = slot.kind === "item"
     ? items.map(member => ({ kind: "item.add", track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))

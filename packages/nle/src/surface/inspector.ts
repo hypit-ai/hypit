@@ -2,6 +2,8 @@ import { readProjectFontSource } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
+import { neutralNleGrade, type NleGrade } from "../grade.js";
+import { editNleGrade, nleGradeMessages, projectNleGrade } from "./grade-inspector.js";
 import type { NleEditingContext } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
 import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
@@ -13,7 +15,7 @@ import { indexNleProject } from "../indexing.js";
 import {
   resolveNlePictureLayout,
 } from "../project.js";
-import { nlePictureBlendModes, type NleComponentItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
+import { nlePictureBlendModes, type NleComponentItem, type NleGradeAdjustItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
@@ -131,9 +133,53 @@ export type NleInspectorPresentationHost = {
 const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "media-input", "exact-time", "exact-time-range"]);
 const curveInputs = new Set(["lightness", "red", "green", "blue", "hue", "saturation"]);
 const formKeys = new Set(["fields", "pairs", "toggleRows", "groups", "collections", "curvePlot", "colorWheels"]);
-const adjustmentAreas: Readonly<Record<NleAdjustmentInspectorArea, string>> = {
-  color: "色彩", light: "明暗", detail: "细节与质感", lut: "LUT", hsl: "HSL",
-  curves: "明度与 RGB 曲线", "selective-curves": "选择性曲线", wheels: "色轮",
+const inspectorMessages = {
+  "zh-CN": {
+    ...nleGradeMessages["zh-CN"],
+    "area.color": "色彩", "area.light": "明暗", "area.detail": "细节与质感", "area.lut": "LUT", "area.hsl": "HSL",
+    "area.curves": "明度与 RGB 曲线", "area.selective-curves": "选择性曲线", "area.wheels": "色轮",
+    "frame": "定格", "frame.asset": "素材", "frame.sample": "源取样时间",
+    "placement": "画面布局", "width": "宽度", "height": "高度", "rotation": "旋转", "anchorX": "锚点 X", "anchorY": "锚点 Y",
+    "mirrored": "镜像", "mirrored.value": "已镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
+    "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
+    "blend.normal": "正常", "blend.multiply": "正片叠底", "blend.screen": "滤色", "blend.overlay": "叠加", "blend.darken": "变暗",
+    "blend.lighten": "变亮", "blend.add": "线性减淡 (相加)", "blend.difference": "差值", "blend.soft-light": "柔光",
+    "blend.hard-light": "强光", "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧",
+  },
+  en: {
+    ...nleGradeMessages.en,
+    "area.color": "Color", "area.light": "Light", "area.detail": "Detail & texture", "area.lut": "LUT", "area.hsl": "HSL",
+    "area.curves": "Luma & RGB curves", "area.selective-curves": "Selective curves", "area.wheels": "Color wheels",
+    "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
+    "placement": "Placement", "width": "Width", "height": "Height", "rotation": "Rotation", "anchorX": "Anchor X", "anchorY": "Anchor Y",
+    "mirrored": "Mirror", "mirrored.value": "Mirrored", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
+    "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
+    "opacity": "Opacity", "blend": "Blend mode", "blend.normal": "Normal", "blend.multiply": "Multiply", "blend.screen": "Screen",
+    "blend.overlay": "Overlay", "blend.darken": "Darken", "blend.lighten": "Lighten", "blend.add": "Linear dodge (add)",
+    "blend.difference": "Difference", "blend.soft-light": "Soft light", "blend.hard-light": "Hard light", "crop": "Crop",
+    "crop.left": "Left", "crop.top": "Top", "crop.right": "Right", "crop.bottom": "Bottom",
+  },
+} as const;
+type InspectorMessage = keyof typeof inspectorMessages["zh-CN"];
+
+/** NLE-owned Inspector text follows the requested locale; zh-CN is the default dictionary. */
+function inspectorText(locale: string | undefined): (key: InspectorMessage) => string {
+  const parts = locale?.split("-") ?? [];
+  while (parts.length > 0) {
+    const tag = parts.join("-");
+    if (Object.hasOwn(inspectorMessages, tag)) {
+      const dictionary = inspectorMessages[tag as keyof typeof inspectorMessages];
+      return key => dictionary[key];
+    }
+    parts.pop();
+  }
+  return key => inspectorMessages["zh-CN"][key];
+}
+
+const adjustmentAreaList: readonly NleAdjustmentInspectorArea[] = ["color", "light", "detail", "lut", "hsl", "curves", "selective-curves", "wheels"];
+const adjustmentAreas = (locale: string | undefined): Readonly<Record<NleAdjustmentInspectorArea, string>> => {
+  const t = inspectorText(locale);
+  return Object.fromEntries(adjustmentAreaList.map(area => [area, t(`area.${area}`)])) as Record<NleAdjustmentInspectorArea, string>;
 };
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -598,10 +644,12 @@ function validateTextEdit(field: NleInspectorFieldDraft, edit: NleInspectorTextE
 type ProjectedPackageSection = {
   readonly section: NleInspectorSection;
   readonly draft: NleInspectorFormDraft;
-  readonly context: NleComponentAuthoringContext
+  readonly context?: NleComponentAuthoringContext
     | NleProcessAuthoringContext;
   readonly address?: NleProcessAddress;
   readonly editable: boolean;
+  /** NLE-owned forms plan their own edits; package forms go through package authoring. */
+  readonly plan?: (operation: unknown) => NleTransaction;
 };
 
 function processContexts(
@@ -610,6 +658,7 @@ function processContexts(
   track: NleTrack,
   item: NleItem,
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
+  if (item.kind === "adjust" && item.grade !== undefined) return [];
   if (item.kind === "adjust") return [{
     context: {
       project, composition, track, item, process: resolveNleProcess(project, item),
@@ -813,8 +862,7 @@ export function createNleInspectorPresentationHost(
       const presentation = operators.get(packageSymbolKey(context.process.operator));
       if (presentation?.project === undefined) continue;
       const symbol = context.process.operator;
-      const areas = symbol.package === "@hypit/picture-adjustments" && symbol.symbol === "grade" ? adjustmentAreas : undefined;
-      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)), areas)) {
+      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)), undefined)) {
         const scope = address.kind === "adjust"
           ? "adjust"
           : `${address.medium}:${address.process}`;
@@ -829,6 +877,26 @@ export function createNleInspectorPresentationHost(
         });
       }
     }
+    const authoredGrade = item.kind === "adjust" ? item.grade : item.picture?.grade;
+    // Every Picture clip shows the grade areas; only an edit stores a grade.
+    if (item.kind === "adjust" || item.picture !== undefined) {
+      const shown = authoredGrade ?? neutralNleGrade();
+      const replace = (next: NleGrade): NleTransaction => {
+        if (item.kind === "adjust") {
+          return { commands: [{ kind: "item.replace", item: { ...item, grade: next } as NleGradeAdjustItem }] };
+        }
+        const { grade: _previous, ...picture } = item.picture!;
+        return { commands: [{ kind: "item.replace", item: {
+          ...item, picture: Object.keys(next).length === 0 ? picture : { ...picture, grade: next },
+        } as typeof item }] };
+      };
+      for (const { form: draft, chrome } of formEntries(projectNleGrade(shown, inspectorText(locale)), adjustmentAreas(locale))) {
+        sections.push({
+          section: sceneSection(`grade:${chrome.area}`, draft, { kind: "nle" }, writable, project.editRate, chrome),
+          draft, editable: writable, plan: operation => replace(editNleGrade(authoredGrade ?? {}, operation)),
+        });
+      }
+    }
     const ids = new Set<string>();
     for (const entry of sections) {
       assert(!ids.has(entry.section.id), `NLE Inspector repeats section ${entry.section.id}.`);
@@ -838,7 +906,8 @@ export function createNleInspectorPresentationHost(
   };
 
   const planPackageEdit = (section: ProjectedPackageSection, operation: unknown) => {
-    assert(authoring !== undefined, "NLE Inspector package authoring is not installed.");
+    if (section.plan !== undefined) return section.plan(operation);
+    assert(authoring !== undefined && section.context !== undefined, "NLE Inspector package authoring is not installed.");
     if (section.address === undefined) {
       return authoring.planComponentParameterEdit(section.context as NleComponentAuthoringContext, operation);
     }
@@ -867,7 +936,10 @@ export function createNleInspectorPresentationHost(
 
   return {
     itemTitle(item, locale) {
-      if (item.kind === "adjust") return titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
+      if (item.kind === "adjust") {
+        return item.grade !== undefined ? inspectorText(locale)("grade.title")
+          : titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
+      }
       if (item.kind === "present" && item.source === "component") {
         return titleFor(item.component, components.get(packageSymbolKey(item.component)), locale);
       }
@@ -897,14 +969,15 @@ export function createNleInspectorPresentationHost(
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
       const displayedTitle = resolveNleItemTitle(project, item, observedTitle);
       const sections: NleInspectorSection[] = [];
+      const t = inspectorText(locale);
       if (item.kind === "present" && item.source === "media-frame") {
         const { numerator, denominator } = exactTemporalRational(item.sourceTime.pieces[0]!.sourceAtStart);
         const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
         sections.push({
-          id: "nle-source-frame", label: "定格", domain: "when", owner: { kind: "nle" },
+          id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
           fields: [
-            { id: "asset", label: "素材", control: "readout", value: item.asset.path },
-            { id: "sample", label: "源取样时间", control: "readout", value: `${time} s` },
+            { id: "asset", label: t("frame.asset"), control: "readout", value: item.asset.path },
+            { id: "sample", label: t("frame.sample"), control: "readout", value: `${time} s` },
           ],
         });
       }
@@ -912,7 +985,7 @@ export function createNleInspectorPresentationHost(
         const layout = resolveNlePictureLayout(item.picture.layout);
         sections.push({
           id: nlePictureInspectorSections.placement,
-          label: "画面布局",
+          label: t("placement"),
           domain: "where",
           owner: { kind: "nle" },
           fields: [
@@ -920,48 +993,43 @@ export function createNleInspectorPresentationHost(
               ...(writable ? { editable: true as const } : {}) },
             { id: "y", label: "Y", control: "number", value: layout.y, step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "width", label: "宽度", control: "number", value: layout.width, minimum: 1, step: 1,
+            { id: "width", label: t("width"), control: "number", value: layout.width, minimum: 1, step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "height", label: "高度", control: "number", value: layout.height, minimum: 1, step: 1,
+            { id: "height", label: t("height"), control: "number", value: layout.height, minimum: 1, step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "rotationDegrees", label: "旋转", control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
+            { id: "rotationDegrees", label: t("rotation"), control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorX", label: "锚点 X", control: "number", value: layout.anchorX ?? 0.5, step: 0.05,
+            { id: "anchorX", label: t("anchorX"), control: "number", value: layout.anchorX ?? 0.5, step: 0.05,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorY", label: "锚点 Y", control: "number", value: layout.anchorY ?? 0.5, step: 0.05,
+            { id: "anchorY", label: t("anchorY"), control: "number", value: layout.anchorY ?? 0.5, step: 0.05,
               ...(writable ? { editable: true as const } : {}) },
             ...(layout.mirrored === true ? [
-              { id: "mirrored", label: "镜像", control: "readout" as const, value: "已镜像" },
+              { id: "mirrored", label: t("mirrored"), control: "readout" as const, value: t("mirrored.value") },
             ] : []),
-            { id: "fit", label: "适配方式", control: "select", value: layout.fit, options: [
-              { value: "fill", label: "拉伸填满" }, { value: "contain", label: "等比适应" },
-              { value: "cover", label: "等比铺满" },
+            { id: "fit", label: t("fit"), control: "select", value: layout.fit, options: [
+              { value: "fill", label: t("fit.fill") }, { value: "contain", label: t("fit.contain") },
+              { value: "cover", label: t("fit.cover") },
             ], ...(writable ? { editable: true as const } : {}) },
             ...(layout.fit === "fill" ? [] : [
-              { id: "contentX", label: "内容水平对齐", control: "number" as const, value: layout.contentX ?? 0.5,
+              { id: "contentX", label: t("contentX"), control: "number" as const, value: layout.contentX ?? 0.5,
                 minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
-              { id: "contentY", label: "内容垂直对齐", control: "number" as const, value: layout.contentY ?? 0.5,
+              { id: "contentY", label: t("contentY"), control: "number" as const, value: layout.contentY ?? 0.5,
                 minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
             ]),
-            { id: "opacity", label: "不透明度", control: "number", value: (item.picture.opacity ?? 1) * 100,
+            { id: "opacity", label: t("opacity"), control: "number", value: (item.picture.opacity ?? 1) * 100,
               minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
               ...(writable ? { editable: true as const } : {}) },
-            { id: "blendMode", label: "混合模式", control: "select", value: item.picture.blendMode ?? "normal", options: [
-              { value: "normal", label: "正常" }, { value: "multiply", label: "正片叠底" },
-              { value: "screen", label: "滤色" }, { value: "overlay", label: "叠加" },
-              { value: "darken", label: "变暗" }, { value: "lighten", label: "变亮" },
-              { value: "add", label: "线性减淡 (相加)" }, { value: "difference", label: "差值" },
-              { value: "soft-light", label: "柔光" }, { value: "hard-light", label: "强光" },
-            ], ...(writable ? { editable: true as const } : {}) },
+            { id: "blendMode", label: t("blend"), control: "select", value: item.picture.blendMode ?? "normal", options: (["normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light"] as const)
+              .map(mode => ({ value: mode, label: t(`blend.${mode}`) })), ...(writable ? { editable: true as const } : {}) },
           ],
         });
       }
       if (item.kind === "present" && item.picture !== undefined) {
         const crop = item.picture.crop;
         sections.push({
-          id: nlePictureInspectorSections.crop, label: "裁剪", domain: "where", owner: { kind: "nle" },
-          fields: ([["left", "左侧"], ["top", "上侧"], ["right", "右侧"], ["bottom", "下侧"]] as const).map(([edge, label]) => ({
-            id: edge, label, control: "number",
+          id: nlePictureInspectorSections.crop, label: t("crop"), domain: "where", owner: { kind: "nle" },
+          fields: (["left", "top", "right", "bottom"] as const).map(edge => ({
+            id: edge, label: t(`crop.${edge}`), control: "number",
             value: (crop?.[edge] ?? 0) * 100, unit: "%", minimum: 0, maximum: 100, step: 0.1,
             ...(writable ? { editable: true as const } : {}),
           })),

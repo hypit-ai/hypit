@@ -261,11 +261,14 @@ export class NleStudioProductSession {
         this.#fileGeneration += 1;
         this.#preview?.invalidate();
         this.#emit({ scope: "product", kind: "preview.inputs-changed", status: this.#status(), invalidated: ["preview", "timeline", "inspector"] });
+      }, () => {
+        this.#emit({ scope: "product", kind: "preview.proxy-ready", status: this.#status(), invalidated: ["preview"] });
       });
     if (value.frameExecutor?.openCapture !== undefined) {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
         value.frameExecutor.openCapture.bind(value.frameExecutor), action => this.#publishAction(action),
-        value.frameExecutor.measurePictures?.bind(value.frameExecutor));
+        this.programme?.measurePictures ?? value.frameExecutor.measurePictures?.bind(value.frameExecutor),
+        this.programme?.compilationCache);
     }
     if (value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument,
@@ -1084,7 +1087,11 @@ export class NleStudioProductSession {
       case "preview": {
         if (request.tier !== undefined) {
           if (!isNleStudioPreviewTier(request.tier)) throw new Error(`NLE Studio preview tier ${String(request.tier)} is invalid.`);
+          const changed = this.#previewEffective !== request.tier;
           this.#previewEffective = request.tier;
+          if (changed) {
+            this.#emit({ scope: "product", kind: "preview.tier-changed", status: this.#status(), invalidated: ["preview"] });
+          }
         }
         return { kind: "preview", value: this.#previewProjection() };
       }

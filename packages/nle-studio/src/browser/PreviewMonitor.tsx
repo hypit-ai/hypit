@@ -1,10 +1,11 @@
 import { studioText as localize } from "./studio-locale.js";
 import { mediaFileLabel } from "../media-label.js";
 import { Menu } from "@base-ui/react/menu";
-import { AudioLines, Check, Gauge, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Check, Gauge, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Timer, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "../protocol.js";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "../programme-transport.js";
+import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { libraryMediaType } from "./library-media.js";
@@ -111,7 +112,7 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   };
 }
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -133,6 +134,9 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly preference: NleStudioPreviewPreference;
   readonly effective: NleStudioPreviewTier;
   readonly onPreference: (preference: NleStudioPreviewPreference) => void;
+  readonly transport: ProgrammePlaybackMode;
+  readonly onTransport: (mode: ProgrammePlaybackMode) => void;
+  readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: { readonly previous: (() => void) | undefined; readonly next: (() => void) | undefined };
   readonly children: ReactNode;
 }) {
@@ -147,6 +151,11 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   const tiers = nleStudioPreviewPreferences.map(value => ({ value, label: tierLabels[value] }));
   const qualityLabel = preference === "auto" ? `${tierLabels.auto} · ${tierLabels[effective]}` : tierLabels[preference];
   const tierLabel = localize("预览画质", "Preview quality");
+  const transportLabels: Readonly<Record<ProgrammePlaybackMode, string>> = {
+    realtime: localize("实时", "Realtime"), "render-locked": localize("逐帧", "Frame-locked"),
+  };
+  const transportLabel = localize("播放方式", "Playback mode");
+  const dropped = progress === undefined ? 0 : Math.max(0, progress.sent - progress.shown);
   const playing = source === undefined ? programme.playing : playback.playing;
   const canPlay = source === undefined ? programme.canPlay : playback.timed && source.resource !== undefined && !playback.failed;
   const staticSource = source !== undefined && !playback.timed;
@@ -188,6 +197,27 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>}
+      {source === undefined && <Menu.Root modal={false}>
+        <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={transportLabel}
+          title={`${transportLabel} · ${transportLabels[transport]}`}>
+          <Timer size={15} aria-hidden="true"/>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
+            <Menu.Popup className="dropdown-content dropdown-menu" aria-label={transportLabel}>
+              <Menu.RadioGroup value={transport} onValueChange={value => onTransport(value as ProgrammePlaybackMode)}>
+                {(Object.keys(transportLabels) as ProgrammePlaybackMode[]).map(mode =>
+                  <Menu.RadioItem className="dropdown-item" key={mode} value={mode} closeOnClick>
+                    <span>{transportLabels[mode]}</span>
+                    <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                  </Menu.RadioItem>)}
+              </Menu.RadioGroup>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>}
+      {source === undefined && playing && transport === "realtime" && dropped > 0
+        && <span className="nle-monitor-stat" title={localize("播放期间被丢弃的帧", "Frames dropped during playback")}>{localize(`丢帧 ${dropped}`, `${dropped} dropped`)}</span>}
       {review === undefined && <IconButton label={expanded ? localize("恢复预览", "Restore preview") : localize("放大预览", "Expand preview")} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
     </div>
     <div className="nle-stage">

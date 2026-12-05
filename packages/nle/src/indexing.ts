@@ -16,6 +16,7 @@ export type NleIndexedItem = {
 /** Disposable reverse projection of one exact Composition snapshot. It is never serialized. */
 export type NleCompositionIndex = {
   readonly item: (id: string) => NleIndexedItem | undefined;
+  readonly mediaAssetPaths: () => readonly string[];
   readonly mediaAssetUsers: (path: string) => readonly NleIndexedItem[];
   readonly componentUsers: (component: NleComponentItem["component"]) => readonly NleIndexedItem[];
   readonly transitionParticipants: (item: string) => readonly string[];
@@ -25,7 +26,6 @@ export type NleCompositionIndex = {
 export type NleProjectIndex = NleCompositionIndex & {
   readonly composition: (id: string) => NleComposition | undefined;
   readonly compositionUsers: (id: string) => readonly NleIndexedItem[];
-  readonly mediaAssetPaths: () => readonly string[];
 };
 
 function symbolKey(value: PackageSymbol): string {
@@ -52,6 +52,7 @@ export function indexNleComposition(composition: NleComposition): NleComposition
   const components = new Map<string, NleIndexedItem[]>();
   const transitions = new Map<string, string[]>();
   const mattes = new Map<string, string[]>();
+  const busMediaAssets = new Set<string>();
 
   for (const track of composition.tracks) {
     for (const item of track.items) {
@@ -72,6 +73,11 @@ export function indexNleComposition(composition: NleComposition): NleComposition
       }
     }
   }
+  for (const bus of composition.audioBuses ?? []) {
+    for (const process of bus.processes ?? []) {
+      for (const asset of Object.values(process.media ?? {})) busMediaAssets.add(asset.path);
+    }
+  }
   for (const relation of composition.transitions) {
     append(transitions, relation.outgoing, relation.id);
     append(transitions, relation.incoming, relation.id);
@@ -84,6 +90,7 @@ export function indexNleComposition(composition: NleComposition): NleComposition
   const values = <T>(map: ReadonlyMap<string, readonly T[]>, key: string): readonly T[] => map.get(key) ?? [];
   return {
     item: (id) => items.get(id),
+    mediaAssetPaths: () => [...new Set([...mediaAssets.keys(), ...busMediaAssets])],
     mediaAssetUsers: (path) => values(mediaAssets, path),
     componentUsers: (component) => values(components, symbolKey(component)),
     transitionParticipants: (item) => values(transitions, item),
@@ -100,6 +107,7 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
   const compositionUsers = new Map<string, NleIndexedItem[]>();
   const transitions = new Map<string, string[]>();
   const mattes = new Map<string, string[]>();
+  const busMediaAssets = new Set<string>();
   for (const composition of project.compositions) {
     for (const track of composition.tracks) {
       for (const item of track.items) {
@@ -120,6 +128,11 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
         }
       }
     }
+    for (const bus of composition.audioBuses ?? []) {
+      for (const process of bus.processes ?? []) {
+        for (const asset of Object.values(process.media ?? {})) busMediaAssets.add(asset.path);
+      }
+    }
     for (const relation of composition.transitions) {
       append(transitions, relation.outgoing, relation.id);
       append(transitions, relation.incoming, relation.id);
@@ -133,7 +146,7 @@ export function indexNleProject(project: NleProject): NleProjectIndex {
   return {
     composition: (id) => compositions.get(id),
     item: (id) => items.get(id),
-    mediaAssetPaths: () => [...mediaAssets.keys()],
+    mediaAssetPaths: () => [...new Set([...mediaAssets.keys(), ...busMediaAssets])],
     mediaAssetUsers: (path) => values(mediaAssets, path),
     componentUsers: (component) => values(components, symbolKey(component)),
     compositionUsers: (id) => values(compositionUsers, id),

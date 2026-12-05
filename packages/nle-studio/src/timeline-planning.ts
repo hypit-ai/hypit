@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { applyNleTransaction, createMediaAssetMaterialization, createTransitionMaterialization, indexNleComposition, nleDirectTransitionCuts, nleSplitTransitionBlocker, nleTransitionMaximumDuration, nleLinkedItems, nleItemEnd, nleLinearTimeMapping, nleVisibleCompositionTime, type NleCommand, type NleComposition, type NleIndexedItem, type NleItem, type NleProject, type NleTrack } from "@hypit/nle";
+import { acceptsNleMediaTrackRole, applyNleTransaction, createMediaAssetMaterialization, createTransitionMaterialization, indexNleComposition, nleDirectTransitionCuts, nleSplitTransitionBlocker, nleTransitionMaximumDuration, nleLinkedItems, nleItemEnd, nleLinearTimeMapping, nleVisibleCompositionTime, type NleCommand, type NleComposition, type NleIndexedItem, type NleItem, type NleProject, type NleTrack } from "@hypit/nle";
 import { orderNleTimelineTracks, resolveNleTimelineItemCapabilities } from "@hypit/nle/surface";
 import {
   addExactTemporalValues,
@@ -57,14 +57,14 @@ export function planFreezeInsertion(context: ActiveTimeline, source: NleIndexedI
   if (matte !== undefined) {
     const provider = indexNleComposition(composition).item(matte.matte)!;
     if (lockedTracks.has(provider.track.id)) {
-      throw new Error(`NLE Studio Freeze cannot extend a Matte relation on locked Track ${provider.track.name}.`);
+      throw new Error(`NLE Studio Freeze cannot extend a Matte relation on locked Track ${provider.track.name ?? provider.track.id}.`);
     }
   }
   const at = hold.start;
   const crossing = track.items.find(other => other.id !== item.id && compareExactTemporalValues(other.start, at) < 0
     && compareExactTemporalValues(at, nleItemEnd(other)) < 0);
   if (crossing !== undefined) {
-    throw new Error(`NLE Studio Freeze cut crosses Item ${crossing.name ?? crossing.id} on Track ${track.name}.`);
+    throw new Error(`NLE Studio Freeze cut crosses Item ${crossing.name ?? crossing.id} on Track ${track.name ?? track.id}.`);
   }
   const splits = compareExactTemporalValues(item.start, at) < 0 ? planTimelineSplits(context, [item.id], at) : [];
   const split = splits[0];
@@ -359,6 +359,8 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: {
   readonly start: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
   readonly adjust?: boolean;
+  /** A Media or Composition Present, which a sticker Track also carries. */
+  readonly media?: boolean;
 }) {
   const { project, composition, lockedTracks } = context;
   const { medium, role, start, duration, target } = input;
@@ -379,7 +381,9 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: {
   if (target !== undefined && "track" in target) {
     selected = tracks.find(track => track.id === target.track);
     if (selected === undefined) throw new Error(`NLE Studio placement requires a ${medium} Track in ${composition.id}.`);
-    if (selected.role !== role) throw new Error(`NLE Studio placement requires Track role ${role}.`);
+    if (selected.role !== role && !(input.media === true && acceptsNleMediaTrackRole(selected.role))) {
+      throw new Error(`NLE Studio placement requires Track role ${role}.`);
+    }
     if (locked(selected)) throw new Error(`NLE Studio placement Track ${target.track} is locked.`);
   } else if (target === undefined) {
     const candidates = input.adjust ? tracks.slice(-1) : medium === "picture" ? tracks.reverse() : tracks;
@@ -394,9 +398,7 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: {
 }
 
 function makeTrack(kind: NleTrack["kind"], role: NleTrack["role"]): NleTrack {
-  const names = { picture: "画面轨道", audio: "音频轨道", text: "文字轨道", subtitle: "字幕轨道",
-    sticker: "贴纸轨道", shape: "形状轨道", filter: "滤镜轨道", adjustment: "调节轨道", effect: "特效轨道" };
-  return { id: `track-${randomUUID()}`, name: names[role], kind, role, pictureEnabled: kind === "picture", audioEnabled: true, items: [] };
+  return { id: `track-${randomUUID()}`, kind, role, pictureEnabled: kind === "picture", audioEnabled: true, items: [] };
 }
 
 type MediaPlacementSource = Pick<Parameters<typeof createMediaAssetMaterialization>[1], "asset" | "interpretation">;
@@ -437,7 +439,7 @@ export function planMediaOnNewTracks(project: NleProject, composition: NleCompos
 export function planMediaDropPlacement(context: ActiveTimeline, target: NleStudioDropDestination,
   medium: "picture" | "audio", start: ExactTemporalValue, duration: ExactTemporalValue) {
   const placement = allocateTimelinePlacement(context, {
-    medium, role: medium, target, start, duration,
+    medium, role: medium, target, start, duration, media: medium === "picture",
   });
   if ("gap" in target) return { ...placement, shifted: [] as readonly string[] };
   const track = context.composition.tracks.find(entry => entry.id === target.track)!;
@@ -462,7 +464,11 @@ export function planAudioDetachment(context: ActiveTimeline, id: string, destina
   const commands: NleCommand[] = [];
   let target: string;
   if (destination === undefined) {
-    const track = { ...makeTrack("audio", "audio"), audioEnabled: source.track.audioEnabled };
+    const track = {
+      ...makeTrack("audio", "audio"),
+      audioEnabled: source.track.audioEnabled,
+      ...(source.track.audioBus === undefined ? {} : { audioBus: source.track.audioBus }),
+    };
     commands.push({ kind: "track.add", composition: composition.id, track, before: source.track.id });
     target = track.id;
   } else {

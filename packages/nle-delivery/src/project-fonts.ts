@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { extname } from "node:path";
+import { extname, isAbsolute, relative, sep } from "node:path";
 import { genericFontFamilies, type ProjectFiles } from "@hypit/project";
 import type { MediaResource } from "@hypit/media";
 import { createNodeProjectPackageResolver } from "@hypit/project/node";
@@ -33,11 +33,16 @@ function matchStaticWeight(weights: readonly number[], requested: number): numbe
 /** The package CSS supplies the selected face and its local Unicode subsets. */
 function fontsourceFiles(
   installed: ReturnType<typeof createNodeProjectPackageResolver>,
+  recordAddress: (address: string) => void,
   name: string,
   weight: number,
   style: string,
 ): LoadedFace {
-  const asset = (path: string) => installed(name, path, `Font ${name}`);
+  const asset = (path: string) => {
+    const address = installed(name, path, `Font ${name}`);
+    recordAddress(address);
+    return address;
+  };
   const metadata = JSON.parse(readFileSync(asset("metadata.json"), "utf8")) as {
     readonly styles: readonly string[];
     readonly weights: readonly number[];
@@ -80,7 +85,12 @@ function fontsourceFiles(
 /** File access and the cache live inside one prepared compilation. */
 export function createProjectFontResolver(root: string, files: ProjectFiles): ResolveNleTextFont {
   const installed = createNodeProjectPackageResolver(root);
-  const cache = new Map<string, ReturnType<ResolveNleTextFont>>();
+  const cache = new Map<string, { readonly output: ReturnType<ResolveNleTextFont>; readonly trackedPaths: readonly string[] }>();
+  const projectRelative = (address: string): string | undefined => {
+    const rel = relative(root, address);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return undefined;
+    return sep === "/" ? rel : rel.split(sep).join("/");
+  };
   function projectFile(path: string): FontFile {
     const { address, size } = files.resolve(path);
     const mediaType = fontMediaTypes[extname(address).toLowerCase()];
@@ -99,12 +109,25 @@ export function createProjectFontResolver(root: string, files: ProjectFiles): Re
     const key = JSON.stringify([source, weight, style]);
     const previous = cache.get(key);
     if (previous !== undefined) {
-      if (selected.kind === "file") files.resolve(selected.path);
-      return previous;
+      for (const path of previous.trackedPaths) files.resolve(path);
+      return previous.output;
     }
     try {
-      const face = selected.kind === "file" ? { files: [projectFile(selected.path)], weight: String(weight), style }
-        : fontsourceFiles(installed, selected.package, weight, style);
+      const tracked = new Set<string>();
+      const recordAddress = (address: string) => {
+        const rel = projectRelative(address);
+        if (rel !== undefined) {
+          files.resolve(rel);
+          tracked.add(rel);
+        }
+      };
+      let face: LoadedFace;
+      if (selected.kind === "file") {
+        tracked.add(selected.path);
+        face = { files: [projectFile(selected.path)], weight: String(weight), style };
+      } else {
+        face = fontsourceFiles(installed, recordAddress, selected.package, weight, style);
+      }
       const family = "hypit-font-" + createHash("sha256").update(key).digest("hex");
       const output: ReturnType<ResolveNleTextFont> = {
         family,
@@ -113,7 +136,7 @@ export function createProjectFontResolver(root: string, files: ProjectFiles): Re
           ...(unicodeRange === undefined ? {} : { unicodeRange }),
         })),
       };
-      cache.set(key, output);
+      cache.set(key, { output, trackedPaths: [...tracked] });
       return output;
     } catch (cause) {
       const diagnostic = cause instanceof Error ? cause.message : String(cause);

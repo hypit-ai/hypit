@@ -2,6 +2,7 @@ import { assertNleAnimatedTrack } from "./animated.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
 import { assertProjectRelativePath } from "@hypit/project";
+import { assertNleGrade } from "./grade.js";
 import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
 import {
   addExactTemporalValues,
@@ -21,12 +22,15 @@ import { parseSvml, printSvml } from "./svml.js";
 import { nleTransitionWindow } from "./transition-cut.js";
 import { assertNleParameterReferences } from "./managed-parameters.js";
 import {
+  defaultNleAudioBusId,
   nlePictureAnimatedProperties,
   nlePictureBlendModes,
   nleProjectFormat,
   defaultNleEditRate,
   isNleComponentTrackRole,
+  acceptsNleMediaTrackRole,
   type NleAdjustTrackRole,
+  type NleAudioBus,
   type NleCanvas,
   type NleComponentItem,
   type NleComposition,
@@ -258,8 +262,8 @@ function assertPictureAppearance(
 ): void {
   record(value, label);
   onlyKeys(value, media
-    ? ["crop", "layout", "opacity", "blendMode", "animations", "reconstruction", "processes"]
-    : ["crop", "layout", "opacity", "blendMode", "animations", "processes"], label);
+    ? ["crop", "layout", "opacity", "blendMode", "animations", "grade", "reconstruction", "processes"]
+    : ["crop", "layout", "opacity", "blendMode", "animations", "grade", "processes"], label);
   if (value.crop !== undefined) assertNlePictureCrop(value.crop, `${label}.crop`);
   assertNlePictureLayout(value.layout, `${label}.layout`);
   if (value.opacity !== undefined) {
@@ -284,6 +288,7 @@ function assertPictureAppearance(
       assertNleAnimatedTrack(track, `${label}.animations.${property}`, bounds);
     }
   }
+  if (value.grade !== undefined) assertNleGrade(value.grade, `${label}.grade`);
   if (value.reconstruction !== undefined) {
     record(value.reconstruction, `${label}.reconstruction`);
     onlyKeys(value.reconstruction, ["using", "parameters"], `${label}.reconstruction`);
@@ -306,7 +311,8 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   const common = ["id", "name", "kind", "start", "duration", "enabled"];
   assert(value.kind === "present" || value.kind === "adjust", `${label}.kind is invalid.`);
   if (value.kind === "adjust") {
-    onlyKeys(value, [...common, "operator", "parameters", "parameterRefs", "media", "controlTime"], label);
+    onlyKeys(value, Object.hasOwn(value, "grade") ? [...common, "grade"]
+      : [...common, "operator", "parameters", "parameterRefs", "media", "controlTime"], label);
   } else {
     assert(value.source === "media" || value.source === "media-frame" || value.source === "component" || value.source === "composition",
       `${label}.source is invalid.`);
@@ -333,6 +339,10 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   assert(typeof value.enabled === "boolean", `${label}.enabled must be boolean.`);
   if (value.kind === "adjust") {
     assert(adjustTrack, `${label} requires a filter, adjustment or effect Track.`);
+    if (Object.hasOwn(value, "grade")) {
+      assertNleGrade(value.grade, `${label}.grade`);
+      return;
+    }
     record(value.operator, `${label}.operator`);
     onlyKeys(value.operator, ["package", "symbol"], `${label}.operator`);
     assertPackageSymbol(value.operator as NleProcess["operator"], `${label}.operator`);
@@ -375,7 +385,8 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   }
   if (value.audio !== undefined) {
     record(value.audio, `${label}.audio`);
-    onlyKeys(value.audio, ["processes"], `${label}.audio`);
+    onlyKeys(value.audio, ["bus", "processes"], `${label}.audio`);
+    if (value.audio.bus !== undefined) identity(value.audio.bus, `${label}.audio.bus`);
     assertProcesses(value.audio.processes ?? [], value.duration as ExactTemporalValue, `${label}.audio.processes`);
   }
   if (track.kind === "picture") {
@@ -388,8 +399,8 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
     assertMediaReference(value.asset, `${label}.asset`);
   } else if (value.source === "media-frame") {
     assertMediaReference(value.asset, `${label}.asset`);
-    assert(track.role === "picture" && value.picture !== undefined,
-      `${label} requires a Picture appearance on a picture Track.`);
+    assert(acceptsNleMediaTrackRole(track.role) && value.picture !== undefined,
+      `${label} requires a Picture appearance on a picture or sticker Track.`);
     const { pieces } = value.sourceTime as NleTimeMapping;
     const piece = pieces[0];
     assert(pieces.length === 1 && piece !== undefined && isAffineTemporalMapPiece(piece)
@@ -431,18 +442,18 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
     }
   } else {
     identity(value.composition, `${label}.composition`);
-    assert(track.role === "picture" && value.picture !== undefined && value.audio !== undefined,
-      `${label} requires Picture and Audio appearances on a picture role Track.`);
+    assert(acceptsNleMediaTrackRole(track.role) && value.picture !== undefined && value.audio !== undefined,
+      `${label} requires Picture and Audio appearances on a picture or sticker Track.`);
   }
 }
 
 function assertTrack(value: unknown, trackIds: Set<string>, itemIds: Set<string>): asserts value is NleTrack {
   record(value, "NLE Track");
-  onlyKeys(value, ["id", "name", "kind", "role", "pictureEnabled", "audioEnabled", "items"], "NLE Track");
+  onlyKeys(value, ["id", "name", "kind", "role", "pictureEnabled", "audioEnabled", "audioBus", "items"], "NLE Track");
   identity(value.id, "NLE Track.id");
   assert(!trackIds.has(value.id), `NLE Composition repeats Track ${value.id}.`);
   trackIds.add(value.id);
-  text(value.name, `NLE Track ${value.id}.name`);
+  if (value.name !== undefined) text(value.name, `NLE Track ${value.id}.name`);
   assert(value.kind === "picture" || value.kind === "audio", `NLE Track ${value.id}.kind is invalid.`);
   assert(acceptsNleAdjustTrackRole(value.role, value.kind)
     || (value.kind === "audio" ? value.role === "audio" : isNleComponentTrackRole(value.role)),
@@ -450,6 +461,7 @@ function assertTrack(value: unknown, trackIds: Set<string>, itemIds: Set<string>
   assert(typeof value.pictureEnabled === "boolean", `NLE Track ${value.id}.pictureEnabled must be boolean.`);
   assert(value.kind === "picture" || !value.pictureEnabled, `NLE Track ${value.id} of kind ${value.kind} cannot enable Picture.`);
   assert(typeof value.audioEnabled === "boolean", `NLE Track ${value.id}.audioEnabled must be boolean.`);
+  if (value.audioBus !== undefined) identity(value.audioBus, `NLE Track ${value.id}.audioBus`);
   assert(Array.isArray(value.items), `NLE Track ${value.id}.items must be an array.`);
   for (const item of value.items) assertItem(item, value as unknown as NleTrack, itemIds);
   const ordered = (value.items as NleItem[]).toSorted((left, right) => compareExactTemporalValues(left.start, right.start));
@@ -525,6 +537,8 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
       assert(left.item.kind === "present" && left.item.audio !== undefined
         && right.item.kind === "present" && right.item.audio !== undefined,
       `NLE Audio Transition ${value.id} requires Present Items with Audio output.`);
+      assert(resolveNleItemAudioBus(left.track, left.item) === resolveNleItemAudioBus(right.track, right.item),
+        `NLE Audio Transition ${value.id} endpoints must route to the same Audio Bus.`);
     }
     assert(left.item.enabled && right.item.enabled, `NLE Transition ${value.id} cannot use a disabled Item.`);
     const outKey = `${medium}:${left.item.id}`;
@@ -592,6 +606,102 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
   }
 }
 
+function assertAudioBuses(composition: NleComposition): void {
+  const buses = composition.audioBuses ?? [];
+  assert(Array.isArray(buses), `NLE Composition ${composition.id}.audioBuses must be an array.`);
+  const declaredIds = new Set<string>();
+  for (const raw of buses) {
+    record(raw, `NLE Composition ${composition.id} Audio Bus`);
+    onlyKeys(raw, ["id", "name", "enabled", "output", "gain", "processes"], `NLE Composition ${composition.id} Audio Bus`);
+    identity(raw.id, `NLE Composition ${composition.id} Audio Bus.id`);
+    assert(!declaredIds.has(raw.id), `NLE Composition ${composition.id} repeats Audio Bus ${raw.id}.`);
+    declaredIds.add(raw.id);
+    text(raw.name, `NLE Audio Bus ${raw.id}.name`);
+    assert(typeof raw.enabled === "boolean", `NLE Audio Bus ${raw.id}.enabled must be boolean.`);
+    if (raw.gain !== undefined) {
+      assert(typeof raw.gain === "number" && Number.isFinite(raw.gain) && raw.gain >= 0,
+        `NLE Audio Bus ${raw.id}.gain must be finite and nonnegative.`);
+    }
+    if (raw.id === defaultNleAudioBusId) {
+      assert(raw.output === undefined, `NLE Audio Bus ${defaultNleAudioBusId} cannot declare an output Bus.`);
+    } else if (raw.output !== undefined) {
+      identity(raw.output, `NLE Audio Bus ${raw.id}.output`);
+    }
+  }
+  // Bus IDs are Project-wide Audio identities; an undeclared ID is an unprocessed stem of this Composition.
+  const dependencies = new Map<string, Set<string>>();
+  const depend = (id: string, on: string) => {
+    if (!dependencies.has(on)) dependencies.set(on, new Set());
+    const set = dependencies.get(id) ?? new Set<string>();
+    set.add(on);
+    dependencies.set(id, set);
+  };
+
+  for (const bus of buses) {
+    if (bus.output !== undefined) {
+      assert(bus.output !== bus.id, `NLE Audio Bus ${bus.id} cannot route to itself.`);
+      depend(bus.output, bus.id);
+    }
+    if (bus.processes === undefined) continue;
+    assert(Array.isArray(bus.processes), `NLE Audio Bus ${bus.id}.processes must be an array.`);
+    const processIds = new Set<string>();
+    for (const process of bus.processes) {
+      const label = `NLE Audio Bus ${bus.id} Process`;
+      record(process, label);
+      onlyKeys(process, ["id", "operator", "enabled", "parameters", "parameterRefs", "media", "busInputs", "activeRange", "controlTime"], label);
+      identity(process.id, `${label}.id`);
+      assert(!processIds.has(process.id), `NLE Audio Bus ${bus.id} repeats Process ${process.id}.`);
+      processIds.add(process.id);
+      record(process.operator, `${label} ${process.id}.operator`);
+      onlyKeys(process.operator, ["package", "symbol"], `${label} ${process.id}.operator`);
+      assertPackageSymbol(process.operator as NleProcess["operator"], `${label} ${process.id}.operator`);
+      assert(typeof process.enabled === "boolean", `${label} ${process.id}.enabled must be boolean.`);
+      assertImplementationBinding({
+        implementation: process.operator as NleProcess["operator"],
+        parameters: process.parameters as NleProcess["parameters"],
+      }, `${label} ${process.id}.parameters`);
+      if (process.parameterRefs !== undefined) assertParameterRefs(process.parameterRefs, `${label} ${process.id}.parameterRefs`);
+      if (process.media !== undefined) assertOperatorMedia(process.media, `${label} ${process.id}.media`);
+      if (process.busInputs !== undefined) {
+        record(process.busInputs, `${label} ${process.id}.busInputs`);
+        for (const [port, sourceBus] of Object.entries(process.busInputs)) {
+          identity(port, `${label} ${process.id}.busInputs port`);
+          assert(port !== "signal", `${label} ${process.id}.busInputs cannot rebind primary input signal.`);
+          identity(sourceBus, `${label} ${process.id}.busInputs.${port}`);
+          assert(sourceBus !== bus.id, `${label} ${process.id} cannot read its own Audio Bus ${bus.id}.`);
+          depend(bus.id, sourceBus);
+        }
+      }
+      let spanDuration: ExactTemporalValue = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } };
+      if (process.activeRange !== undefined) {
+        assertRangeShape(process.activeRange, `${label} ${process.id}.activeRange`);
+        const active = process.activeRange as { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue };
+        assert(compareExactTemporalValues(active.start, exactTemporalZero()) >= 0
+          && compareExactTemporalValues(active.start, active.end) < 0,
+        `${label} ${process.id}.activeRange must be a non-empty non-negative range.`);
+        spanDuration = active.end;
+      }
+      if (process.controlTime !== undefined) {
+        assertProcessTime(process.controlTime, spanDuration, `${label} ${process.id}.controlTime`);
+      }
+    }
+  }
+
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (id: string, trail: readonly string[]): void => {
+    if (visiting.has(id)) {
+      throw new Error(`NLE Composition ${composition.id} Audio Bus graph contains a cycle: ${[...trail, id].join(" -> ")}.`);
+    }
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const dep of dependencies.get(id) ?? []) visit(dep, [...trail, id]);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const id of dependencies.keys()) visit(id, []);
+}
+
 export function assertNleProject(value: unknown): asserts value is NleProject {
   record(value, "NLE Project");
   onlyKeys(value, ["format", "id", "name", "rootComposition", "editRate", "compositions", "parameterRecords"],
@@ -610,7 +720,7 @@ export function assertNleProject(value: unknown): asserts value is NleProject {
   const relationIds = new Set<string>();
   for (const candidate of value.compositions) {
     record(candidate, "NLE Composition");
-    onlyKeys(candidate, ["id", "name", "canvas", "tracks", "transitions", "mattes", "groups"], "NLE Composition");
+    onlyKeys(candidate, ["id", "name", "canvas", "tracks", "audioBuses", "transitions", "mattes", "groups"], "NLE Composition");
     identity(candidate.id, "NLE Composition.id");
     assert(!compositionIds.has(candidate.id), `NLE Project repeats Composition ${candidate.id}.`);
     compositionIds.add(candidate.id);
@@ -623,6 +733,7 @@ export function assertNleProject(value: unknown): asserts value is NleProject {
     const beforeItems = new Set(itemIds);
     for (const track of candidate.tracks) assertTrack(track, trackIds, itemIds);
     const localItemIds = new Set([...itemIds].filter((id) => !beforeItems.has(id)));
+    assertAudioBuses(candidate as unknown as NleComposition);
     assertRelations(candidate as unknown as NleComposition, localItemIds);
     for (const relation of [...candidate.transitions, ...candidate.mattes, ...candidate.groups]) {
       assert(!relationIds.has(relation.id), `NLE Project repeats relation ${relation.id}.`);
@@ -719,7 +830,14 @@ export function nleItemEnd(value: NleItem): ExactTemporalValue {
 }
 
 export function acceptsNleAdjustTrackRole(role: unknown, medium: NleTrack["kind"]): role is NleAdjustTrackRole {
-  return role === "effect" || (medium === "picture" && (role === "filter" || role === "adjustment"));
+  return medium === "picture" && (role === "filter" || role === "adjustment" || role === "effect");
+}
+
+export function resolveNleItemAudioBus(
+  track: Pick<NleTrack, "audioBus">,
+  item: Pick<NlePresentItem, "audio">,
+): string {
+  return item.audio?.bus ?? track.audioBus ?? defaultNleAudioBusId;
 }
 
 export function isNlePicturePresent(item: NleItem): item is NlePresentItem & { readonly picture: NonNullable<NlePresentItem["picture"]> } {

@@ -50,9 +50,14 @@ import {
   nleProcessControlDuration,
   projectNleTime,
   resolveNleProcessTime,
+  defaultNleAudioBusId,
+  resolveNleItemAudioBus,
 } from "@hypit/nle";
 import type {
   NleAdjustItem,
+  NleGrade,
+  NleOperatorAdjustItem,
+  NleProcessControlTime,
   NleComponentItem,
   NleComposition,
   NleCompositionOutputs,
@@ -278,16 +283,17 @@ function operatorControlMapping(
   }] });
 }
 
-type ProcessContext = NleProcessRenderContext & {
-  readonly scope: { readonly kind: "occurrence" | "adjust"; readonly item: NlePresentItem | NleAdjustItem };
-};
+/** The timed owner of a Process: an Item, an Adjust or a Composition-wide Audio Bus. */
+type ProcessScope = { readonly id: string; readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue };
+
+type ProcessContext = NleProcessRenderContext & { readonly scope: ProcessScope };
 
 function processContext(
   project: NleProject,
-  process: NleProcess | NleAdjustItem,
-  scope: ProcessContext["scope"],
+  process: NleProcess | NleOperatorAdjustItem,
+  scope: ProcessScope,
   host: NleRenderResolver,
-): { readonly resolved: NleProcess | NleAdjustItem; readonly context: ProcessContext } {
+): { readonly resolved: NleProcess | NleOperatorAdjustItem; readonly context: ProcessContext } {
   const resolved = resolveNleProcess(project, process);
   const media = resolved.media === undefined ? undefined
     : Object.fromEntries(Object.entries(resolved.media).map(([input, asset]) => [input, host.resolveMedia(asset)]));
@@ -296,39 +302,40 @@ function processContext(
     context: {
       parameters: resolved.parameters,
       scope,
-      controlDuration: nleProcessControlDuration(resolved.controlTime, scope.item.duration),
+      controlDuration: nleProcessControlDuration(resolved.controlTime, scope.duration),
       ...(media === undefined ? {} : { resources: { media } }),
     },
   };
 }
 
-function pictureProcessNode(
+type PictureEffect = ReturnType<NleRenderResolver["resolvePictureOperator"]>;
+
+/** Apply one resolved Picture effect whose Control clock follows `controlTime` on its scope. */
+function pictureEffectNode(
   nodes: Record<string, PictureNode>,
   input: string,
-  process: NleProcess | NleAdjustItem,
+  id: string,
+  effect: PictureEffect,
+  controlTime: NleProcessControlTime | undefined,
   context: ProcessContext,
-  host: NleRenderResolver,
   parent: LocalTemporalDomain,
   itemClock?: TemporalMap,
-  itemActiveRange?: TemporalRange,
 ): string {
-  const effect = host.resolvePictureOperator(process, context, context.scope.item.id);
-  const id = `${context.scope.item.id}:picture-operator:${process.id}`;
-  let applied: string;
+  const controls = (names: readonly string[] | undefined) => {
+    const mapping = resolveNleProcessTime(controlTime, context.scope.duration);
+    return bindControls(id, names, context.controlDuration,
+      control => itemClock === undefined
+        ? operatorControlMapping(mapping, context.scope.start, parent, control)
+        : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
+          target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
+        }] })));
+  };
   if ("rgbTransfer" in effect) {
     const { linear, correction, lut, detail } = effect.rgbTransfer;
     if (effect.evaluate === undefined && linear === undefined && correction === undefined && detail === undefined && (lut === undefined || lut.amount === 0)) {
       return input;
     }
-    const controlMappings = effect.controls === undefined || effect.controls.length === 0 ? undefined : (() => {
-      const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
-      return bindControls(process.id, effect.controls, context.controlDuration,
-        control => itemClock === undefined
-          ? operatorControlMapping(mapping, context.scope.item.start, parent, control)
-          : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
-            target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
-          }] })));
-    })();
+    const controlMappings = effect.controls === undefined || effect.controls.length === 0 ? undefined : controls(effect.controls);
     nodes[id] = {
       kind: "rgb-transfer",
       input,
@@ -337,33 +344,49 @@ function pictureProcessNode(
       ...(effect.data === undefined ? {} : { data: effect.data }),
       ...(controlMappings === undefined ? {} : { controlMappings }),
     };
-    applied = id;
+  } else if ("spatial" in effect) {
+    nodes[id] = { kind: "spatial", input, spatial: effect.spatial, controlMappings: controls(effect.controls) };
+  } else if ("shader" in effect) {
+    nodes[id] = { kind: "shader", inputs: { signal: input }, shader: effect.shader, controlMappings: controls(effect.controls) };
   } else {
-    const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
-    const controlMappings = bindControls(process.id, effect.controls, context.controlDuration,
-      control => itemClock === undefined
-        ? operatorControlMapping(mapping, context.scope.item.start, parent, control)
-        : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
-          target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
-        }] })));
-    if ("spatial" in effect) {
-      nodes[id] = { kind: "spatial", input, spatial: effect.spatial, controlMappings };
-    } else if ("shader" in effect) {
-      nodes[id] = { kind: "shader", inputs: { signal: input }, shader: effect.shader, controlMappings };
-    } else {
-      nodes[id] = {
-        kind: "apply",
-        visual: effect.visual,
-        inputs: { signal: input },
-        controlMappings,
-      };
-    }
-    applied = id;
+    nodes[id] = { kind: "apply", visual: effect.visual, inputs: { signal: input }, controlMappings: controls(effect.controls) };
   }
+  return id;
+}
+
+/** A first-class grade reads its keyframes on its own Item or Adjust clock. */
+function pictureGradeNode(
+  nodes: Record<string, PictureNode>,
+  input: string,
+  grade: NleGrade,
+  scope: ProcessScope,
+  host: NleRenderResolver,
+  parent: LocalTemporalDomain,
+  itemClock?: TemporalMap,
+): string {
+  const effect = host.resolveGrade(grade, scope.duration, scope.id);
+  const context: ProcessContext = { parameters: {}, scope, controlDuration: scope.duration };
+  return pictureEffectNode(nodes, input, `${scope.id}:grade`, effect, undefined, context, parent, itemClock);
+}
+
+function pictureProcessNode(
+  nodes: Record<string, PictureNode>,
+  input: string,
+  process: NleProcess | NleOperatorAdjustItem,
+  context: ProcessContext,
+  host: NleRenderResolver,
+  parent: LocalTemporalDomain,
+  itemClock?: TemporalMap,
+  itemActiveRange?: TemporalRange,
+): string {
+  const effect = host.resolvePictureOperator(process, context, context.scope.id);
+  const id = `${context.scope.id}:picture-operator:${process.id}`;
+  const applied = pictureEffectNode(nodes, input, id, effect, process.controlTime, context, parent, itemClock);
+  if (applied === input) return input;
   const activeRange = "activeRange" in process ? process.activeRange : undefined;
   if (activeRange === undefined || itemActiveRange === undefined) return applied;
-  const start = addExactTemporalValues(context.scope.item.start, activeRange.start);
-  const end = addExactTemporalValues(context.scope.item.start, activeRange.end);
+  const start = addExactTemporalValues(context.scope.start, activeRange.start);
+  const end = addExactTemporalValues(context.scope.start, activeRange.end);
   const clampedStart = compareExactTemporalValues(start, itemActiveRange.start) > 0 ? start : itemActiveRange.start;
   const clampedEnd = compareExactTemporalValues(end, itemActiveRange.end) < 0 ? end : itemActiveRange.end;
   if (compareExactTemporalValues(clampedStart, clampedEnd) >= 0) return input;
@@ -391,26 +414,27 @@ function pictureProcessNode(
 function audioProcessNode(
   nodes: Record<string, AudioNode>,
   input: string,
-  process: NleProcess | NleAdjustItem,
+  process: NleProcess,
   context: ProcessContext,
   host: NleRenderResolver,
   parent: LocalTemporalDomain,
   itemActiveRange?: TemporalRange,
+  options: { readonly auxiliary?: Readonly<Record<string, string>>; readonly prefix?: string } = {},
 ): string {
-  const effect = host.resolveAudioOperator(process, context, context.scope.item.id);
-  const mapping = resolveNleProcessTime(process.controlTime, context.scope.item.duration);
-  const id = `${context.scope.item.id}:audio-operator:${process.id}`;
+  const effect = host.resolveAudioOperator(process, context, context.scope.id);
+  const mapping = resolveNleProcessTime(process.controlTime, context.scope.duration);
+  const id = `${options.prefix ?? context.scope.id}:audio-operator:${process.id}`;
   nodes[id] = {
     kind: "apply",
     filter: effect.filter,
-    inputs: { signal: input },
-    controlMappings: bindControls(process.id, effect.controls, context.controlDuration,
-      control => operatorControlMapping(mapping, context.scope.item.start, parent, control)),
+    inputs: { ...options.auxiliary, signal: input },
+    controlMappings: bindControls(id, effect.controls, context.controlDuration,
+      control => operatorControlMapping(mapping, context.scope.start, parent, control)),
   };
-  const activeRange = "activeRange" in process ? process.activeRange : undefined;
+  const activeRange = process.activeRange;
   if (activeRange === undefined || itemActiveRange === undefined) return id;
-  const start = addExactTemporalValues(context.scope.item.start, activeRange.start);
-  const end = addExactTemporalValues(context.scope.item.start, activeRange.end);
+  const start = addExactTemporalValues(context.scope.start, activeRange.start);
+  const end = addExactTemporalValues(context.scope.start, activeRange.end);
   const clampedStart = compareExactTemporalValues(start, itemActiveRange.start) > 0 ? start : itemActiveRange.start;
   const clampedEnd = compareExactTemporalValues(end, itemActiveRange.end) < 0 ? end : itemActiveRange.end;
   if (compareExactTemporalValues(clampedStart, clampedEnd) >= 0) return input;
@@ -469,33 +493,76 @@ function pictureAdjust(
   return root;
 }
 
-function audioAdjust(
+/**
+ * Lower one Composition's Audio Bus stage. Each Bus stem sums its sends and the stems routed into it, then applies this
+ * Composition's Processes and fader. A stem without `output` leaves the Composition under its own Bus ID; delivery sums
+ * the root Composition's stems.
+ */
+function lowerAudioBuses(
+  project: NleProject,
+  composition: NleComposition,
+  sends: ReadonlyMap<string, readonly string[]>,
   nodes: Record<string, AudioNode>,
-  input: string,
-  applied: string,
-  item: NleAdjustItem,
+  host: NleRenderResolver,
+  domain: LocalTemporalDomain,
   duration: ExactTemporalValue,
-): string {
-  const { start, end } = limitProgrammeRange({ start: item.start, end: nleItemEnd(item) }, duration);
-  if (compareExactTemporalValues(start, exactTemporalZero()) === 0
-    && compareExactTemporalValues(end, duration) === 0) return applied;
-  const segments: string[] = [];
-  if (compareExactTemporalValues(start, exactTemporalZero()) > 0) {
-    const id = `${item.id}:audio-before`;
-    nodes[id] = { kind: "restrict", input, range: { start: exactTemporalZero(), end: start } };
-    segments.push(id);
+): { readonly root: string; readonly stems: Readonly<Record<string, string>> } {
+  const declared = new Map((composition.audioBuses ?? []).map(bus => [bus.id, bus] as const));
+  const routed = new Map<string, string[]>();
+  for (const bus of declared.values()) {
+    if (bus.output !== undefined) routed.set(bus.output, [...(routed.get(bus.output) ?? []), bus.id]);
   }
-  const active = `${item.id}:audio-active`;
-  nodes[active] = { kind: "restrict", input: applied, range: { start, end } };
-  segments.push(active);
-  if (compareExactTemporalValues(end, duration) < 0) {
-    const id = `${item.id}:audio-after`;
-    nodes[id] = { kind: "restrict", input, range: { start: end, end: structuredClone(duration) } };
-    segments.push(id);
+  const whole = { start: exactTemporalZero(), end: duration };
+  const lowered = new Map<string, string | undefined>();
+  const lower = (id: string): string | undefined => {
+    if (lowered.has(id)) return lowered.get(id);
+    const bus = declared.get(id);
+    const prefix = `${composition.id}:audio-bus:${id}`;
+    let root: string | undefined;
+    if (bus?.enabled !== false) {
+      const inputs = [...(sends.get(id) ?? []), ...(routed.get(id) ?? []).flatMap(source => lower(source) ?? [])];
+      if (inputs.length > 0) {
+        root = inputs.length === 1 ? inputs[0]! : `${prefix}:sum`;
+        if (inputs.length > 1) nodes[root] = { kind: "mix", inputs };
+        const scope = { id: prefix, start: exactTemporalZero(), duration };
+        for (const process of bus?.processes ?? []) {
+          if (!process.enabled) continue;
+          const auxiliary = Object.fromEntries(Object.entries(process.busInputs ?? {}).map(([port, source]) => {
+            const signal = lower(source);
+            if (signal !== undefined) return [port, signal];
+            const silent = `${prefix}:${process.id}:${port}:silence`;
+            nodes[silent] = { kind: "silence" };
+            return [port, silent];
+          }));
+          const { resolved, context } = processContext(project, process, scope, host);
+          root = audioProcessNode(nodes, root, resolved as NleProcess, context, host, domain, whole, { auxiliary });
+        }
+        if (bus?.gain !== undefined && bus.gain !== 1) {
+          const faded = `${prefix}:gain`;
+          nodes[faded] = { kind: "apply", filter: `{{input:signal}}volume=${bus.gain}{{output}}`, inputs: { signal: root }, controlMappings: {} };
+          root = faded;
+        }
+      }
+    }
+    lowered.set(id, root);
+    return root;
+  };
+  const ids = [...new Set([...sends.keys(), ...declared.keys(), ...routed.keys()])].sort();
+  const stems = Object.fromEntries(ids.flatMap(id => {
+    if (declared.get(id)?.output !== undefined) return [];
+    const root = lower(id);
+    return root === undefined ? [] : [[id, root] as const];
+  }));
+  const roots = Object.values(stems);
+  if (roots.length === 0) {
+    const silent = `${composition.id}:silence`;
+    nodes[silent] = { kind: "silence" };
+    return { root: silent, stems: { [defaultNleAudioBusId]: silent } };
   }
-  const root = `${item.id}:adjusted-audio`;
-  nodes[root] = { kind: "mix", inputs: segments };
-  return root;
+  if (roots.length === 1) return { root: roots[0]!, stems };
+  const root = `${composition.id}:audio-mix`;
+  nodes[root] = { kind: "mix", inputs: roots };
+  return { root, stems };
 }
 
 function preimageRanges(
@@ -588,7 +655,7 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
   const pictureNodes: Record<string, PictureNode> = {};
   const audioNodes: Record<string, AudioNode> = {};
   const itemPictureRoots = new Map<string, string>();
-  const itemAudioRoots = new Map<string, string>();
+  const itemAudioRoots = new Map<string, Readonly<Record<string, string>>>();
   const placements = new Map<string, NlePicturePlacementPart>();
   const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
   const finish = () => ({ occurrences, pictureNodes, audioNodes, itemPictureRoots, itemAudioRoots, placements, movingRoom });
@@ -626,9 +693,14 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     const placed = `${id}:picture-placed`;
     const restricted = `${id}:picture-range`;
     let root = fitItemPicture(pictureNodes, placements, item, input, fitted, localPicture, space);
+    if (picture.grade !== undefined) {
+      const graded = pictureGradeNode(pictureNodes, root, picture.grade, item, host, domain, placementClock);
+      if (graded !== root) placements.set(graded, { kind: "bounds", item: id });
+      root = graded;
+    }
     for (const process of item.picture!.processes ?? []) {
       if (!process.enabled) continue;
-      const { resolved, context: procCtx } = processContext(project, process, { kind: "occurrence", item }, host);
+      const { resolved, context: procCtx } = processContext(project, process, item, host);
       const applied = pictureProcessNode(pictureNodes, root, resolved, procCtx, host, domain, placementClock, pictureRange);
       if (applied !== root) placements.set(applied, { kind: "bounds", item: id });
       root = applied;
@@ -730,16 +802,26 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     itemPictureRoots.set(id, restricted);
   };
   const audioRange = limitProgrammeRange(audioWindow ?? range, duration);
-  const placeAudio = (input: string) => {
+  // Each placed stem keeps its Audio Bus; a nested `master` stem follows this occurrence's route.
+  const route = item.kind === "present" ? resolveNleItemAudioBus(track, item) : defaultNleAudioBusId;
+  const stems: Record<string, string> = {};
+  const placeAudio = (input: string, bus: string, prefix: string) => {
     let root = input;
     for (const process of item.audio!.processes ?? []) {
       if (!process.enabled) continue;
-      const { resolved, context: procCtx } = processContext(project, process, { kind: "occurrence", item }, host);
-      root = audioProcessNode(audioNodes, root, resolved, procCtx, host, domain, audioRange);
+      const { resolved, context: procCtx } = processContext(project, process, item, host);
+      root = audioProcessNode(audioNodes, root, resolved as NleProcess, procCtx, host, domain, audioRange, { prefix });
     }
-    const restricted = `${id}:audio-range`;
+    const restricted = `${prefix}:audio-range`;
     audioNodes[restricted] = { kind: "restrict", input: root, range: audioRange };
-    itemAudioRoots.set(id, restricted);
+    const existing = stems[bus];
+    if (existing === undefined) stems[bus] = restricted;
+    else {
+      const merged = `${id}:audio-stem:${bus}`;
+      audioNodes[merged] = { kind: "mix", inputs: [existing, restricted] };
+      stems[bus] = merged;
+    }
+    itemAudioRoots.set(id, { ...stems });
   };
 
   if (item.source === "composition") {
@@ -781,11 +863,19 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
       placePicture(input, child.pictureDomain!);
     }
     if (needsAudio) {
-      const input = `${id}:composition-audio`;
       const boundaries = item.sourceWindow?.boundaries;
-      audioNodes[input] = child.audio === undefined ? { kind: "silence" } : { kind: "composition", child, start: item.start, mapping,
-        ...(boundaries === undefined ? {} : { boundaries }) };
-      placeAudio(input);
+      if (child.audio === undefined) {
+        const input = `${id}:composition-audio`;
+        audioNodes[input] = { kind: "silence" };
+        placeAudio(input, route, id);
+      } else {
+        for (const stem of Object.keys(child.audio.stems).sort()) {
+          const input = `${id}:composition-audio:${stem}`;
+          audioNodes[input] = { kind: "composition", child, stem, start: item.start, mapping,
+            ...(boundaries === undefined ? {} : { boundaries }) };
+          placeAudio(input, stem === defaultNleAudioBusId ? route : stem, `${id}:${stem}`);
+        }
+      }
     }
     return finish();
   }
@@ -839,7 +929,7 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
   if (audio !== undefined) {
     const input = `${id}:audio`;
     audioNodes[input] = { kind: "use", occurrence: audioId };
-    placeAudio(input);
+    placeAudio(input, route, id);
   }
   return finish();
 }
@@ -850,8 +940,13 @@ export function lowerItem(project: NleProject, composition: NleComposition, trac
   if (item.kind === "present") return lowerPresent(project, composition, track, item, host, children, context, record);
   if (context.processInput === undefined) throw new Error(`NLE Adjust ${item.id} has no bound Picture input.`);
   const pictureNodes: Record<string, PictureNode> = {};
-  const { resolved, context: procCtx } = processContext(project, item, { kind: "adjust", item }, host);
-  const root = pictureProcessNode(pictureNodes, context.processInput, resolved, procCtx, host, context.domain);
+  let root: string;
+  if (item.grade !== undefined) {
+    root = pictureGradeNode(pictureNodes, context.processInput, item.grade, item, host, context.domain);
+  } else {
+    const { resolved, context: procCtx } = processContext(project, item, item, host);
+    root = pictureProcessNode(pictureNodes, context.processInput, resolved, procCtx, host, context.domain);
+  }
   return { occurrences: {}, pictureNodes, audioNodes: {}, itemPictureRoots: new Map([[item.id, root]]),
     itemAudioRoots: new Map(), placements: new Map(), movingRoom: new Map() };
 }
@@ -920,7 +1015,7 @@ function lowerComposition(
   }
 
   const itemPictureRoots = new Map<string, string>();
-  const itemAudioRoots = new Map<string, string>();
+  const itemAudioRoots = new Map<string, Readonly<Record<string, string>>>();
   const placements = new Map<string, NlePicturePlacementPart>();
   const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
   for (const [id, { item, track }] of located) {
@@ -1095,7 +1190,8 @@ function lowerComposition(
   const audioTransitionByOutgoing = new Map(activeAudioTransitions.map(value => [value.outgoing, value] as const));
   const audioTransitionByIncoming = new Map([...audioTransitionByOutgoing.values()]
     .map(value => [value.incoming, value] as const));
-  const audioTransitionRoot = (value: NleTransition): string => {
+  // An Audio Transition crossfades each Bus its endpoints carry; a stem missing on one side meets silence.
+  const audioTransitionRoots = (value: NleTransition): Readonly<Record<string, string>> => {
     const outgoing = itemAudioRoots.get(value.outgoing);
     const incoming = itemAudioRoots.get(value.incoming);
     assert(outgoing !== undefined && incoming !== undefined, `NLE Audio Transition ${value.id} requires Audio Present Items.`);
@@ -1105,28 +1201,36 @@ function lowerComposition(
       duration: value.duration,
     });
     const effect = host.resolveAudioTransition(value, { domain: transitionDomain });
-    const applied = `${value.id}:audio-apply`;
-    const restricted = `${value.id}:audio-range`;
-    audioNodes[applied] = {
-      kind: "apply",
-      filter: effect.filter,
-      inputs: { outgoing, incoming },
-      controlMappings: linearControlMappings(value.id, effect.controls, start, transitionDomain.duration),
-    };
-    audioNodes[restricted] = {
-      kind: "restrict",
-      input: applied,
-      range: { start: structuredClone(start), end: structuredClone(end) },
-    };
-    return restricted;
+    const silent = `${value.id}:audio-silence`;
+    const roots: Record<string, string> = {};
+    for (const bus of [...new Set([...Object.keys(outgoing), ...Object.keys(incoming)])].sort()) {
+      if (outgoing[bus] === undefined || incoming[bus] === undefined) audioNodes[silent] = { kind: "silence" };
+      const applied = `${value.id}:audio-apply:${bus}`;
+      const restricted = `${value.id}:audio-range:${bus}`;
+      audioNodes[applied] = {
+        kind: "apply",
+        filter: effect.filter,
+        inputs: { outgoing: outgoing[bus] ?? silent, incoming: incoming[bus] ?? silent },
+        controlMappings: linearControlMappings(value.id, effect.controls, start, transitionDomain.duration),
+      };
+      audioNodes[restricted] = {
+        kind: "restrict",
+        input: applied,
+        range: { start: structuredClone(start), end: structuredClone(end) },
+      };
+      roots[bus] = restricted;
+    }
+    return roots;
   };
 
-  const audioChainByMember = new Map<string, { readonly root: string; readonly emit: string }>();
+  const audioChainByMember = new Map<string, { readonly roots: Readonly<Record<string, string>>; readonly emit: string }>();
   for (const first of audioOrder) {
     if (located.get(first)!.item.kind !== "present") continue;
     if (audioTransitionByIncoming.has(first) || !audioTransitionByOutgoing.has(first)) continue;
     const members: string[] = [];
-    const segments: string[] = [];
+    const segments = new Map<string, string[]>();
+    const add = (bus: string, root: string) => segments.set(bus, [...(segments.get(bus) ?? []), root]);
+    let visibleIndex = 0;
     let current: string | undefined = first;
     let previous: NleTransition | undefined;
     while (current !== undefined) {
@@ -1138,58 +1242,44 @@ function lowerComposition(
       assert(compareExactTemporalValues(visibleStart, visibleEnd) <= 0,
         `NLE Audio Transition chain has intersecting windows at Item ${current}.`);
       if (compareExactTemporalValues(visibleStart, visibleEnd) < 0) {
-        const sourceRoot = itemAudioRoots.get(current);
-        if (sourceRoot !== undefined) {
-          const restricted = `${current}:audio-transition-visible:${segments.length}`;
+        for (const [bus, sourceRoot] of Object.entries(itemAudioRoots.get(current) ?? {})) {
+          const restricted = `${current}:audio-transition-visible:${visibleIndex}:${bus}`;
           audioNodes[restricted] = {
             kind: "restrict",
             input: sourceRoot,
             range: { start: structuredClone(visibleStart), end: structuredClone(visibleEnd) },
           };
-          segments.push(restricted);
+          add(bus, restricted);
         }
+        visibleIndex += 1;
       }
       if (next === undefined) break;
-      segments.push(audioTransitionRoot(next));
+      for (const [bus, root] of Object.entries(audioTransitionRoots(next))) add(bus, root);
       previous = next;
       current = next.incoming;
     }
-    const root = `${first}:audio-transition-chain`;
-    audioNodes[root] = { kind: "mix", inputs: segments };
+    const roots: Record<string, string> = {};
+    for (const [bus, inputs] of segments) {
+      const root = `${first}:audio-transition-chain:${bus}`;
+      audioNodes[root] = { kind: "mix", inputs };
+      roots[bus] = root;
+    }
     const emit = members.reduce((latest, member) =>
       audioOrder.indexOf(member) > audioOrder.indexOf(latest) ? member : latest, members[0]!);
-    for (const member of members) audioChainByMember.set(member, { root, emit });
+    for (const member of members) audioChainByMember.set(member, { roots, emit });
   }
 
-  let audioRoot: string | undefined;
+  // Each Present (or Audio Transition chain) sends its stems to their Buses.
+  const busSends = new Map<string, string[]>();
   for (const id of audioOrder) {
-    const { item } = located.get(id)!;
-    if (item.kind === "present") {
-      const chain = audioChainByMember.get(id);
-      if (chain !== undefined && chain.emit !== id) continue;
-      const contribution = chain?.root ?? itemAudioRoots.get(id);
-      if (contribution === undefined) continue;
-      if (audioRoot === undefined) audioRoot = contribution;
-      else {
-        const mix = `${id}:mix`;
-        audioNodes[mix] = { kind: "mix", inputs: [audioRoot, contribution] };
-        audioRoot = mix;
-      }
-      continue;
+    const chain = audioChainByMember.get(id);
+    if (chain !== undefined && chain.emit !== id) continue;
+    for (const [bus, contribution] of Object.entries(chain?.roots ?? itemAudioRoots.get(id) ?? {})) {
+      busSends.set(bus, [...(busSends.get(bus) ?? []), contribution]);
     }
-    const input = audioRoot ?? `${composition.id}:silence`;
-    if (audioRoot === undefined) audioNodes[input] = { kind: "silence" };
-    const { resolved, context: procCtx } = processContext(project, item, { kind: "adjust", item }, host);
-    const applied = audioProcessNode(
-      audioNodes,
-      input,
-      resolved,
-      procCtx,
-      host,
-      domain,
-    );
-    audioRoot = audioAdjust(audioNodes, input, applied, item, duration);
   }
+  const audio = busSends.size === 0 ? undefined
+    : lowerAudioBuses(project, composition, busSends, audioNodes, host, domain, duration);
 
   if (outputs.picture && pictureRoot === undefined) {
     pictureRoot = `${composition.id}:transparent`;
@@ -1209,7 +1299,7 @@ function lowerComposition(
       pictureDomain,
       picture: { nodes: pictureNodes, root: pictureRoot, placements: Object.fromEntries(placements) },
     }),
-    ...(audioRoot === undefined ? {} : { audio: { nodes: audioNodes, root: audioRoot } }),
+    ...(audio === undefined ? {} : { audio: { nodes: audioNodes, ...audio } }),
   };
 }
 

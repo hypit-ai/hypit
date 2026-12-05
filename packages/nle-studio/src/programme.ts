@@ -5,7 +5,7 @@ import type { HtmlFrameExecutor, HtmlSourceFrames, HtmlPictureMeasurements } fro
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/media-local";
-import { nleCompositionDuration, type NleProject } from "@hypit/nle";
+import { indexNleProject, nleCompositionDuration, type NleProject } from "@hypit/nle";
 import { NleCompilationCache, prepareNleCompilation, prepareNleCompositionAudio, type NlePicturePlacementPart, type NlePreviewMedia, type NleTransitionPictureEdgeRoom, type PreparedNleCompilation } from "@hypit/nle-delivery";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { compareExactTemporalValues, exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
@@ -102,9 +102,14 @@ export function previewCanvasExtent(source: { readonly width: number; readonly h
 
 function previewCanvasAtScale(source: { readonly width: number; readonly height: number }, scale: number) {
   const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-  const width = even(source.width * scale);
-  const height = Math.max(2, Math.round(width * source.height / source.width / 2) * 2);
-  return { width, height, background: "#15161b" };
+  const maxWidth = even(source.width);
+  const maxHeight = even(source.height);
+  const boundedScale = Math.min(1, Math.max(0, scale));
+  return {
+    width: Math.min(maxWidth, even(source.width * boundedScale)),
+    height: Math.min(maxHeight, even(source.height * boundedScale)),
+    background: "#15161b",
+  };
 }
 
 /** Preview Media never displays larger than the Composition canvas, so the canvas is the proxy profile. */
@@ -251,6 +256,7 @@ export class NleStudioProgramme {
   #installing: Programme | undefined;
   #installedWindow: PictureWindow | undefined;
   #installingWindow: PictureWindow | undefined;
+  readonly #pendingInstallations = new Map<PictureWindow, Programme>();
   #sharedAudio: SharedAudio | undefined;
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
@@ -261,10 +267,19 @@ export class NleStudioProgramme {
   readonly #retiring = new Set<Promise<unknown>>();
 
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: HtmlFrameExecutor,
-    readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void) {
+    readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void,
+    readonly onProxyReady?: () => void) {
     this.#unsubscribeProxies = host.media.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
     });
+  }
+
+  get compilationCache(): NleCompilationCache {
+    return this.#compilationCache;
+  }
+
+  get measurePictures(): NonNullable<HtmlFrameExecutor["measurePictures"]> {
+    return this.#measurePictures;
   }
 
   #proxyRefresh: ReturnType<typeof setTimeout> | undefined;
@@ -275,8 +290,7 @@ export class NleStudioProgramme {
 
   /** Coalesce finished proxies into one low-priority re-read of the Media the current compilation uses. */
   #scheduleProxyRefresh(reference: { readonly path: string }, profile: MediaProxyProfile): void {
-    if (this.#proxyChanges.size >= 64) return;
-    this.#proxyChanges.set(reference.path, { reference, profile });
+    this.#proxyChanges.set(`${reference.path}\u0000${profile.id}`, { reference, profile });
     if (this.#proxyRefresh !== undefined) return;
     this.#proxyRefresh = setTimeout(() => {
       this.#proxyRefresh = undefined;
@@ -294,8 +308,14 @@ export class NleStudioProgramme {
     const value = this.#current;
     const proxies = this.host.media.proxies;
     if (value === undefined || proxies === undefined) return;
+    const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
+    if (composition === undefined) return;
+    const expectedProfile = previewMediaProfile(composition.canvas);
     let changed = false;
     for (const change of changes) {
+      if (change.profile.id !== expectedProfile.id
+        || change.profile.maxWidth !== expectedProfile.maxWidth
+        || change.profile.maxHeight !== expectedProfile.maxHeight) continue;
       if (!value.usedMedia.has(change.reference.path)) continue;
       const observation = proxies.observe(change.reference, change.profile);
       if (observation.state !== "ready") continue;
@@ -304,7 +324,7 @@ export class NleStudioProgramme {
     }
     if (!changed) return;
     this.#proxyGeneration += 1;
-    this.onInputsChanged?.();
+    (this.onProxyReady ?? this.onInputsChanged)?.();
   }
 
   #proxyGeneration = 0;
@@ -337,10 +357,27 @@ export class NleStudioProgramme {
     this.#recent.set(id, value);
     while (this.#recent.size > programmeRecentLimit) {
       const oldest = [...this.#recent.values()].find(candidate => candidate !== this.#current
-        && candidate !== this.#active && candidate !== this.#installed && candidate !== this.#installing);
+        && candidate !== this.#active && candidate !== this.#installed && candidate !== this.#installing
+        && !this.#isPendingInstallation(candidate));
       if (oldest === undefined) break;
       this.#recent.delete(oldest.projection.generation);
       this.#retire(oldest);
+    }
+  }
+
+  #isPendingInstallation(value: Programme): boolean {
+    for (const candidate of this.#pendingInstallations.values()) {
+      if (candidate === value) return true;
+    }
+    return false;
+  }
+
+  #trackPendingInstallation(value: Programme, window: PictureWindow): void {
+    this.#pendingInstallations.delete(window);
+    this.#pendingInstallations.set(window, value);
+    while (this.#pendingInstallations.size > 8) {
+      const oldestWindow = this.#pendingInstallations.keys().next().value!;
+      this.#pendingInstallations.delete(oldestWindow);
     }
   }
 
@@ -374,7 +411,7 @@ export class NleStudioProgramme {
       ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/index.html` };
     this.#current = { key, revision: this.#revision, projection, snapshot, rate, tier,
       controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
-      usedMedia: new Set(), resolvedMedia: new Map() };
+      usedMedia: new Set(indexNleProject(snapshot).mediaAssetPaths()), resolvedMedia: new Map() };
     return projection;
   }
 
@@ -389,9 +426,11 @@ export class NleStudioProgramme {
       this.#retiring.add(closed);
       void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
     }
-    const retiring = new Set([this.#current, ...this.#recent.values(), this.#active, this.#installed, this.#installing]);
+    const retiring = new Set([this.#current, ...this.#recent.values(), this.#active, this.#installed, this.#installing,
+      ...this.#pendingInstallations.values()]);
     this.#installed = undefined; this.#installing = undefined;
     this.#installedWindow = undefined; this.#installingWindow = undefined;
+    this.#pendingInstallations.clear();
     this.#recent.clear();
     for (const value of retiring) this.#retire(value);
     this.#resources.clear();
@@ -412,7 +451,7 @@ export class NleStudioProgramme {
 
   #retire(value: Programme | undefined): void {
     if (value === undefined || value === this.#installed || value === this.#installing
-      || value === this.#current || value === this.#active) return;
+      || value === this.#current || value === this.#active || this.#isPendingInstallation(value)) return;
     this.#recent.delete(value.projection.generation);
     value.controller.abort();
     const closed = (async () => {
@@ -479,18 +518,24 @@ export class NleStudioProgramme {
   };
 
   #compile(value: Programme): Promise<PreparedNleCompilation> {
+    if (value.compilation !== undefined) return value.compilation;
     const { snapshot, projection: { composition }, controller: { signal }, files } = value;
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
     const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
     const frames = [...new Set(selected.transitions.map(transition =>
       Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.start, value.rate)))))].sort((a,b) => a-b);
     const previewMedia = this.#previewMedia(value, selected.canvas);
-    return value.compilation ??= prepareNleCompilation({
+    const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, cache: this.#compilationCache,
       pictureDemand: { frameRate: value.rate, frames },
       ...(previewMedia === undefined ? {} : { previewMedia }),
       measurePictures: this.#measurePictures,
+    }).catch(error => {
+      if (value.compilation === pending) delete value.compilation;
+      throw error;
     }).finally(() => this.#watchInputs(value));
+    value.compilation = pending;
+    return pending;
   }
 
   #window(value: Programme, frame: number): PictureWindow {
@@ -508,7 +553,10 @@ export class NleStudioProgramme {
     // Retain the current, preceding and prefetched windows, with one slot for an in-flight handoff.
     value.windows.delete(key); value.windows.set(key, window);
     while (value.windows.size > programmePictureWindowLimit) {
-      const oldest = [...value.windows].find(([, candidate]) => candidate !== this.#installedWindow && candidate !== this.#installingWindow && candidate !== window)![0];
+      const oldest = [...value.windows].find(([, candidate]) => candidate !== this.#installedWindow
+        && candidate !== this.#installingWindow && candidate !== window
+        && !this.#pendingInstallations.has(candidate))?.[0];
+      if (oldest === undefined) break;
       const retired = value.windows.get(oldest)!; value.windows.delete(oldest);
       const closing = this.#closeWindow(retired); this.#retiring.add(closing);
       void closing.finally(() => this.#retiring.delete(closing)).catch(() => undefined);
@@ -517,6 +565,7 @@ export class NleStudioProgramme {
   }
 
   async #closeWindow(window: PictureWindow): Promise<void> {
+    this.#pendingInstallations.delete(window);
     window.controller.abort();
     await Promise.allSettled([window.program, window.state]);
     await (await window.sources?.catch(() => undefined))?.close();
@@ -526,6 +575,7 @@ export class NleStudioProgramme {
   }
 
   #prepare(value: Programme, window: PictureWindow): Promise<HtmlProgram> {
+    if (window.program !== undefined) return window.program;
     const { snapshot, rate, projection: { composition } } = value;
     const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
     // The endpoint sample closes playback velocity at the last presented frame. It is
@@ -534,7 +584,7 @@ export class NleStudioProgramme {
     const frames = Array.from({ length: sampleEnd - window.start }, (_, index) => window.start + index);
     const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.canvas, value.tier);
     const previewMedia = this.#previewMedia(value, snapshot.compositions.find(entry => entry.id === composition)!.canvas);
-    return window.program ??= prepareNleCompilation({
+    const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
       pictureOnly: true, pictureDemand: { frameRate: rate, frames }, cache: this.#compilationCache,
       ...(previewMedia === undefined ? {} : { previewMedia }),
@@ -545,7 +595,12 @@ export class NleStudioProgramme {
         const elements = window.placementElements.get(part.item) ?? [];
         elements.push({ ...part, element }); window.placementElements.set(part.item, elements);
       } });
+    }).catch(error => {
+      if (window.program === pending) delete window.program;
+      throw error;
     }).finally(() => this.#watchInputs(value));
+    window.program = pending;
+    return pending;
   }
 
   async prepareWindow(generation: string, frame: number): Promise<void> {
@@ -572,6 +627,7 @@ export class NleStudioProgramme {
   async document(generation: string, frame = 0): Promise<string> {
     const value = this.#find(generation), window = this.#window(value, frame);
     this.#installing = value; this.#installingWindow = window;
+    this.#trackPendingInstallation(value, window);
     const program = await this.#prepare(value, window);
     value.controller.signal.throwIfAborted();
     const html = htmlProgramDocument(await this.#state(value, window));
@@ -580,14 +636,20 @@ export class NleStudioProgramme {
   }
 
   #state(value: Programme, window: PictureWindow): Promise<HtmlProgramState> {
-    return window.state ??= this.#prepare(value, window).then(program => this.#materializer.materialize(program, resource => {
+    if (window.state !== undefined) return window.state;
+    const pending = this.#prepare(value, window).then(program => this.#materializer.materialize(program, resource => {
       value.controller.signal.throwIfAborted();
       const info = statSync(resource.address);
       const key = createHash("sha256").update(JSON.stringify([resource, info.dev, info.ino, info.mtimeMs, info.ctimeMs])).digest("hex");
       const entry = this.#resources.get(key) ?? { resource, owners: new Set<PictureWindow>() };
       entry.owners.add(window); this.#resources.set(key, entry);
       return `../../programme-assets/${key}`;
-    }));
+    })).catch(error => {
+      if (window.state === pending) delete window.state;
+      throw error;
+    });
+    window.state = pending;
+    return pending;
   }
 
   async update(generation: string, base: string, revision: number, baseWindow: string, frame: number) {
@@ -601,6 +663,7 @@ export class NleStudioProgramme {
     this.#installedWindow = beforeWindow;
     const window = this.#window(value, frame);
     this.#installingWindow = window;
+    this.#trackPendingInstallation(value, window);
     const [before, after, program] = await Promise.all([this.#state(previous, beforeWindow), this.#state(value, window), this.#prepare(value, window)]);
     return { generation, update: diffHtmlProgramState(before, after, revision, revision + 1),
       presentation: programmePresentation(program, window) };
@@ -610,11 +673,16 @@ export class NleStudioProgramme {
     const next = this.#find(generation), previous = this.#installed;
     const window = next.windows.get(key);
     if (window !== undefined && this.#installed === next && this.#installedWindow === window) return;
-    if (window === undefined || this.#installing !== next || this.#installingWindow !== window) {
+    const matchesPending = window !== undefined && this.#pendingInstallations.get(window) === next;
+    const matchesInstalling = window !== undefined && this.#installing === next && this.#installingWindow === window;
+    if (!matchesPending && !matchesInstalling) {
       throw new Error("Preview installation acknowledgement does not match the pending window.");
     }
+    this.#pendingInstallations.delete(window);
     this.#installed = next; this.#installedWindow = window;
-    this.#installing = undefined; this.#installingWindow = undefined;
+    if (matchesInstalling) {
+      this.#installing = undefined; this.#installingWindow = undefined;
+    }
     if (previous !== next && previous !== this.#active && previous !== this.#current) this.#retire(previous);
   }
 
@@ -634,7 +702,7 @@ export class NleStudioProgramme {
       this.#retireAudio(shared);
       const files = new ProjectFileReads(this.host.files);
       const controller = new AbortController();
-      shared = {
+      const nextShared: SharedAudio = {
         signature,
         files,
         controller,
@@ -644,8 +712,12 @@ export class NleStudioProgramme {
         }).then(program => {
           if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
           return program;
+        }).catch(error => {
+          if (this.#sharedAudio === nextShared) this.#sharedAudio = undefined;
+          throw error;
         }),
       };
+      shared = nextShared;
       this.#sharedAudio = shared;
     }
     const signal = AbortSignal.any([value.controller.signal, shared.controller.signal, requestSignal]);
@@ -675,7 +747,16 @@ export class NleStudioProgramme {
     }
     const open = this.executor.openSourceFrames;
     if (open === undefined) throw new Error("Studio Programme exact source frames are unavailable.");
-    const reader = await (window.sources ??= open.call(this.executor, program, AbortSignal.any([value.controller.signal, window.controller.signal])));
+    let pendingSources = window.sources;
+    if (pendingSources === undefined) {
+      pendingSources = open.call(this.executor, program, AbortSignal.any([value.controller.signal, window.controller.signal]))
+        .catch(error => {
+          if (window.sources === pendingSources) delete window.sources;
+          throw error;
+        });
+      window.sources = pendingSources;
+    }
+    const reader = await pendingSources;
     return await reader.read(source, frame, signal);
   }
 }

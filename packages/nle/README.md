@@ -41,7 +41,8 @@ through the Item's source-time map. This supports nested affine and curved Pictu
 authored clock select a new reading window on the same map.
 
 Present appearances may own ordered occurrence-local Picture and Audio Processes. Independently timed Adjust Items
-process the signal accumulated below their Track position. Both retain exact Control time, explicit enablement and
+process the Picture accumulated below their Track position. Audio routes through Composition-local Audio Buses, whose
+Processes may read other Buses as sidechain inputs. All retain exact Control time, explicit enablement and
 closed parameters, and compile to their selected effect implementations; package UI metadata and executor plans
 are not persisted.
 

@@ -1,6 +1,16 @@
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { studioGridPosition, studioFramePosition, studioPointerTimeBase } from "../timeline-time.js";
 import { studioText as localize } from "./studio-locale.js";
+
+const trackRoleLabels = {
+  picture: ["画面轨道", "Picture track"], audio: ["音频轨道", "Audio track"], text: ["文字轨道", "Text track"],
+  subtitle: ["字幕轨道", "Caption track"], sticker: ["贴纸轨道", "Sticker track"], shape: ["形状轨道", "Shape track"],
+  filter: ["滤镜轨道", "Filter track"], adjustment: ["调节轨道", "Adjustment track"], effect: ["特效轨道", "Effects track"],
+} as const;
+const trackRoleLabel = (role: keyof typeof trackRoleLabels) => {
+  const [chinese, english] = trackRoleLabels[role];
+  return localize(chinese, english);
+};
 import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
@@ -729,7 +739,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
           <TrackMenu disabled={busy || track.locked} pixels={pixels} gaps={gaps}
             onCloseGap={frames => onCloseGap(track.id, frames)}>
           <div className="nle-track-label" data-reorderable={!track.locked && !busy && !gestureBlocked && visibleTracks.length > 1}
-            title={track.name} onPointerDown={event => reorder.start(event, track)}>
+            title={track.name ?? trackRoleLabel(track.role)} onPointerDown={event => reorder.start(event, track)}>
             <span className="nle-track-icons">
               <span className="nle-track-kind"><TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/></span>
               <IconButton className="nle-track-signal" label={!picture ? localize("此轨道无画面", "No picture on this track") : adjustment ? (track.pictureEnabled ? localize("停用轨道效果", "Disable track effects") : localize("启用轨道效果", "Enable track effects"))

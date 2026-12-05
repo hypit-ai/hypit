@@ -15,7 +15,7 @@ const tickMs = 500;
 const warmupMs = 1_500;
 const downgradeRatio = 0.8;
 const upgradeRatio = 0.95;
-const downgradeWindows = 2;
+const downgradeWindows = 5;
 const upgradeWindows = 20;
 const cooldownMs = 5_000;
 const changeLimit = 6;
@@ -26,15 +26,19 @@ const reporterLifetimeMs = 8_000;
 const reporterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 /** One visible, playing window at a time measures the session's automatic tier. */
-function claimReporter(now: number): boolean {
+function claimReporter(wallNow = Date.now(), force = false): boolean {
   try {
-    const raw = localStorage.getItem(reporterKey);
-    if (raw !== null) {
-      const value = JSON.parse(raw) as { readonly id?: unknown; readonly at?: unknown };
-      if (typeof value.id === "string" && typeof value.at === "number"
-        && now - value.at < reporterLifetimeMs && value.id !== reporterId) return false;
+    if (!force) {
+      const raw = localStorage.getItem(reporterKey);
+      if (raw !== null) {
+        const value = JSON.parse(raw) as { readonly id?: unknown; readonly at?: unknown };
+        if (typeof value.id === "string" && typeof value.at === "number"
+          && wallNow - value.at >= 0 && wallNow - value.at < reporterLifetimeMs && value.id !== reporterId) {
+          return false;
+        }
+      }
     }
-    localStorage.setItem(reporterKey, JSON.stringify({ id: reporterId, at: now }));
+    localStorage.setItem(reporterKey, JSON.stringify({ id: reporterId, at: wallNow }));
     return true;
   } catch { return true; }
 }
@@ -71,6 +75,7 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
 
   useEffect(() => {
     if (!options.auto || !options.playing) {
+      releaseReporter();
       samples.current = [];
       misses.current = 0;
       steady.current = 0;
@@ -81,17 +86,37 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
     misses.current = 0;
     steady.current = 0;
     startedAt.current = performance.now();
+    if (document.visibilityState === "visible") claimReporter(Date.now(), true);
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") {
+        releaseReporter();
+        samples.current = [];
+        misses.current = 0;
+        steady.current = 0;
+        startedAt.current = performance.now();
+      } else {
+        claimReporter(Date.now(), true);
+        samples.current = [];
+        startedAt.current = performance.now();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => {
       const now = performance.now();
       const active = current.current;
       if (!active.auto || !active.playing || !(active.fps > 0)) return;
       if (document.visibilityState !== "visible") {
+        releaseReporter();
         samples.current = [];
+        misses.current = 0;
+        steady.current = 0;
         startedAt.current = now;
         return;
       }
-      if (!claimReporter(now)) {
+      if (!claimReporter(Date.now())) {
         samples.current = [];
+        misses.current = 0;
+        steady.current = 0;
         return;
       }
       const started = startedAt.current ?? now;
@@ -127,9 +152,12 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
       active.onTier(next);
     }, tickMs);
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
       releaseReporter();
       samples.current = [];
+      misses.current = 0;
+      steady.current = 0;
       startedAt.current = undefined;
     };
   }, [options.auto, options.playing]);

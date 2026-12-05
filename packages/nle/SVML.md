@@ -10,7 +10,7 @@ facts, but reopening, editing and lowering the accepted SVML never reruns that p
 ## Closed project structure, open package values
 
 NLE owns the finite structure that every direct edit needs: Compositions, Tracks, Items, exact time, Picture layout,
-Processes, Adjusts, Transitions, Mattes and explicit references. Installed packages own Component and Operator
+grade, Processes, Adjusts, Transitions, Mattes and explicit references. Installed packages own Component and Operator
 behavior. SVML stores package-owned behavior as an unversioned npm package symbol plus a closed JSON object.
 
 “Closed JSON” means JSON-compatible data with an object at its root. Nested objects, arrays, strings, finite numbers,
@@ -50,8 +50,9 @@ name current Project objects directly. There are no query, expression or fallbac
 | --- | --- | --- | --- |
 | `svml` | `id`, `name`, `root` | `edit-rate` | `composition`, `parameter-record` |
 | `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters` |
-| `composition` | `id`, `name`, `width`, `height` | none | `track`, `transition`, `matte`, `group` |
-| `track` | `id`, `name`, `kind`, `role`, `picture-enabled`, `audio-enabled` | none | `present`, `adjust` |
+| `composition` | `id`, `name`, `width`, `height` | none | `track`, `audio-bus`, `transition`, `matte`, `group` |
+| `track` | `id`, `kind`, `role`, `picture-enabled`, `audio-enabled` | `name`, `audio-bus` | `present`, `adjust` |
+| `audio-bus` | `id`, `name`, `enabled` | `gain`, `to` | `process` |
 
 `root` references one Project-owned Composition. Sibling `composition` elements are listed in authored order.
 Root selection and nested Composition references resolve by ID. `edit-rate` is a positive rational frame grid such as
@@ -70,10 +71,11 @@ inside the programme. The edit range reaches the end of the
 last authored Item. Item enablement and Track signal switches gate evaluation while preserving those boundaries.
 
 Picture Tracks declare a `picture`, `text`, `subtitle`, `sticker`, `shape`, `filter`, `adjustment` or `effect` role. Audio Tracks
-declare an `audio` or `effect` role. Text, subtitle and shape Tracks contain Component Presents. Stickers use Component
-or Media Presents with a Picture appearance. Filter and adjustment
-Tracks contain Adjust Items. Adjust Items use a filter, adjustment or effect Track. Items on those roles carry a name.
+declare the `audio` role. Text, subtitle and shape Tracks contain Component Presents. Picture and sticker Tracks
+carry Media, Media frame and Composition Presents; Components use the Track role their definition declares. Filter and adjustment
+Tracks contain Adjust Items. Adjust Items use a Picture filter, adjustment or effect Track. Items on those roles carry a name.
 The authored Track order determines Picture paint order and the signal available to each Adjust.
+A Track `name` is an optional user label; an unnamed Track is presented by its role in the reader's locale.
 
 ## Present Items
 
@@ -193,6 +195,7 @@ pieces and their outward continuations. These joins keep each read's audio proce
     <keyframe edge="end" at="-1/2" value="1" easing="ease-in" />
     <keyframe edge="end" at="0/1" value="0" />
   </animate>
+  <grade exposure="0.2" saturation="-0.1" />
   <reconstruction package="@project/picture" symbol="nearest">
     <parameters>{}</parameters>
   </reconstruction>
@@ -214,6 +217,8 @@ optional `edge` (`start` default, or `end` measured relative to Item duration), 
 keyframes while keeping end-anchored keyframes pinned to the end edge; `split` preserves continuity across the cut while
 retaining start-anchoring on the left fragment and end-anchoring on the right fragment.
 
+An optional `<grade>` grades the fitted Picture before its Processes. See [Grade](#grade).
+
 `layout` stores one base frame with explicit dimensions.
 
 An optional `crop` selects a rectangle from the original displayed Source before `layout` fits it to the frame.
@@ -231,18 +236,65 @@ New Media and nested Composition
 materialization use a centered frame with the selected Source aspect and `fit="fill"` when no layout is supplied.
 Media Presents use their selected appearances. Composition Presents have both appearances. Component and Media Frame
 Presents have a Picture appearance.
-Each appearance may contain ordered `process` elements. A Media Picture may select a package
+Each appearance may contain ordered `process` elements. An `audio` appearance may name a `bus` that overrides its
+Track's `audio-bus` for this Present. A Media Picture may select a package
 `reconstruction` for its mapped read, including a held Media Frame. The selected implementation samples a timed Picture.
+
+## Grade
+
+Grading is NLE-owned. One `<grade>` appears inside a `<picture>` or as the only child of an Adjust:
+
+```xml
+<grade exposure="0.3" contrast="-0.1" temperature="0.2" sharpen="0.15"
+       lut="looks/warm-highlights.cube" lut-amount="0.65" wheel-amount="0.8">
+  <wheel name="shadows" a="0.03" b="0.006" lightness="0.085" />
+  <hsl-range id="range-1" color="#F04343" range="hue" radius="45" saturation="-0.2" />
+  <curve name="luma">
+    <point id="start" x="0" y="0" />
+    <point id="lift" x="0.25" y="0.3" />
+    <point id="end" x="1" y="1" />
+  </curve>
+  <animate property="exposure">
+    <keyframe at="0/1" value="0" />
+    <keyframe at="2/1" value="0.3" />
+  </animate>
+</grade>
+```
+
+Every attribute is optional and an absent value changes nothing; `<grade />` is neutral.
+
+| Attribute | Range |
+| --- | --- |
+| `exposure` | EV in `[-4, 4]` |
+| `contrast`, `highlights`, `shadows`, `whites`, `blacks` | `[-1, 1]` |
+| `temperature`, `tint`, `saturation`, `vibrance` | `[-1, 1]` |
+| `sharpen`, `grain`, `fade` | `[0, 1]` |
+| `clarity`, `vignette` | `[-1, 1]` |
+| `lut`, `lut-amount` | a project-relative SDR `.cube` path and its strength in `[0, 1]`, supplied together |
+| `wheel-amount` | color wheel strength in `[0, 1]`, default `1` |
+
+- `<wheel>` names `shadows`, `midtones`, `highlights` or `global` once. Its OKLab `a` and `b` lie in `[-0.1, 0.1]` and its
+  `lightness` in `[-0.25, 0.25]`.
+- `<hsl-range>` selects colors near an uppercase sRGB `color`. A `hue` range has a radius in degrees, `[1, 180]`.
+  A `color` range has an OKLab distance, `[0.005, 1]`. It shifts `hue` by `[-180, 180]` degrees, `saturation` by `[-1, 1]`
+  and `lightness` by `[-0.25, 0.25]`. IDs are unique.
+- `<curve>` names one of `luma`, `red`, `green`, `blue`, `hueToHue`, `hueToSaturation`, `hueToLightness`,
+  `lightnessToSaturation`, `saturationToSaturation` or `saturationToLightness`. It has 2–32 points with unique IDs and
+  ordered X from 0 to 1. Mapping curves (`luma`, `red`, `green`, `blue`) give absolute Y in `[0, 1]`. The others give a
+  signed change, and hue curves join at the boundary.
+- `<animate>` keyframes `exposure`, `contrast`, `temperature`, `tint`, `saturation`, `sharpen`, `clarity`, `vignette`,
+  `grain` or `lutAmount` on the Item or Adjust clock, with the same keyframe syntax as Picture animation.
+  `lutAmount` requires a LUT. Trim and split carry these keyframes like Picture animation.
 
 ## Processes and Adjusts
 
 A Process is ordered, occurrence-local use of one package Operator:
 
 ```xml
-<process id="grade" package="@project/picture-adjustments" symbol="grade" enabled="true"
+<process id="glow" package="@project/picture-effects" symbol="glow" enabled="true"
          active-start="1/1" active-end="4/1">
   <parameters>{}</parameters>
-  <parameter-ref ref="shared-grade" />
+  <parameter-ref ref="shared-glow" />
   <media-input name="reference" path="media/ref.media.json" />
 </process>
 ```
@@ -267,20 +319,62 @@ also specify `control-duration` to retain the complete domain when a split prese
 The explicit map may extend past the current Item end. Evaluation uses its visible portion, and retime preserves the
 authored map.
 
-An Adjust applies one package Operator to the signal accumulated below its Track position, and accepts the same
-optional `parameter-ref`, `media-input`, and optional `control-time` (explicit map or edge alignment):
+An Adjust processes the Picture accumulated below its Track position. A grade Adjust carries one `<grade>` whose
+keyframes use the Adjust clock:
 
 ```xml
-<adjust id="look" name="Programme look"
-        package="@project/picture-effects" symbol="grade"
-        start="0/1" duration="10/1" enabled="true">
-  <parameters>{"contrast":1.1}</parameters>
+<adjust id="base" name="Base grade" start="0/1" duration="5/1" enabled="true">
+  <grade contrast="0.1" saturation="-0.05" />
 </adjust>
 ```
 
-The containing Track selects Picture or Audio. Its active window is the intersection of the Adjust interval and the programme.
-The Operator reads its authored control clock through that window. Static values, keyframes and interpolation are package-owned JSON;
+An Operator Adjust applies one package Operator, and accepts the same optional `parameter-ref`, `media-input`, and
+optional `control-time` (explicit map or edge alignment) as a Process:
+
+```xml
+<adjust id="look" name="Programme look"
+        package="@project/picture-effects" symbol="warm-film"
+        start="0/1" duration="10/1" enabled="true">
+  <parameters>{"strength":1}</parameters>
+</adjust>
+```
+
+An Adjust lives on a Picture Track. Its active window is the intersection of the Adjust interval and the programme.
+An Operator reads its authored control clock through that window. Its static values, keyframes and interpolation are package-owned JSON;
 SVML does not add one element per effect or animated property.
+
+## Audio Buses
+
+Audio routing is independent of Track order. Each Present sends its Audio, after its occurrence-local Audio Processes, to
+one named Bus: the `audio` appearance's `bus`, else its Track's `audio-bus`, else `master`.
+
+```xml
+<audio-bus id="dialogue" name="Dialogue" enabled="true" />
+<audio-bus id="music" name="Music" enabled="true" gain="0.5">
+  <process id="duck" package="@hypit/audio-effects" symbol="duck" enabled="true">
+    <parameters>{"thresholdDb":-36,"ratio":10,"attackMs":30,"releaseMs":500}</parameters>
+    <bus-input name="sidechain" bus="dialogue" />
+  </process>
+</audio-bus>
+```
+
+Bus IDs are Project-wide Audio identities, like roles: a Track or Present may name any Bus ID without declaring it.
+Each Composition outputs one stem per Bus that carries sound. An `audio-bus` element, placed after the Tracks of its
+Composition, declares how that Composition processes one stem: the stem sums its sends and the stems routed into it,
+applies its enabled Processes in order, then its linear `gain` (`>= 0`, default `1`). Optional `to` folds the processed
+stem into another Bus of the same Composition; without `to` the stem leaves the Composition under its own ID. `master`
+is the stem of unassigned Audio and has no `to`. A disabled Bus emits silence and drops everything routed through it.
+An undeclared Bus passes its sum through unchanged.
+
+A Composition Present carries the nested stems into its parent. Named stems keep their Bus IDs, and the nested
+`master` stem joins the occurrence's own Bus (its `<audio bus>`, else its Track's `audio-bus`, else `master`).
+Occurrence-local Audio Processes and Audio Transitions apply to each stem independently. Delivery sums the root
+Composition's stems, so `master` processing covers only unassigned Audio unless other Buses declare `to="master"`.
+
+A Bus Process is a Process on the Composition clock: `active-start` and `active-end` are Composition times and
+`control-time` maps Composition time. Its primary input is `signal`. Each `bus-input` child binds another named Operator
+input to the processed, post-gain stem of another Bus in the same Composition, as a sidechain key. Routing and
+`bus-input` references form one acyclic graph per Composition. Both endpoints of an Audio Transition route to the same Bus.
 
 ## Transitions and Mattes
 

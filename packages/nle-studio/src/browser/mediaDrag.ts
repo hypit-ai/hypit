@@ -1,3 +1,4 @@
+import { acceptsNleMediaTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { exactTemporalZero, identityTemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioMediaEntry, NleStudioTimelinePreview } from "../protocol.js";
@@ -56,8 +57,8 @@ export function mediaDragSource(entry: NleStudioMediaEntry): NleStudioTimelinePr
 }
 
 export function acceptsTimelinePlacement(track: NleTimelineSceneTrack, kind: NleTimelineSceneTrack["kind"],
-  role: NleTimelineSceneTrack["role"]): boolean {
-  return track.kind === kind && track.role === role && !track.locked;
+  role: NleTimelineSceneTrack["role"], media = false): boolean {
+  return track.kind === kind && !track.locked && (track.role === role || media && acceptsNleMediaTrackRole(track.role));
 }
 
 export function trackHasRoom(track: NleTimelineSceneTrack, start: number, duration: number): boolean {

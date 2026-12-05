@@ -6,12 +6,12 @@ import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@
 import { isPicturePreviewRate, type MediaResource } from "@hypit/media";
 import type { ProjectMediaPreviewResource } from "@hypit/media-asset/service";
 import { nleCompositionDuration, nleItemEnd, type NleComponentItem, type NleComposition, type NleProject } from "@hypit/nle";
-import { prepareNleCompilation, prepareNleComponentPicture, type PreparedNleCompilation } from "@hypit/nle-delivery";
+import { NleCompilationCache, prepareNleCompilation, prepareNleComponentPicture, type PreparedNleCompilation } from "@hypit/nle-delivery";
 import type { ProjectHost } from "@hypit/project";
 import { addExactTemporalValues, compareExactTemporalValues, exactTemporalRational, exactTemporalZero,
   scaleExactTemporalValue, subtractExactTemporalValues,
   type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
-import { previewCanvas } from "./programme.js";
+import { previewCanvasExtent } from "./programme.js";
 import type { NleStudioActionObservation, NleStudioRenderedPicturePreviewRequest } from "./protocol.js";
 import { studioFrameTime } from "./timeline-time.js";
 
@@ -106,6 +106,7 @@ export class RenderedPicturePreviews {
     private readonly openCapture: OpenCapture,
     private readonly publish: (state: NleStudioActionObservation) => void,
     private readonly measurePictures?: MeasureHtmlPictures,
+    private readonly compilationCache?: NleCompilationCache,
   ) {}
 
   start(request: NleStudioRenderedPicturePreviewRequest, project: NleProject, subject: Subject,
@@ -113,10 +114,6 @@ export class RenderedPicturePreviews {
     if (request.positions.length === 0 || request.positions.length > maxPositions) {
       throw new Error("Picture source preview requires one to 24 positions.");
     }
-    const completed = [...this.#actions].filter(([, { observation }]) =>
-      observation.state !== "queued" && observation.state !== "running");
-    if (this.#actions.size - completed.length >= pendingLimit) throw new Error("Picture preview queue is full.");
-    for (const [handle] of completed.slice(0, Math.max(0, this.#actions.size - actionLimit + 1))) this.#actions.delete(handle);
     const density = request.samplesPerSecond ?? 2;
     if (!isPicturePreviewRate(density)) throw new Error("Picture preview requires a supported sampling density.");
     const { composition, item } = subject;
@@ -126,6 +123,10 @@ export class RenderedPicturePreviews {
     const samples = sampleSlots(request.positions, range, grid);
     const uncovered = grid.count === 0 && request.positions.some(position =>
       compareExactTemporalValues(position, range.start) >= 0 && compareExactTemporalValues(position, range.end) < 0);
+    const completed = [...this.#actions].filter(([, { observation }]) =>
+      observation.state !== "queued" && observation.state !== "running");
+    if (this.#actions.size - completed.length >= pendingLimit) throw new Error("Picture preview queue is full.");
+    for (const [handle] of completed.slice(0, Math.max(0, this.#actions.size - actionLimit + 1))) this.#actions.delete(handle);
     const handle = randomUUID();
     const observation = { handle, kind: request.kind, state: "queued", progress: 0 } as const;
     const action = { observation, abort: new AbortController() };
@@ -137,7 +138,7 @@ export class RenderedPicturePreviews {
 
   async #prepare(project: NleProject, { composition, item }: Subject, signal: AbortSignal): Promise<PreparedPicture> {
     const input = { host: this.host, document: this.document, snapshot: project, composition: composition.id, signal,
-      measurePictures: this.measurePictures };
+      measurePictures: this.measurePictures, ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }) };
     if (item === undefined) {
       const { compilePicture } = await prepareNleCompilation({ ...input, pictureOnly: true });
       return { compilePicture, region: composition.canvas };
@@ -188,7 +189,7 @@ export class RenderedPicturePreviews {
         const frames = firstFrame === undefined
           ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
           : [firstFrame];
-        const canvas = { ...previewCanvas(compilation.region, 320), background: "transparent" };
+        const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
         compiled = { program: compilation.compilePicture({ frameRate: rate, canvas, frames }),
           ordinals: new Map(frames.map((frame, index) => [frame, index])) };
       }
@@ -213,13 +214,26 @@ export class RenderedPicturePreviews {
         if (await this.#pageFingerprint(compiled.program) !== key) {
           throw new Error("A Picture resource changed during sampling.");
         }
-        const directory = await (this.#directory ??= mkdtemp(join(tmpdir(), "hypit-picture-preview-")));
+        let dirPromise = this.#directory;
+        if (dirPromise === undefined) {
+          dirPromise = mkdtemp(join(tmpdir(), "hypit-picture-preview-")).catch(error => {
+            if (this.#directory === dirPromise) this.#directory = undefined;
+            throw error;
+          });
+          this.#directory = dirPromise;
+        }
+        const directory = await dirPromise;
         for (const [index, ordinal] of missing.entries()) {
           signal.throwIfAborted();
           const bytes = images[index]!;
           const token = randomUUID();
           const address = join(directory, token + ".png");
-          await writeFile(address, bytes, { signal });
+          try {
+            await writeFile(address, bytes, { signal });
+          } catch (error) {
+            await rm(address, { force: true }).catch(() => undefined);
+            throw error;
+          }
           const resource = { address, size: bytes.byteLength, mediaType: "image/png" };
           const cached = { token, resource };
           this.#cache.set(`${key}:${ordinal}`, cached);

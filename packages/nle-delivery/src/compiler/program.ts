@@ -60,7 +60,7 @@ export function sealCompilationGraph(value: CompilationGraph, clone = true): Com
   const picture = value.picture === undefined ? undefined
     : { ...value.picture, ...reachableGraph(value.picture, pictureInputs, `Programme ${value.id} Picture`) };
   const audio = value.audio === undefined ? undefined
-    : reachableGraph(value.audio, audioInputs, `Programme ${value.id} Audio`);
+    : { ...value.audio, ...reachableGraph(value.audio, audioInputs, `Programme ${value.id} Audio`) };
   const pictureUses = picture === undefined ? new Set<string>() : pictureGraphUses(picture);
   const audioUses = audio === undefined ? new Set<string>() : audioGraphUses(audio);
   const occurrences = Object.fromEntries(Object.entries(value.occurrences).flatMap(([id, occurrence]) => {

@@ -11,11 +11,18 @@ import {
 } from "./animated.js";
 import { normalizeNlePictureLayout } from "./picture.js";
 import {
+  nleGradeAnimatedProperties, nleGradeCurves, nleGradeNumbers, nleGradeWheels,
+  type NleGrade, type NleGradeCurveName, type NleGradeCurvePoint, type NleGradeHslRange, type NleGradeNumber, type NleGradeWheel,
+} from "./grade.js";
+import {
+  defaultNleAudioBusId,
   defaultNleEditRate,
   nlePictureAnimatedProperties,
   nleProjectFormat,
   isNleComponentTrackRole,
   type NleAudioAppearance,
+  type NleAudioBus,
+  type NleAudioBusProcess,
   type NleComponentItem,
   type NleComposition,
   type NleItem,
@@ -457,11 +464,11 @@ function readLayout(value: XmlElement): NlePictureLayout {
   });
 }
 
-function readAnimate(value: XmlElement): readonly [NlePictureAnimatedProperty, NleAnimatedTrack] {
+function readAnimate<Property extends string>(value: XmlElement, properties: readonly Property[]): readonly [Property, NleAnimatedTrack] {
   attributes(value, ["property"]);
   assertChildren(value, ["keyframe"]);
   const property = attr(value, "property");
-  if (!nlePictureAnimatedProperties.some(name => name === property)) {
+  if (!properties.some(name => name === property)) {
     fail(`<animate> property ${property} is invalid.`);
   }
   const keyframes: NleKeyframe[] = value.children.map((kf, index) => {
@@ -479,7 +486,75 @@ function readAnimate(value: XmlElement): readonly [NlePictureAnimatedProperty, N
       ...(easing === undefined || easing === "linear" ? {} : { easing: parseNleEasing(easing, `<keyframe> easing`) }),
     };
   });
-  return [property as NlePictureAnimatedProperty, { keyframes }];
+  return [property as Property, { keyframes }];
+}
+
+function readAnimations<Property extends string>(value: XmlElement, properties: readonly Property[]) {
+  const elements = value.children.filter(child => child.name === "animate");
+  if (elements.length === 0) return undefined;
+  const entries: Partial<Record<Property, NleAnimatedTrack>> = {};
+  for (const element of elements) {
+    const [property, track] = readAnimate(element, properties);
+    if (entries[property] !== undefined) fail(`<${value.name}> repeats <animate property="${property}">.`);
+    entries[property] = track;
+  }
+  return entries;
+}
+
+const gradeNumberAttributes = Object.keys(nleGradeNumbers) as NleGradeNumber[];
+
+function readGrade(value: XmlElement): NleGrade {
+  attributes(value, [], [...gradeNumberAttributes, "lut", "lut-amount", "wheel-amount"]);
+  assertChildren(value, ["wheel", "hsl-range", "curve", "animate"]);
+  const numbers = Object.fromEntries(gradeNumberAttributes.flatMap(field =>
+    optionalAttr(value, field) === undefined ? [] : [[field, numberAttr(value, field)]]));
+  const lut = optionalAttr(value, "lut");
+  if ((lut === undefined) !== (optionalAttr(value, "lut-amount") === undefined)) fail("<grade> lut and lut-amount are supplied together.");
+  const wheels: Record<string, NleGradeWheel | number> = {};
+  if (optionalAttr(value, "wheel-amount") !== undefined) wheels.amount = numberAttr(value, "wheel-amount");
+  const hsl: NleGradeHslRange[] = [];
+  const curves: Partial<Record<NleGradeCurveName, readonly NleGradeCurvePoint[]>> = {};
+  for (const child of value.children) {
+    if (child.name === "wheel") {
+      attributes(child, ["name"], ["a", "b", "lightness"]);
+      assertChildren(child, []);
+      const name = attr(child, "name");
+      if (!nleGradeWheels.some(wheel => wheel === name) || wheels[name] !== undefined) fail(`<wheel> name ${name} is invalid or repeated.`);
+      wheels[name] = Object.fromEntries((["a", "b", "lightness"] as const).flatMap(axis =>
+        optionalAttr(child, axis) === undefined ? [] : [[axis, numberAttr(child, axis)]]));
+    } else if (child.name === "hsl-range") {
+      attributes(child, ["id", "color", "range", "radius"], ["hue", "saturation", "lightness"]);
+      assertChildren(child, []);
+      const range = attr(child, "range");
+      if (range !== "hue" && range !== "color") fail(`<hsl-range> range must be hue or color.`);
+      hsl.push({
+        id: attr(child, "id"), color: attr(child, "color").toUpperCase(), range, radius: numberAttr(child, "radius"),
+        ...Object.fromEntries((["hue", "saturation", "lightness"] as const).flatMap(field =>
+          optionalAttr(child, field) === undefined ? [] : [[field, numberAttr(child, field)]])),
+      });
+    } else if (child.name === "curve") {
+      attributes(child, ["name"]);
+      assertChildren(child, ["point"]);
+      const name = attr(child, "name");
+      if (!Object.hasOwn(nleGradeCurves, name) || curves[name as NleGradeCurveName] !== undefined) {
+        fail(`<curve> name ${name} is invalid or repeated.`);
+      }
+      curves[name as NleGradeCurveName] = child.children.map(point => {
+        attributes(point, ["id", "x", "y"]);
+        assertChildren(point, []);
+        return { id: attr(point, "id"), x: numberAttr(point, "x"), y: numberAttr(point, "y") };
+      });
+    }
+  }
+  const animations = readAnimations(value, nleGradeAnimatedProperties);
+  return {
+    ...numbers,
+    ...(lut === undefined ? {} : { lut: { path: lut, amount: numberAttr(value, "lut-amount") } }),
+    ...(Object.keys(wheels).length === 0 ? {} : { wheels: wheels as NonNullable<NleGrade["wheels"]> }),
+    ...(hsl.length === 0 ? {} : { hsl }),
+    ...(Object.keys(curves).length === 0 ? {} : { curves }),
+    ...(animations === undefined ? {} : { animations }),
+  };
 }
 
 function readReconstruction(value: XmlElement): NlePictureReconstruction {
@@ -559,28 +634,20 @@ function readProcessTime(value: XmlElement): NleProcessControlTime {
 
 function readPicture(value: XmlElement, media: boolean): NleMediaPictureAppearance {
   attributes(value, [], ["opacity", "blend-mode"]);
-  assertChildren(value, media ? ["crop", "layout", "animate", "reconstruction", "process"] : ["crop", "layout", "animate", "process"]);
+  assertChildren(value, media ? ["crop", "layout", "animate", "grade", "reconstruction", "process"] : ["crop", "layout", "animate", "grade", "process"]);
   const crop = optionalChild(value, "crop");
+  const grade = optionalChild(value, "grade");
   const sampling = media ? optionalChild(value, "reconstruction") : undefined;
   const opacity = optionalAttr(value, "opacity");
   const blendMode = optionalAttr(value, "blend-mode");
-  const animateElements = value.children.filter(child => child.name === "animate");
-  let animations: NlePictureAnimations | undefined;
-  if (animateElements.length > 0) {
-    const entries: Partial<Record<NlePictureAnimatedProperty, NleAnimatedTrack>> = {};
-    for (const element of animateElements) {
-      const [property, track] = readAnimate(element);
-      if (entries[property] !== undefined) fail(`<picture> repeats <animate property="${property}">.`);
-      entries[property] = track;
-    }
-    animations = entries;
-  }
+  const animations: NlePictureAnimations | undefined = readAnimations(value, nlePictureAnimatedProperties);
   return {
     layout: readLayout(onlyChild(value, "layout")),
     ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
     ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
     ...(crop === undefined ? {} : { crop: readCrop(crop) }),
     ...(animations === undefined ? {} : { animations }),
+    ...(grade === undefined ? {} : { grade: readGrade(grade) }),
     ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
     ...(value.children.some((child) => child.name === "process") ? {
       processes: value.children.filter((child) => child.name === "process").map(readProcess),
@@ -596,10 +663,14 @@ function readCrop(value: XmlElement): NlePictureCrop {
 }
 
 function readAudio(value: XmlElement): NleAudioAppearance {
-  attributes(value, []);
+  attributes(value, [], ["bus"]);
   assertChildren(value, ["process"]);
+  const bus = optionalAttr(value, "bus");
   const processes = value.children.map(readProcess);
-  return processes.length === 0 ? {} : { processes };
+  return {
+    ...(bus === undefined ? {} : { bus }),
+    ...(processes.length === 0 ? {} : { processes }),
+  };
 }
 
 function readPresent(value: XmlElement): NlePresentItem {
@@ -704,6 +775,19 @@ function readPresent(value: XmlElement): NlePresentItem {
 }
 
 function readAdjust(value: XmlElement): NleItem {
+  if (optionalAttr(value, "package") === undefined) {
+    attributes(value, ["id", "start", "duration", "enabled"], ["name"]);
+    assertChildren(value, ["grade"]);
+    return {
+      id: attr(value, "id"),
+      ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+      kind: "adjust",
+      start: time(attr(value, "start"), `Adjust ${attr(value, "id")} start`),
+      duration: time(attr(value, "duration"), `Adjust ${attr(value, "id")} duration`),
+      enabled: booleanAttr(value, "enabled"),
+      grade: readGrade(onlyChild(value, "grade")),
+    };
+  }
   attributes(value, ["id", "package", "symbol", "start", "duration", "enabled"], ["name"]);
   assertChildren(value, ["parameters", "parameter-ref", "media-input", "control-time"]);
   const controlTime = optionalChild(value, "control-time");
@@ -725,21 +809,79 @@ function readAdjust(value: XmlElement): NleItem {
 }
 
 function readTrack(value: XmlElement): NleTrack {
-  attributes(value, ["id", "name", "kind", "role", "picture-enabled", "audio-enabled"]);
+  attributes(value, ["id", "kind", "role", "picture-enabled", "audio-enabled"], ["name", "audio-bus"]);
   assertChildren(value, ["present", "adjust"]);
   const role = attr(value, "role");
   if (role !== "audio" && role !== "filter" && role !== "adjustment" && !isNleComponentTrackRole(role)) {
     fail(`<track> role ${role} is invalid.`);
   }
+  const audioBus = optionalAttr(value, "audio-bus");
   return {
     id: attr(value, "id"),
-    name: attr(value, "name"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
     kind: attr(value, "kind") as NleTrack["kind"],
     role,
     pictureEnabled: booleanAttr(value, "picture-enabled"),
     audioEnabled: booleanAttr(value, "audio-enabled"),
+    ...(audioBus === undefined || audioBus === defaultNleAudioBusId ? {} : { audioBus }),
     items: value.children.map(child => child.name === "present" ? readPresent(child)
       : readAdjust(child)),
+  };
+}
+
+function readBusProcess(value: XmlElement): NleAudioBusProcess {
+  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  assertChildren(value, ["parameters", "parameter-ref", "media-input", "bus-input", "control-time"]);
+  const activeStart = optionalAttr(value, "active-start");
+  const activeEnd = optionalAttr(value, "active-end");
+  if ((activeStart === undefined) !== (activeEnd === undefined)) {
+    fail(`<process> requires both active-start and active-end.`);
+  }
+  const controlTime = optionalChild(value, "control-time");
+  const parameterRefs = readParameterRefs(value);
+  const media = readMediaInputs(value, "<process>");
+  const busInputEntries = value.children.filter(child => child.name === "bus-input").map(input => {
+    attributes(input, ["name", "bus"]);
+    assertChildren(input, []);
+    return [attr(input, "name"), attr(input, "bus")] as const;
+  });
+  const busInputNames = new Set<string>();
+  for (const [name] of busInputEntries) {
+    if (busInputNames.has(name)) fail(`<process> repeats Bus input ${name}.`);
+    busInputNames.add(name);
+  }
+  return {
+    id: attr(value, "id"),
+    operator: packageSymbol(value),
+    enabled: booleanAttr(value, "enabled"),
+    parameters: jsonObject(onlyChild(value, "parameters")),
+    ...(parameterRefs === undefined ? {} : { parameterRefs }),
+    ...(media === undefined ? {} : { media }),
+    ...(busInputEntries.length === 0 ? {} : { busInputs: Object.fromEntries(busInputEntries) }),
+    ...(activeStart === undefined ? {} : {
+      activeRange: {
+        start: time(activeStart, `Process ${attr(value, "id")} active-start`),
+        end: time(activeEnd!, `Process ${attr(value, "id")} active-end`),
+      },
+    }),
+    ...(controlTime === undefined ? {} : { controlTime: readProcessTime(controlTime) }),
+  };
+}
+
+function readAudioBus(value: XmlElement): NleAudioBus {
+  attributes(value, ["id", "name", "enabled"], ["to", "gain"]);
+  assertChildren(value, ["process"]);
+  const id = attr(value, "id");
+  const output = optionalAttr(value, "to");
+  const gain = optionalAttr(value, "gain");
+  const processes = value.children.map(readBusProcess);
+  return {
+    id,
+    name: attr(value, "name"),
+    enabled: booleanAttr(value, "enabled"),
+    ...(output === undefined ? {} : { output }),
+    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
+    ...(processes.length === 0 ? {} : { processes }),
   };
 }
 
@@ -779,12 +921,14 @@ function readMatte(value: XmlElement): NleMatte {
 
 function readComposition(value: XmlElement): NleComposition {
   attributes(value, ["id", "name", "width", "height"]);
-  assertChildren(value, ["track", "transition", "matte", "group"]);
+  assertChildren(value, ["track", "audio-bus", "transition", "matte", "group"]);
+  const audioBuses = value.children.filter((child) => child.name === "audio-bus").map(readAudioBus);
   return {
     id: attr(value, "id"),
     name: attr(value, "name"),
     canvas: { width: numberAttr(value, "width"), height: numberAttr(value, "height") },
     tracks: value.children.filter((child) => child.name === "track").map(readTrack),
+    ...(audioBuses.length === 0 ? {} : { audioBuses }),
     transitions: value.children.filter((child) => child.name === "transition").map(readTransition),
     mattes: value.children.filter((child) => child.name === "matte").map(readMatte),
     groups: value.children.filter((child) => child.name === "group").map(group => {
@@ -884,11 +1028,15 @@ function layout(value: NlePictureAppearance["layout"], depth: number): string {
     + `${a("content-y", contentY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}${a("rotation-degrees", rotationDegrees)}${a("mirrored", mirrored)} />\n`;
 }
 
-function printAnimations(animations: NlePictureAnimations | undefined, depth: number): string {
+function printAnimations<Property extends string>(
+  animations: Readonly<Partial<Record<Property, NleAnimatedTrack>>> | undefined,
+  properties: readonly Property[],
+  depth: number,
+): string {
   if (animations === undefined) return "";
   const indent = "  ".repeat(depth);
   let result = "";
-  for (const property of nlePictureAnimatedProperties) {
+  for (const property of properties) {
     const track = animations[property];
     if (track === undefined) continue;
     result += `${indent}<animate${a("property", property)}>\n`;
@@ -900,6 +1048,30 @@ function printAnimations(animations: NlePictureAnimations | undefined, depth: nu
     result += `${indent}</animate>\n`;
   }
   return result;
+}
+
+function printGrade(value: NleGrade, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const open = `${indent}<grade${gradeNumberAttributes.map(field => a(field, value[field])).join("")}`
+    + `${a("lut", value.lut?.path)}${a("lut-amount", value.lut?.amount)}${a("wheel-amount", value.wheels?.amount)}`;
+  let body = "";
+  for (const name of nleGradeWheels) {
+    const wheel = value.wheels?.[name];
+    if (wheel !== undefined) body += `${indent}  <wheel${a("name", name)}${a("a", wheel.a)}${a("b", wheel.b)}${a("lightness", wheel.lightness)} />\n`;
+  }
+  for (const range of value.hsl ?? []) {
+    body += `${indent}  <hsl-range${a("id", range.id)}${a("color", range.color)}${a("range", range.range)}${a("radius", range.radius)}`
+      + `${a("hue", range.hue)}${a("saturation", range.saturation)}${a("lightness", range.lightness)} />\n`;
+  }
+  for (const name of Object.keys(nleGradeCurves) as NleGradeCurveName[]) {
+    const points = value.curves?.[name];
+    if (points === undefined) continue;
+    body += `${indent}  <curve${a("name", name)}>\n`;
+    for (const point of points) body += `${indent}    <point${a("id", point.id)}${a("x", point.x)}${a("y", point.y)} />\n`;
+    body += `${indent}  </curve>\n`;
+  }
+  body += printAnimations(value.animations, nleGradeAnimatedProperties, depth + 1);
+  return body === "" ? `${open} />\n` : `${open}>\n${body}${indent}</grade>\n`;
 }
 
 function reconstruction(value: NlePictureReconstruction, depth: number): string {
@@ -940,7 +1112,8 @@ function picture(value: NleMediaPictureAppearance, depth: number): string {
     result += `${indent}  <crop${a("left", crop.left)}${a("top", crop.top)}${a("right", crop.right)}${a("bottom", crop.bottom)} />\n`;
   }
   result += layout(value.layout, depth + 1);
-  result += printAnimations(value.animations, depth + 1);
+  result += printAnimations(value.animations, nlePictureAnimatedProperties, depth + 1);
+  if (value.grade !== undefined) result += printGrade(value.grade, depth + 1);
   if (value.reconstruction !== undefined) result += reconstruction(value.reconstruction, depth + 1);
   for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
   return `${result}${indent}</picture>\n`;
@@ -948,7 +1121,7 @@ function picture(value: NleMediaPictureAppearance, depth: number): string {
 
 function audio(value: NleAudioAppearance, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<audio>\n`;
+  let result = `${indent}<audio${a("bus", value.bus)}>\n`;
   for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
   return `${result}${indent}</audio>\n`;
 }
@@ -977,6 +1150,11 @@ function present(value: NlePresentItem, depth: number): string {
 
 function adjust(value: Extract<NleItem, { readonly kind: "adjust" }>, depth: number): string {
   const indent = "  ".repeat(depth);
+  if (value.grade !== undefined) {
+    return `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("start", exact(value.start))}`
+      + `${a("duration", exact(value.duration))}${a("enabled", value.enabled)}>\n`
+      + printGrade(value.grade, depth + 1) + `${indent}</adjust>\n`;
+  }
   let result = `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("package", value.operator.package)}`
     + `${a("symbol", value.operator.symbol)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
     + `${a("enabled", value.enabled)}>\n`
@@ -991,11 +1169,43 @@ function adjust(value: Extract<NleItem, { readonly kind: "adjust" }>, depth: num
 
 function track(value: NleTrack, depth: number): string {
   const indent = "  ".repeat(depth);
+  const audioBus = value.audioBus !== undefined && value.audioBus !== defaultNleAudioBusId ? value.audioBus : undefined;
   let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("kind", value.kind)}`
-    + `${a("role", value.role)}${a("picture-enabled", value.pictureEnabled)}${a("audio-enabled", value.audioEnabled)}>\n`;
+    + `${a("role", value.role)}${a("picture-enabled", value.pictureEnabled)}${a("audio-enabled", value.audioEnabled)}${a("audio-bus", audioBus)}>\n`;
   for (const item of value.items) result += item.kind === "present" ? present(item, depth + 1)
     : adjust(item, depth + 1);
   return `${result}${indent}</track>\n`;
+}
+
+function printBusProcess(value: NleAudioBusProcess, depth: number): string {
+  const indent = "  ".repeat(depth);
+  let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
+    + `${a("enabled", value.enabled)}`
+    + `${a("active-start", value.activeRange === undefined ? undefined : exact(value.activeRange.start))}`
+    + `${a("active-end", value.activeRange === undefined ? undefined : exact(value.activeRange.end))}>\n`
+    + json(value.parameters, depth + 1);
+  for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
+  for (const [name, media] of Object.entries(value.media ?? {})) {
+    result += `${indent}  <media-input${a("name", name)}${a("path", media.path)} />\n`;
+  }
+  for (const [name, bus] of Object.entries(value.busInputs ?? {})) {
+    result += `${indent}  <bus-input${a("name", name)}${a("bus", bus)} />\n`;
+  }
+  if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
+  return `${result}${indent}</process>\n`;
+}
+
+function audioBus(value: NleAudioBus, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const output = value.output;
+  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
+  const processes = value.processes ?? [];
+  if (processes.length === 0) {
+    return `${indent}<audio-bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("to", output)} />\n`;
+  }
+  let result = `${indent}<audio-bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("to", output)}>\n`;
+  for (const process of processes) result += printBusProcess(process, depth + 1);
+  return `${result}${indent}</audio-bus>\n`;
 }
 
 function transition(value: NleTransition, depth: number): string {
@@ -1011,6 +1221,7 @@ function composition(value: NleComposition, depth: number): string {
   let result = `${indent}<composition${a("id", value.id)}${a("name", value.name)}`
     + `${a("width", value.canvas.width)}${a("height", value.canvas.height)}>\n`;
   for (const valueTrack of value.tracks) result += track(valueTrack, depth + 1);
+  for (const bus of value.audioBuses ?? []) result += audioBus(bus, depth + 1);
   for (const entry of value.transitions) result += transition(entry, depth + 1);
   for (const matte of value.mattes) {
     const mode = matte.mode !== undefined && matte.mode !== "alpha" ? matte.mode : undefined;

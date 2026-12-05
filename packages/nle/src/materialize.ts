@@ -1,3 +1,4 @@
+import type { NleGrade } from "./grade.js";
 import { assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import { mediaPictureExtent, sealMediaInterpretation } from "@hypit/media";
 import {
@@ -13,6 +14,7 @@ import {
   nleCompositionDuration,
 } from "./project.js";
 import { centeredNlePictureLayout } from "./picture.js";
+import { acceptsNleMediaTrackRole } from "./types.js";
 import { nleLinearTimeMapping } from "./source-time.js";
 import { nleDirectTransitionCuts } from "./transition-cut.js";
 import type { NleTransaction } from "./transaction.js";
@@ -148,29 +150,33 @@ export function createComponentMaterialization(project: NleProject, input: {
   }] };
 }
 
-/** Plan one independently timed Programme-scoped Process. */
+/** Plan one independently timed Adjust: a first-class grade or one package Operator over the Picture below. */
 export function createAdjustMaterialization(project: NleProject, input: {
   readonly id: string;
   readonly name?: string;
   readonly track: string;
-  readonly operator: PackageSymbol;
-  readonly parameters: Readonly<Record<string, unknown>>;
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
+} & ({ readonly grade: NleGrade } | {
+  readonly operator: PackageSymbol;
+  readonly parameters: Readonly<Record<string, unknown>>;
   readonly controlTime?: NleTimeMapping;
-}): NleTransaction {
+})): NleTransaction {
   assertNleProject(project);
   track(project, input.track);
-  const item: NleAdjustItem = {
+  const base = {
     id: input.id,
-    kind: "adjust",
+    kind: "adjust" as const,
     ...(input.name === undefined ? {} : { name: input.name }),
-    operator: structuredClone(input.operator),
-    parameters: structuredClone(input.parameters),
     start: structuredClone(input.at),
     duration: structuredClone(input.duration),
-    controlTime: structuredClone(input.controlTime ?? nleLinearTimeMapping(input.duration)),
     enabled: true,
+  };
+  const item: NleAdjustItem = "grade" in input ? { ...base, grade: structuredClone(input.grade) } : {
+    ...base,
+    operator: structuredClone(input.operator),
+    parameters: structuredClone(input.parameters),
+    controlTime: structuredClone(input.controlTime ?? nleLinearTimeMapping(input.duration)),
   };
   return { commands: [{ kind: "item.add", track: input.track, item }] };
 }
@@ -235,8 +241,8 @@ export function createCompositionMaterialization(project: NleProject, input: {
   const duration = nleCompositionDuration(project, source);
   assert(compareExactTemporalValues(duration, exactTemporalZero()) > 0,
     `NLE Composition ${source.id} has no enabled duration to materialize.`);
-  assert(location.track.role === "picture",
-    `NLE Composition ${source.id} requires a picture role Track.`);
+  assert(acceptsNleMediaTrackRole(location.track.role),
+    `NLE Composition ${source.id} requires a picture or sticker Track.`);
   assert(source.tracks.some(candidate => candidate.items.some(item => item.kind === "present" && item.enabled)),
     `NLE Composition ${source.id} requires an enabled Present to materialize.`);
   if (input.crop !== undefined) assertNlePictureCrop(input.crop);

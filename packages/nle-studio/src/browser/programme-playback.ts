@@ -1,16 +1,45 @@
 import { programmeAudioFrames } from "../programme-transport.js";
 
-/** Queue bounded mix buffers on the audio clock and advance Picture on the same edit grid. */
-export function playProgramme(input: {
+/** Realtime keeps the media clock; render-locked advances it one presented frame at a time. */
+export type ProgrammePlaybackMode = "realtime" | "render-locked";
+
+type ProgrammePlaybackInput = {
   readonly document: string;
   readonly start: number;
   readonly end: number;
   readonly fps: number;
+  readonly mode: ProgrammePlaybackMode;
   readonly audio: { readonly context: AudioContext; readonly output: GainNode } | undefined;
-  readonly present: (frame: number, advancing: boolean) => void;
+  readonly present: (frame: number, advancing: boolean) => void | Promise<void>;
   readonly finish: () => void;
   readonly fail: (error: unknown) => void;
-}): () => void {
+};
+
+export function playProgramme(input: ProgrammePlaybackInput): () => void {
+  return input.mode === "render-locked" ? playLocked(input) : playRealtime(input);
+}
+
+/**
+ * Render-locked presentation: media time advances only after the presented frame is acknowledged.
+ * Audio is not queued because it cannot follow a picture that is slower than real time.
+ */
+function playLocked(input: ProgrammePlaybackInput): () => void {
+  const controller = new AbortController();
+  void (async () => {
+    for (let frame = input.start; frame < input.end; frame += 1) {
+      if (controller.signal.aborted) return;
+      await input.present(frame, true);
+      if (controller.signal.aborted) return;
+    }
+    input.finish();
+  })().catch(error => {
+    if (!controller.signal.aborted) input.fail(error);
+  });
+  return () => controller.abort();
+}
+
+/** Queue bounded mix buffers on the audio clock and advance Picture on the same edit grid. */
+function playRealtime(input: ProgrammePlaybackInput): () => void {
   const { audio, start, end, fps } = input;
   const interval = programmeAudioFrames(fps);
   const document = new URL(input.document, location.href);

@@ -1,10 +1,12 @@
 import type { NleAnimatedTrack } from "./animated.js";
+import type { NleGrade } from "./grade.js";
 import type { PackageSymbol } from "./implementation.js";
 import type { MediaInterpretation } from "@hypit/media";
 import type { ExactTemporalValue, TemporalMapPiece, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 
 export const nleProjectFormat = "hypit.nle-project";
 export const defaultNleEditRate: TemporalRate = Object.freeze({ numerator: 30, denominator: 1 });
+export const defaultNleAudioBusId = "master";
 
 /** Unit-neutral finite Picture domain. Output pixels and background policy are not Project facts. */
 export type NleCanvas = {
@@ -83,6 +85,8 @@ export type NlePictureAppearance = {
   readonly blendMode?: NlePictureBlendMode;
   /** Optional keyframed animation tracks overriding base layout/opacity properties in item-local time. */
   readonly animations?: NlePictureAnimations;
+  /** First-class grade of the fitted Picture, applied before its Processes. */
+  readonly grade?: NleGrade;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -92,6 +96,11 @@ export type NleMediaPictureAppearance = NlePictureAppearance & {
 };
 
 export type NleAudioAppearance = {
+  /**
+   * Audio Bus receiving this occurrence, overriding the Track's audioBus. A Composition Present routes the nested
+   * `master` stem here; its named stems keep their own Bus IDs.
+   */
+  readonly bus?: string;
   /** Occurrence-local Audio processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -199,9 +208,24 @@ export type NleCompositionItem = NlePresentBase & {
 
 export type NlePresentItem = NleMediaItem | NleMediaFrameItem | NleComponentItem | NleCompositionItem;
 
-/** Programme-scoped processing over the Picture or Audio accumulated below this Track position. */
-export type NleAdjustItem = NleTimelineItemBase & Omit<NleProcess, "activeRange"> & {
+/** Programme-scoped Picture processing over the Picture accumulated below this Track position. */
+export type NleAdjustItem = NleGradeAdjustItem | NleOperatorAdjustItem;
+
+/** Applies a first-class grade to the Picture below. */
+export type NleGradeAdjustItem = NleTimelineItemBase & {
   readonly kind: "adjust";
+  readonly grade: NleGrade;
+  readonly operator?: never;
+  readonly parameters?: never;
+  readonly parameterRefs?: never;
+  readonly media?: never;
+  readonly controlTime?: never;
+};
+
+/** Applies one package Operator to the Picture below. */
+export type NleOperatorAdjustItem = NleTimelineItemBase & Omit<NleProcess, "activeRange"> & {
+  readonly kind: "adjust";
+  readonly grade?: never;
 };
 
 export type NleItem = NlePresentItem | NleAdjustItem;
@@ -215,15 +239,45 @@ export function isNleComponentTrackRole(value: unknown): value is NleComponentTr
   return componentTrackRoles.some(role => role === value);
 }
 
+/** Picture and sticker Tracks carry Media, Media frames and nested Compositions. */
+export function acceptsNleMediaTrackRole(role: NleTrackRole): boolean {
+  return role === "picture" || role === "sticker";
+}
+
 export type NleTrack = {
   readonly id: string;
-  readonly name: string;
+  /** User-authored label; an unnamed Track is presented by its role in the reader's locale. */
+  readonly name?: string;
   readonly kind: "picture" | "audio";
   readonly role: NleTrackRole;
   readonly pictureEnabled: boolean;
   readonly audioEnabled: boolean;
+  /** Audio Bus receiving the Presents on this Track. Defaults to "master". */
+  readonly audioBus?: string;
   /** Picture Tracks and their Items are ordered back-to-front. */
   readonly items: readonly NleItem[];
+};
+
+/** Audio Operator applied to a named Audio Bus, optionally modulated by auxiliary Bus inputs (e.g. sidechain). */
+export type NleAudioBusProcess = NleProcess & {
+  /** Auxiliary Bus IDs mapped by operator input port name (e.g. `{ sidechain: "dialogue" }`). */
+  readonly busInputs?: Readonly<Record<string, string>>;
+};
+
+/**
+ * This Composition's processing of one Project-wide Audio Bus. Each Composition outputs one stem per Bus; a nested
+ * Composition's stems join the same Bus IDs in its parent, and delivery sums the root Composition's stems.
+ */
+export type NleAudioBus = {
+  readonly id: string;
+  readonly name: string;
+  readonly enabled: boolean;
+  /** Bus that absorbs this processed stem in this Composition. Omitted, the stem leaves the Composition as its own. */
+  readonly output?: string;
+  /** First-class linear bus fader gain (>= 0). Defaults to 1. */
+  readonly gain?: number;
+  /** Ordered Audio Processes evaluated over this Bus's summed signal. */
+  readonly processes?: readonly NleAudioBusProcess[];
 };
 
 /** Picture or Audio handoff centered on the common boundary of two adjacent Items. */
@@ -262,6 +316,8 @@ export type NleComposition = {
   readonly name: string;
   readonly canvas: NleCanvas;
   readonly tracks: readonly NleTrack[];
+  /** Optional Audio mixing buses forming an acyclic DAG rooted at "master". */
+  readonly audioBuses?: readonly NleAudioBus[];
   readonly transitions: readonly NleTransition[];
   readonly mattes: readonly NleMatte[];
   readonly groups: readonly NleEditGroup[];

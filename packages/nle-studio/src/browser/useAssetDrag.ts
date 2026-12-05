@@ -35,7 +35,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const boundaries = timelineSnapBoundaries(scene);
     const id = source.kind === "media" ? source.entry.id : catalogDragId(source.entry);
     const cuts = offering?.kind === "transition" ? transitionCuts(scene) : undefined;
-    const medium = asset?.kind === "audio" || (offering?.kind === "adjust" && offering.medium === "audio") ? "audio" : "picture";
+    const medium = asset?.kind === "audio" ? "audio" : "picture";
     const placement = offering?.kind === "component" || offering?.kind === "adjust" ? offering : undefined;
     const destinationRole = placement?.role ?? medium;
     const fps = scene.editRate.numerator / scene.editRate.denominator;
@@ -82,7 +82,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const before = location.gap?.before;
       const target = location.gap !== undefined
         ? { gap: true as const, ...(before === undefined ? {} : { before }) }
-        : track !== undefined && acceptsTimelinePlacement(track, medium, destinationRole) ? { track: track.id } : undefined;
+        : track !== undefined && acceptsTimelinePlacement(track, medium, destinationRole, placement === undefined && medium === "picture") ? { track: track.id } : undefined;
       const key = target === undefined ? undefined : "track" in target ? `track:${target.track}` : `gap:${target.before ?? ""}`;
       if (key !== snapDestination) heldSnap = undefined;
       snapDestination = key;

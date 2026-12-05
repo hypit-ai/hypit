@@ -10,7 +10,7 @@ import {
 } from "@hypit/html-program";
 import {
   assertPackageSymbol,
-  type NleComponentItem, type NleProcess, type NlePictureReconstruction,
+  type NleComponentItem, type NleGrade, type NleProcess, type NlePictureReconstruction,
   type NleTransition, type PackageSymbol,
 } from "@hypit/nle";
 import type {
@@ -18,6 +18,8 @@ import type {
   NleRenderContribution, NleTransitionRenderContext, ResolveNleMedia, SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { closeNleGrade, type NleGradeEffect } from "./grade.js";
 import type { NleComponentDefinitions } from "@hypit/nle/surface";
 function select<T extends { readonly symbol: string }>(
   contributions: readonly SelectedNleRenderContribution[],
@@ -73,6 +75,23 @@ export function createNleRenderResolver(
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
   const rendered = new Map<string, NleComponentPicture>();
+  const resolveRgbTransfer = (effect: NleGradeEffect) => {
+    const { lut, ...stages } = effect.rgbTransfer;
+    const rgbTransfer = {
+      ...stages,
+      ...(lut === undefined ? {} : { lut: { table: resolveLut(lut.path), amount: lut.amount } }),
+    };
+    assertHtmlRgbTransfer(rgbTransfer);
+    if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
+      throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
+    }
+    return {
+      rgbTransfer,
+      ...(effect.controls === undefined ? {} : { controls: effect.controls }),
+      ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
+      ...(effect.data === undefined ? {} : { data: effect.data }),
+    };
+  };
 
   return {
     componentDefinitions,
@@ -110,11 +129,21 @@ export function createNleRenderResolver(
       if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
       rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
     },
+    /** First-class grade of one Item or Adjust whose keyframes are authored on `duration`. */
+    resolveGrade(grade: NleGrade, duration: ExactTemporalValue, scopeId: string) {
+      try {
+        const effect = evaluate(`grade:${scopeId}`, closeNleGrade, [grade, duration], () => closeNleGrade(grade, duration));
+        return resolveRgbTransfer(effect);
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`NLE ${scopeId} grade: ${message}`, { cause });
+      }
+    },
     resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
-        return evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => {
-          const effect = implementation.render(
+        const effect = evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => {
+          const rendered = implementation.render(
             { id: process.id, parameters: structuredClone(process.parameters) },
             {
               parameters: structuredClone(context.parameters),
@@ -122,31 +151,17 @@ export function createNleRenderResolver(
               ...(context.resources === undefined ? {} : { resources: structuredClone(context.resources) }),
             },
           );
-          if ("spatial" in effect) {
-            assertHtmlPictureSpatialProgram(effect.spatial);
-            return effect;
+          if ("spatial" in rendered) {
+            assertHtmlPictureSpatialProgram(rendered.spatial);
+            return rendered;
           }
-          if ("shader" in effect) {
-            assertHtmlPictureShaderProgram(effect.shader);
-            return effect;
+          if ("shader" in rendered) {
+            assertHtmlPictureShaderProgram(rendered.shader);
+            return rendered;
           }
-          if (!("rgbTransfer" in effect)) return effect;
-          const { lut, ...stages } = effect.rgbTransfer;
-          const rgbTransfer = {
-            ...stages,
-            ...(lut === undefined ? {} : { lut: { table: resolveLut(lut.path), amount: lut.amount } }),
-          };
-          assertHtmlRgbTransfer(rgbTransfer);
-          if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
-            throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
-          }
-          return {
-            rgbTransfer,
-            ...(effect.controls === undefined ? {} : { controls: effect.controls }),
-            ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
-            ...(effect.data === undefined ? {} : { data: effect.data }),
-          };
+          return rendered;
         });
+        return "rgbTransfer" in effect ? resolveRgbTransfer(effect) : effect;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const subject = `Process ${process.id}`;

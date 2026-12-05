@@ -8,7 +8,7 @@ const setupFactories=new Map();
 let controlPlans=state.document.controlPlans;
 let outputFrames=state.document.outputFrames;
 const programmeFrameAt=index=>outputFrames===null?index:outputFrames[index];
-const grainFrameAt=index=>Number((BigInt(programmeFrameAt(index))*24n*BigInt(state.frameRate.denominator)/BigInt(state.frameRate.numerator))&0xffffffffn);
+const grainFrameAt=index=>Number(BigInt(programmeFrameAt(index))&0xffffffffn);
 let sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
 let sourcePlans=state.sources;
 const failures=[];
@@ -381,7 +381,12 @@ async function presentFrame(frame,options,signal,playing){
     checkVisual();
     await getCompositor().renderFrame(frame,signal);
   }finally{
-    for(const value of prepared)value.release?.();
+    for(const value of prepared){
+      if(value.release){
+        if(value.entry.currentFrameSource===value.source)value.entry.currentFrameSource=null;
+        value.release();
+      }
+    }
   }
 }
 let installedRevision=0;
@@ -437,7 +442,8 @@ function applyProgramUpdate(update){
     if(update.document.lutTables!==undefined){compositor?.clearTables();lutTables=structuredClone(state.document.lutTables);}
     if(Object.keys(update.styles.upsert).length||update.styles.remove.length){
       installStyles();
-      for(const id of changedStyles)compositor?.invalidateLeaf(id);
+      if(sharedStyleChanged)compositor?.invalidateAllLeaves();
+      else for(const id of changedStyles)compositor?.invalidateLeaf(id);
     }
     installTransforms(previousTransforms);
     installedRevision=update.revision;

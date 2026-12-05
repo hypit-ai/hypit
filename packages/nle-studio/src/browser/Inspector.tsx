@@ -491,6 +491,15 @@ const adjustmentPages = [
   { id: "wheels", label: "色轮", areas: ["wheels"] },
 ] as const satisfies readonly { id: string; label: string; areas: readonly NleInspectorArea[] }[];
 
+/** The first-class grade's editing areas, as secondary pages. */
+export function GradeInspector({ sections, ...writes }: InspectorSectionProps) {
+  const page = ({ id, label, areas }: { readonly id: string; readonly label: string; readonly areas: readonly NleInspectorArea[] }): InspectorPage => ({
+    id, label, content: <InspectorSections sections={sections.filter(section => section.area !== undefined && areas.includes(section.area))} {...writes}/>,
+  });
+  const [overall, ...rest] = adjustmentPages;
+  return <InspectorTabs secondary pages={[page(overall), ...rest.map(page)]}/>;
+}
+
 export function ItemInspector({ sections, role, parameterTitle, componentMedia, details, timelineCaptions, ...writes }: InspectorSectionProps & {
   readonly role: NleTrackRole;
   readonly parameterTitle?: string | undefined;
@@ -498,19 +507,14 @@ export function ItemInspector({ sections, role, parameterTitle, componentMedia, 
   readonly details?: ReactNode;
   readonly timelineCaptions?: InspectorPage | undefined;
 }) {
-  const areaSections = (areas: readonly NleInspectorArea[]) =>
-    sections.filter(section => section.area !== undefined && areas.includes(section.area));
   const slotted = new Set(sections.flatMap(section => [...section.fields,
     ...(section.collections ?? []).flatMap(collection => collection.rows.flatMap(row => row.fields))]).map(field => field.mediaSlot));
   const unplaced = componentMedia?.component.inputs.filter(input => !slotted.has(input.slot)) ?? [];
   const mediaInputs = unplaced.length === 0 ? undefined : unplaced.map(input => <InlineMediaInput key={input.slot} slot={input.slot} label={input.label}/>);
   const inputs = mediaInputs === undefined ? undefined : <Section title="媒体输入">{mediaInputs}</Section>;
-  if (role === "adjustment" && sections.some(section => section.area !== undefined)) {
-    const [overall, ...rest] = adjustmentPages;
-    const page = ({ id, label, areas }: typeof adjustmentPages[number]): InspectorPage => ({
-      id, label, content: <InspectorSections sections={areaSections(areas)} {...writes}/>,
-    });
-    return <InspectorTabs secondary pages={[page(overall), ...rest.map(page)]}/>;
+  // A grade Adjust carries only the grade's areas.
+  if (sections.length > 0 && sections.every(section => section.area !== undefined)) {
+    return <GradeInspector sections={sections} {...writes}/>;
   }
 
   const parameters = sections.filter(isPackageParameterSection);

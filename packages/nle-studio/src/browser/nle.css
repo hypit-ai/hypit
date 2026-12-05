@@ -385,6 +385,7 @@
 .nle-monitor { display: flex; flex-direction: column; }
 .nle-panel-header { display: flex; align-items: center; gap: 4px; flex: 0 0 48px; padding: 0 10px 0 14px; background: var(--nle-header); font-size: var(--font-size-caption); }
 .nle-monitor-title > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.nle-monitor-title > .nle-monitor-stat { flex: none; color: var(--text-muted); font-variant-numeric: tabular-nums; font-size: 11px; }
 .nle-monitor-title > .icon-button { flex-shrink: 0; width: 26px; min-width: 26px; height: 26px; }
 .nle-monitor-title .select-trigger { height: 26px; min-height: 26px; }
 .nle-stage { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 0; padding: 12px; overflow: hidden; background: var(--surface); }

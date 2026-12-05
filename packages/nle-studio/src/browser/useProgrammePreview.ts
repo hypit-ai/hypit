@@ -2,7 +2,7 @@ import type { NlePictureExtent } from "@hypit/nle";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { programmeAudioSampleRate } from "../programme-transport.js";
 import type { NleStudioProgrammeProjection } from "../protocol.js";
-import { playProgramme } from "./programme-playback.js";
+import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
 
 type Mounted = {
   readonly element: HTMLIFrameElement;
@@ -16,8 +16,10 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   readonly from: number | undefined;
   readonly fps: number;
   readonly muted: boolean;
+  readonly mode: ProgrammePlaybackMode;
   readonly onFrame: (frame: number) => void;
   readonly onPresented?: (frame: number, at: number) => void;
+  readonly onProgress?: (progress: { readonly sent: number; readonly shown: number }) => void;
   readonly onEnd: () => void;
   readonly onError: (message: string) => void;
 }) {
@@ -30,12 +32,14 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const mounted = useRef(new Map<string, Mounted>());
   const sequence = useRef(0);
+  const waiters = useRef(new Map<number, { resolve: () => void; reject: (error: Error) => void }>());
+  const progress = useRef({ sent: 0, shown: 0 });
   const audio = useRef<{ context: AudioContext; output: GainNode }>(undefined);
-  const running = useRef<{ generation: string; transport: number; stop: () => void }>(undefined);
+  const running = useRef<{ generation: string; transport: number; mode: ProgrammePlaybackMode; stop: () => void }>(undefined);
   const callbacks = useRef(playback);
   callbacks.current = playback;
   const visible = active?.composition === programme?.composition ? active : undefined;
-  const { from, fps, muted } = playback;
+  const { from, fps, muted, mode } = playback;
   const target = Math.max(0, Math.floor(from ?? frame));
   const current = useRef({ programme, visible, target, seeking });
   current.current = { programme, visible, target, seeking };
@@ -95,12 +99,17 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         page.samples = samples;
       }
       if (data.transport !== undefined) {
+        const run = running.current;
+        if (run === undefined || run.generation !== data.generation || run.transport !== data.transport) return;
         if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame)) {
           callbacks.current.onPresented?.(data.frame, performance.now());
+          waiters.current.get(data.sequence)?.resolve();
+          progress.current.shown += 1;
+          callbacks.current.onProgress?.({ ...progress.current });
+          if (run.mode === "render-locked") callbacks.current.onFrame(data.frame);
         }
-        const run = running.current;
-        if (data.kind === "programme-error" && run !== undefined && run.generation === data.generation && run.transport === data.transport
-          && typeof data.message === "string") {
+        if (data.kind === "programme-error" && typeof data.message === "string") {
+          waiters.current.get(data.sequence)?.reject(new Error(data.message));
           run.stop();
           callbacks.current.onError(data.message);
         }
@@ -190,23 +199,43 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     const page = mounted.current.get(generation);
     if (page === undefined) return;
     const transport = ++sequence.current;
-    const stop = playProgramme({ document, start, end, fps, audio: audio.current,
+    progress.current = { sent: 0, shown: 0 };
+    callbacks.current.onProgress?.({ ...progress.current });
+    const stop = playProgramme({ document, start, end, fps, mode,
+      audio: mode === "realtime" ? audio.current : undefined,
       present(frame, advancing) {
         const request = { frame, sequence: ++sequence.current, transport };
         page.sent = request;
-        page.element.contentWindow?.postMessage({ kind: advancing ? "programme-play" : "programme-seek",
-          generation, ...request }, "*");
-        callbacks.current.onFrame(frame);
+        const kind = mode === "render-locked" ? "programme-seek" : (advancing ? "programme-play" : "programme-seek");
+        page.element.contentWindow?.postMessage({ kind, generation, ...request }, "*");
+        progress.current.sent += 1;
+        callbacks.current.onProgress?.({ ...progress.current });
+        if (mode === "realtime") {
+          callbacks.current.onFrame(frame);
+          return;
+        }
+        return new Promise<void>((resolve, reject) => {
+          const timeout = setTimeout(() => {
+            waiters.current.delete(request.sequence);
+            reject(new Error("预览帧呈现超时。"));
+          }, 8_000);
+          waiters.current.set(request.sequence, {
+            resolve: () => { clearTimeout(timeout); waiters.current.delete(request.sequence); resolve(); },
+            reject: error => { clearTimeout(timeout); waiters.current.delete(request.sequence); reject(error); },
+          });
+        });
       },
       finish: () => callbacks.current.onEnd(),
       fail: error => callbacks.current.onError(error instanceof Error ? error.message : String(error)),
     });
-    running.current = { generation, transport, stop };
+    running.current = { generation, transport, mode, stop };
     return () => {
       running.current = undefined;
       stop();
+      for (const waiter of waiters.current.values()) waiter.reject(new DOMException("Playback stopped.", "AbortError"));
+      waiters.current.clear();
     };
-  }, [document, generation, from, start, end, fps]);
+  }, [document, generation, from, start, end, fps, mode]);
 
   const loaded = (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
     mounted.current.set(entry.generation, { element, generation: entry.generation, revision: 0 });

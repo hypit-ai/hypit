@@ -1,3 +1,4 @@
+import type { HtmlLut3d } from "@hypit/html-program";
 import type { NleIncrementalLowering } from "./compiler/incremental-lowering.js";
 import type { NlePictureDemandIndex } from "./compiler/picture-demand.js";
 import type { NleProject } from "@hypit/nle";
@@ -16,6 +17,11 @@ type MeasurementValue = {
   readonly extent: { readonly width: number; readonly height: number };
 };
 
+type LutValue = {
+  readonly dependencies: ReadonlyMap<string, string | undefined>;
+  readonly table: HtmlLut3d;
+};
+
 /** Bounded, disposable contribution records owned by one project's compilation session. */
 export class NleCompilationCache {
   pictureDemandIndices = new WeakMap<NleProject, NlePictureDemandIndex>();
@@ -23,6 +29,7 @@ export class NleCompilationCache {
   readonly picture = new NlePictureCompilationCache();
   readonly #records = new Map<string, RecordValue>();
   readonly #measurements = new Map<string, MeasurementValue>();
+  readonly #luts = new Map<string, LutValue>();
 
   evaluate<T>(key: string, implementation: object, inputs: unknown, files: ProjectFileReads, operation: () => T): T {
     const fingerprint = JSON.stringify(inputs);
@@ -57,5 +64,23 @@ export class NleCompilationCache {
     while (this.#measurements.size > 512) this.#measurements.delete(this.#measurements.keys().next().value!);
   }
 
-  clear(): void { this.#records.clear(); this.#measurements.clear(); this.picture.clear(); this.preparations.clear(); this.pictureDemandIndices = new WeakMap(); }
+  readLut(path: string, files: ProjectFileReads): HtmlLut3d | undefined {
+    const previous = this.#luts.get(path);
+    if (previous === undefined || !files.reuse(previous.dependencies)) return undefined;
+    this.#luts.delete(path);
+    this.#luts.set(path, previous);
+    return previous.table;
+  }
+
+  writeLut(
+    path: string,
+    dependencies: ReadonlyMap<string, string | undefined>,
+    table: HtmlLut3d,
+  ): void {
+    this.#luts.delete(path);
+    this.#luts.set(path, { dependencies, table });
+    while (this.#luts.size > 16) this.#luts.delete(this.#luts.keys().next().value!);
+  }
+
+  clear(): void { this.#records.clear(); this.#measurements.clear(); this.#luts.clear(); this.picture.clear(); this.preparations.clear(); this.pictureDemandIndices = new WeakMap(); }
 }

@@ -80,6 +80,12 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
       if (needsPicture) for (const process of item.picture?.processes ?? []) references.push(...Object.values(process.media ?? {}));
       if (needsAudio) for (const process of item.audio?.processes ?? []) references.push(...Object.values(process.media ?? {}));
     }
+    if (audio) {
+      for (const bus of composition.audioBuses ?? []) {
+        if (!bus.enabled) continue;
+        for (const process of bus.processes ?? []) if (process.enabled) references.push(...Object.values(process.media ?? {}));
+      }
+    }
   };
   visit(entry, outputs);
   return { references, components: [...components.values()] };
@@ -96,6 +102,16 @@ export type PreparedNleCompilation = {
   compileVideo(profile: HtmlVideoDeliveryProfile, range?: TemporalRange, validateAudio?: HtmlVideoExecutor["validateAudio"]): HtmlVideoDeliveryPlan;
 };
 
+/**
+ * Substituted Media reads for preview. A caller may return a rebuildable derived rendition such as a
+ * proxy; delivery never supplies one. Preparation is keyed by `generation`, so the caller bumps it
+ * when the available substitutes change and the next preparation reads them.
+ */
+export type NlePreviewMedia = {
+  readonly generation: number;
+  resolve(reference: NleMediaReference, files: ProjectFileReads): Promise<ResolvedMedia>;
+};
+
 type NleCompilationInput = {
   readonly host: ProjectHost;
   readonly document: string;
@@ -103,6 +119,7 @@ type NleCompilationInput = {
   readonly composition?: string;
   readonly pictureOnly?: boolean;
   readonly pictureDemand?: NlePictureDemand;
+  readonly previewMedia?: NlePreviewMedia;
   readonly fileReads?: ProjectFileReads;
   readonly cache?: NleCompilationCache;
   readonly signal?: AbortSignal;
@@ -127,9 +144,11 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     }
   }
   const resolved = new Map<string, ResolvedMedia>();
+  const resolveMedia = input.previewMedia?.resolve
+    ?? ((reference: NleMediaReference, reads: ProjectFileReads) => input.host.media.resolveMedia(reference, reads));
   for (const reference of references) {
     input.signal?.throwIfAborted();
-    if (!resolved.has(reference.path)) resolved.set(reference.path, await input.host.media.resolveMedia(reference, files));
+    if (!resolved.has(reference.path)) resolved.set(reference.path, await resolveMedia(reference, files));
   }
   const contributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => {
     if (entry.value === null || typeof entry.value !== "object" || Array.isArray(entry.value)) {
@@ -139,7 +158,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   });
   input.signal?.throwIfAborted();
   const resolveFont = createProjectFontResolver(input.host.boundary.root, files);
-  const resolveLut = createProjectLutResolver(files);
+  const resolveLut = createProjectLutResolver(files, input.cache);
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
     const value = resolved.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
@@ -206,7 +225,8 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
     throw new Error(`NLE Project ${project.id} has no Composition ${selected}.`);
   }
   if (input.pictureDemand !== undefined && (!outputs.picture || outputs.audio)) throw new Error("Picture demand requires Picture-only preparation.");
-  const key = JSON.stringify([input.document, selected, outputs, input.pictureDemand]);
+  if (input.previewMedia !== undefined && (!outputs.picture || outputs.audio)) throw new Error("Preview media requires Picture-only preparation.");
+  const key = JSON.stringify([input.document, selected, outputs, input.pictureDemand, input.previewMedia?.generation ?? 0]);
   const previous = input.cache?.preparations.get(key);
   if (previous?.environment === input.host && files.inherit(previous.files)) {
     const affected = previous.lowering.affected(project);

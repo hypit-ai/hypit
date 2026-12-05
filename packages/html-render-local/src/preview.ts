@@ -84,6 +84,7 @@ export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: Loc
         const next = await files!.update(request.program);
         const update = diffHtmlProgramState(installedState!, next.state, installedRevision, installedRevision + 1);
         if (Object.keys(update.state).length || Object.keys(update.document).length || Object.keys(update.nodes.upsert).length
+          || Object.keys(update.spans.upsert).length || update.spans.remove.length
           || Object.keys(update.transforms.upsert).length || update.transforms.remove.length
           || update.nodes.remove.length || Object.keys(update.styles.upsert).length || update.styles.remove.length
           || update.transfers.changes.length || update.transfers.length !== installedState!.document.transfers.length

@@ -87,7 +87,7 @@ export function prepareOrdinaryTrims(
   const neighborsByTrack = new Map<string, ReturnType<typeof trimTrackNeighborLimits>>();
   return trims.flatMap(({ id, edge, at }) => {
     const { item, track } = index.item(id)!;
-    if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name} is locked.`);
+    if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name ?? track.id} is locked.`);
     const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
     neighborsByTrack.set(track.id, neighbors);
     assertOrdinaryTrim(composition, track, item, edge, at, neighbors.get(id)?.[edge]);

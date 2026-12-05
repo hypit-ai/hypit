@@ -1,5 +1,6 @@
 import { htmlLut3dMaximumSize, type HtmlLut3d } from "@hypit/html-program";
-import type { ProjectFiles } from "@hypit/project";
+import { ProjectFileReads, type ProjectFiles } from "@hypit/project";
+import type { NleCompilationCache } from "./compilation-cache.js";
 
 type Rgb = readonly [number, number, number];
 
@@ -59,9 +60,10 @@ function parseNumbers(values: readonly string[]): number[] {
   return numbers.every(Number.isFinite) ? numbers : [];
 }
 
-/** Close the authored file to a table once for a prepared NLE compilation. */
-export function createProjectLutResolver(files: ProjectFiles): (path: string) => HtmlLut3d {
+/** Close the authored file to a table once for a prepared NLE compilation, reusing parsed tables across cached compilations. */
+export function createProjectLutResolver(files: ProjectFiles, cache?: NleCompilationCache): (path: string) => HtmlLut3d {
   const tables = new Map<string, HtmlLut3d>();
+  const fileReads = cache !== undefined && files instanceof ProjectFileReads ? files : undefined;
   return path => {
     try {
       if (!/\.cube$/iu.test(path)) throw new Error("a .cube file is required.");
@@ -69,6 +71,18 @@ export function createProjectLutResolver(files: ProjectFiles): (path: string) =>
       if (cached !== undefined) {
         files.resolve(path);
         return cached;
+      }
+      if (cache !== undefined && fileReads !== undefined) {
+        const shared = cache.readLut(path, fileReads);
+        if (shared !== undefined) {
+          tables.set(path, shared);
+          return shared;
+        }
+        const { value: table, dependencies } = fileReads.capture(() =>
+          readCube(new TextDecoder().decode(fileReads.read(path, 32 * 1024 * 1024).bytes)));
+        cache.writeLut(path, dependencies, table);
+        tables.set(path, table);
+        return table;
       }
       const table = readCube(new TextDecoder().decode(files.read(path, 32 * 1024 * 1024).bytes));
       tables.set(path, table);

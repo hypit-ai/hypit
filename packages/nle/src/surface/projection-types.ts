@@ -53,7 +53,7 @@ export type NleTimelineSceneItem = {
 
 export type NleTimelineSceneTrack = {
   readonly id: string;
-  readonly name: string;
+  readonly name?: string;
   readonly kind: NleTrack["kind"];
   readonly role: NleTrack["role"];
   readonly pictureEnabled: boolean;

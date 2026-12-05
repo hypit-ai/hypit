@@ -13,10 +13,14 @@ const at = (project: NleProject, path: NleProjectPath): unknown => path.reduce<u
   value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, project);
 // Inputs to composition selection and parent wiring. Local rendering reads the complete Item separately.
 const connection = (item: NleItem) => ({ id: item.id, kind: item.kind, start: item.start, duration: item.duration,
-  enabled: item.enabled, ...(item.kind !== "present" ? {} : { picture: item.picture !== undefined,
-    audio: item.audio !== undefined, source: item.source,
-    parameterRefs: item.source === "component" ? item.parameterRefs : undefined,
-    ...(item.source === "composition" ? { composition: item.composition } : {}) }) });
+  enabled: item.enabled,
+  ...(item.kind === "adjust" ? { parameterRefs: item.parameterRefs }
+    : item.kind !== "present" ? {} : { picture: item.picture !== undefined,
+      audio: item.audio !== undefined, source: item.source,
+      parameterRefs: item.source === "component" ? item.parameterRefs : undefined,
+      pictureProcessParameterRefs: item.picture?.processes?.map(process => process.parameterRefs),
+      audioProcessParameterRefs: item.audio?.processes?.map(process => process.parameterRefs),
+      ...(item.source === "composition" ? { composition: item.composition } : {}) }) });
 
 /** Retained lowering units with reverse dependencies on owner addresses. No component-specific rules. */
 export class NleIncrementalLowering {

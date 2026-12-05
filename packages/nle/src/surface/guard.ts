@@ -82,6 +82,9 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "composition.move":
     case "composition.update":
     case "track.add":
+    case "audio-bus.add":
+    case "audio-bus.replace":
+    case "audio-bus.remove":
       return [];
     case "composition.remove": {
       const composition = project.compositions.find((candidate) => candidate.id === command.id);

@@ -5,6 +5,7 @@ export * from "./toolchain.js";
 export * from "./video-frames.js";
 export * from "./derived.js";
 export * from "./source-previews.js";
+export * from "./proxies.js";
 export { localPictureDecodeFilters, localPictureDecoderInputArgs } from "./picture-decode.js";
 export { pcmSampleIndex } from "./pcm-clock.js";
 export { parseMediaContainerIndex, parseMediaInspection } from "./probe.js";

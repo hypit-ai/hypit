@@ -52,6 +52,7 @@ import { StudioBinTabs, type BinTab } from "./StudioBinTabs.js";
 import { Timeline } from "./Timeline.js";
 import { SpeedInspector } from "./SpeedCurve.js";
 import { useProgrammePreview } from "./useProgrammePreview.js";
+import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { usePreviewQuality } from "./preview-quality.js";
 import { NleDraftClient } from "./draft-client.js";
 import { InspectorDraftContext } from "./draft-context.js";
@@ -98,6 +99,14 @@ function readTimelineShare(): number {
     if (share > 0 && share < 1) return share;
   } catch { /* Layout remains usable without storage. */ }
   return .44;
+}
+
+const previewTransportKey = "hypit:nle:preview-transport";
+function readPreviewTransport(): ProgrammePlaybackMode {
+  try {
+    return localStorage.getItem(previewTransportKey) === "render-locked" ? "render-locked" : "realtime";
+  } catch { /* Preference can remain session-local. */ }
+  return "realtime";
 }
 
 const previewTierKey = "hypit:nle:preview-tier";
@@ -272,10 +281,12 @@ export function Studio() {
     : pendingMediaDrop?.composition === session?.timeline.scene.composition && !acceptedMediaDrop ? pendingMediaDrop?.draft : undefined;
 
   const [playing, setPlaying] = useState(false);
-  const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number }>();
+  const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; projectRevision: number }>();
   const [muted, setMuted] = useState(false);
   const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
   const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
+  const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
+  const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -284,10 +295,13 @@ export function Studio() {
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
   const previewTierRef = useRef<NleStudioPreviewTier>(previewTier);
+  const syncedInitialTier = useRef(false);
   const reportPreview = useCallback((tier: NleStudioPreviewTier) => {
     void reportPreviewTier(tier).then(preview => {
       const current = sessionRef.current;
       if (current === undefined) return;
+      if (current.preview.state === "available" && preview.state === "available"
+        && (current.preview.programme?.contentRevision ?? -1) > (preview.programme?.contentRevision ?? Infinity)) return;
       const next = { ...current, preview };
       sessionRef.current = next;
       setSession(next);
@@ -307,6 +321,10 @@ export function Studio() {
     setPreviewTierState(tier);
     reportPreview(tier);
   }, [reportPreview]);
+  const changePreviewTransport = useCallback((mode: ProgrammePlaybackMode) => {
+    setPreviewTransportState(mode);
+    try { localStorage.setItem(previewTransportKey, mode); } catch { /* Preference can remain session-local. */ }
+  }, []);
   const selectionRef = useRef<readonly string[]>([]);
   const inspectorRead = useRef(0);
   const work = useRef<Promise<void>>(Promise.resolve());
@@ -323,7 +341,7 @@ export function Studio() {
   const canPlayProgramme = canPreview && !busy && playbackEnd > 0 && picture !== undefined;
   const requested = playing && !busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
   const previewQuality = usePreviewQuality({
-    auto: previewPreference === "auto",
+    auto: previewPreference === "auto" && previewTransport === "realtime",
     playing,
     tier: previewTier,
     fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
@@ -333,18 +351,27 @@ export function Studio() {
     picture, previewFrame, canPreview,
     {
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
-      muted, onFrame: setFrame,
+      muted, mode: previewTransport, onFrame: setFrame,
       onPresented: previewQuality,
-      onEnd: () => { setFrame(playbackEnd); setPlaying(false); },
-      onError: message => { setFailure(message); setPlaying(false); },
+      onProgress: setPlaybackProgress,
+      onEnd: () => { setFrame(playbackEnd); setPlaying(false); setPlaybackProgress(undefined); },
+      onError: message => { setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
     },
   );
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
-    if (sessionTier === undefined || sessionTier === previewTierRef.current) return;
+    if (sessionTier === undefined) return;
+    if (!syncedInitialTier.current) {
+      syncedInitialTier.current = true;
+      if (previewPreference !== "auto" && previewTierRef.current !== sessionTier) {
+        reportPreview(previewTierRef.current);
+        return;
+      }
+    }
+    if (sessionTier === previewTierRef.current) return;
     previewTierRef.current = sessionTier;
     setPreviewTierState(sessionTier);
-  }, [sessionTier]);
+  }, [previewPreference, reportPreview, sessionTier]);
   const visibleGeneration = programme.visible?.generation;
   const visibleRevision = programme.visible?.projectRevision ?? -1;
   const canvasLayers = session?.canvas.layers;
@@ -395,9 +422,25 @@ export function Studio() {
   }, [composition, editVersion, visibleRevision]);
 
   useEffect(() => {
-    if (!playing) return;
-    if (requested === undefined || programme.failure !== undefined) setPlaying(false);
-  }, [playing, requested, programme.failure]);
+    if (!playing) {
+      setPlaybackProgress(undefined);
+      return;
+    }
+    if (programme.failure !== undefined || !canPreview || busy || picture === undefined || playFrom === undefined) {
+      setPlaying(false);
+      return;
+    }
+    if (picture.generation !== playFrom.generation) {
+      if (picture.composition === playFrom.composition && picture.projectRevision === playFrom.projectRevision
+        && picture.draft === undefined) {
+        const resumeFrame = Math.min(Math.floor(frameRef.current), Math.max(0, playbackEnd - 1));
+        setPlayFrom({ generation: picture.generation, frame: resumeFrame,
+          composition: picture.composition, projectRevision: picture.projectRevision });
+      } else {
+        setPlaying(false);
+      }
+    }
+  }, [playing, canPreview, busy, picture, playFrom, playbackEnd, programme.failure]);
   const storeSession = useCallback((next: NleStudioOpenProjection) => {
     const visible = sessionRef.current?.preview;
     if (visible?.state === "available" && next.preview.state === "available"
@@ -668,12 +711,14 @@ export function Studio() {
   });
 
   const togglePlayback = useCallback(() => {
-    if (playing) { setPlaying(false); return; }
+    if (playing) { setPlaying(false); setPlaybackProgress(undefined); return; }
     if (editsInFlight.current > 0 || !canPreview || playbackEnd <= 0 || picture === undefined) return;
     const start = frameRef.current >= playbackEnd ? 0 : Math.floor(frameRef.current);
     programme.unlockAudio();
+    setPlaybackProgress(undefined);
     setFrame(start);
-    setPlayFrom({ generation: picture.generation, frame: start });
+    setPlayFrom({ generation: picture.generation, frame: start,
+      composition: picture.composition, projectRevision: picture.projectRevision });
     setPlaying(true);
   }, [canPreview, picture, playbackEnd, playing, programme.unlockAudio, setFrame]);
 
@@ -1302,6 +1347,7 @@ export function Studio() {
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
+          transport={previewTransport} onTransport={changePreviewTransport} progress={playbackProgress}
           {...(reviewing ? { review: {
             previous: reviewPrevious === undefined ? undefined : () => seekProgramme(reviewPrevious),
             next: reviewNext === undefined ? undefined : () => seekProgramme(reviewNext),

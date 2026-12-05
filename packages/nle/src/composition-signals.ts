@@ -42,8 +42,7 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
     const picture = item.kind === "present" && item.picture !== undefined
       ? (matteSources.has(item.id) ? "matte" : "present")
       : item.kind === "adjust" && track.kind === "picture" ? "adjust" : undefined;
-    const audio = item.kind === "present" && placesAudio(item)
-      ? "present" : item.kind === "adjust" && track.kind === "audio" ? "adjust" : undefined;
+    const audio = item.kind === "present" && placesAudio(item) ? "present" : undefined;
     located.set(item.id, { item, track, picture, audio });
 
     const end = addExactTemporalValues(item.start, item.duration);

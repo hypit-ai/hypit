@@ -746,6 +746,9 @@ export class HtmlPictureCompilation {
       if (element.kind === "program" && record.element.kind === "program"
         && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+      if (element.kind === "rgb-transfer" && record.element.kind === "rgb-transfer"
+        && (element.evaluate !== record.element.evaluate
+          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
       if (element.kind === "spatial" && record.element.kind === "spatial"
         && (element.spatial.evaluate !== record.element.spatial.evaluate
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
@@ -780,7 +783,12 @@ export class HtmlPictureCompilation {
         let index = reusable ? priorIndex : transfers.findIndex(value => JSON.stringify(value) === JSON.stringify(transfer));
         if (reusable) { const next = [...transfers]; next[index] = transfer; transfers = next; }
         if (index < 0) { index = transfers.length; transfers = [...transfers, transfer]; }
-        compNode = { ...compNode, transfer: index };
+        compNode = {
+          ...compNode,
+          transfer: index,
+          ...(priorComp?.kind === "rgb-transfer" && priorComp.evaluate !== undefined ? { evaluate: priorComp.evaluate } : {}),
+          ...(priorComp?.kind === "rgb-transfer" && priorComp.controls !== undefined ? { controls: priorComp.controls } : {}),
+        };
         users?.delete(element.id);
         const nextUsers = this.#transferUsers.get(index) ?? new Set<string>();
         nextUsers.add(element.id); this.#transferUsers.set(index, nextUsers);

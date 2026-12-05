@@ -34,7 +34,9 @@ function assertNode(id: string, node: AudioNode, program: CompilationGraph): voi
   assertIdentity(id, "Audio node id");
   switch (node.kind) {
     case "silence": return;
-    case "composition": assert(node.child.audio !== undefined, `Audio ${id} requires a Composition Audio root.`); return;
+    case "composition":
+      assert(node.child.audio?.stems[node.stem] !== undefined, `Audio ${id} requires Composition Audio stem ${node.stem}.`);
+      return;
     case "use": {
       const occurrence = program.occurrences[node.occurrence];
       assert(occurrence?.audio !== undefined, `Audio use ${id} requires a Audio read on ${node.occurrence}.`);
@@ -49,6 +51,12 @@ function assertNode(id: string, node: AudioNode, program: CompilationGraph): voi
 export function assertAudioGraph(value: AudioGraph, program: CompilationGraph): void {
   assertIdentity(value.root, "AudioGraph.root");
   assert(value.nodes[value.root] !== undefined, `Programme ${program.id} has no Audio root node ${value.root}.`);
+  const stems = Object.entries(value.stems);
+  assert(stems.length > 0, `Programme ${program.id} has no Audio stems.`);
+  for (const [bus, node] of stems) {
+    assertIdentity(bus, "AudioGraph stem Bus");
+    assert(value.nodes[node] !== undefined, `Programme ${program.id} has no Audio stem node ${node} for Bus ${bus}.`);
+  }
   const entries = Object.entries(value.nodes);
   assert(entries.length > 0, `Programme ${program.id} has no Audio nodes.`);
   for (const [id, node] of entries) assertNode(id, node, program);
