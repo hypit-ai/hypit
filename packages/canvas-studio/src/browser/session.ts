@@ -7,7 +7,7 @@ import type {
   CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "../protocol.js";
-import { t } from "./locale.js";
+import { getCanvasLocale, t } from "./locale.js";
 
 type Board = Extract<CanvasStudioObservation, { kind: "board" }>;
 export type History = Extract<CanvasStudioObservation, { kind: "history" }>;
@@ -28,6 +28,50 @@ const listeners = new Set<() => void>();
 let state: LocalSnapshot = { epochs: { all: 0, request: {}, runs: {} }, targets: {}, busy: false, notice: { message: "", problem: false } };
 let queue: Promise<unknown> = Promise.resolve();
 let pending = 0, boardRead = 0, catalogRead = 0;
+let apiBase = "api/";
+let activeSurfaceId: string | undefined;
+let manageDocumentTitle = true;
+
+function normalizeBase(base: string): string {
+  return base.endsWith("/") ? base : `${base}/`;
+}
+
+export function configureCanvasSession(options: {
+  readonly apiBase?: string;
+  readonly surfaceId?: string;
+  readonly manageDocumentTitle?: boolean;
+}): void {
+  if (options.apiBase !== undefined) apiBase = normalizeBase(options.apiBase);
+  activeSurfaceId = options.surfaceId;
+  if (options.manageDocumentTitle !== undefined) manageDocumentTitle = options.manageDocumentTitle;
+}
+
+function apiUrl(route: string): string {
+  const clean = route.replace(/^\/+/u, "");
+  if (activeSurfaceId === undefined) return apiBase + clean;
+  const joiner = clean.includes("?") ? "&" : "?";
+  return `${apiBase}${clean}${joiner}surface=${encodeURIComponent(activeSurfaceId)}`;
+}
+
+function surfaceHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    ...(extra ?? {}),
+    ...(activeSurfaceId === undefined ? {} : { "x-hypit-surface": activeSurfaceId }),
+  };
+}
+
+function resetState(): void {
+  boardRead += 1;
+  catalogRead += 1;
+  pending = 0;
+  queue = Promise.resolve();
+  if (retryTimer !== undefined) {
+    window.clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+  state = { epochs: { all: 0, request: {}, runs: {} }, targets: {}, busy: false, notice: { message: "", problem: false } };
+  for (const receive of listeners) receive();
+}
 
 function update(next: Partial<LocalSnapshot>) {
   state = { ...state, ...next };
@@ -42,15 +86,20 @@ export class RequestError extends Error {
 }
 
 async function request<Result>(route: string, body: unknown, signal?: AbortSignal): Promise<Result> {
-  const response = await fetch("api/" + route, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), ...(signal ? { signal } : {}),
+  const response = await fetch(apiUrl(route), {
+    method: "POST",
+    headers: surfaceHeaders({ "content-type": "application/json" }),
+    body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   const value = await response.json() as Result & { error?: string; code?: string; category?: string };
   if (!response.ok) throw new RequestError(value.error ?? t("Canvas request failed.", "画布请求失败。"), value.code, value.category);
   return value;
 }
 
-export function observe(input: CanvasObservationRequest) { return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: navigator.language }), input); }
+export function observe(input: CanvasObservationRequest) {
+  return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: getCanvasLocale() }), input);
+}
 
 export function setTarget(node: string, target: ExecutionTarget | undefined) {
   const current = state.targets[node];
@@ -99,7 +148,7 @@ async function refreshBoard() {
   if (value.kind !== "board" || sequence !== boardRead) return;
   if (state.board?.revision === value.revision) return value;
   update({ board: value });
-  document.title = value.document.name + " / Hypit Canvas";
+  if (manageDocumentTitle) document.title = value.document.name + " / Hypit Canvas";
   return value;
 }
 
@@ -115,8 +164,9 @@ export async function refresh() {
   catch (error) { report(error); }
 }
 
-export function startSession() {
-  const events = new EventSource("api/events");
+export function startSession(): () => void {
+  resetState();
+  const events = new EventSource(apiUrl("events"));
   events.addEventListener("change", (event: MessageEvent<string>) => {
     const change = JSON.parse(event.data) as CanvasStudioEvent;
     if (change.kind === "media" || change.kind === "media-library") { void refreshCatalog().catch(report); return; }
@@ -125,10 +175,21 @@ export function startSession() {
     if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
   });
   events.addEventListener("ready", () => { if (!pending) void refreshBoard().catch(report); });
-  window.addEventListener("pagehide", () => events.close(), { once: true });
+  const close = () => {
+    events.close();
+    if (retryTimer !== undefined) {
+      window.clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
+  window.addEventListener("pagehide", close, { once: true });
   // A Product Session reads the current Project Media files when it attaches.
   void refreshCatalog(true).catch(report);
   void refreshBoard().catch(report);
+  return () => {
+    window.removeEventListener("pagehide", close);
+    close();
+  };
 }
 
 function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
@@ -192,7 +253,11 @@ export function editHistory(direction: "undo" | "redo") {
 export async function importMedia(file: File, folder?: string | null): Promise<MediaReference> {
   const params = new URLSearchParams({ name: file.name });
   if (folder) params.set("folder", folder);
-  const response = await fetch("api/media/import?" + params, { method: "POST", body: file });
+  const response = await fetch(apiUrl("media/import?" + params), {
+    method: "POST",
+    headers: surfaceHeaders(),
+    body: file,
+  });
   const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };
   if (!response.ok) throw new RequestError(value.error ?? t("Media import failed.", "素材导入失败。"), value.code, value.category);
   return value.reference;
@@ -215,7 +280,7 @@ export function fetchSourcePreview(input: CanvasMediaSourcePreviewRequest, signa
 
 export async function preview(input: CanvasPreviewRequest) {
   const { token, mediaType } = await request<CanvasPreviewReceipt>("resources", input);
-  return { url: "api/resources/" + encodeURIComponent(token), mediaType };
+  return { url: apiUrl("resources/" + encodeURIComponent(token)), mediaType };
 }
 
 export async function quote(input: CanvasQuoteRequest, signal?: AbortSignal) {

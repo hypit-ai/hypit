@@ -8,7 +8,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { overflow: hidden; }
+.canvas-workspace-host { position: relative; width: 100%; height: 100%; overflow: hidden; color: var(--text); background: var(--bg); }
 [hidden] { display: none !important; }
 
 button, input, select, textarea { font: inherit; color: inherit; }

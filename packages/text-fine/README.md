@@ -37,5 +37,5 @@ Static text is constant across the Item window. Authors can add sequences that a
 Sequences and path keyframes use the source frame rate declared by `motionRate`, with the Item’s source-time map
 selecting the position to play. Trimming and splitting preserve the visible source positions.
 
-The [Jensen ranking title](../../examples/ranking-jensen/film.svml) places a two-line paragraph above a separate shape.
+The [Jensen ranking title](../../examples/ranking-jensen/timeline.svml) places a two-line paragraph above a separate shape.
 The [parameter types](src/types.ts) define the placement and animation values.

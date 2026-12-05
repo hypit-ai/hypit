@@ -777,8 +777,8 @@
     <track id="programme-adjustments" name="调节轨道" kind="picture" role="adjustment" picture-enabled="true" audio-enabled="true">
       <adjust id="programme-base-adjustment" name="基础调节" start="0/1" duration="5/1" enabled="true">
         <grade>
-          <wheel name="shadows" a="0.03" b="0.006" lightness="0.085" />
-          <wheel name="midtones" a="0.029" b="-0.011" lightness="0.18" />
+          <wheel name="shadows" a="-0.067" b="0.005" lightness="0.085" />
+          <wheel name="midtones" a="-0.057" b="-0.096" lightness="0.18" />
           <wheel name="highlights" lightness="0.25" />
           <hsl-range id="range-1" color="#F04343" range="hue" radius="45" />
           <hsl-range id="range-2" color="#F58F34" range="hue" radius="45" />

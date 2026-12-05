@@ -1,6 +1,6 @@
 # Jensen ranking
 
-Current Hypit Project for the 58.208333-second, 720×1280, 24 fps Jensen ranking edit. `film.svml` is the accepted
+Current Hypit Project for the 58.208333-second, 720×1280, 24 fps Jensen ranking edit. `timeline.svml` is the accepted
 NLE Project. Project packages supply the ranking, title, flash, caption and effect implementations. Delivery produces
 `deliveries/ranking-jensen.mp4`; the resulting resource may subsequently be accepted by the Project Media Service.
 
@@ -44,7 +44,7 @@ The import creates `film.from-source.svml`. To choose another new file inside th
    defines the ordered entries, exact entrance and exit durations and `subject.<id>` Media slots.
 3. [authors/main.tsx](authors/main.tsx) places the board with an explicit time window, parameters and Media bindings.
    [import-composition.mjs](import-composition.mjs) resolves the inputs and materializes a new edit.
-4. The working [film.svml](film.svml) records the board as a Component Present on a Picture track, with its
+4. The working [timeline.svml](timeline.svml) records the board as a Component Present on a Picture track, with its
    implementation reference, instance values, source time and layout. Changing a row's Media in Studio updates
    the corresponding binding in that file.
 5. Studio resolves the package for thumbnails and preview. [deliver.mjs](deliver.mjs) opens the working edit through
@@ -52,7 +52,7 @@ The import creates `film.from-source.svml`. To choose another new file inside th
 
 ### Studio observation project
 
-Open `film.svml` for integrated Studio walkthroughs. Picture Items store their static frames inline;
+Open `timeline.svml` for integrated Studio walkthroughs. Picture Items store their static frames inline;
 entry and exit animations use their ordered Picture Processes.
 
 | In Studio | What to inspect |
@@ -66,7 +66,7 @@ entry and exit animations use their ordered Picture Processes.
 
 ### Studio catalog coverage
 
-Open `film.svml`. Use the main timeline and the six-second **栏目示例 · 特效与素材** timeline to inspect all
+Open `timeline.svml`. Use the main timeline and the six-second **栏目示例 · 特效与素材** timeline to inspect all
 twelve Studio categories.
 
 | Studio category | Where to see it |
@@ -116,7 +116,7 @@ project's installed Montserrat alongside system fonts. Select any caption to edi
 「新建样式」 to copy the current style and bind the selected caption to the new record.
 
 Run `node deliver.mjs` after accepting the 41 referenced Media Assets. The script opens the current ProjectHost,
-compiles the accepted `film.svml` snapshot to Picture and Audio programs, submits a Delivery Action to the local HTML
+compiles the accepted `timeline.svml` snapshot to Picture and Audio programs, submits a Delivery Action to the local HTML
 Video Executor and observes it to completion.
 
 The selected `@hypit/picture-effects` package offers **圆角**, **描边** and **阴影** in Styles. Opacity, position, size and

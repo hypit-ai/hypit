@@ -139,13 +139,13 @@
     "build:root": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "application": "node dist/cli.js host start",
-    "studio": "node dist/cli.js nle open film.svml --project examples/ranking-jensen",
+    "studio": "node dist/cli.js open examples/ranking-jensen",
     "prepack": "pnpm build"
   },
   "dependencies": {
     "@hypit/audio-program": "workspace:^0.1.0",
     "@hypit/application": "workspace:^0.1.0",
-    "@hypit/application-home": "workspace:^0.1.0",
+    "@hypit/studio-app": "workspace:^0.1.0",
     "@hypit/canvas": "workspace:^0.1.0",
     "@hypit/canvas-studio": "workspace:^0.1.0",
     "@hypit/execution": "workspace:^0.1.0",

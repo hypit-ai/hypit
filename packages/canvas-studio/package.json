@@ -7,7 +7,8 @@
   "exports": {
     ".": { "hypit-source": "./src/host.ts", "types": "./dist/host.d.ts", "import": "./dist/host.js" },
     "./protocol": { "hypit-source": "./src/protocol.ts", "types": "./dist/protocol.d.ts", "import": "./dist/protocol.js" },
-    "./node": { "hypit-source": "./src/node-adapter.ts", "types": "./dist/node-adapter.d.ts", "import": "./dist/node-adapter.js" }
+    "./node": { "hypit-source": "./src/node-adapter.ts", "types": "./dist/node-adapter.d.ts", "import": "./dist/node-adapter.js" },
+    "./browser": "./src/browser/CanvasWorkspace.tsx"
   },
   "files": ["dist", "README.md", "LICENSE"],
   "scripts": {

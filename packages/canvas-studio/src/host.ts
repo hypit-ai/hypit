@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { CanvasError, identity, readMediaReference, readSelection, record, text } from "@hypit/canvas";
-import { openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
+import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
 import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaSourcePreviewRequest } from "@hypit/media";
 import type { MediaAssetReference } from "@hypit/media-asset";
 import {
@@ -11,7 +11,7 @@ import {
   type ProjectMediaViewLease,
   type ProjectMediaViewObservation,
 } from "@hypit/media-asset/service";
-import type { ProjectHost } from "@hypit/project";
+import { projectCanvasFile, type ProjectHost } from "@hypit/project";
 import { importProjectMedia, openProjectMedia } from "./media.js";
 import {
   canvasStudioProduct,
@@ -267,10 +267,13 @@ export function createCanvasStudioProductProvider(options: CanvasStudioOptions =
   return {
     product: canvasStudioProduct,
     title: "Canvas",
-    launchParameters: [{ name: "document", title: "Canvas document", required: true, initial: "generation/opening.canvas.json" }],
+    launchParameters: [{ name: "document", title: "Canvas document", required: false, initial: projectCanvasFile }],
     async open(project, value) {
-      const input = record(value, "Canvas launch", ["document"]);
-      const document = text(input.document, "Canvas document path");
+      const input = value === undefined ? {} : record(value, "Canvas launch", ["document"]);
+      const requested = input.document === undefined ? projectCanvasFile : text(input.document, "Canvas document path");
+      const document = requested === projectCanvasFile
+        ? await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name)
+        : requested;
       return new CanvasStudioProductSession(project, await openNodeCanvas(project, document), options);
     },
   };

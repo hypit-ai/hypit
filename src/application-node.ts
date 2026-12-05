@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   openApplicationHost,
+  type ApplicationCapabilities,
   type ApplicationExecutionDirectory,
   type ApplicationHost,
   type ApplicationProductProvider,
@@ -13,18 +14,16 @@ import {
   loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  type NodeApplicationDocumentCreator,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
 } from "@hypit/application/node";
-import { applicationHomeNodeAdapter } from "@hypit/application-home/node";
-import { readCanvas } from "@hypit/canvas";
-import { createNodeCanvas } from "@hypit/canvas/node";
+import { studioAppNodeAdapter } from "@hypit/studio-app/node";
+import { ensureNodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas-studio";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas-studio/node";
-import { createNleProject, readNleProject, serializeNleProject } from "@hypit/nle";
-import type { ProjectDocumentKind } from "@hypit/project";
+import { createNleProject, serializeNleProject } from "@hypit/nle";
+import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   createNleStudioProductProvider,
 } from "@hypit/nle-studio";
@@ -36,7 +35,7 @@ import {
 } from "@hypit/html-video-local";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
-import { nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
+import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
 import { LocalMediaSourcePreviews, generateLocalMediaProxy, inspectMediaFileForAdoption, renderLocalMediaView } from "@hypit/media-local";
@@ -53,6 +52,8 @@ export {
 
 export type OpenNodeHypitApplicationOptions = {
   readonly dataRoot?: string;
+  readonly cacheRoot?: string;
+  readonly capabilities?: ApplicationCapabilities;
   readonly state?: ApplicationStateStore;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
@@ -65,7 +66,6 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly application?: ApplicationHost;
   readonly productAdapters?: readonly NodeApplicationProductAdapter[];
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
-  readonly documentCreators?: Readonly<Record<string, NodeApplicationDocumentCreator>>;
   readonly hostname?: string;
   readonly port?: number;
   readonly allowPortFallback?: boolean;
@@ -76,95 +76,56 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly cookieSecret?: string;
 };
 
-function slugifyFileStem(name: string, fallback: string): string {
+function slugifyId(name: string, fallback: string): string {
   const stem = name
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
+    .replace(/[^a-z0-9]+/gu, "_")
+    .replace(/^_+|_+$/gu, "")
     .slice(0, 48);
   return stem.length > 0 ? stem : fallback;
 }
 
-async function uniqueProjectPath(root: string, directory: string, stem: string, suffix: string): Promise<string> {
-  for (let index = 0; index < 10_000; index += 1) {
-    const candidate = `${directory}/${index === 0 ? stem : `${stem}-${index + 1}`}${suffix}`;
-    const info = await stat(join(root, candidate)).catch(() => undefined);
-    if (info === undefined) return candidate;
+async function ensureCanonicalTimeline(project: ProjectHost): Promise<void> {
+  const fullPath = join(project.boundary.root, projectTimelineFile);
+  const existing = await stat(fullPath).catch(() => undefined);
+  if (existing !== undefined) return;
+  const target = await prepareNodeProjectFile(project.boundary.root, projectTimelineFile, {
+    label: "Timeline document",
+    createDirectories: true,
+  });
+  const title = project.boundary.manifest.name;
+  const nleProject = createNleProject({
+    id: slugifyId(title, "timeline"),
+    name: title,
+    canvas: { width: 1920, height: 1080 },
+  });
+  const svml = serializeNleProject(nleProject);
+  const temp = join(dirname(target.address), `.${randomUUID()}.svml.tmp`);
+  try {
+    await writeFile(temp, svml, "utf8");
+    const present = await stat(target.address).catch(() => undefined);
+    if (present === undefined) await rename(temp, target.address);
+  } finally {
+    await unlink(temp).catch(() => undefined);
   }
-  return `${directory}/${stem}-${randomUUID().slice(0, 6)}${suffix}`;
 }
 
-/** Owner documents listed in each Project's document index. */
-const documentKinds: readonly ProjectDocumentKind[] = [
-  {
-    owner: "nle.project",
-    suffix: ".svml",
-    title: async (address) => readNleProject(await readFile(address, "utf8")).name,
-  },
-  {
-    owner: "canvas.document",
-    suffix: ".canvas.json",
-    title: async (address) => readCanvas(JSON.parse(await readFile(address, "utf8"))).name,
-  },
-];
-
-/** Product route segment that opens each indexed owner document. */
-const documentRoutes: Readonly<Record<string, string>> = {
-  "nle.project": "nle",
-  "canvas.document": "canvas",
-};
-
-const defaultDocumentCreators: Readonly<Record<string, NodeApplicationDocumentCreator>> = {
-  async nle(project, input) {
-    const title = input.name.trim();
-    if (title.length === 0) throw new Error("Timeline name must be non-empty.");
-    const stem = slugifyFileStem(title, "timeline");
-    const relativePath = input.path?.trim()
-      || await uniqueProjectPath(project.boundary.root, "edits", stem, ".svml");
-    if (!relativePath.toLowerCase().endsWith(".svml")) {
-      throw new Error("NLE document path must end with .svml.");
-    }
-    const existing = await stat(join(project.boundary.root, relativePath)).catch(() => undefined);
-    if (existing !== undefined) throw new Error(`Timeline ${relativePath} already exists.`);
-    const target = await prepareNodeProjectFile(project.boundary.root, relativePath, {
-      label: "NLE document",
-      createDirectories: true,
-    });
-    const documentId = slugifyFileStem(title, "edit").replace(/-/gu, "_");
-    const nleProject = createNleProject({
-      id: documentId,
-      name: title,
-      canvas: { width: 1920, height: 1080 },
-    });
-    const svml = serializeNleProject(nleProject);
-    const temp = join(dirname(target.address), `.${randomUUID()}.svml.tmp`);
-    try {
-      await writeFile(temp, svml, "utf8");
-      await rename(temp, target.address);
-    } finally {
-      await unlink(temp).catch(() => undefined);
-    }
-    return { path: target.path, title };
-  },
-  async canvas(project, input) {
-    const title = input.name.trim();
-    if (title.length === 0) throw new Error("Canvas name must be non-empty.");
-    const stem = slugifyFileStem(title, "canvas");
-    const relativePath = input.path?.trim()
-      || await uniqueProjectPath(project.boundary.root, "generation", stem, ".canvas.json");
-    if (!relativePath.toLowerCase().endsWith(".canvas.json")) {
-      throw new Error("Canvas document path must end with .canvas.json.");
-    }
-    await createNodeCanvas(project, relativePath, title);
-    return { path: relativePath, title };
-  },
-};
+async function ensureCanonicalDocument(project: ProjectHost, product: string, document: string): Promise<void> {
+  if (product === "hypit.nle-studio" && document === projectTimelineFile) {
+    await ensureCanonicalTimeline(project);
+    return;
+  }
+  if (product === "hypit.canvas-studio" && document === projectCanvasFile) {
+    await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name);
+  }
+}
 
 export function openNodeHypitApplication(
   options: OpenNodeHypitApplicationOptions = {},
 ): ApplicationHost {
   const dataRoot = options.dataRoot ?? nodeHypitDataRoot();
+  const cacheRoot = options.cacheRoot ?? nodeHypitCacheRoot();
   const state = options.state ?? openNodeApplicationStateStore({
     dataRoot,
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
@@ -172,14 +133,20 @@ export function openNodeHypitApplication(
   const video = createLocalHtmlVideoExecutor(options.localHtmlVideo ?? {});
   return openApplicationHost({
     state,
-    projects: createNodeApplicationProjectProvider({ documentKinds,
+    ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
+    ensureDocument: ensureCanonicalDocument,
+    projects: createNodeApplicationProjectProvider({
       mediaInspector: (path, mediaType, signal) => inspectMediaFileForAdoption(path, mediaType, {
         ...(options.localHtmlVideo?.ffprobePath === undefined ? {} : { ffprobePath: options.localHtmlVideo.ffprobePath }),
         ...(signal === undefined ? {} : { signal }),
       }),
       mediaProxyDirectory: root => {
         const id = state.projectByRoot(root)?.id;
-        return id === undefined ? undefined : join(dataRoot, "media-proxies", id);
+        return id === undefined ? undefined : join(cacheRoot, "media-proxies", id);
+      },
+      pictureCacheDirectory: root => {
+        const id = state.projectByRoot(root)?.id;
+        return id === undefined ? undefined : join(cacheRoot, "preview", id);
       },
       mediaProxyExecutor: {
         generate: generation => generateLocalMediaProxy(generation, options.localHtmlVideo),
@@ -215,10 +182,8 @@ export function openNodeHypitApplicationServer(
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
-    home: applicationHomeNodeAdapter,
+    home: studioAppNodeAdapter,
     projectAdapters: [canvasProjectAdapter()],
-    documentCreators: { ...defaultDocumentCreators, ...(options.documentCreators ?? {}) },
-    documentRoutes,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),
