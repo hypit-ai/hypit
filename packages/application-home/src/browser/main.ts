@@ -1,14 +1,16 @@
+import "@fontsource-variable/hanken-grotesk";
 import type {
   ApplicationProjection,
+  ApplicationTheme,
   RegisteredApplicationProject,
+  SurfaceDescriptor,
 } from "@hypit/application/projection";
-import { cardArtwork, curationArtwork, hypitBrand, icon } from "./icons.js";
+import { curationPoster, hypitBrand, icon } from "./icons.js";
 import {
-  CURATION_SOURCE_LABEL,
-  CURATION_UNIT_LABEL,
   MOCK_CURATION,
   type CurationEntry,
   type CurationSection,
+  type CurationUnit,
 } from "./mock-curation.js";
 import "./style.css";
 
@@ -26,24 +28,44 @@ declare global {
 
 type DiscoveredDocument = {
   readonly owner: string;
-  /** Route segment of the Product that opens this owner document. */
   readonly product: string;
   readonly path: string;
   readonly title: string;
   readonly modifiedAt: string;
   readonly open: boolean;
+  readonly surface?: SurfaceDescriptor;
 };
+
+type MediaCatalogEntry =
+  | {
+      readonly state: "available" | "missing";
+      readonly reference: { readonly path: string };
+      readonly mediaType: string;
+      readonly adoptedAt: string;
+      readonly displayName: string;
+      readonly fileExtension?: string;
+      readonly duration?: { readonly numerator: number; readonly denominator: number } | number;
+      readonly picture?: { readonly codedWidth: number; readonly codedHeight: number };
+      readonly audio: boolean;
+      readonly diagnostic?: string;
+    }
+  | {
+      readonly state: "invalid";
+      readonly reference: { readonly path: string };
+      readonly diagnostic: string;
+    };
 
 type ProjectHubDetail = {
   readonly id: string;
   readonly root: string;
   readonly name: string;
+  readonly surface?: SurfaceDescriptor;
   readonly packages: readonly string[];
   readonly executionEnvironments: readonly string[];
   readonly documentIndex: readonly DiscoveredDocument[];
   readonly media: {
     readonly generation: number;
-    readonly entries?: readonly { readonly path: string; readonly name?: string; readonly kind?: string }[];
+    readonly entries?: readonly MediaCatalogEntry[];
   };
 };
 
@@ -55,17 +77,22 @@ type Route =
 type CreateProjectStartMode = "hub" | "nle" | "canvas";
 
 const themeStorageKey = "hypit:theme";
+const localeStorageKey = "hypit:nle:locale";
 const selectedRoot = document.querySelector<HTMLElement>("#application-home");
 if (selectedRoot === null) throw new Error("Application Home root is unavailable.");
 const root: HTMLElement = selectedRoot;
 
-let currentTheme: "light" | "dark" = readInitialTheme();
+let themePreference: ApplicationTheme = readInitialTheme();
+let localePreference: string = readInitialLocale();
 let projection: ApplicationProjection | undefined;
 let activeProjectDetail: ProjectHubDetail | undefined;
 let projectDetailError = "";
 let searchQuery = "";
-let hubTab: "all" | "nle" | "canvas" | "media" = "all";
+let discoverFilter: "all" | CurationUnit = "all";
+let hubTab: "all" | "nle" | "canvas" | "media" | "packages" = "all";
 let authRequired = false;
+let wsConnected = false;
+let lastGeneration = 0;
 let pending = false;
 let toastText = "";
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -76,34 +103,75 @@ let createProjectName = "";
 let createProjectParent = "";
 let createProjectStart: CreateProjectStartMode = "hub";
 
+let openPathModalOpen = false;
+let openPathInput = "";
+let openPathInitialize = false;
+
 let createDocModalKind: "nle" | "canvas" | undefined;
 let createDocName = "";
 
 let settingsDirDraft = "";
-let settingsPortDraft = "";
 let doctorFindings = new Map<string, readonly { readonly severity: string; readonly code: string; readonly message: string }[]>();
 let doctorPendingEnv: string | undefined;
 
-function readInitialTheme(): "light" | "dark" {
+const colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
+function isEnglish(): boolean {
+  return /^en(?:-|$)/i.test(localePreference);
+}
+
+function t(zh: string, en: string): string {
+  return isEnglish() ? en : zh;
+}
+
+function readInitialTheme(): ApplicationTheme {
   try {
     const stored = localStorage.getItem(themeStorageKey);
     if (stored === "dark" || stored === "light") return stored;
   } catch { /* Ignore storage access issues. */ }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  return "system";
 }
 
-function applyTheme(theme: "light" | "dark", persist = false): void {
-  currentTheme = theme;
-  document.documentElement.dataset.theme = theme;
-  if (persist) {
-    try { localStorage.setItem(themeStorageKey, theme); } catch { /* Ignore. */ }
+function readInitialLocale(): string {
+  try {
+    const stored = localStorage.getItem(localeStorageKey);
+    if (stored === "en" || stored === "zh-CN") return stored;
+  } catch { /* Ignore. */ }
+  return document.documentElement.lang || "zh-CN";
+}
+
+function effectiveTheme(): "light" | "dark" {
+  if (themePreference === "light" || themePreference === "dark") return themePreference;
+  return colorSchemeQuery.matches ? "dark" : "light";
+}
+
+function applyAppearance(): void {
+  const resolved = effectiveTheme();
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.lang = localePreference;
+  try {
+    localStorage.setItem(themeStorageKey, resolved);
+    localStorage.setItem(localeStorageKey, localePreference);
+  } catch { /* Ignore. */ }
+}
+
+applyAppearance();
+colorSchemeQuery.addEventListener("change", () => {
+  if (themePreference === "system") {
+    applyAppearance();
+    render();
   }
-}
+});
 
-applyTheme(currentTheme, false);
 window.addEventListener("storage", (event) => {
   if (event.key === themeStorageKey && (event.newValue === "light" || event.newValue === "dark")) {
-    applyTheme(event.newValue, false);
+    themePreference = event.newValue;
+    applyAppearance();
+    render();
+  }
+  if (event.key === localeStorageKey && (event.newValue === "zh-CN" || event.newValue === "en")) {
+    localePreference = event.newValue;
+    applyAppearance();
     render();
   }
 });
@@ -128,6 +196,7 @@ function navigate(path: string): void {
   }
   createDocModalKind = undefined;
   createProjectModalOpen = false;
+  openPathModalOpen = false;
   hubTab = "all";
   void syncRouteData();
 }
@@ -139,7 +208,7 @@ function showToast(text: string): void {
     toastTimer = setTimeout(() => {
       toastText = "";
       render();
-    }, 3600);
+    }, 3400);
   }
   render();
 }
@@ -172,11 +241,11 @@ async function api<Value>(path: string, init?: RequestInit): Promise<Value> {
   if (response.status === 401) {
     authRequired = true;
     render();
-    throw new ApiError("需要授权连接本地服务。", 401);
+    throw new ApiError(t("需要授权连接本地服务。", "Authorization is required to connect to the local Engine."), 401);
   }
   if (!response.ok) {
     const failure = await response.json().catch(() => ({ error: response.statusText })) as { error?: string };
-    throw new ApiError(failure.error ?? `请求失败 (${response.status})`, response.status);
+    throw new ApiError(failure.error ?? `HTTP ${response.status}`, response.status);
   }
   authRequired = false;
   if (response.status === 204) return undefined as Value;
@@ -184,21 +253,42 @@ async function api<Value>(path: string, init?: RequestInit): Promise<Value> {
 }
 
 function formatRelativeTime(iso?: string): string {
-  if (!iso) return "刚刚创建";
+  if (!iso) return t("刚刚", "Just now");
   const time = new Date(iso).getTime();
   if (Number.isNaN(time)) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - time) / 1000));
-  if (diffSec < 60) return "刚刚";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
-  if (diffSec < 86400 * 7) return `${Math.floor(diffSec / 86400)} 天前`;
-  return new Date(time).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+  if (diffSec < 60) return t("刚刚", "Just now");
+  if (diffSec < 3600) return t(`${Math.floor(diffSec / 60)} 分钟前`, `${Math.floor(diffSec / 60)}m ago`);
+  if (diffSec < 86400) return t(`${Math.floor(diffSec / 3600)} 小时前`, `${Math.floor(diffSec / 3600)}h ago`);
+  if (diffSec < 86400 * 7) return t(`${Math.floor(diffSec / 86400)} 天前`, `${Math.floor(diffSec / 86400)}d ago`);
+  return new Date(time).toLocaleDateString(isEnglish() ? "en-US" : "zh-CN", { month: "2-digit", day: "2-digit" });
 }
 
 function shortenPath(fullPath: string): string {
   const parts = fullPath.split(/[\\/]/u).filter(Boolean);
   if (parts.length <= 3) return fullPath;
   return `…/${parts.slice(-2).join("/")}`;
+}
+
+function projectMonogramText(name: string): string {
+  const clean = name.trim();
+  if (clean.length === 0) return "H";
+  const words = clean.split(/[\s_-]+/u).filter(Boolean);
+  if (words.length >= 2 && /^[A-Za-z0-9]/u.test(words[0]!) && /^[A-Za-z0-9]/u.test(words[1]!)) {
+    return `${words[0]![0]!}${words[1]![0]!}`.toUpperCase();
+  }
+  return clean.slice(0, 2).toUpperCase();
+}
+
+function formatDuration(value: { readonly numerator: number; readonly denominator: number } | number | undefined): string {
+  if (value === undefined) return "";
+  const seconds = typeof value === "number"
+    ? value
+    : value.denominator > 0 ? value.numerator / value.denominator : 0;
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 function projectById(id: string): RegisteredApplicationProject | undefined {
@@ -211,26 +301,34 @@ function encodeDocumentRoute(projectId: string, product: string, docPath: string
 }
 
 function productShortLabel(product: string): string {
-  if (product.includes("nle")) return "时间线";
-  if (product.includes("canvas")) return "画布";
+  if (product.includes("nle")) return t("时间线", "Timeline");
+  if (product.includes("canvas")) return t("画布", "Canvas");
   return product;
+}
+
+function unitLabel(unit: CurationUnit): string {
+  if (unit === "template") return t("模板", "Template");
+  if (unit === "component") return t("组件", "Component");
+  return t("媒体", "Media");
 }
 
 function authStatusLabel(status?: string): string {
   switch (status) {
-    case "connected": return "已登录";
-    case "disconnected": return "未登录";
-    case "needs-refresh": return "待刷新";
-    case "reconnect": return "需重新登录";
-    default: return "就绪";
+    case "connected": return t("已登录", "Connected");
+    case "disconnected": return t("未登录", "Signed out");
+    case "needs-refresh": return t("待刷新", "Refresh needed");
+    case "reconnect": return t("需重新登录", "Reconnect required");
+    default: return t("就绪", "Ready");
   }
 }
 
 async function refreshApplication(): Promise<void> {
   try {
     projection = await api<ApplicationProjection>("/api/application");
+    themePreference = projection.settings.theme ?? themePreference;
+    localePreference = projection.settings.locale || localePreference;
+    applyAppearance();
     if (settingsDirDraft.length === 0) settingsDirDraft = projection.settings.defaultProjectsDir;
-    if (settingsPortDraft.length === 0) settingsPortDraft = String(projection.settings.preferredPort);
     if (createProjectParent.length === 0) createProjectParent = projection.settings.defaultProjectsDir;
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 401)) {
@@ -263,6 +361,100 @@ async function syncRouteData(): Promise<void> {
   render();
 }
 
+// ============================================================================
+// WebSocket Realtime Sync (/api/application/ws) with Exponential Backoff Resync
+// ============================================================================
+let wsRetryMs = 500;
+let wsReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let wsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+const refreshableEventKinds = new Set([
+  "projects.changed",
+  "settings.changed",
+  "execution.changed",
+  "product.opened",
+  "product.closed",
+]);
+
+function scheduleRealtimeRefresh(): void {
+  if (wsRefreshTimer !== undefined) return;
+  wsRefreshTimer = setTimeout(() => {
+    wsRefreshTimer = undefined;
+    void refreshApplication();
+  }, 150);
+}
+
+function connectRealtime(): void {
+  if (location.protocol !== "http:" && location.protocol !== "https:") return;
+  const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+  const query = lastGeneration > 0 ? `?since=${lastGeneration}` : "";
+  const socket = new WebSocket(`${wsProto}//${location.host}/api/application/ws${query}`);
+
+  socket.addEventListener("open", () => {
+    wsConnected = true;
+    wsRetryMs = 500;
+    render();
+  });
+
+  socket.addEventListener("message", (event) => {
+    try {
+      const msg = JSON.parse(String(event.data)) as {
+        readonly type?: string;
+        readonly generation?: number;
+        readonly resync?: boolean;
+        readonly event?: { readonly kind?: string };
+      };
+      if (typeof msg.generation === "number") lastGeneration = Math.max(lastGeneration, msg.generation);
+      if (msg.type === "ready" && msg.resync === true) {
+        scheduleRealtimeRefresh();
+      } else if (msg.type === "change" && typeof msg.event?.kind === "string" && refreshableEventKinds.has(msg.event.kind)) {
+        scheduleRealtimeRefresh();
+      }
+    } catch { /* Ignore malformed frames. */ }
+  });
+
+  socket.addEventListener("close", () => {
+    wsConnected = false;
+    render();
+    if (wsReconnectTimer !== undefined) clearTimeout(wsReconnectTimer);
+    wsReconnectTimer = setTimeout(() => {
+      wsRetryMs = Math.min(wsRetryMs * 1.8, 10_000);
+      connectRealtime();
+    }, wsRetryMs);
+  });
+}
+
+// ============================================================================
+// Host Actions
+// ============================================================================
+async function persistTheme(next: ApplicationTheme): Promise<void> {
+  themePreference = next;
+  applyAppearance();
+  render();
+  try {
+    await api("/api/application/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ theme: next }),
+    });
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function persistLocale(next: string): Promise<void> {
+  localePreference = next;
+  applyAppearance();
+  render();
+  try {
+    await api("/api/application/settings", {
+      method: "PATCH",
+      body: JSON.stringify({ locale: next }),
+    });
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+  }
+}
+
 async function submitCreateProject(): Promise<void> {
   const name = createProjectName.trim();
   if (!name) return;
@@ -288,14 +480,39 @@ async function submitCreateProject(): Promise<void> {
           method: "POST",
           body: JSON.stringify({
             product: mode,
-            name: mode === "nle" ? "主剪辑" : "主画布",
+            name: mode === "nle" ? t("主剪辑", "Main Edit") : t("主画布", "Main Canvas"),
           }),
         },
       );
-      location.assign(doc.route);
-      return;
+      window.open(doc.route, "_blank", "noopener");
     }
     navigate(`/projects/${encodeURIComponent(created.id)}`);
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : String(error));
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+async function submitOpenPath(): Promise<void> {
+  const pathValue = openPathInput.trim();
+  if (!pathValue) return;
+  pending = true;
+  render();
+  try {
+    const endpoint = openPathInitialize
+      ? "/api/application/projects/initialize"
+      : "/api/application/projects/register";
+    const registered = await api<RegisteredApplicationProject>(endpoint, {
+      method: "POST",
+      body: JSON.stringify({ root: pathValue }),
+    });
+    openPathInput = "";
+    openPathInitialize = false;
+    openPathModalOpen = false;
+    await refreshApplication();
+    navigate(`/projects/${encodeURIComponent(registered.id)}`);
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   } finally {
@@ -316,9 +533,11 @@ async function submitCreateDocument(projectId: string, product: "nle" | "canvas"
     );
     createDocName = "";
     createDocModalKind = undefined;
-    location.assign(created.route);
+    window.open(created.route, "_blank", "noopener");
+    await refreshProjectDetail(projectId);
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
+  } finally {
     pending = false;
     render();
   }
@@ -340,7 +559,7 @@ async function removeProject(project: RegisteredApplicationProject): Promise<voi
   try {
     await api(`/api/application/projects/${encodeURIComponent(project.id)}`, { method: "DELETE" });
     await refreshApplication();
-    showToast(`已从列表移除「${project.name}」`);
+    showToast(t(`已从列表移除「${project.name}」`, `Removed "${project.name}" from list`));
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   }
@@ -355,23 +574,19 @@ async function closeSession(handle: string): Promise<void> {
   }
 }
 
-async function saveSettings(): Promise<void> {
-  const port = Number(settingsPortDraft.trim());
-  if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
-    showToast("端口必须是 0 到 65535 之间的整数");
-    return;
-  }
+async function saveSettingsDir(): Promise<void> {
+  const dir = settingsDirDraft.trim();
+  if (!dir) return;
   pending = true;
   render();
   try {
     const updated = await api<ApplicationProjection["settings"]>("/api/application/settings", {
       method: "PATCH",
-      body: JSON.stringify({ defaultProjectsDir: settingsDirDraft.trim(), preferredPort: port }),
+      body: JSON.stringify({ defaultProjectsDir: dir }),
     });
     settingsDirDraft = updated.defaultProjectsDir;
-    settingsPortDraft = String(updated.preferredPort);
     await refreshApplication();
-    showToast("设置已保存");
+    showToast(t("已保存默认项目目录", "Saved default projects directory"));
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   } finally {
@@ -386,7 +601,7 @@ async function refreshExecutionStatus(): Promise<void> {
   try {
     await api("/api/application/execution/refresh", { method: "POST" });
     await refreshApplication();
-    showToast("已刷新执行环境状态");
+    showToast(t("已刷新执行环境状态", "Refreshed Execution status"));
   } catch (error) {
     showToast(error instanceof Error ? error.message : String(error));
   } finally {
@@ -411,6 +626,9 @@ async function runDoctor(envId: string): Promise<void> {
   }
 }
 
+// ============================================================================
+// Views
+// ============================================================================
 function renderTopbar(route: Route): HTMLElement {
   const bar = el("header", "topbar");
   const left = el("div", "topbar-left");
@@ -429,7 +647,7 @@ function renderTopbar(route: Route): HTMLElement {
   } else if (route.kind === "settings") {
     const sep = el("span", "crumb-sep");
     sep.append(icon("chevronRight", 13));
-    left.append(sep, el("span", "crumb-current", "设置"));
+    left.append(sep, el("span", "crumb-current", t("设置", "Settings")));
   }
 
   const right = el("div", "topbar-right");
@@ -439,7 +657,7 @@ function renderTopbar(route: Route): HTMLElement {
     const input = el("input");
     input.id = "hypit-search-input";
     input.type = "search";
-    input.placeholder = "搜索项目、模板、组件…";
+    input.placeholder = t("搜索项目、模板或组件…", "Search projects, templates…");
     input.value = searchQuery;
     input.addEventListener("input", () => {
       searchQuery = input.value;
@@ -454,21 +672,19 @@ function renderTopbar(route: Route): HTMLElement {
     right.append(search);
   }
 
+  const resolvedTheme = effectiveTheme();
   const themeBtn = el("button", "icon-btn");
   themeBtn.type = "button";
-  themeBtn.title = currentTheme === "dark" ? "切换到浅色外观" : "切换到深色外观";
-  themeBtn.append(icon(currentTheme === "dark" ? "sun" : "moon", 15));
-  themeBtn.addEventListener("click", () => {
-    applyTheme(currentTheme === "dark" ? "light" : "dark", true);
-    render();
-  });
+  themeBtn.title = resolvedTheme === "dark" ? t("切换到浅色外观", "Switch to light mode") : t("切换到深色外观", "Switch to dark mode");
+  themeBtn.append(icon(resolvedTheme === "dark" ? "sun" : "moon", 15));
+  themeBtn.addEventListener("click", () => void persistTheme(resolvedTheme === "dark" ? "light" : "dark"));
 
   const needsExecAttention = (projection?.execution ?? []).some(
     (env) => env.authStatus === "disconnected" || env.authStatus === "reconnect",
   );
   const settingsBtn = el("button", `icon-btn${route.kind === "settings" ? " active" : ""}`);
   settingsBtn.type = "button";
-  settingsBtn.title = "设置";
+  settingsBtn.title = t("设置", "Settings");
   settingsBtn.append(icon("settings", 15));
   if (needsExecAttention) settingsBtn.append(el("span", "icon-dot"));
   settingsBtn.addEventListener("click", () => navigate(route.kind === "settings" ? "/new-tab" : "/settings"));
@@ -479,33 +695,56 @@ function renderTopbar(route: Route): HTMLElement {
 }
 
 function curationMatches(entry: CurationEntry, query: string): boolean {
+  if (discoverFilter !== "all" && entry.unit !== discoverFilter) return false;
   if (query.length === 0) return true;
-  return `${entry.title} ${entry.description} ${CURATION_UNIT_LABEL[entry.unit]} ${CURATION_SOURCE_LABEL[entry.source]}`
+  return `${entry.title} ${entry.titleEn} ${entry.description} ${entry.descriptionEn} ${unitLabel(entry.unit)} ${entry.spec}`
     .toLowerCase()
     .includes(query);
 }
 
-function renderCurationCard(entry: CurationEntry): HTMLElement {
-  const card = el("article", "curation-card");
-  const art = el("div", "curation-art");
-  art.append(curationArtwork(entry.artwork, entry.tone));
+function renderCurationItem(entry: CurationEntry): HTMLElement {
+  const item = el("article", "curation-item");
+  const titleText = t(entry.title, entry.titleEn);
+  const descText = t(entry.description, entry.descriptionEn);
+  const actionText = t(entry.action, entry.actionEn);
 
-  const body = el("div", "curation-body");
-  const top = el("div", "curation-top");
+  const frame = el("div", "curation-frame");
+  frame.append(curationPoster(entry.poster), el("span", "curation-spec", entry.spec));
+
+  const overlay = el("div", "curation-overlay");
+  const cta = el("button", `curation-cta${entry.unit === "template" ? " primary" : ""}`, actionText);
+  cta.type = "button";
+  cta.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (entry.unit === "template") {
+      createProjectName = titleText;
+      createProjectStart = "hub";
+      createProjectModalOpen = true;
+      render();
+      document.querySelector<HTMLInputElement>("#create-project-name")?.select();
+    } else {
+      showToast(t(`进入项目后即可使用「${titleText}」（策展预览）`, `Open a project to acquire "${titleText}" (curation preview)`));
+    }
+  });
+  overlay.append(cta);
+  frame.append(overlay);
+  frame.addEventListener("click", () => cta.click());
+
+  const caption = el("div", "curation-caption");
+  const top = el("div", "curation-caption-top");
   top.append(
-    el("span", `curation-source ${entry.source}`, CURATION_SOURCE_LABEL[entry.source]),
-    el("span", "curation-unit", CURATION_UNIT_LABEL[entry.unit]),
+    el("h4", "curation-title", titleText),
+    el("span", "chip", unitLabel(entry.unit)),
   );
+  const meta = el("div", "curation-meta-line");
+  meta.append(
+    el("span", "curation-desc", descText),
+    el("span", `source-tag ${entry.source}`, entry.source === "official" ? t("官方", "Official") : t("社区", "Community")),
+  );
+  caption.append(top, meta);
 
-  const title = el("h4", "curation-title", entry.title);
-  const description = el("p", "curation-desc", entry.description);
-  const action = el("button", `curation-action${entry.unit === "template" ? " primary" : ""}`, entry.action);
-  action.type = "button";
-  action.addEventListener("click", () => showToast(`${entry.action}：${entry.title}（mock）`));
-
-  body.append(top, title, description, action);
-  card.append(art, body);
-  return card;
+  item.append(frame, caption);
+  return item;
 }
 
 function renderCurationSection(section: CurationSection, query: string): HTMLElement | undefined {
@@ -515,25 +754,44 @@ function renderCurationSection(section: CurationSection, query: string): HTMLEle
   const block = el("section", "curation-section");
   const head = el("div", "curation-section-head");
   const copy = el("div", "curation-section-copy");
-  copy.append(el("h3", undefined, section.title), el("p", undefined, section.subtitle));
-  const all = el("button", "text-link", "查看全部");
-  all.type = "button";
-  all.addEventListener("click", () => showToast(`查看全部 · ${section.title}（mock）`));
-  head.append(copy, all);
+  copy.append(
+    el("h3", undefined, t(section.title, section.titleEn)),
+    el("p", undefined, t(section.subtitle, section.subtitleEn)),
+  );
+  head.append(copy);
 
   const grid = el("div", "curation-grid");
-  for (const entry of entries) grid.append(renderCurationCard(entry));
+  for (const entry of entries) grid.append(renderCurationItem(entry));
   block.append(head, grid);
   return block;
 }
 
 function renderDiscover(query: string): HTMLElement {
   const discover = el("section", "discover");
-  const bar = el("div", "section-bar");
-  const left = el("div", "section-bar-left");
-  left.append(el("h2", "section-title", "发现"), el("span", "discover-curator", "由 Hypit 策展 · 浏览不安装"));
-  bar.append(left);
-  discover.append(bar);
+  const header = el("div", "discover-header");
+  const heading = el("div", "discover-heading");
+  heading.append(
+    el("h2", undefined, t("发现", "Discover")),
+    el("span", "discover-note", t("由 Hypit 策展 · 浏览不安装", "Curated by Hypit · Browse without installing")),
+  );
+
+  const filterSeg = el("div", "segmented");
+  for (const [id, label] of [
+    ["all", t("全部", "All")],
+    ["template", t("模板", "Templates")],
+    ["component", t("组件", "Components")],
+    ["media", t("媒体", "Media")],
+  ] as const) {
+    const btn = el("button", discoverFilter === id ? "active" : undefined, label);
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      discoverFilter = id;
+      render();
+    });
+    filterSeg.append(btn);
+  }
+  header.append(heading, filterSeg);
+  discover.append(header);
 
   let count = 0;
   for (const section of MOCK_CURATION) {
@@ -546,8 +804,8 @@ function renderDiscover(query: string): HTMLElement {
   if (count === 0) {
     const empty = el("div", "empty-state");
     empty.append(
-      el("h3", undefined, "没有匹配的发现"),
-      el("p", undefined, `未找到包含「${query}」的模板、组件或媒体。`),
+      el("h3", undefined, t("没有匹配的发现", "No matching items")),
+      el("p", undefined, t(`未找到包含「${searchQuery}」的模板、组件或媒体。`, `Nothing matched "${searchQuery}".`)),
     );
     discover.append(empty);
   }
@@ -563,8 +821,11 @@ function renderNewTab(highlightProject?: string): HTMLElement {
     if (matched !== undefined) {
       const banner = el("div", "context-banner");
       const copy = el("div", "context-banner-copy");
-      copy.append(el("strong", undefined, `当前项目 · ${matched.name}`), el("span", undefined, shortenPath(matched.root)));
-      const enter = el("button", "btn primary compact", "打开项目");
+      copy.append(
+        el("strong", undefined, `${t("当前工作区", "Active workspace")} · ${matched.name}`),
+        el("span", undefined, matched.root),
+      );
+      const enter = el("button", "btn primary compact", t("打开项目", "Open project"));
       enter.type = "button";
       enter.addEventListener("click", () => navigate(`/projects/${encodeURIComponent(matched.id)}`));
       banner.append(copy, enter);
@@ -572,56 +833,60 @@ function renderNewTab(highlightProject?: string): HTMLElement {
     }
   }
 
-  // Start actions: three explicit ways to begin, not a single empty-project funnel.
-  const actions = el("section", "quick-actions");
-  const startAction = (
-    iconName: "plus" | "canvas" | "folder",
-    title: string,
-    subtitle: string,
-    accent: boolean,
-    run: () => void,
-  ): HTMLButtonElement => {
-    const tile = el("button", "action-tile");
-    tile.type = "button";
-    const tileIcon = el("span", `action-tile-icon${accent ? " accent" : ""}`);
-    tileIcon.append(icon(iconName, 16));
-    const text = el("span", "action-tile-text");
-    text.append(el("strong", undefined, title), el("span", undefined, subtitle));
-    tile.append(tileIcon, text);
-    tile.addEventListener("click", run);
-    return tile;
-  };
-
-  actions.append(
-    startAction("plus", "新建项目", "空白时间线或生成画布", true, () => {
-      createProjectModalOpen = true;
-      createProjectStart = "hub";
-      render();
-      document.querySelector<HTMLInputElement>("#create-project-name")?.focus();
-    }),
-    startAction("canvas", "从模板开始", "发布会、口播与课程模板", false, () => {
-      document.querySelector(".discover")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }),
-    startAction("folder", "打开项目路径", "从已有目录进入", false, () => {
-      showToast("打开项目路径（mock）：后续接入项目目录选择");
-    }),
+  // Compact Studio Workspace Header + 3 refined start actions
+  const header = el("section", "workspace-header");
+  const heading = el("div", "workspace-heading");
+  heading.append(
+    el("h1", undefined, t("继续创作", "Workspace")),
+    el("p", undefined, t("本地项目与 Hypit 策展模板", "Local projects and curated templates")),
   );
-  page.append(actions);
+  const actions = el("div", "workspace-actions");
 
-  // Active editing sessions (compact strip, only shown when non-empty)
+  const openBtn = el("button", "btn secondary");
+  openBtn.type = "button";
+  openBtn.append(icon("folder", 14), el("span", undefined, t("打开路径", "Open path")));
+  openBtn.addEventListener("click", () => {
+    openPathModalOpen = true;
+    openPathInput = "";
+    openPathInitialize = false;
+    render();
+    document.querySelector<HTMLInputElement>("#open-project-path")?.focus();
+  });
+
+  const tplBtn = el("button", "btn ghost");
+  tplBtn.type = "button";
+  tplBtn.append(icon("sparkles", 14), el("span", undefined, t("从模板开始", "Templates")));
+  tplBtn.addEventListener("click", () => {
+    discoverFilter = "template";
+    render();
+    document.querySelector(".discover")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  const createBtn = el("button", "btn primary");
+  createBtn.type = "button";
+  createBtn.append(icon("plus", 14), el("span", undefined, t("新建项目", "New project")));
+  createBtn.addEventListener("click", () => {
+    createProjectModalOpen = true;
+    createProjectStart = "hub";
+    render();
+    document.querySelector<HTMLInputElement>("#create-project-name")?.focus();
+  });
+
+  actions.append(tplBtn, openBtn, createBtn);
+  header.append(heading, actions);
+  page.append(header);
+
+  // Active editing sessions (slim live strip when non-empty)
   const sessions = projection?.sessions ?? [];
   if (sessions.length > 0) {
-    const bar = el("div", "section-bar");
-    const left = el("div", "section-bar-left");
-    left.append(el("h2", "section-title", "正在编辑"), el("span", "section-count", String(sessions.length)));
-    bar.append(left);
-    page.append(bar);
-
     const strip = el("div", "active-strip");
+    strip.append(el("span", "active-strip-label", t("正在编辑", "Active")));
     for (const session of sessions) {
       const pill = el("div", "active-pill");
       const link = el("a");
       link.href = session.route ?? `/sessions/${encodeURIComponent(session.handle)}/`;
+      link.target = "_blank";
+      link.rel = "noopener";
       const projectName = projectById(session.project)?.name ?? session.project;
       link.append(
         el("span", "live-dot"),
@@ -630,10 +895,10 @@ function renderNewTab(highlightProject?: string): HTMLElement {
       );
       const closeBtn = el("button", "icon-btn");
       closeBtn.type = "button";
-      closeBtn.title = "关闭";
-      closeBtn.style.width = "22px";
-      closeBtn.style.height = "22px";
-      closeBtn.append(icon("x", 12));
+      closeBtn.title = t("关闭会话", "Close session");
+      closeBtn.style.width = "20px";
+      closeBtn.style.height = "20px";
+      closeBtn.append(icon("x", 11));
       closeBtn.addEventListener("click", () => void closeSession(session.handle));
       pill.append(link, closeBtn);
       strip.append(pill);
@@ -641,34 +906,35 @@ function renderNewTab(highlightProject?: string): HTMLElement {
     page.append(strip);
   }
 
-  // Recent Projects Section
+  // Recent Projects
   const query = searchQuery.trim().toLowerCase();
   const filtered = query.length === 0
     ? allProjects
     : allProjects.filter((p) => p.name.toLowerCase().includes(query) || p.root.toLowerCase().includes(query));
 
+  const projectSection = el("section", "section-block");
   const bar = el("div", "section-bar");
   const barLeft = el("div", "section-bar-left");
-  barLeft.append(el("h2", "section-title", "最近项目"), el("span", "section-count", String(filtered.length)));
+  barLeft.append(el("h2", "section-title", t("最近项目", "Recent Projects")), el("span", "section-count", String(filtered.length)));
   const refreshBtn = el("button", "icon-btn");
   refreshBtn.type = "button";
-  refreshBtn.title = "刷新列表";
+  refreshBtn.title = t("刷新项目列表", "Refresh projects");
   refreshBtn.append(icon("refresh", 14));
   refreshBtn.addEventListener("click", () => void refreshApplication());
   bar.append(barLeft, refreshBtn);
-  page.append(bar);
+  projectSection.append(bar);
 
   if (allProjects.length === 0) {
     const empty = el("div", "empty-state");
     const emptyIco = el("div", "empty-icon");
-    emptyIco.append(icon("film", 20));
+    emptyIco.append(icon("film", 18));
     empty.append(
       emptyIco,
-      el("h3", undefined, "还没有本地项目"),
-      el("p", undefined, "新建一个空白项目，或在 Agent 中用 hypit open 打开已有项目。"),
+      el("h3", undefined, t("还没有本地项目", "No local projects yet")),
+      el("p", undefined, t("新建一个空白项目，或用 hypit open 打开任意已有目录。", "Create a blank project, or open an existing directory with hypit open.")),
     );
     const emptyActions = el("div", "empty-actions");
-    const cBtn = el("button", "btn primary", "新建项目");
+    const cBtn = el("button", "btn primary", t("新建项目", "New project"));
     cBtn.type = "button";
     cBtn.addEventListener("click", () => {
       createProjectModalOpen = true;
@@ -677,66 +943,62 @@ function renderNewTab(highlightProject?: string): HTMLElement {
     });
     emptyActions.append(cBtn);
     empty.append(emptyActions);
-    page.append(empty);
+    projectSection.append(empty);
   } else if (filtered.length === 0) {
     const empty = el("div", "empty-state");
-    empty.append(el("h3", undefined, "没有匹配的项目"), el("p", undefined, `未找到包含「${searchQuery}」的项目。`));
-    page.append(empty);
+    empty.append(
+      el("h3", undefined, t("没有匹配的项目", "No matching projects")),
+      el("p", undefined, t(`未找到包含「${searchQuery}」的项目。`, `No project matched "${searchQuery}".`)),
+    );
+    projectSection.append(empty);
   } else {
-    const grid = el("div", "card-grid");
+    const grid = el("div", "project-grid");
     for (const project of filtered) {
-      const card = el("article", `studio-card${project.exists ? "" : " missing"}`);
-      const preview = el("button", "card-preview");
-      preview.type = "button";
-      preview.disabled = !project.exists;
-      preview.append(cardArtwork("project"));
+      const card = el("article", `project-card${project.exists ? "" : " missing"}`);
+      const mainBtn = el("button", "project-card-main");
+      mainBtn.type = "button";
+      mainBtn.disabled = !project.exists;
 
-      const badges = el("div", "card-corner-badges");
-      if (project.open) {
-        const liveChip = el("span", "chip live");
-        liveChip.append(el("span", "live-dot"), el("span", undefined, "编辑中"));
-        badges.append(liveChip);
-      }
-      if (project.pinned) badges.append(el("span", "chip accent", "置顶"));
-      if (!project.exists) badges.append(el("span", "chip warn", "目录缺失"));
-      preview.append(badges);
-      preview.addEventListener("click", () => navigate(`/projects/${encodeURIComponent(project.id)}`));
-
-      const body = el("div", "card-body");
-      const meta = el("button", "card-meta");
-      meta.type = "button";
-      meta.disabled = !project.exists;
-      meta.append(
-        el("strong", undefined, project.name),
-        el("span", undefined, `${formatRelativeTime(project.lastOpenedAt)} · ${shortenPath(project.root)}`),
+      const monogram = el(
+        "span",
+        `project-monogram${project.pinned ? " tone-rose" : ""}${project.open ? " live" : ""}`,
+        projectMonogramText(project.name),
       );
-      meta.addEventListener("click", () => navigate(`/projects/${encodeURIComponent(project.id)}`));
+      const meta = el("div", "project-meta");
+      const titleLine = el("div", "project-title-line");
+      titleLine.append(el("strong", undefined, project.name));
+      if (!project.exists) titleLine.append(el("span", "chip warn", t("目录缺失", "Missing")));
+      meta.append(
+        titleLine,
+        el("span", "project-sub", `${formatRelativeTime(project.lastOpenedAt)} · ${shortenPath(project.root)}`),
+      );
+      mainBtn.append(monogram, meta);
+      mainBtn.addEventListener("click", () => navigate(`/projects/${encodeURIComponent(project.id)}`));
 
       const hoverActions = el("div", `card-hover-actions${project.pinned ? " always" : ""}`);
       const pinBtn = el("button", `icon-btn${project.pinned ? " active" : ""}`);
       pinBtn.type = "button";
-      pinBtn.title = project.pinned ? "取消置顶" : "置顶";
+      pinBtn.title = project.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin");
       pinBtn.append(icon("pin", 13));
       pinBtn.addEventListener("click", () => void togglePin(project));
       hoverActions.append(pinBtn);
 
       if (!project.open) {
-        const delBtn = el("button", "icon-btn");
+        const delBtn = el("button", "icon-btn hover-only");
         delBtn.type = "button";
-        delBtn.title = "从列表移除";
+        delBtn.title = t("从列表移除（不删本地文件）", "Remove from list (keeps files on disk)");
         delBtn.append(icon("trash", 13));
         delBtn.addEventListener("click", () => void removeProject(project));
         hoverActions.append(delBtn);
       }
 
-      body.append(meta, hoverActions);
-      card.append(preview, body);
+      card.append(mainBtn, hoverActions);
       grid.append(card);
     }
-    page.append(grid);
+    projectSection.append(grid);
   }
 
-  page.append(renderDiscover(query));
+  page.append(projectSection, renderDiscover(query));
   return page;
 }
 
@@ -754,12 +1016,12 @@ function renderProjectHub(projectId: string): HTMLElement {
     pathRow.append(el("span", "hub-path-text", projectPath));
     const copyBtn = el("button", "icon-btn");
     copyBtn.type = "button";
-    copyBtn.title = "复制路径";
+    copyBtn.title = t("复制路径", "Copy path");
     copyBtn.style.width = "22px";
     copyBtn.style.height = "22px";
     copyBtn.append(icon("copy", 12));
     copyBtn.addEventListener("click", () => {
-      void navigator.clipboard?.writeText(projectPath).then(() => showToast("已复制项目路径"));
+      void navigator.clipboard?.writeText(projectPath).then(() => showToast(t("已复制项目路径", "Copied project path")));
     });
     pathRow.append(copyBtn);
 
@@ -767,7 +1029,7 @@ function renderProjectHub(projectId: string): HTMLElement {
     if (bridge?.revealPath) {
       const revealBtn = el("button", "icon-btn");
       revealBtn.type = "button";
-      revealBtn.title = "在访达中显示";
+      revealBtn.title = t("在访达中显示", "Reveal in Finder");
       revealBtn.style.width = "22px";
       revealBtn.style.height = "22px";
       revealBtn.append(icon("external", 12));
@@ -778,21 +1040,21 @@ function renderProjectHub(projectId: string): HTMLElement {
   }
 
   const actions = el("div", "hub-actions");
-  const newNle = el("button", "btn primary");
-  newNle.type = "button";
-  newNle.append(icon("plus", 14), el("span", undefined, "新建时间线"));
-  newNle.addEventListener("click", () => {
-    createDocModalKind = "nle";
+  const newCanvas = el("button", "btn secondary");
+  newCanvas.type = "button";
+  newCanvas.append(icon("plus", 14), el("span", undefined, t("新建画布", "New Canvas")));
+  newCanvas.addEventListener("click", () => {
+    createDocModalKind = "canvas";
     createDocName = "";
     render();
     document.querySelector<HTMLInputElement>("#create-doc-name")?.focus();
   });
 
-  const newCanvas = el("button", "btn secondary");
-  newCanvas.type = "button";
-  newCanvas.append(icon("plus", 14), el("span", undefined, "新建画布"));
-  newCanvas.addEventListener("click", () => {
-    createDocModalKind = "canvas";
+  const newNle = el("button", "btn primary");
+  newNle.type = "button";
+  newNle.append(icon("plus", 14), el("span", undefined, t("新建时间线", "New Timeline")));
+  newNle.addEventListener("click", () => {
+    createDocModalKind = "nle";
     createDocName = "";
     render();
     document.querySelector<HTMLInputElement>("#create-doc-name")?.focus();
@@ -804,21 +1066,23 @@ function renderProjectHub(projectId: string): HTMLElement {
 
   if (projectDetailError) {
     const empty = el("div", "empty-state");
-    empty.append(el("h3", undefined, "无法打开该项目"), el("p", undefined, projectDetailError));
+    empty.append(el("h3", undefined, t("无法打开该项目", "Unable to open project")), el("p", undefined, projectDetailError));
     page.append(empty);
     return page;
   }
 
   const allDocs = activeProjectDetail?.documentIndex ?? [];
   const mediaEntries = activeProjectDetail?.media.entries ?? [];
+  const packages = activeProjectDetail?.packages ?? [];
 
   const toolbar = el("div", "hub-toolbar");
   const seg = el("div", "segmented");
   for (const [id, label] of [
-    ["all", `全部 (${allDocs.length})`],
-    ["nle", "时间线"],
-    ["canvas", "画布"],
-    ["media", `素材 (${mediaEntries.length})`],
+    ["all", `${t("文档", "Documents")} (${allDocs.length})`],
+    ["nle", t("时间线", "Timelines")],
+    ["canvas", t("画布", "Canvases")],
+    ["media", `${t("素材", "Media")} (${mediaEntries.length})`],
+    ["packages", `${t("组件包", "Packages")} (${packages.length})`],
   ] as const) {
     const btn = el("button", hubTab === id ? "active" : undefined, label);
     btn.type = "button";
@@ -830,14 +1094,14 @@ function renderProjectHub(projectId: string): HTMLElement {
   }
   const refreshBtn = el("button", "icon-btn");
   refreshBtn.type = "button";
-  refreshBtn.title = "刷新项目";
+  refreshBtn.title = t("刷新项目", "Refresh project");
   refreshBtn.append(icon("refresh", 14));
   refreshBtn.addEventListener("click", () => void refreshProjectDetail(projectId));
   toolbar.append(seg, refreshBtn);
   page.append(toolbar);
 
   if (activeProjectDetail === undefined) {
-    page.append(el("p", "section-count", "正在读取项目文件…"));
+    page.append(el("p", "section-count", t("正在读取项目内容…", "Loading project…")));
     return page;
   }
 
@@ -848,21 +1112,82 @@ function renderProjectHub(projectId: string): HTMLElement {
       ico.append(icon("image", 18));
       empty.append(
         ico,
-        el("h3", undefined, "素材库为空"),
-        el("p", undefined, "在时间线或画布中导入、生成的素材会统一收纳在项目 media/ 目录中并跨文档共享。"),
+        el("h3", undefined, t("素材库为空", "No project media yet")),
+        el("p", undefined, t("在时间线或画布中导入、采用的素材会收纳于项目 media/ 目录中并跨文档共享。", "Imported and adopted media live in media/ and are shared across timelines and canvases.")),
       );
       page.append(empty);
     } else {
-      const table = el("div", "media-table");
+      const list = el("div", "data-list");
       for (const entry of mediaEntries) {
-        const row = el("div", "media-row");
-        const left = el("div", "media-row-left");
-        left.append(icon("image", 15), el("strong", undefined, entry.name ?? entry.path.split("/").at(-1) ?? entry.path));
-        row.append(left, el("span", "media-row-path", entry.path));
-        table.append(row);
+        const refPath = entry.reference?.path ?? "";
+        const row = el("div", "data-row");
+        const left = el("div", "data-row-left");
+        const iconBox = el("span", "data-row-icon");
+        const mediaType = entry.state === "invalid" ? "" : entry.mediaType;
+        const iconKind = mediaType.startsWith("video/")
+          ? "film"
+          : mediaType.startsWith("audio/")
+            ? "audio"
+            : "image";
+        iconBox.append(icon(iconKind, 14));
+
+        const textCol = el("div", "data-row-text");
+        const name = entry.state === "invalid"
+          ? (refPath.split("/").at(-1) || refPath)
+          : (entry.displayName || refPath.split("/").at(-1) || refPath);
+        textCol.append(el("strong", undefined, name), el("span", undefined, refPath));
+        left.append(iconBox, textCol);
+
+        const right = el("div", "data-row-right");
+        if (entry.state === "invalid") {
+          right.append(el("span", "chip warn", t("无效", "Invalid")));
+        } else {
+          if (entry.picture !== undefined) {
+            right.append(el("span", undefined, `${entry.picture.codedWidth}×${entry.picture.codedHeight}`));
+          }
+          const dur = formatDuration(entry.duration);
+          if (dur) right.append(el("span", undefined, dur));
+          if (entry.state === "missing") {
+            right.append(el("span", "chip warn", t("文件缺失", "Missing")));
+          } else {
+            right.append(el("span", "chip", mediaType.split("/")[0] || "media"));
+          }
+        }
+        row.append(left, right);
+        list.append(row);
       }
-      page.append(table);
+      page.append(list);
     }
+    return page;
+  }
+
+  if (hubTab === "packages") {
+    const list = el("div", "data-list");
+    const stdRow = el("div", "data-row");
+    const stdLeft = el("div", "data-row-left");
+    const stdIco = el("span", "data-row-icon");
+    stdIco.append(icon("package", 14));
+    const stdText = el("div", "data-row-text");
+    stdText.append(
+      el("strong", undefined, t("Hypit 内置标准库", "Hypit Standard Library")),
+      el("span", undefined, t("随发行版内置的基础文本、字幕、画面调节与转场组件", "Bundled core text, captions, adjustments and transitions")),
+    );
+    stdLeft.append(stdIco, stdText);
+    stdRow.append(stdLeft, el("span", "chip live", t("内置可用", "Bundled")));
+    list.append(stdRow);
+
+    for (const pkg of packages) {
+      const row = el("div", "data-row");
+      const left = el("div", "data-row-left");
+      const ico = el("span", "data-row-icon");
+      ico.append(icon("package", 14));
+      const textCol = el("div", "data-row-text");
+      textCol.append(el("strong", undefined, pkg), el("span", undefined, "hypit.project.json"));
+      left.append(ico, textCol);
+      row.append(left, el("span", "chip", t("已激活", "Activated")));
+      list.append(row);
+    }
+    page.append(list);
     return page;
   }
 
@@ -872,32 +1197,32 @@ function renderProjectHub(projectId: string): HTMLElement {
 
     const nleStarter = el("button", "starter-card");
     nleStarter.type = "button";
-    const nleIco = el("span", "action-tile-icon accent");
+    const nleIco = el("span", "starter-icon accent");
     nleIco.append(icon("film", 17));
     nleStarter.append(
       nleIco,
-      el("strong", undefined, "新建时间线"),
-      el("span", undefined, "在 edits/ 创建一份空白 SVML 时间线，开始多轨剪辑、字幕与导出。"),
+      el("strong", undefined, t("新建时间线", "New Timeline")),
+      el("span", undefined, t("在 edits/ 创建一份空白 SVML 时间线，开始多轨剪辑、字幕与导出。", "Create a blank SVML timeline in edits/ for editing, captions and export.")),
     );
     nleStarter.addEventListener("click", () => {
       createDocModalKind = "nle";
-      createDocName = "主剪辑";
+      createDocName = t("主剪辑", "Main Edit");
       render();
       document.querySelector<HTMLInputElement>("#create-doc-name")?.select();
     });
 
     const canvasStarter = el("button", "starter-card");
     canvasStarter.type = "button";
-    const canvasIco = el("span", "action-tile-icon");
+    const canvasIco = el("span", "starter-icon");
     canvasIco.append(icon("canvas", 17));
     canvasStarter.append(
       canvasIco,
-      el("strong", undefined, "新建生成画布"),
-      el("span", undefined, "在 generation/ 创建一张节点画布，编排图片、视频与音频生成配方。"),
+      el("strong", undefined, t("新建生成画布", "New Canvas")),
+      el("span", undefined, t("在 generation/ 创建一张节点画布，编排图片、视频与音频生成配方。", "Create a node canvas in generation/ to orchestrate image, video and audio generation.")),
     );
     canvasStarter.addEventListener("click", () => {
       createDocModalKind = "canvas";
-      createDocName = "主画布";
+      createDocName = t("主画布", "Main Canvas");
       render();
       document.querySelector<HTMLInputElement>("#create-doc-name")?.select();
     });
@@ -910,39 +1235,43 @@ function renderProjectHub(projectId: string): HTMLElement {
   if (docs.length === 0) {
     const empty = el("div", "empty-state");
     empty.append(
-      el("h3", undefined, hubTab === "nle" ? "还没有时间线" : "还没有画布"),
-      el("p", undefined, "点击右上角即可新建。"),
+      el("h3", undefined, hubTab === "nle" ? t("还没有时间线", "No timelines yet") : t("还没有画布", "No canvases yet")),
+      el("p", undefined, t("点击右上角即可新建。", "Use the actions in the top right to create one.")),
     );
     page.append(empty);
     return page;
   }
 
-  const grid = el("div", "card-grid");
+  const grid = el("div", "doc-grid");
   for (const doc of docs) {
-    const routeUrl = encodeDocumentRoute(projectId, doc.product, doc.path);
-    const card = el("article", "studio-card");
-    const preview = el("a", "card-preview");
-    preview.href = routeUrl;
-    preview.append(cardArtwork(doc.product === "nle" ? "nle" : "canvas"));
+    const routeUrl = doc.surface?.route ?? encodeDocumentRoute(projectId, doc.product, doc.path);
+    const card = el("a", "doc-card");
+    card.href = routeUrl;
+    if (doc.surface?.presentation !== "same-surface") {
+      card.target = "_blank";
+      card.rel = "noopener";
+    }
 
-    const badges = el("div", "card-corner-badges");
-    badges.append(el("span", "chip", doc.product === "nle" ? "时间线" : "画布"));
+    const head = el("div", "doc-card-head");
+    const badge = el("span", `doc-badge ${doc.product}`);
+    badge.append(icon(doc.product === "nle" ? "film" : "canvas", 14), el("span", undefined, doc.product === "nle" ? t("时间线", "Timeline") : t("画布", "Canvas")));
+    const rightGroup = el("div", "input-row");
     if (doc.open) {
       const live = el("span", "chip live");
-      live.append(el("span", "live-dot"), el("span", undefined, "编辑中"));
-      badges.append(live);
+      live.append(el("span", "live-dot"), el("span", undefined, t("编辑中", "Live")));
+      rightGroup.append(live);
     }
-    preview.append(badges);
+    const launchIcon = el("span", "doc-card-launch");
+    launchIcon.append(icon("arrowUpRight", 14));
+    rightGroup.append(launchIcon);
+    head.append(badge, rightGroup);
 
-    const body = el("div", "card-body");
-    const meta = el("a", "card-meta");
-    meta.href = routeUrl;
-    meta.append(
+    const body = el("div", "doc-card-body");
+    body.append(
       el("strong", undefined, doc.title),
       el("span", undefined, `${formatRelativeTime(doc.modifiedAt)} · ${doc.path}`),
     );
-    body.append(meta);
-    card.append(preview, body);
+    card.append(head, body);
     grid.append(card);
   }
   page.append(grid);
@@ -951,79 +1280,94 @@ function renderProjectHub(projectId: string): HTMLElement {
 
 function renderSettings(): HTMLElement {
   const page = el("div", "page narrow");
+  const head = el("div", "settings-header");
+  head.append(
+    el("h1", undefined, t("设置", "Settings")),
+    el("span", `chip ${wsConnected ? "live" : "warn"}`, wsConnected ? t("本地引擎已连接", "Engine connected") : t("重连中…", "Reconnecting…")),
+  );
+  page.append(head);
 
   // Appearance & Workspace
-  const generalGroup = el("section", "settings-group");
-  generalGroup.append(el("h2", undefined, "外观与工作区"));
-  const generalCard = el("div", "settings-card");
+  const general = el("section", "settings-section");
+  const generalHead = el("div", "settings-section-head");
+  generalHead.append(el("h2", undefined, t("外观与工作区", "Appearance & Workspace")));
+  general.append(generalHead);
 
   const themeRow = el("div", "settings-row");
   const themeLabel = el("div", "settings-label");
-  themeLabel.append(el("strong", undefined, "外观"), el("span", undefined, "与时间线及画布保持一致的界面主题"));
+  themeLabel.append(
+    el("strong", undefined, t("外观", "Theme")),
+    el("span", undefined, t("由本地引擎持久保存，在桌面端与所有浏览器标签页间保持一致", "Saved on the local Engine and synced across Desktop and browser tabs")),
+  );
   const themeSeg = el("div", "segmented");
-  for (const [value, label] of [["light", "浅色"], ["dark", "深色"]] as const) {
-    const btn = el("button", currentTheme === value ? "active" : undefined, label);
+  for (const [value, label] of [
+    ["light", t("浅色", "Light")],
+    ["dark", t("深色", "Dark")],
+    ["system", t("跟随系统", "System")],
+  ] as const) {
+    const btn = el("button", themePreference === value ? "active" : undefined, label);
     btn.type = "button";
-    btn.addEventListener("click", () => {
-      applyTheme(value, true);
-      render();
-    });
+    btn.addEventListener("click", () => void persistTheme(value));
     themeSeg.append(btn);
   }
   themeRow.append(themeLabel, themeSeg);
 
+  const localeRow = el("div", "settings-row");
+  const localeLabel = el("div", "settings-label");
+  localeLabel.append(
+    el("strong", undefined, t("界面语言", "Language")),
+    el("span", undefined, t("同步应用到主页与工作台界面", "Applied across Application Home and Studio surfaces")),
+  );
+  const localeSeg = el("div", "segmented");
+  for (const [value, label] of [["zh-CN", "简体中文"], ["en", "English"]] as const) {
+    const btn = el("button", (value === "en" ? isEnglish() : !isEnglish()) ? "active" : undefined, label);
+    btn.type = "button";
+    btn.addEventListener("click", () => void persistLocale(value));
+    localeSeg.append(btn);
+  }
+  localeRow.append(localeLabel, localeSeg);
+
   const dirRow = el("div", "settings-row stack");
   const dirLabel = el("div", "settings-label");
-  dirLabel.append(el("strong", undefined, "默认项目目录"), el("span", undefined, "新建空白项目的默认存放位置，同时自动扫描其中的 Hypit 项目"));
+  dirLabel.append(
+    el("strong", undefined, t("默认项目目录", "Default projects folder")),
+    el("span", undefined, t("新建空白项目的默认位置，并自动发现其中的 Hypit 项目", "Default location for new projects and automatic project discovery")),
+  );
   const dirInputs = el("div", "input-row");
   const dirInput = el("input", "text-input mono");
   dirInput.value = settingsDirDraft;
   dirInput.addEventListener("input", () => { settingsDirDraft = dirInput.value; });
-  dirInputs.append(dirInput);
-  dirRow.append(dirLabel, dirInputs);
-
-  const portRow = el("div", "settings-row");
-  const portLabel = el("div", "settings-label");
-  portLabel.append(el("strong", undefined, "首选本地端口"), el("span", undefined, `当前运行于 ${location.origin}（修改后下次重启生效）`));
-  const portRight = el("div", "input-row");
-  const portInput = el("input", "text-input mono");
-  portInput.style.width = "88px";
-  portInput.style.flex = "0 0 auto";
-  portInput.value = settingsPortDraft;
-  portInput.addEventListener("input", () => { settingsPortDraft = portInput.value; });
-  const saveBtn = el("button", "btn primary compact", pending ? "保存中…" : "保存");
+  const saveBtn = el("button", "btn primary compact", pending ? t("保存中…", "Saving…") : t("保存", "Save"));
   saveBtn.type = "button";
   saveBtn.disabled = pending;
-  saveBtn.addEventListener("click", () => void saveSettings());
-  portRight.append(portInput, saveBtn);
-  portRow.append(portLabel, portRight);
+  saveBtn.addEventListener("click", () => void saveSettingsDir());
+  dirInputs.append(dirInput, saveBtn);
+  dirRow.append(dirLabel, dirInputs);
 
-  generalCard.append(themeRow, dirRow, portRow);
-  generalGroup.append(generalCard);
-  page.append(generalGroup);
+  general.append(themeRow, localeRow, dirRow);
+  page.append(general);
 
   // Execution Environments (read-only status + doctor)
-  const execGroup = el("section", "settings-group");
-  const execHead = el("div", "section-bar");
-  execHead.append(el("h2", "section-title", "AIGC 执行环境"));
+  const execSec = el("section", "settings-section");
+  const execHead = el("div", "settings-section-head");
+  execHead.append(el("h2", undefined, t("AIGC 执行环境", "AIGC Execution")));
   const refreshExec = el("button", "btn ghost compact");
   refreshExec.type = "button";
-  refreshExec.append(icon("refresh", 13), el("span", undefined, "刷新"));
+  refreshExec.append(icon("refresh", 13), el("span", undefined, t("刷新", "Refresh")));
   refreshExec.addEventListener("click", () => void refreshExecutionStatus());
   execHead.append(refreshExec);
-  execGroup.append(execHead);
+  execSec.append(execHead);
 
-  const execCard = el("div", "settings-card");
   const envs = projection?.execution ?? [];
   if (envs.length === 0) {
     const row = el("div", "settings-row");
     const label = el("div", "settings-label");
     label.append(
-      el("strong", undefined, "未检测到本地执行服务"),
-      el("span", undefined, "时间线剪辑可离线使用；如需生成素材，请通过 Hypit Desktop 登录或在终端执行 hypit auth login。"),
+      el("strong", undefined, t("未检测到可用执行环境", "No Execution Environment available")),
+      el("span", undefined, t("时间线剪辑可完全离线使用；如需生成素材，请在 Hypit Desktop 登录或在终端运行 hypit auth login。", "Timeline editing works offline. Sign in via Hypit Desktop or hypit auth login to enable generation.")),
     );
     row.append(label);
-    execCard.append(row);
+    execSec.append(row);
   } else {
     for (const env of envs) {
       const row = el("div", "settings-row stack");
@@ -1038,10 +1382,10 @@ function renderSettings(): HTMLElement {
       label.append(
         titleLine,
         el("span", undefined, env.authStatus === "connected"
-          ? `${env.id} · 已就绪`
-          : `${env.id} · 请通过 Hypit Desktop 或 hypit auth login 完成授权`),
+          ? `${env.id} · ${t("单账号凭证槽已就绪", "Single OS credential slot ready")}`
+          : `${env.id} · ${t("请通过 Hypit Desktop 或 hypit auth login 完成授权", "Authorize via Hypit Desktop or hypit auth login")}`),
       );
-      const docBtn = el("button", "btn secondary compact", doctorPendingEnv === env.id ? "诊断中…" : "诊断");
+      const docBtn = el("button", "btn secondary compact", doctorPendingEnv === env.id ? t("诊断中…", "Checking…") : t("诊断", "Doctor"));
       docBtn.type = "button";
       docBtn.disabled = doctorPendingEnv === env.id;
       docBtn.addEventListener("click", () => void runDoctor(env.id));
@@ -1050,202 +1394,239 @@ function renderSettings(): HTMLElement {
 
       const findings = doctorFindings.get(env.id);
       if (findings !== undefined) {
-        const list = el("div", "finding-list");
-        for (const item of findings) {
-          const line = el("div", "finding-item");
-          line.append(
-            el("span", `chip ${item.severity === "error" || item.severity === "warning" ? "warn" : "live"}`, item.code),
-            el("span", undefined, item.message),
-          );
-          list.append(line);
+        const list = el("div", "doctor-list");
+        if (findings.length === 0) {
+          list.append(el("div", "doctor-item", t("检查通过，未发现异常。", "All checks passed.")));
+        } else {
+          for (const item of findings) {
+            const line = el("div", `doctor-item ${item.severity}`);
+            line.append(el("strong", undefined, item.code), el("span", undefined, item.message));
+            list.append(line);
+          }
         }
-        if (findings.length === 0) list.append(el("span", "section-count", "全部检查通过"));
         row.append(list);
       }
-      execCard.append(row);
+      execSec.append(row);
     }
   }
-  execGroup.append(execCard);
-  page.append(execGroup);
-
+  page.append(execSec);
   return page;
 }
 
+// ============================================================================
+// Modals
+// ============================================================================
 function renderCreateProjectModal(): HTMLElement {
   const backdrop = el("div", "modal-backdrop");
-  const modal = el("form", "modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) { createProjectModalOpen = false; render(); }
+  });
 
-  const header = el("div", "modal-header");
-  header.append(el("h3", undefined, "新建项目"));
-  const closeBtn = el("button", "icon-btn");
-  closeBtn.type = "button";
-  closeBtn.append(icon("x", 15));
-  closeBtn.addEventListener("click", () => { createProjectModalOpen = false; render(); });
-  header.append(closeBtn);
+  const card = el("form", "modal-card");
+  card.addEventListener("submit", (e) => { e.preventDefault(); void submitCreateProject(); });
+
+  const head = el("div", "modal-head");
+  head.append(el("h2", undefined, t("新建项目", "New Project")));
+  const close = el("button", "icon-btn");
+  close.type = "button";
+  close.append(icon("x", 15));
+  close.addEventListener("click", () => { createProjectModalOpen = false; render(); });
+  head.append(close);
 
   const body = el("div", "modal-body");
   const nameField = el("div", "field");
-  nameField.append(el("label", undefined, "项目名称"));
+  nameField.append(el("label", undefined, t("项目名称", "Project name")));
   const nameInput = el("input", "text-input");
   nameInput.id = "create-project-name";
-  nameInput.required = true;
-  nameInput.placeholder = "例如：产品发布片";
+  nameInput.placeholder = t("例如：春季发布会宣传片", "e.g. Spring Launch Film");
   nameInput.value = createProjectName;
+  nameInput.required = true;
   nameInput.addEventListener("input", () => { createProjectName = nameInput.value; });
   nameField.append(nameInput);
 
+  const parentField = el("div", "field");
+  parentField.append(el("label", undefined, t("存放目录", "Parent folder")));
+  const parentInput = el("input", "text-input mono");
+  parentInput.value = createProjectParent;
+  parentInput.addEventListener("input", () => { createProjectParent = parentInput.value; });
+  parentField.append(parentInput);
+
   const startField = el("div", "field");
-  startField.append(el("label", undefined, "创建后进入"));
-  const modes = el("div", "mode-pills");
-  for (const [mode, title, desc] of [
-    ["hub", "项目首页", "先管理文档与素材"],
-    ["nle", "直接剪辑", "附带一条空白时间线"],
-    ["canvas", "直接生成", "附带一张空白画布"],
+  startField.append(el("label", undefined, t("创建后", "After creation")));
+  const seg = el("div", "segmented");
+  for (const [mode, label] of [
+    ["hub", t("进入项目主页", "Open Project Hub")],
+    ["nle", t("并新建时间线", "+ New Timeline")],
+    ["canvas", t("并新建画布", "+ New Canvas")],
   ] as const) {
-    const pill = el("button", `mode-pill${createProjectStart === mode ? " active" : ""}`);
-    pill.type = "button";
-    pill.append(el("strong", undefined, title), el("span", undefined, desc));
-    pill.addEventListener("click", () => { createProjectStart = mode; render(); });
-    modes.append(pill);
+    const btn = el("button", createProjectStart === mode ? "active" : undefined, label);
+    btn.type = "button";
+    btn.addEventListener("click", () => { createProjectStart = mode; render(); });
+    seg.append(btn);
   }
-  startField.append(modes);
+  startField.append(seg);
+  body.append(nameField, parentField, startField);
 
-  const dirField = el("div", "field");
-  dirField.append(el("label", undefined, "存放位置"));
-  const dirRow = el("div", "input-row");
-  const dirInput = el("input", "text-input mono");
-  dirInput.value = createProjectParent || projection?.settings.defaultProjectsDir || "";
-  dirInput.addEventListener("input", () => { createProjectParent = dirInput.value; });
-  dirRow.append(dirInput);
-  dirField.append(dirRow);
+  const foot = el("div", "modal-foot");
+  const cancel = el("button", "btn ghost", t("取消", "Cancel"));
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { createProjectModalOpen = false; render(); });
+  const submit = el("button", "btn primary", pending ? t("创建中…", "Creating…") : t("创建", "Create"));
+  submit.type = "submit";
+  submit.disabled = pending;
+  foot.append(cancel, submit);
 
-  body.append(nameField, startField, dirField);
+  card.append(head, body, foot);
+  backdrop.append(card);
+  return backdrop;
+}
 
-  const footer = el("div", "modal-footer end");
-  const cancelBtn = el("button", "btn secondary compact", "取消");
-  cancelBtn.type = "button";
-  cancelBtn.addEventListener("click", () => { createProjectModalOpen = false; render(); });
-  const submitBtn = el("button", "btn primary compact", pending ? "创建中…" : "创建项目");
-  submitBtn.type = "submit";
-  submitBtn.disabled = pending;
-  footer.append(cancelBtn, submitBtn);
-
-  modal.append(header, body, footer);
-  modal.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void submitCreateProject();
+function renderOpenPathModal(): HTMLElement {
+  const backdrop = el("div", "modal-backdrop");
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) { openPathModalOpen = false; render(); }
   });
-  backdrop.append(modal);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) { createProjectModalOpen = false; render(); }
-  });
+
+  const card = el("form", "modal-card");
+  card.addEventListener("submit", (e) => { e.preventDefault(); void submitOpenPath(); });
+
+  const head = el("div", "modal-head");
+  head.append(el("h2", undefined, t("打开已有项目路径", "Open Project by Path")));
+  const close = el("button", "icon-btn");
+  close.type = "button";
+  close.append(icon("x", 15));
+  close.addEventListener("click", () => { openPathModalOpen = false; render(); });
+  head.append(close);
+
+  const body = el("div", "modal-body");
+  const pathField = el("div", "field");
+  pathField.append(el("label", undefined, t("本地目录绝对路径", "Absolute directory path")));
+  const input = el("input", "text-input mono");
+  input.id = "open-project-path";
+  input.placeholder = "/Users/you/Documents/Hypit/Projects/my-film";
+  input.value = openPathInput;
+  input.required = true;
+  input.addEventListener("input", () => { openPathInput = input.value; });
+  pathField.append(input);
+
+  const initLabel = el("label", "checkbox-row");
+  const initBox = el("input");
+  initBox.type = "checkbox";
+  initBox.checked = openPathInitialize;
+  initBox.addEventListener("change", () => { openPathInitialize = initBox.checked; });
+  initLabel.append(initBox, el("span", undefined, t("若目录尚无 hypit.project.json，自动初始化为新项目", "Initialize hypit.project.json if the folder is not yet a project")));
+
+  body.append(pathField, initLabel);
+
+  const foot = el("div", "modal-foot");
+  const cancel = el("button", "btn ghost", t("取消", "Cancel"));
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { openPathModalOpen = false; render(); });
+  const submit = el("button", "btn primary", pending ? t("打开中…", "Opening…") : t("打开", "Open"));
+  submit.type = "submit";
+  submit.disabled = pending;
+  foot.append(cancel, submit);
+
+  card.append(head, body, foot);
+  backdrop.append(card);
   return backdrop;
 }
 
 function renderCreateDocModal(projectId: string, kind: "nle" | "canvas"): HTMLElement {
   const backdrop = el("div", "modal-backdrop");
-  const modal = el("form", "modal");
-  modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-modal", "true");
+  backdrop.addEventListener("click", (e) => {
+    if (e.target === backdrop) { createDocModalKind = undefined; render(); }
+  });
 
-  const header = el("div", "modal-header");
-  header.append(el("h3", undefined, kind === "nle" ? "新建时间线" : "新建生成画布"));
-  const closeBtn = el("button", "icon-btn");
-  closeBtn.type = "button";
-  closeBtn.append(icon("x", 15));
-  closeBtn.addEventListener("click", () => { createDocModalKind = undefined; render(); });
-  header.append(closeBtn);
+  const card = el("form", "modal-card");
+  card.addEventListener("submit", (e) => { e.preventDefault(); void submitCreateDocument(projectId, kind, createDocName); });
+
+  const head = el("div", "modal-head");
+  head.append(el("h2", undefined, kind === "nle" ? t("新建时间线", "New Timeline") : t("新建生成画布", "New Canvas")));
+  const close = el("button", "icon-btn");
+  close.type = "button";
+  close.append(icon("x", 15));
+  close.addEventListener("click", () => { createDocModalKind = undefined; render(); });
+  head.append(close);
 
   const body = el("div", "modal-body");
   const field = el("div", "field");
-  field.append(el("label", undefined, kind === "nle" ? "时间线名称（保存至 edits/）" : "画布名称（保存至 generation/）"));
+  field.append(el("label", undefined, kind === "nle" ? t("时间线名称", "Timeline name") : t("画布名称", "Canvas name")));
   const input = el("input", "text-input");
   input.id = "create-doc-name";
-  input.required = true;
-  input.placeholder = kind === "nle" ? "例如：主剪辑" : "例如：分镜与概念图";
+  input.placeholder = kind === "nle" ? t("例如：主剪辑", "e.g. Main Edit") : t("例如：分镜与视觉概念", "e.g. Storyboard");
   input.value = createDocName;
+  input.required = true;
   input.addEventListener("input", () => { createDocName = input.value; });
   field.append(input);
   body.append(field);
 
-  const footer = el("div", "modal-footer end");
-  const cancelBtn = el("button", "btn secondary compact", "取消");
-  cancelBtn.type = "button";
-  cancelBtn.addEventListener("click", () => { createDocModalKind = undefined; render(); });
-  const submitBtn = el("button", "btn primary compact", pending ? "创建中…" : "创建并打开");
-  submitBtn.type = "submit";
-  submitBtn.disabled = pending;
-  footer.append(cancelBtn, submitBtn);
+  const foot = el("div", "modal-foot");
+  const cancel = el("button", "btn ghost", t("取消", "Cancel"));
+  cancel.type = "button";
+  cancel.addEventListener("click", () => { createDocModalKind = undefined; render(); });
+  const submit = el("button", "btn primary", pending ? t("创建中…", "Creating…") : t("创建并打开", "Create & Open"));
+  submit.type = "submit";
+  submit.disabled = pending;
+  foot.append(cancel, submit);
 
-  modal.append(header, body, footer);
-  modal.addEventListener("submit", (event) => {
-    event.preventDefault();
-    void submitCreateDocument(projectId, kind, createDocName);
-  });
-  backdrop.append(modal);
-  backdrop.addEventListener("click", (event) => {
-    if (event.target === backdrop) { createDocModalKind = undefined; render(); }
-  });
+  card.append(head, body, foot);
+  backdrop.append(card);
   return backdrop;
 }
 
 function render(): void {
-  root.replaceChildren();
-  if (authRequired) {
-    const wall = el("section", "auth-wall");
-    wall.append(
-      el("h1", undefined, "需要连接本地 Hypit 服务"),
-      el("p", undefined, "请从 Hypit Desktop 打开，或在终端执行以下命令完成一次性浏览器授权："),
-      el("pre", undefined, "hypit open"),
-    );
-    const retry = el("button", "btn primary", "重试连接");
-    retry.type = "button";
-    retry.addEventListener("click", () => void syncRouteData());
-    wall.append(retry);
-    root.append(wall);
-    return;
-  }
-
   const route = parseRoute();
-  root.append(renderTopbar(route));
-  if (route.kind === "new-tab") root.append(renderNewTab(route.highlightProject));
-  else if (route.kind === "project") root.append(renderProjectHub(route.projectId));
-  else root.append(renderSettings());
+  const fragment = document.createDocumentFragment();
+  fragment.append(renderTopbar(route));
 
-  if (createProjectModalOpen) root.append(renderCreateProjectModal());
-  if (createDocModalKind !== undefined && route.kind === "project") {
-    root.append(renderCreateDocModal(route.projectId, createDocModalKind));
+  if (authRequired) {
+    const page = el("div", "page narrow");
+    const empty = el("div", "empty-state");
+    empty.append(
+      el("h3", undefined, t("需要授权访问本地 Hypit 引擎", "Authorization required")),
+      el("p", undefined, t("请通过 Hypit Desktop 或终端执行 hypit open 打开此页面。", "Open this surface via Hypit Desktop or run hypit open in your terminal.")),
+    );
+    page.append(empty);
+    fragment.append(page);
+  } else if (route.kind === "project") {
+    fragment.append(renderProjectHub(route.projectId));
+  } else if (route.kind === "settings") {
+    fragment.append(renderSettings());
+  } else {
+    fragment.append(renderNewTab(route.highlightProject));
   }
-  if (toastText.length > 0) root.append(el("div", "toast", toastText));
+
+  if (createProjectModalOpen) fragment.append(renderCreateProjectModal());
+  if (openPathModalOpen) fragment.append(renderOpenPathModal());
+  if (createDocModalKind !== undefined && route.kind === "project") {
+    fragment.append(renderCreateDocModal(route.projectId, createDocModalKind));
+  }
+  if (toastText.length > 0) {
+    fragment.append(el("div", "toast", toastText));
+  }
+
+  root.replaceChildren(fragment);
 }
 
-function connectEvents(): void {
-  const source = new EventSource("/api/application/events");
-  source.addEventListener("change", () => {
-    void refreshApplication();
-  });
-}
-
+window.addEventListener("popstate", () => void syncRouteData());
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    if (createDocModalKind !== undefined) { createDocModalKind = undefined; render(); }
-    else if (createProjectModalOpen) { createProjectModalOpen = false; render(); }
-  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    const search = document.querySelector<HTMLInputElement>("#hypit-search-input");
-    if (search) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    const input = document.querySelector<HTMLInputElement>("#hypit-search-input");
+    if (input) {
       event.preventDefault();
-      search.focus();
-      search.select();
+      input.focus();
+      input.select();
+    }
+  } else if (event.key === "Escape") {
+    if (createProjectModalOpen || openPathModalOpen || createDocModalKind !== undefined) {
+      createProjectModalOpen = false;
+      openPathModalOpen = false;
+      createDocModalKind = undefined;
+      render();
     }
   }
 });
 
-window.addEventListener("popstate", () => {
-  void syncRouteData();
-});
-
-void syncRouteData().then(() => {
-  if (!authRequired) connectEvents();
-});
+connectRealtime();
+void syncRouteData();

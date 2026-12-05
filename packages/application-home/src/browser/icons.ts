@@ -1,3 +1,5 @@
+import type { CurationPosterId } from "./mock-curation.js";
+
 const svgNs = "http://www.w3.org/2000/svg";
 
 const paths: Readonly<Record<string, string>> = {
@@ -5,6 +7,8 @@ const paths: Readonly<Record<string, string>> = {
   film: `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9.5h4M3 14.5h4M17 9.5h4M17 14.5h4"/>`,
   canvas: `<rect x="3" y="4" width="7" height="7" rx="1.5"/><rect x="14" y="13" width="7" height="7" rx="1.5"/><path d="M10 7.5h2.5a2 2 0 0 1 2 2V13"/>`,
   image: `<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 15-4.5-4.5L9 18"/>`,
+  audio: `<path d="M9 18V6l11-2v12"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>`,
+  package: `<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="M12 12 20 7.5M12 12v9M12 12 4 7.5"/>`,
   search: `<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>`,
   sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>`,
   moon: `<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/>`,
@@ -14,8 +18,10 @@ const paths: Readonly<Record<string, string>> = {
   trash: `<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/>`,
   copy: `<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`,
   external: `<path d="M14 4h6v6M10 14 20 4M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/>`,
+  arrowUpRight: `<path d="M7 17 17 7M8 7h9v9"/>`,
   refresh: `<path d="M20 11a8 8 0 1 0 2 5.3M20 4v7h-7"/>`,
   folder: `<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`,
+  sparkles: `<path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/>`,
   x: `<path d="M18 6 6 18M6 6l12 12"/>`,
 };
 
@@ -36,48 +42,7 @@ export function icon(name: IconName, size = 15): SVGSVGElement {
   return svg;
 }
 
-/** Miniature architectural preview graphic for Project / Timeline / Canvas cards. */
-export function cardArtwork(kind: "project" | "nle" | "canvas"): SVGSVGElement {
-  const svg = document.createElementNS(svgNs, "svg");
-  svg.setAttribute("viewBox", "0 0 240 124");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("card-artwork");
-
-  if (kind === "nle") {
-    svg.innerHTML = `
-      <rect x="20" y="18" width="200" height="52" rx="6" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="20" y="80" width="92" height="10" rx="3" fill="var(--art-clip-a)"/>
-      <rect x="118" y="80" width="76" height="10" rx="3" fill="var(--art-clip-b)"/>
-      <rect x="44" y="96" width="132" height="8" rx="3" fill="var(--art-clip-c)"/>
-      <line x1="96" y1="14" x2="96" y2="110" stroke="var(--accent)" stroke-width="1.5"/>
-      <circle cx="96" cy="14" r="2.5" fill="var(--accent)"/>
-    `;
-  } else if (kind === "canvas") {
-    svg.innerHTML = `
-      <rect x="26" y="28" width="66" height="44" rx="7" fill="var(--art-stage)" stroke="var(--border-strong)"/>
-      <rect x="34" y="38" width="38" height="5" rx="2.5" fill="var(--art-clip-b)"/>
-      <rect x="34" y="48" width="24" height="4" rx="2" fill="var(--art-clip-c)"/>
-      <rect x="144" y="48" width="70" height="48" rx="7" fill="var(--art-stage)" stroke="var(--border-strong)"/>
-      <rect x="152" y="58" width="44" height="5" rx="2.5" fill="var(--art-clip-a)"/>
-      <rect x="152" y="68" width="30" height="4" rx="2" fill="var(--art-clip-c)"/>
-      <path d="M92 50 C118 50, 118 72, 144 72" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round"/>
-      <circle cx="92" cy="50" r="2.5" fill="var(--accent)"/>
-      <circle cx="144" cy="72" r="2.5" fill="var(--accent)"/>
-    `;
-  } else {
-    svg.innerHTML = `
-      <rect x="22" y="20" width="124" height="68" rx="7" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="154" y="20" width="64" height="32" rx="6" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="154" y="58" width="64" height="30" rx="6" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="22" y="96" width="110" height="8" rx="3" fill="var(--art-clip-b)"/>
-      <rect x="138" y="96" width="80" height="8" rx="3" fill="var(--art-clip-c)"/>
-    `;
-  }
-  return svg;
-}
-
-/** Official Hypit lockup: symbol plus wordmark, matching the NLE Studio treatment. */
+/** Official Hypit brand lockup matching NLE Studio's HypitBrand.tsx. */
 export function hypitBrand(): HTMLSpanElement {
   const lockup = document.createElement("span");
   lockup.className = "brand-lockup";
@@ -109,61 +74,121 @@ export function hypitBrand(): HTMLSpanElement {
   return lockup;
 }
 
-export type CurationArtworkKind = "template" | "component" | "media";
+/**
+ * Art-directed 16:9 editorial poster specimens for the Discover gallery.
+ * Each specimen previews the real visual language of the template, component or media asset
+ * rather than generic wireframe boxes.
+ */
+export function curationPoster(id: CurationPosterId): HTMLElement {
+  const stage = document.createElement("div");
+  stage.className = `poster poster-${id}`;
+  stage.setAttribute("aria-hidden", "true");
 
-/** Abstract 16:9 artwork for a curation card. Tone selects a composition variant. */
-export function curationArtwork(kind: CurationArtworkKind, tone = 0): SVGSVGElement {
-  const svg = document.createElementNS(svgNs, "svg");
-  svg.setAttribute("viewBox", "0 0 320 180");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("curation-artwork");
-
-  if (kind === "template") {
-    const accent = tone === 1
-      ? `<rect x="250" y="42" width="6" height="72" rx="3" fill="var(--accent)"/>`
-      : tone === 2
-        ? `<rect x="234" y="40" width="34" height="34" rx="8" stroke="var(--accent)" stroke-width="2"/>`
-        : `<circle cx="252" cy="58" r="16" fill="var(--accent)"/><path d="M248 50.5 258 58l-10 7.5Z" fill="var(--art-stage)"/>`;
-    svg.innerHTML = `
-      <rect x="24" y="22" width="272" height="136" rx="10" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="42" y="42" width="86" height="9" rx="4.5" fill="var(--art-clip-a)"/>
-      <rect x="42" y="60" width="132" height="6" rx="3" fill="var(--art-clip-b)"/>
-      <rect x="42" y="73" width="100" height="6" rx="3" fill="var(--art-clip-c)"/>
-      <rect x="42" y="101" width="236" height="20" rx="5" fill="var(--art-clip-b)"/>
-      <rect x="50" y="107" width="52" height="8" rx="3" fill="var(--art-clip-c)"/>
-      <rect x="110" y="107" width="38" height="8" rx="3" fill="var(--art-clip-a)"/>
-      ${accent}
+  if (id === "keynote-open") {
+    stage.innerHTML = `
+      <div class="p-glow p-glow-rose"></div>
+      <div class="p-keynote">
+        <span class="p-eyebrow">KEYNOTE · 01</span>
+        <strong class="p-headline">Introducing<br/>Hypit Studio</strong>
+        <span class="p-timecode">00:00:04:12</span>
+      </div>
     `;
-  } else if (kind === "component") {
-    const connector = tone === 1
-      ? `M104 61 L216 119`
-      : tone === 2
-        ? `M104 61 H160 V119 H216`
-        : `M104 61 C158 61 158 119 216 119`;
-    svg.innerHTML = `
-      <rect x="30" y="40" width="74" height="42" rx="8" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="216" y="98" width="74" height="42" rx="8" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <rect x="44" y="52" width="34" height="5" rx="2.5" fill="var(--art-clip-b)"/>
-      <rect x="44" y="63" width="50" height="5" rx="2.5" fill="var(--art-clip-c)"/>
-      <rect x="230" y="110" width="34" height="5" rx="2.5" fill="var(--art-clip-b)"/>
-      <rect x="230" y="121" width="42" height="5" rx="2.5" fill="var(--art-clip-c)"/>
-      <path d="${connector}" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-      <circle cx="104" cy="61" r="4" fill="var(--accent)"/>
-      <circle cx="216" cy="119" r="4" fill="var(--accent)"/>
+  } else if (id === "ranking-bars") {
+    stage.innerHTML = `
+      <div class="p-bars">
+        <div class="p-bar-row active"><span class="p-rank">01</span><div class="p-bar-track"><div class="p-bar-fill" style="width:92%"></div></div><span class="p-val">98.4</span></div>
+        <div class="p-bar-row"><span class="p-rank">02</span><div class="p-bar-track"><div class="p-bar-fill" style="width:76%"></div></div><span class="p-val">84.1</span></div>
+        <div class="p-bar-row"><span class="p-rank">03</span><div class="p-bar-track"><div class="p-bar-fill" style="width:61%"></div></div><span class="p-val">71.9</span></div>
+        <div class="p-bar-row"><span class="p-rank">04</span><div class="p-bar-track"><div class="p-bar-fill" style="width:45%"></div></div><span class="p-val">56.2</span></div>
+      </div>
+    `;
+  } else if (id === "city-aerial") {
+    stage.innerHTML = `
+      <div class="p-skyline">
+        <div class="p-sun-orb"></div>
+        <svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMax slice">
+          <path fill="rgba(10,12,20,0.58)" d="M0 180V122h18V96h16v26h14V78h22v44h10V64h26v58h14V88h18v34h12V54h20v68h14V92h24v30h16V70h22v52h18V104h26v18h30v58H0Z"/>
+          <path fill="rgba(7,9,15,0.9)" d="M0 180V136h26v-18h20v18h18V102h24v34h16v-24h22v24h18V90h28v46h20v-20h26v20h22v-30h24v30h24v-14h32v58H0Z"/>
+        </svg>
+        <div class="p-film-guides"></div>
+      </div>
+    `;
+  } else if (id === "vertical-cut") {
+    stage.innerHTML = `
+      <div class="p-vertical-stage">
+        <div class="p-phone-frame">
+          <div class="p-phone-glow"></div>
+          <div class="p-phone-caption"><span>节奏</span><mark>自动卡点</mark></div>
+          <div class="p-wave-bars">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (id === "auto-captions") {
+    stage.innerHTML = `
+      <div class="p-caption-stage">
+        <div class="p-caption-line">
+          <span>让每一帧</span>
+          <mark>精确对齐</mark>
+          <span>语音节奏</span>
+        </div>
+        <div class="p-caption-track">
+          <span class="p-seg"></span>
+          <span class="p-seg active"></span>
+          <span class="p-seg"></span>
+          <span class="p-playhead"></span>
+        </div>
+      </div>
+    `;
+  } else if (id === "brush-title") {
+    stage.innerHTML = `
+      <div class="p-brush-stage">
+        <svg class="p-brush-stroke" viewBox="0 0 280 90" fill="none">
+          <path d="M24 62 C78 24, 152 18, 256 44" stroke="#de3b67" stroke-width="10" stroke-linecap="round" opacity="0.26"/>
+          <path d="M36 66 C94 34, 166 28, 248 48" stroke="#de3b67" stroke-width="2.2" stroke-linecap="round"/>
+        </svg>
+        <span class="p-brush-text">Chapter 02</span>
+      </div>
+    `;
+  } else if (id === "whiteboard-course") {
+    stage.innerHTML = `
+      <div class="p-board-stage">
+        <div class="p-board-card a"><span>01</span><strong>概念拆解</strong></div>
+        <svg class="p-board-arrow" viewBox="0 0 64 24" fill="none">
+          <path d="M4 14 C22 4, 40 4, 56 12" stroke="#de3b67" stroke-width="2" stroke-linecap="round"/>
+          <path d="M51 7 L58 12.5 L50 16" stroke="#de3b67" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <div class="p-board-card b"><span>02</span><strong>案例推演</strong></div>
+      </div>
+    `;
+  } else if (id === "chart-motion") {
+    stage.innerHTML = `
+      <div class="p-chart-stage">
+        <svg viewBox="0 0 320 180" fill="none">
+          <defs>
+            <linearGradient id="hypitChartArea" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#de3b67" stop-opacity="0.34"/>
+              <stop offset="100%" stop-color="#de3b67" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path d="M24 144 C76 138, 102 106, 150 96 C198 86, 224 58, 286 40 L286 154 L24 154 Z" fill="url(#hypitChartArea)"/>
+          <path d="M24 144 C76 138, 102 106, 150 96 C198 86, 224 58, 286 40" stroke="#de3b67" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="222" cy="64" r="5" fill="#ffffff" stroke="#de3b67" stroke-width="2.5"/>
+          <line x1="222" y1="70" x2="222" y2="154" stroke="rgba(255,255,255,0.18)" stroke-dasharray="3 3"/>
+        </svg>
+        <span class="p-chart-callout">+42.8%</span>
+      </div>
     `;
   } else {
-    const sunX = tone === 1 ? 86 : tone === 2 ? 160 : 238;
-    const sunY = tone === 1 ? 58 : 64;
-    const sunR = tone === 1 ? 26 : 18;
-    const peak = tone === 2 ? 234 : 206;
-    svg.innerHTML = `
-      <rect x="24" y="24" width="272" height="132" rx="10" fill="var(--art-stage)" stroke="var(--border-faint)"/>
-      <circle cx="${sunX}" cy="${sunY}" r="${sunR}" fill="var(--accent)" opacity=".82"/>
-      <path d="M24 132 92 84 146 120 ${peak} 72 296 132Z" fill="var(--art-clip-b)"/>
-      <path d="M24 144 118 104 172 132 236 96 296 134V156H24Z" fill="var(--art-clip-c)"/>
-      <path d="M24 132 92 84 146 120 ${peak} 72 296 132" stroke="var(--border-strong)" stroke-width="1.2"/>
+    stage.innerHTML = `
+      <div class="p-macro-stage">
+        <div class="p-bokeh a"></div>
+        <div class="p-bokeh b"></div>
+        <div class="p-bokeh c"></div>
+        <div class="p-reticle"><span>f/1.4 · MACRO</span></div>
+      </div>
     `;
   }
-  return svg;
+  return stage;
 }

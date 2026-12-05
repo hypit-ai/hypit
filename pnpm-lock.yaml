@@ -94,6 +94,9 @@ importers:
         specifier: workspace:^0.1.0
         version: link:../application
     devDependencies:
+      '@fontsource-variable/hanken-grotesk':
+        specifier: ^5.3.0
+        version: 5.3.0
       vite:
         specifier: ^7.1.0
         version: 7.3.8(@types/node@24.10.1)
