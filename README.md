@@ -7,7 +7,7 @@ A local Project Boundary (`hypit.project.json`) holds canonical root documents (
 and explicit references. Studio, Desktop shells, CLI, Agents and project programs call the same single-engine
 `ApplicationHost` through owner Services and specialized Executors.
 
-Repository work follows [AGENTS.md](AGENTS.md) and the 12 authority docs in [design/README.md](design/README.md).
+Repository work follows [AGENTS.md](AGENTS.md).
 
 ```text
 TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioProgram -> video delivery

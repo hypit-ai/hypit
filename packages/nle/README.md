@@ -98,6 +98,6 @@ preview/export Actions and transport adapters remain Host responsibilities.
 
 The Editing Surface owns a session-local candidate draft over the shared Project Service. Its typed begin,
 replace, commit and cancel operations reuse accepted edit planners and guards. Candidates are disposable preview
-inputs; only commit changes the owner document. See `src/surface/draft-types.ts` and `design/nle-surface.md`.
+inputs; only commit changes the owner document. See `src/surface/draft-types.ts`.
 The Node adapter offers an explicitly acquired document autosave lease. `captureSave()` and `markSaved(snapshot)`
 acknowledge the exact written history state while edits continue.

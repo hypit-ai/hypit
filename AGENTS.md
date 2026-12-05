@@ -1,16 +1,5 @@
 # Hypit repository instructions
 
-## Read the system from its authorities
-
-Before changing Hypit, read:
-
-1. `design/README.md`;
-2. `design/system-constitution.md`;
-3. the owner document for the fact or action being changed.
-
-The system constitution defines the stable system. Owner designs define domain meaning and lifecycles.
-Package and source layout project those established boundaries into implementation.
-
 ## System definition
 
 Hypit is a federated, modular, local-first video production system. A local Project Boundary contains
@@ -67,7 +56,7 @@ unless the user explicitly reverses this instruction. The repository intentional
 test suite. Verify current work through type checking, builds, direct inspection and the concrete production
 path being changed.
 
-Stable cross-owner decisions live in `design/`. Exact schemas and interfaces live beside their owner
+Exact schemas and interfaces live beside their owner
 implementation. Public documentation describes working product behavior. Git history and the previous
 repository preserve historical reasoning.
 

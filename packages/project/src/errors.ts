@@ -1,6 +1,6 @@
 /**
  * One failure envelope for every owner, Host and Executor. An owner declares the category of its own errors; a Host maps
- * only the category to a transport status. See `design/errors.md`.
+ * only the category to a transport status.
  */
 export const errorCategories = ["invalid-request", "not-found", "conflict", "precondition", "unauthorized", "unavailable", "rejected", "internal"] as const;
 export type ErrorCategory = typeof errorCategories[number];
