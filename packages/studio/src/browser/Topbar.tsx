@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Globe, Moon, Package, Pencil, RefreshCw, Settings, Sun, X } from "lucide-react";
+import { ChevronDown, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
 import {
   fetchProjectPackages,
   refreshExecution,
   renameProjectManifest,
   type ApplicationCapabilities,
+  type ApplicationTheme,
   type ExecutionEnvironmentSummary,
   type ProjectPackagesDetail,
   type WorkspaceMode,
@@ -22,46 +23,44 @@ export type TopbarWorkspaceProps = {
 export type TopbarProps = {
   readonly surface: "home" | "workspace" | "settings";
   readonly variant?: "floating" | "solid";
-  readonly resolvedTheme: "light" | "dark";
+  readonly themeSetting: ApplicationTheme;
   readonly locale: string;
   readonly capabilities: ApplicationCapabilities;
   readonly execution: readonly ExecutionEnvironmentSummary[];
   readonly onNavigate: (route: string) => void;
-  readonly onToggleTheme: () => void;
-  readonly onToggleLocale: () => void;
+  readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetLocale: (locale: string) => void;
   readonly workspace?: TopbarWorkspaceProps;
 };
 
-type EngineVisualState = "ready" | "action-required" | "unavailable";
-
-function deriveEngineState(execution: readonly ExecutionEnvironmentSummary[]): {
-  readonly state: EngineVisualState;
-  readonly labelZh: string;
-  readonly labelEn: string;
+function deriveAccount(execution: readonly ExecutionEnvironmentSummary[]): {
+  readonly connected: boolean;
+  readonly initial: string;
   readonly title: string;
+  readonly statusZh: string;
+  readonly statusEn: string;
 } {
   const primary = execution[0];
-  if (primary === undefined) {
-    return { state: "unavailable", labelZh: "未配置", labelEn: "Unavailable", title: "HypiHub" };
+  const title = primary?.title?.trim() || "HypiHub";
+  const initial = (title.match(/[A-Za-z0-9\u4e00-\u9fff]/u)?.[0] ?? "H").toUpperCase();
+  if (primary?.authStatus === "connected" && primary.online !== false) {
+    return { connected: true, initial, title, statusZh: "已连接", statusEn: "Connected" };
   }
-  if (primary.authStatus === "connected" && primary.online !== false) {
-    return { state: "ready", labelZh: "已连接", labelEn: "Connected", title: primary.title };
+  if (primary?.authStatus === "disconnected" || primary?.authStatus === "needs-refresh" || primary?.authStatus === "reconnect") {
+    return { connected: false, initial, title, statusZh: "未登录", statusEn: "Not signed in" };
   }
-  if (primary.authStatus === "disconnected" || primary.authStatus === "needs-refresh" || primary.authStatus === "reconnect") {
-    return { state: "action-required", labelZh: "需要授权", labelEn: "Action required", title: primary.title };
-  }
-  return { state: "unavailable", labelZh: "不可用", labelEn: "Unavailable", title: primary.title };
+  return { connected: false, initial, title, statusZh: "本地模式", statusEn: "Local mode" };
 }
 
 export function Topbar(props: TopbarProps) {
   const en = /^en(?:-|$)/i.test(props.locale);
   const tr = (zh: string, enText: string) => (en ? enText : zh);
-  const engine = deriveEngineState(props.execution);
+  const account = deriveAccount(props.execution);
   const variant = props.variant ?? "solid";
   const workspace = props.workspace;
 
-  const [envOpen, setEnvOpen] = useState(false);
-  const [refreshingEnv, setRefreshingEnv] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
@@ -104,14 +103,14 @@ export function Topbar(props: TopbarProps) {
     }
   };
 
-  const handleRefreshExecution = async () => {
-    if (refreshingEnv) return;
-    setRefreshingEnv(true);
+  const handleRefreshAccount = async () => {
+    if (refreshingAccount) return;
+    setRefreshingAccount(true);
     try {
       await refreshExecution();
     } catch { /* ignore */ }
     finally {
-      setRefreshingEnv(false);
+      setRefreshingAccount(false);
     }
   };
 
@@ -211,94 +210,96 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          <div className="studio-env-wrap" data-engine-state={engine.state}>
+          <div className="studio-account-wrap">
             <button
               type="button"
-              className="studio-chrome-btn studio-env-trigger"
-              aria-expanded={envOpen}
-              aria-label={tr(`生成服务：${engine.labelZh}`, `Generation service: ${engine.labelEn}`)}
-              title={tr(`生成服务：${engine.labelZh}`, `Generation service: ${engine.labelEn}`)}
-              onClick={() => setEnvOpen((open) => !open)}
+              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}${accountOpen ? " is-open" : ""}`}
+              aria-expanded={accountOpen}
+              aria-haspopup="dialog"
+              aria-label={tr("账号与设置", "Account & Settings")}
+              title={account.connected ? `${account.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+              onClick={() => setAccountOpen((open) => !open)}
             >
-              <span className="studio-env-dot" aria-hidden="true" />
+              {account.connected ? (
+                <span className="studio-avatar-initial" aria-hidden="true">{account.initial}</span>
+              ) : (
+                <User size={13} strokeWidth={1.75} aria-hidden="true" />
+              )}
             </button>
-            {envOpen && (
+
+            {accountOpen && (
               <>
-                <div className="studio-popover-backdrop" onClick={() => setEnvOpen(false)} />
-                <div className="studio-env-popover" role="dialog" aria-label={tr("引擎与生成服务", "Engine & Generation")}>
-                  <header>
-                    <strong>{tr("引擎状态", "Engine status")}</strong>
-                    <span className="studio-env-badge">
-                      <i aria-hidden="true" />
-                      {en ? engine.labelEn : engine.labelZh}
+                <div className="studio-popover-backdrop" onClick={() => setAccountOpen(false)} />
+                <div className="studio-account-popover" role="dialog" aria-label={tr("账号与设置", "Account & Settings")}>
+                  <div className="studio-account-header">
+                    <span className={`studio-avatar-badge${account.connected ? " is-connected" : ""}`} aria-hidden="true">
+                      {account.connected ? account.initial : <User size={14} strokeWidth={1.7} />}
                     </span>
-                  </header>
-                  <div className="studio-env-card">
-                    <HypitBrandMark compact />
-                    <div>
-                      <strong>{engine.title}</strong>
-                      <small>
-                        {props.capabilities.deployment === "remote"
-                          ? tr("云端沙箱引擎", "Remote Sandbox Engine")
-                          : tr("本地单引擎已连接", "Local Engine connected")}
-                      </small>
+                    <div className="studio-account-meta">
+                      <strong>{account.title}</strong>
+                      <small>{en ? account.statusEn : account.statusZh}</small>
                     </div>
-                  </div>
-                  {engine.state !== "ready" && (
-                    <p className="studio-env-hint">
-                      {tr("在终端运行 hypit auth login 或通过桌面端登录以启用云端模型。", "Run hypit auth login or sign in from Desktop to enable cloud models.")}
-                    </p>
-                  )}
-                  <div className="studio-env-actions">
-                    <button type="button" className="studio-btn-subtle" disabled={refreshingEnv} onClick={() => void handleRefreshExecution()}>
-                      <RefreshCw size={12} className={refreshingEnv ? "spin" : undefined} />
-                      <span>{tr("刷新", "Refresh")}</span>
-                    </button>
                     <button
                       type="button"
-                      className="studio-btn-subtle"
-                      onClick={() => {
-                        setEnvOpen(false);
-                        props.onNavigate("/settings");
-                      }}
+                      className="studio-chrome-btn"
+                      disabled={refreshingAccount}
+                      aria-label={tr("刷新账号状态", "Refresh account status")}
+                      title={tr("刷新", "Refresh")}
+                      onClick={() => void handleRefreshAccount()}
                     >
-                      <Settings size={12} />
-                      <span>{tr("设置", "Settings")}</span>
+                      <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
                     </button>
                   </div>
+
+                  {!account.connected && (
+                    <p className="studio-account-hint">
+                      {tr("运行 hypit auth login 登录 HypiHub 账号以启用云端模型。", "Run hypit auth login to sign in to HypiHub for cloud models.")}
+                    </p>
+                  )}
+
+                  <div className="studio-account-divider" />
+
+                  <div className="studio-account-row">
+                    <span>{tr("外观", "Appearance")}</span>
+                    <div className="studio-mini-seg" role="group" aria-label={tr("外观", "Appearance")}>
+                      {(["light", "dark", "system"] as const).map((choice) => (
+                        <button
+                          key={choice}
+                          type="button"
+                          aria-pressed={props.themeSetting === choice}
+                          onClick={() => props.onSetTheme(choice)}
+                        >
+                          {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="studio-account-row">
+                    <span>{tr("语言", "Language")}</span>
+                    <div className="studio-mini-seg" role="group" aria-label={tr("语言", "Language")}>
+                      <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
+                      <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
+                    </div>
+                  </div>
+
+                  <div className="studio-account-divider" />
+
+                  <button
+                    type="button"
+                    className="studio-menu-item"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      props.onNavigate("/settings");
+                    }}
+                  >
+                    <Settings size={13} strokeWidth={1.65} />
+                    <span>{tr("全部设置…", "All settings…")}</span>
+                  </button>
                 </div>
               </>
             )}
           </div>
-
-          <button
-            type="button"
-            className="studio-chrome-btn"
-            aria-label={tr("切换到 English", "Switch to Chinese")}
-            title={tr("切换到 English", "Switch to Chinese")}
-            onClick={props.onToggleLocale}
-          >
-            <Globe size={14} strokeWidth={1.6} />
-          </button>
-          <button
-            type="button"
-            className="studio-chrome-btn"
-            aria-label={props.resolvedTheme === "dark" ? tr("切换到浅色模式", "Switch to light mode") : tr("切换到深色模式", "Switch to dark mode")}
-            title={props.resolvedTheme === "dark" ? tr("切换到浅色模式", "Switch to light mode") : tr("切换到深色模式", "Switch to dark mode")}
-            onClick={props.onToggleTheme}
-          >
-            {props.resolvedTheme === "dark" ? <Sun size={14} strokeWidth={1.6} /> : <Moon size={14} strokeWidth={1.6} />}
-          </button>
-          <button
-            type="button"
-            className={`studio-chrome-btn${props.surface === "settings" ? " is-active" : ""}`}
-            aria-current={props.surface === "settings" ? "page" : undefined}
-            aria-label={tr("设置", "Settings")}
-            title={tr("设置", "Settings")}
-            onClick={() => props.onNavigate(props.surface === "settings" ? "/new-tab" : "/settings")}
-          >
-            <Settings size={14} strokeWidth={1.6} />
-          </button>
         </div>
       </header>
 

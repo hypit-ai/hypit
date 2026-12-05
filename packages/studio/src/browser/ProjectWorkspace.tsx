@@ -5,6 +5,7 @@ import {
   focusProductSession,
   getTabSurfaceId,
   type ApplicationProjection,
+  type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
 import { Topbar } from "./Topbar.js";
@@ -16,12 +17,11 @@ export type ProjectWorkspaceProps = {
   readonly app: ApplicationProjection;
   readonly projectId: string;
   readonly mode: WorkspaceMode;
-  readonly resolvedTheme: "light" | "dark";
   readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
-  readonly onToggleTheme: () => void;
-  readonly onToggleLocale: () => void;
+  readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetLocale: (locale: string) => void;
 };
 
 function NativeTimelineSurface({
@@ -117,13 +117,13 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         <Topbar
           surface="workspace"
           variant="solid"
-          resolvedTheme={props.resolvedTheme}
+          themeSetting={props.app.settings.theme}
           locale={props.locale}
           capabilities={props.app.capabilities}
           execution={props.app.execution}
           onNavigate={props.onNavigate}
-          onToggleTheme={props.onToggleTheme}
-          onToggleLocale={props.onToggleLocale}
+          onSetTheme={props.onSetTheme}
+          onSetLocale={props.onSetLocale}
           workspace={{
             projectId: props.projectId,
             projectName: props.projectId,
@@ -147,13 +147,13 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <Topbar
         surface="workspace"
         variant={props.mode === "canvas" ? "floating" : "solid"}
-        resolvedTheme={props.resolvedTheme}
+        themeSetting={props.app.settings.theme}
         locale={props.locale}
         capabilities={props.app.capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}
-        onToggleTheme={props.onToggleTheme}
-        onToggleLocale={props.onToggleLocale}
+        onSetTheme={props.onSetTheme}
+        onSetLocale={props.onSetLocale}
         workspace={{
           projectId: props.projectId,
           projectName: displayName,

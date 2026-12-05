@@ -7,6 +7,7 @@ import {
   registerProject,
   removeProjectFromRegistry,
   type ApplicationProjection,
+  type ApplicationTheme,
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
@@ -16,12 +17,11 @@ import { Topbar } from "./Topbar.js";
 
 export type HomePageProps = {
   readonly app: ApplicationProjection;
-  readonly resolvedTheme: "light" | "dark";
   readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
-  readonly onToggleTheme: () => void;
-  readonly onToggleLocale: () => void;
+  readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetLocale: (locale: string) => void;
 };
 
 function projectMonogram(name: string): string {
@@ -241,13 +241,13 @@ export function HomePage(props: HomePageProps) {
       <Topbar
         surface="home"
         variant="solid"
-        resolvedTheme={props.resolvedTheme}
+        themeSetting={props.app.settings.theme}
         locale={props.locale}
         capabilities={capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}
-        onToggleTheme={props.onToggleTheme}
-        onToggleLocale={props.onToggleLocale}
+        onSetTheme={props.onSetTheme}
+        onSetLocale={props.onSetLocale}
       />
 
       <main className="home-main">

@@ -101,18 +101,10 @@ export function App() {
     void updateSettings({ theme: nextTheme }).catch(() => reload());
   }, [reload]);
 
-  const toggleTheme = useCallback(() => {
-    setTheme(resolvedTheme === "dark" ? "light" : "dark");
-  }, [resolvedTheme, setTheme]);
-
   const setLocale = useCallback((nextLocale: string) => {
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, locale: nextLocale } } : prev);
     void updateSettings({ locale: nextLocale }).catch(() => reload());
   }, [reload]);
-
-  const toggleLocale = useCallback(() => {
-    setLocale(/^en(?:-|$)/i.test(locale) ? "zh-CN" : "en");
-  }, [locale, setLocale]);
 
   if (!app) {
     return (
@@ -133,14 +125,11 @@ export function App() {
     return (
       <SettingsPage
         app={app}
-        resolvedTheme={resolvedTheme}
         locale={locale}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
         onSetLocale={setLocale}
-        onToggleTheme={toggleTheme}
-        onToggleLocale={toggleLocale}
       />
     );
   }
@@ -151,12 +140,11 @@ export function App() {
         app={app}
         projectId={route.projectId}
         mode={route.mode}
-        resolvedTheme={resolvedTheme}
         locale={locale}
         onNavigate={navigate}
         onRefresh={reload}
-        onToggleTheme={toggleTheme}
-        onToggleLocale={toggleLocale}
+        onSetTheme={setTheme}
+        onSetLocale={setLocale}
       />
     );
   }
@@ -164,12 +152,11 @@ export function App() {
   return (
     <HomePage
       app={app}
-      resolvedTheme={resolvedTheme}
       locale={locale}
       onNavigate={navigate}
       onRefresh={reload}
-      onToggleTheme={toggleTheme}
-      onToggleLocale={toggleLocale}
+      onSetTheme={setTheme}
+      onSetLocale={setLocale}
     />
   );
 }

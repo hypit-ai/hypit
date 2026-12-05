@@ -133,7 +133,7 @@ export function ExportVideo({
   const progressLabel = visual === undefined ? undefined
     : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
   return <Dialog.Root>
-    <Dialog.Trigger className="button nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
+    <Dialog.Trigger className="button primary nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
       <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>{localize("导出", "Export")}
     </Dialog.Trigger>
     <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal nle-export-dialog">

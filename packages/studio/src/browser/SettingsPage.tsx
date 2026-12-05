@@ -10,14 +10,11 @@ import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
-  readonly resolvedTheme: "light" | "dark";
   readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetLocale: (locale: string) => void;
-  readonly onToggleTheme: () => void;
-  readonly onToggleLocale: () => void;
 };
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -48,13 +45,13 @@ export function SettingsPage(props: SettingsPageProps) {
       <Topbar
         surface="settings"
         variant="solid"
-        resolvedTheme={props.resolvedTheme}
+        themeSetting={settings.theme}
         locale={props.locale}
         capabilities={capabilities}
         execution={execution}
         onNavigate={props.onNavigate}
-        onToggleTheme={props.onToggleTheme}
-        onToggleLocale={props.onToggleLocale}
+        onSetTheme={props.onSetTheme}
+        onSetLocale={props.onSetLocale}
       />
 
       <main className="settings-main">
