@@ -10,6 +10,8 @@ import type { CompilationGraph, NlePicturePlacementPart, Occurrence } from "./ty
 import {
   compileHtmlPictureProgram,
   HtmlPictureCompilation,
+  isHtmlCanvasVisual,
+  isHtmlShaderVisual,
   type HtmlCanvas,
   type HtmlFrameRate,
   type HtmlFrameSpan,
@@ -113,7 +115,7 @@ function children(element: HtmlPictureElement): readonly HtmlPictureElement[] {
   if (element.kind === "box") return element.children;
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer" || element.kind === "spatial") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   if (element.kind === "program") return element.slots.map(slot => slot.element);
   return [];
@@ -138,7 +140,17 @@ function indexTemplate(graph: CompilationGraph, input: HtmlPictureProgramInput, 
 }
 function shape(value: unknown): string | undefined {
   return JSON.stringify(value, (key, value: unknown) => {
-    if (key === "visual") return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined, spatial: (value as HtmlVisual | null)?.spatial };
+    if (key === "visual") {
+      if (value !== null && typeof value === "object" && "kind" in value) {
+        const kind = (value as { kind?: string }).kind;
+        if (kind === "canvas") return { kind: "canvas", temporal: (value as { temporal?: unknown }).temporal };
+        if (kind === "shader" && "shader" in value) {
+          const s = (value as { shader: { evaluate?: string; passes: readonly { id: string; fragment: string }[] } }).shader;
+          return { kind: "shader", evaluate: s.evaluate, passes: s.passes.map(p => [p.id, p.fragment]) };
+        }
+      }
+      return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined, spatial: (value as HtmlVisual | null)?.spatial };
+    }
     if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "state" in value)) {
       const s = value as { evaluate?: string };
       return { evaluate: s.evaluate };
@@ -195,9 +207,15 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     if (node.kind === "use") {
       const content = selected.occurrences[node.occurrence]!.content;
       if (content.kind !== "visual") return undefined;
-      replacements.set(id, { ...element, program: content.visual } as HtmlPictureElement);
+      if (isHtmlShaderVisual(content.visual)) {
+        replacements.set(id, { ...element, shader: content.visual.shader,
+          ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }) } as HtmlPictureElement);
+      } else {
+        replacements.set(id, { ...element, program: content.visual } as HtmlPictureElement);
+      }
     } else if (node.kind === "rgb-transfer") replacements.set(id, { ...element, transfer: node.transfer } as HtmlPictureElement);
     else if (node.kind === "spatial") replacements.set(id, { ...element, spatial: node.spatial } as HtmlPictureElement);
+    else if (node.kind === "temporal") replacements.set(id, { ...element, temporal: node.temporal } as HtmlPictureElement);
     else if (node.kind === "shader") replacements.set(id, { ...element, shader: node.shader } as HtmlPictureElement);
     else if (node.kind === "apply") replacements.set(id, { ...element, program: node.visual } as HtmlPictureElement);
     else if (node.kind === "remap") {
@@ -214,7 +232,7 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     if (value.kind === "box") value = { ...value, children: value.children.map(visit) };
     else if (value.kind === "alpha-mask") value = { ...value, content: visit(value.content), matte: visit(value.matte) };
     else if (value.kind === "alpha-mix") value = { ...value, content: visit(value.content), effect: visit(value.effect), matte: visit(value.matte) };
-    else if (value.kind === "rgb-transfer" || value.kind === "spatial") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "rgb-transfer" || value.kind === "spatial" || value.kind === "temporal") value = { ...value, content: visit(value.content) };
     else if (value.kind === "shader") value = { ...value, inputs: value.inputs.map(entry => ({ ...entry, element: visit(entry.element) })) };
     else if (value.kind === "program") value = { ...value, slots: value.slots.map(slot => ({ ...slot, element: visit(slot.element) })) };
     elements.set(value.id, { ...elements.get(value.id)!, element: value });
@@ -360,6 +378,7 @@ export function compilePicture(
     };
     const mediaElement = (
       media: ResolvedMedia,
+      assetPath: string | undefined,
       elementId: string,
       domain: LocalSpatialDomain,
       read: ReturnType<typeof readPicture>,
@@ -380,6 +399,7 @@ export function compilePicture(
       return {
         kind: "video",
         id: elementId,
+        ...(assetPath === undefined ? {} : { assetPath }),
         spans,
         style: [...domainStyle(domain), { name: "object-fit", value: "fill" }],
         resource: media.resource,
@@ -414,7 +434,10 @@ export function compilePicture(
         }
         else if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [element.content.id] };
         else if (element.kind === "spatial") geometry = { kind: "union", reference, inputs: [element.content.id] };
-        else if (element.kind === "shader") geometry = { kind: "union", reference, inputs: element.inputs.map(entry => entry.element.id) };
+        else if (element.kind === "temporal") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "shader") geometry = element.inputs.length === 0
+          ? { kind: "leaf", reference }
+          : { kind: "union", reference, inputs: element.inputs.map(entry => entry.element.id) };
         else if (element.kind === "alpha-mask") geometry = { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
         else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
         else if (element.kind === "box") {
@@ -483,20 +506,42 @@ export function compilePicture(
           spans: intersectSpans(fullRead.spans, visible),
           ...(fullRead.samples === undefined ? {} : { samples: framesInSpans(fullRead.samples, visible) }) };
         if (content.kind === "media") {
-          return mediaElement(content.media, elementId, domain, read,
+          return mediaElement(content.media, content.assetPath, elementId, domain, read,
             picture?.kind === "signal" ? picture.reconstruction : undefined);
         }
         bindings.set(elementId, { path, node: nodeId, occurrence: occurrence.id });
+        const buildSourceTimes = () => Object.fromEntries(read.activeFrames.map((at, index) => {
+          const source = read.samples?.[index];
+          return [at.frame, source === undefined ? exactTemporalZero() : projectNleTime(source.position)];
+        }));
+        if (isHtmlCanvasVisual(content.visual)) {
+          return {
+            kind: "canvas" as const,
+            id: elementId,
+            spans: read.spans,
+            style: domainStyle(domain),
+            program: content.visual,
+            sourceTimes: buildSourceTimes(),
+          };
+        }
+        if (isHtmlShaderVisual(content.visual)) {
+          return {
+            kind: "shader" as const,
+            id: elementId,
+            spans: read.spans,
+            style: domainStyle(domain),
+            inputs: [],
+            shader: content.visual.shader,
+            sourceTimes: buildSourceTimes(),
+            ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }),
+          };
+        }
         const element = {
           kind: "program" as const, id: elementId, spans: read.spans, style: domainStyle(domain),
           program: content.visual, slots: [],
         };
         if (content.visual.setup === undefined) return element;
-        const sourceTimes = Object.fromEntries(read.activeFrames.map((at, index) => {
-          const source = read.samples?.[index];
-          return [at.frame, source === undefined ? exactTemporalZero() : projectNleTime(source.position)];
-        }));
-        return { ...element, sourceTimes };
+        return { ...element, sourceTimes: buildSourceTimes() };
       }
       if (node.kind === "over") return {
         kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: node.inputs.map(input => child(input)),
@@ -614,6 +659,13 @@ export function compilePicture(
           kind: "spatial", id: elementId, spans: visible, style: domainStyle(domain),
           content: child(node.input), spatial: node.spatial,
           ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
+      if (node.kind === "temporal") {
+        bindings.set(elementId, { path, node: nodeId });
+        return {
+          kind: "temporal", id: elementId, spans: visible, style: domainStyle(domain),
+          content: child(node.input), temporal: node.temporal,
         };
       }
       if (node.kind === "shader") {

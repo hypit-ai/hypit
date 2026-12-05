@@ -5,6 +5,8 @@ export const htmlPictureRuntime = `
 let entries=state.document.entries;
 let setups=state.document.setups;
 const setupFactories=new Map();
+const prepareFactories=new Map();
+const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
 let controlPlans=state.document.controlPlans;
 let outputFrames=state.document.outputFrames;
 const programmeFrameAt=index=>outputFrames===null?index:outputFrames[index];
@@ -53,6 +55,48 @@ const prepareRender=entry=>{
       signal:lifetime.signal,onDispose(release){if(typeof release!=="function")throw new Error("Invalid visual release.");releases.push(release);},
       resource:id=>entry.resources[id]
     };
+    if(entry.kind==='canvas'){
+      const canvas=root.querySelector('canvas')??root.appendChild(document.createElement('canvas'));
+      const canvasBaseContext={
+        ...context,
+        reference:entry.reference===undefined?undefined:Object.freeze({...entry.reference}),
+        frameRate:state.frameRate.numerator/state.frameRate.denominator
+      };
+      const installCanvas=prepared=>{
+        let setup=setupFactories.get(setups[entry.setup]);
+        if(setup===undefined){setup=new Function('canvas','data','context',setups[entry.setup]);setupFactories.set(setups[entry.setup],setup);}
+        const handle=setup(canvas,structuredClone(entry.data),Object.freeze({...canvasBaseContext,prepared}));
+        let renderFn,seekFn;
+        if(typeof handle==='function'){renderFn=handle;}
+        else if(handle&&typeof handle==='object'&&typeof handle.render==='function'){
+          renderFn=handle.render.bind(handle);
+          if(typeof handle.seek==='function')seekFn=handle.seek.bind(handle);
+          if(typeof handle.dispose==='function')releases.push(()=>handle.dispose());
+        }else{
+          throw new Error('Canvas visual setup must return a render function or { render, seek?, dispose? }.');
+        }
+        runtime.render=renderFn;
+        runtime.seek=seekFn;
+        runtime.ready=true;
+        runtime.state='ready';
+      };
+      Object.assign(runtime,{root,canvas,dispose,ready:false,state:'preparing',lastTimeSec:undefined,lastKey:undefined});
+      if(entry.prepare===undefined){
+        installCanvas(undefined);
+        runtime.readyPromise=Promise.resolve();
+      }else{
+        let prep=prepareFactories.get(setups[entry.prepare]);
+        if(prep===undefined){prep=new AsyncFunction('data','context',setups[entry.prepare]);prepareFactories.set(setups[entry.prepare],prep);}
+        runtime.readyPromise=Promise.resolve().then(()=>prep(structuredClone(entry.data),Object.freeze({...canvasBaseContext}))).then(prepared=>{
+          if(lifetime.signal.aborted)return;
+          installCanvas(prepared);
+        },error=>{
+          if(!lifetime.signal.aborted){runtime.state='failed';runtime.error=error;failures.push(error);}
+          throw error;
+        });
+      }
+      return runtime;
+    }
     if(entry.sourceTimes===undefined)Object.defineProperties(context,{
       reference:{value:entry.reference===undefined?undefined:Object.freeze({...entry.reference})},
       frameRate:{value:state.frameRate.numerator/state.frameRate.denominator},
@@ -68,7 +112,7 @@ const prepareRender=entry=>{
     if(setup===undefined){setup=new Function('root','data','context',setups[entry.setup]);setupFactories.set(setups[entry.setup],setup);}
     const render=setup(root,structuredClone(entry.data),context);
     if(typeof render!=='function')throw new Error('HTML visual setup must return a render function.');
-    return Object.assign(runtime,{root,render,dispose});
+    return Object.assign(runtime,{root,render,dispose,ready:true,state:'ready',readyPromise:Promise.resolve()});
   }catch(error){
     dispose();
     failures.push(error);
@@ -138,7 +182,10 @@ async function prepare(selection){
   document.documentElement.getBoundingClientRect();
   await document.fonts.ready;
   for(const face of document.fonts)if(face.status==='error')throw new Error('Cannot load font '+face.family);
-  if(selection===undefined||selection.length>0)activeRenders(firstFrame);
+  if(selection===undefined||selection.length>0){
+    const active=activeRenders(firstFrame);
+    await Promise.all(active.filter(entry=>entry.kind==='canvas'&&!entry.ready).map(entry=>entry.readyPromise));
+  }
   checkVisual();
 }
 const inFrame=(spans,frame)=>spans.some(span=>frame>=span.start&&frame<span.end);
@@ -155,6 +202,7 @@ function showFrame(frame){
 }
 function readTime(value){Object.freeze(value.timeBase);return Object.freeze(value);}
 function renderEntry(entry,frame){
+  if(entry.kind==='canvas')return;
   if(entry.sourceTimes===undefined){const value=entry.render(programmeFrameAt(frame));const geometry=pictureGeometry.get(entry.id);if(geometry?.geometry.kind==='effect'&&geometry.geometry.spatial==='render'){applySpatialState(geometry,value);pictureBounds(entry.id);}return;}
   const sourceTime=entry.sourceTimes[frame];
   if(sourceTime!==undefined)entry.render(readTime(sourceTime));
@@ -240,15 +288,32 @@ function seekVideo(element,time,signal){
     else if(element.readyState>=1)start();
   });
 }
-function startDecoder(entry){
-  if(entry.element.hasAttribute('src'))return;
-  entry.element.src=entry.element.dataset.hypitArtifactSrc;
+function renditionUrl(entry,options){
+  return options?.sourceRenditions?.[entry.id]?.url ?? entry.element.dataset.hypitArtifactSrc;
+}
+function isNativeSource(entry,options){
+  const rendition=options?.sourceRenditions?.[entry.id];
+  if(rendition!==undefined)return rendition.native===true;
+  return options.nativeSources.includes(entry.id);
+}
+function startDecoder(entry,options){
+  const url=renditionUrl(entry,options);
+  if(entry.element.hasAttribute('src')&&entry.activeSrc===url)return;
+  entry.activeSrc=url;
+  entry.nativeFailed=false;
+  entry.liveFrame=undefined;
+  entry.element.src=url;
 }
 async function prepareSeekSource(entry,frame,options,signal){
   const sample=entry.frames[frame];
   if(sample===null)return;
-  if(options.nativeSources.includes(entry.id)&&sample.side==='after'&&!entry.nativeFailed){
-    startDecoder(entry);
+  const url=renditionUrl(entry,options);
+  if(entry.activeSrc!==undefined&&entry.activeSrc!==url){
+    entry.nativeFailed=false;
+    entry.liveFrame=undefined;
+  }
+  if(isNativeSource(entry,options)&&sample.side==='after'&&!entry.nativeFailed){
+    startDecoder(entry,options);
     try{
       await seekVideo(entry.element,seconds(sample.position),signal);
       return {entry,source:entry.element};
@@ -270,6 +335,7 @@ function releaseDecoder(entry){
   idleDecoders.delete(entry);
   entry.warming?.controller.abort();
   entry.warming=undefined;
+  entry.activeSrc=undefined;
   if(!entry.element.hasAttribute('src'))return;
   entry.element.removeAttribute('src');
   entry.element.load();
@@ -278,7 +344,7 @@ function warmDecoder(frame,options){
   let warm;
   let nextFrame=frame+options.lookAhead+1;
   for(const entry of videos){
-    if(entry.frames[frame]!==null||entry.nativeFailed||!options.nativeSources.includes(entry.id))continue;
+    if(entry.frames[frame]!==null||entry.nativeFailed||!isNativeSource(entry,options))continue;
     for(let future=frame+1;future<Math.min(nextFrame,entry.frames.length);future++){
       if(entry.frames[future]?.side!=='after')continue;
       warm=entry;
@@ -296,7 +362,7 @@ function warmDecoder(frame,options){
       idleDecoders.delete(entry);
       if(entry.warming?.frame!==nextFrame){
         entry.warming?.controller.abort();
-        startDecoder(entry);
+        startDecoder(entry,options);
         const controller=new AbortController();
         entry.warming={frame:nextFrame,controller};
         void seekVideo(entry.element,seconds(entry.frames[nextFrame].position),controller.signal).catch(()=>{});
@@ -318,11 +384,16 @@ async function preparePlayingSource(entry,frame,options,signal){
   const next=entry.frames[frame+1];
   const rate=sample?.side==='after'&&next?.side==='after'
     ? (seconds(next.position)-seconds(sample.position))*(state.frameRate.numerator/state.frameRate.denominator) : 0;
-  if(rate>=.25&&rate<=4&&options.nativeSources.includes(entry.id)&&!entry.nativeFailed){
+  const url=renditionUrl(entry,options);
+  if(entry.activeSrc!==undefined&&entry.activeSrc!==url){
+    entry.nativeFailed=false;
+    entry.liveFrame=undefined;
+  }
+  if(rate>=.25&&rate<=4&&isNativeSource(entry,options)&&!entry.nativeFailed){
     const element=entry.element;
     entry.warming?.controller.abort();
     entry.warming=undefined;
-    startDecoder(entry);
+    startDecoder(entry,options);
     const time=seconds(sample.position);
     try{
       if(entry.liveFrame===undefined||element.seeking||Math.abs(element.currentTime-time)>.08){
@@ -373,13 +444,19 @@ async function presentFrame(frame,options,signal,playing){
     if(failed)throw failed.reason;
     showFrame(frame);
     for(const value of prepared)showPlayingSource(value);
-    for(const entry of activeRenders(frame))renderEntry(entry,frame);
+    const activeEntries=activeRenders(frame);
+    if(!playing){
+      const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
+      if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
+      signal.throwIfAborted();
+    }
+    for(const entry of activeEntries)renderEntry(entry,frame);
     warmDecoder(frame,options);
     await waitForFrame(Promise.all(frameEvents(frame,signal)),signal);
     await Promise.all([decodeImages(frame,signal),document.fonts.ready]);
     signal.throwIfAborted();
     checkVisual();
-    await getCompositor().renderFrame(frame,signal);
+    await getCompositor().renderFrame(frame,signal,options?.density??1);
   }finally{
     for(const value of prepared){
       if(value.release){
@@ -463,8 +540,10 @@ function applyProgramUpdate(update){
   const replace=new Set(Object.keys(update.nodes.upsert));
   for(const entry of next.document.entries){
     const old=oldEntries.get(entry.id);
-    if(changedSetupStyle(entry)||!old||!same(old.data,entry.data)||!same(old.resources,entry.resources)
+    if(changedSetupStyle(entry)||!old||old.kind!==entry.kind||!same(old.data,entry.data)||!same(old.resources,entry.resources)
       ||!same(old.reference,entry.reference)||setups[old?.setup]!==next.document.setups[entry.setup]
+      ||(old?.prepare===undefined?undefined:setups[old.prepare])!==(entry.prepare===undefined?undefined:next.document.setups[entry.prepare])
+      ||!same(old.temporal,entry.temporal)
       ||(old?.sourceTimes===undefined)!==(entry.sourceTimes===undefined)
       ||entry.sourceTimes===undefined&&!same(state.frameRate,next.frameRate))replace.add(entry.id);
   }
@@ -499,6 +578,7 @@ function applyProgramUpdate(update){
   }}
   const liveSetups=new Set(setups);
   for(const script of setupFactories.keys())if(!liveSetups.has(script))setupFactories.delete(script);
+  for(const script of prepareFactories.keys())if(!liveSetups.has(script))prepareFactories.delete(script);
   outputFrames=state.document.outputFrames;sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
   sourcePlans=state.sources;
   rgbTransfers=state.document.transfers;
@@ -532,7 +612,7 @@ window.__hypitFrameProgram={
   seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false);},
   playFrame(frame,options,signal){return presentFrame(frame,options,signal,true);},
   cancelFrame(){captureController?.abort(new DOMException('HTML frame demand cancelled.','AbortError'));},
-  async applyFrame(frame){
+  async applyFrame(frame,options){
     assertFrame(frame);
     const controller=new AbortController();
     captureController=controller;
@@ -542,7 +622,11 @@ window.__hypitFrameProgram={
       signal.throwIfAborted();
       await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
       signal.throwIfAborted();
-      for(const entry of activeRenders(frame))renderEntry(entry,frame);
+      const activeEntries=activeRenders(frame);
+      const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
+      if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
+      signal.throwIfAborted();
+      for(const entry of activeEntries)renderEntry(entry,frame);
       const results=await Promise.allSettled([
         ...frameEvents(frame,signal).map(value=>waitForFrame(value,signal)),
         ...videos.map(entry=>drawSourceFrame(entry,frame,signal))
@@ -553,7 +637,7 @@ window.__hypitFrameProgram={
       await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
       signal.throwIfAborted();
       checkVisual();
-      await getCompositor().renderFrame(frame,signal);
+      await getCompositor().renderFrame(frame,signal,options?.density??1);
     }finally{
       if(captureController===controller)captureController=undefined;
     }

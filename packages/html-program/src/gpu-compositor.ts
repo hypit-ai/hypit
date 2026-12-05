@@ -1,9 +1,11 @@
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureSpatialState,
   type HtmlPictureRect,
   type HtmlPictureSpatialEffect,
   type HtmlPictureSpatialState,
 } from "./picture-space.js";
+import type { PictureTemporalSemantics } from "./types.js";
 
 export type HtmlPictureBlendMode =
   | "normal"
@@ -68,6 +70,21 @@ export type HtmlPictureShaderProgram = {
   readonly spatial?: HtmlPictureSpatialEffect;
 };
 
+export type HtmlPictureTemporalProgram = {
+  /** Number of temporal samples to accumulate per output frame (2..32). */
+  readonly samples: number;
+  /** Shutter span in output frames (e.g. 0.5 = 180-degree shutter, >1 for multi-frame echo/trails). */
+  readonly shutter: number;
+  /** How the temporal window is anchored around the current frame: "centered" (default), "trailing", or "leading". */
+  readonly anchor?: "centered" | "trailing" | "leading";
+  /** Optional explicit positive weights (length === samples); normalized automatically. */
+  readonly weights?: readonly number[];
+  /** Optional exponential decay factor in (0, 1] for trailing echo/ghosting (1 = uniform). */
+  readonly decay?: number;
+  /** Combination mode: "average" (default, motion blur / temporal denoise) or "max" (light trails). */
+  readonly mode?: "average" | "max";
+};
+
 export type PictureCompositorNode =
   | {
       readonly kind: "box";
@@ -90,6 +107,12 @@ export type PictureCompositorNode =
       readonly hasSetup: boolean;
       readonly slots?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
+      readonly temporal?: PictureTemporalSemantics;
+    }
+  | {
+      readonly kind: "canvas-leaf";
+      readonly reference: HtmlPictureRect;
+      readonly temporal?: PictureTemporalSemantics;
     }
   | {
       readonly kind: "rgb-transfer";
@@ -141,7 +164,20 @@ export type PictureCompositorNode =
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
+      readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
+      readonly resources?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
+      readonly reference: HtmlPictureRect;
+    }
+  | {
+      readonly kind: "temporal";
+      readonly input: string;
+      readonly samples: number;
+      readonly shutter: number;
+      readonly anchor?: "centered" | "trailing" | "leading";
+      readonly weights?: readonly number[];
+      readonly decay?: number;
+      readonly mode?: "average" | "max";
       readonly reference: HtmlPictureRect;
     };
 
@@ -231,4 +267,32 @@ export function assertHtmlPictureShaderProgram(value: HtmlPictureShaderProgram):
     throw new Error("Picture shader evaluator must be a non-empty string.");
   }
   if (value.spatial !== undefined && value.spatial !== "render") assertHtmlPictureSpatialState(value.spatial);
+}
+
+export function assertHtmlPictureTemporalProgram(value: HtmlPictureTemporalProgram): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Picture temporal program must be an object.");
+  }
+  if (!Number.isSafeInteger(value.samples) || value.samples < 2 || value.samples > 32) {
+    throw new Error("Picture temporal samples must be an integer between 2 and 32.");
+  }
+  if (typeof value.shutter !== "number" || !Number.isFinite(value.shutter) || value.shutter <= 0 || value.shutter > 60) {
+    throw new Error("Picture temporal shutter must be a finite number in (0, 60].");
+  }
+  if (value.anchor !== undefined && !["centered", "trailing", "leading"].includes(value.anchor)) {
+    throw new Error("Picture temporal anchor must be 'centered', 'trailing', or 'leading'.");
+  }
+  if (value.mode !== undefined && !["average", "max"].includes(value.mode)) {
+    throw new Error("Picture temporal mode must be 'average' or 'max'.");
+  }
+  if (value.decay !== undefined && (typeof value.decay !== "number" || !Number.isFinite(value.decay) || value.decay <= 0 || value.decay > 1)) {
+    throw new Error("Picture temporal decay must be in (0, 1].");
+  }
+  if (value.weights !== undefined) {
+    if (!Array.isArray(value.weights) || value.weights.length !== value.samples
+      || !value.weights.every(w => typeof w === "number" && Number.isFinite(w) && w >= 0)
+      || !value.weights.some(w => w > 0)) {
+      throw new Error("Picture temporal weights must match samples length with nonnegative finite values.");
+    }
+  }
 }

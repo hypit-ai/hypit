@@ -24,14 +24,14 @@ function pictureDomain(id: string, media: ResolvedMedia): LocalSpatialDomain {
   };
 }
 
-export function resolvedMediaSource(id: string, value: ResolvedMedia): ResolvedSource {
+export function resolvedMediaSource(id: string, value: ResolvedMedia, assetPath?: string): ResolvedSource {
   assert(value.resource.address.length > 0, `Resolved Media ${id} resource address is empty.`);
   assert(value.resource.mediaType.length > 0, `Resolved Media ${id} resource media type is empty.`);
   const interpretation = sealMediaInterpretation(value.interpretation);
   const media = { resource: value.resource, interpretation };
   const picture = interpretation.picture;
   return {
-    content: { kind: "media", media },
+    content: { kind: "media", media, ...(assetPath === undefined ? {} : { assetPath }) },
     ...(picture === undefined ? {} : {
       picture: {
         spatialDomain: pictureDomain(id, media),

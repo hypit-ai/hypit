@@ -1,11 +1,14 @@
 import type { ProjectFileReads } from "@hypit/project";
 import type { NleCompilationCache } from "../compilation-cache.js";
 import {
+  assertHtmlContentVisual,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
+  assertHtmlPictureTemporalProgram,
   assertHtmlRgbTransfer,
-  assertHtmlVisual,
+  isHtmlCanvasVisual,
+  isHtmlShaderVisual,
   type HtmlLut3d,
 } from "@hypit/html-program";
 import {
@@ -120,7 +123,10 @@ export function createNleRenderResolver(
       if (Object.keys(picture).some(key => key !== "region" && key !== "visual")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
       }
-      assertHtmlVisual(picture.visual);
+      assertHtmlContentVisual(picture.visual);
+      if (picture.region === "intrinsic" && (isHtmlCanvasVisual(picture.visual) || isHtmlShaderVisual(picture.visual))) {
+        throw new Error(`NLE Item ${item.id} ${picture.visual.kind} Component requires an explicit region.`);
+      }
       rendered.set(item.id, picture);
       return picture;
     },
@@ -157,6 +163,10 @@ export function createNleRenderResolver(
           }
           if ("shader" in rendered) {
             assertHtmlPictureShaderProgram(rendered.shader);
+            return rendered;
+          }
+          if ("temporal" in rendered) {
+            assertHtmlPictureTemporalProgram(rendered.temporal);
             return rendered;
           }
           return rendered;

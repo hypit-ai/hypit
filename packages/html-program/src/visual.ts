@@ -1,5 +1,14 @@
+import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalZero } from "@hypit/temporal/algebra";
+import { assertHtmlPictureShaderProgram } from "./gpu-compositor.js";
 import { assertHtmlPictureSpatialState } from "./picture-space.js";
-import type { HtmlVisual, HtmlVisualDependency } from "./types.js";
+import type {
+  HtmlCanvasVisual,
+  HtmlContentVisual,
+  HtmlShaderVisual,
+  HtmlVisual,
+  HtmlVisualDependency,
+  PictureTemporalSemantics,
+} from "./types.js";
 
 export function htmlVisualDependencyUrl(id: string): string {
   if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,191}$/u.test(id)) throw new Error("HTML visual dependency id is invalid.");
@@ -50,6 +59,47 @@ function dependency(value: HtmlVisualDependency, index: number): void {
   }
 }
 
+export function assertPictureTemporalSemantics(value: PictureTemporalSemantics, label = "Picture temporal semantics"): void {
+  record(value, label);
+  if (value.mode === "pure") {
+    if (Object.keys(value).some(key => key !== "mode")) throw new Error(`${label} has unknown fields.`);
+    return;
+  }
+  if (value.mode === "seekable") {
+    if (Object.keys(value).some(key => key !== "mode" && key !== "seekCost")) throw new Error(`${label} has unknown fields.`);
+    if (value.seekCost !== "constant" && value.seekCost !== "linear") {
+      throw new Error(`${label} seekCost must be "constant" or "linear".`);
+    }
+    return;
+  }
+  if (value.mode === "sequential") {
+    if (Object.keys(value).some(key => key !== "mode" && key !== "preroll")) throw new Error(`${label} has unknown fields.`);
+    assertExactTemporalValue(value.preroll, `${label} preroll`);
+    if (compareExactTemporalValues(value.preroll, exactTemporalZero()) < 0) {
+      throw new Error(`${label} preroll must be nonnegative.`);
+    }
+    return;
+  }
+  throw new Error(`${label} mode is invalid.`);
+}
+
+export function isHtmlCanvasVisual(value: HtmlContentVisual): value is HtmlCanvasVisual {
+  return "kind" in value && value.kind === "canvas";
+}
+
+export function isHtmlShaderVisual(value: HtmlContentVisual): value is HtmlShaderVisual {
+  return "kind" in value && value.kind === "shader";
+}
+
+function assertDependencies(dependencies: readonly HtmlVisualDependency[] | undefined): void {
+  const identities = new Set<string>();
+  for (const [index, item] of (dependencies ?? []).entries()) {
+    dependency(item, index);
+    if (identities.has(item.id)) throw new Error(`HTML visual repeats dependency ${item.id}.`);
+    identities.add(item.id);
+  }
+}
+
 export function assertHtmlVisual(value: HtmlVisual): void {
   record(value, "HTML visual");
   if (typeof value.html !== "string") throw new Error("HTML visual html must be a string.");
@@ -58,17 +108,60 @@ export function assertHtmlVisual(value: HtmlVisual): void {
   if (value.data !== undefined) closed(value.data, "HTML visual data", new Set());
   if (value.spatial !== undefined && value.spatial !== "render") assertHtmlPictureSpatialState(value.spatial);
   if (value.spatial === "render" && value.setup === undefined) throw new Error("Dynamic Picture geometry requires setup.");
-  const identities = new Set<string>();
-  for (const [index, item] of (value.dependencies ?? []).entries()) {
-    dependency(item, index);
-    if (identities.has(item.id)) throw new Error(`HTML visual repeats dependency ${item.id}.`);
-    identities.add(item.id);
+  if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "HTML visual temporal semantics");
+  assertDependencies(value.dependencies);
+}
+
+export function assertHtmlCanvasVisual(value: HtmlCanvasVisual): void {
+  record(value, "Canvas visual");
+  if (value.kind !== "canvas") throw new Error("Canvas visual kind must be 'canvas'.");
+  if (value.html !== undefined && typeof value.html !== "string") throw new Error("Canvas visual html must be a string.");
+  if (value.prepare !== undefined && (typeof value.prepare !== "string" || value.prepare.trim().length === 0)) {
+    throw new Error("Canvas visual prepare must be a non-empty string.");
   }
+  if (typeof value.setup !== "string" || value.setup.trim().length === 0) {
+    throw new Error("Canvas visual setup must be a non-empty string.");
+  }
+  if (value.data !== undefined) closed(value.data, "Canvas visual data", new Set());
+  if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "Canvas visual temporal semantics");
+  assertDependencies(value.dependencies);
+}
+
+export function assertHtmlShaderVisual(value: HtmlShaderVisual): void {
+  record(value, "Shader visual");
+  if (value.kind !== "shader") throw new Error("Shader visual kind must be 'shader'.");
+  assertHtmlPictureShaderProgram(value.shader);
+  if (value.shader.data !== undefined) closed(value.shader.data, "Shader visual data", new Set());
+  if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "Shader visual temporal semantics");
+  assertDependencies(value.dependencies);
+}
+
+export function assertHtmlContentVisual(value: HtmlContentVisual): void {
+  record(value, "Picture visual");
+  if (isHtmlCanvasVisual(value)) { assertHtmlCanvasVisual(value); return; }
+  if (isHtmlShaderVisual(value)) { assertHtmlShaderVisual(value); return; }
+  assertHtmlVisual(value);
 }
 
 export function defineHtmlVisual(value: HtmlVisual): HtmlVisual {
   assertHtmlVisual(value);
   return structuredClone(value);
+}
+
+export function defineHtmlCanvasVisual(
+  value: Omit<HtmlCanvasVisual, "kind"> & { readonly kind?: "canvas" },
+): HtmlCanvasVisual {
+  const closed: HtmlCanvasVisual = { ...value, kind: "canvas" };
+  assertHtmlCanvasVisual(closed);
+  return structuredClone(closed);
+}
+
+export function defineHtmlShaderVisual(
+  value: Omit<HtmlShaderVisual, "kind"> & { readonly kind?: "shader" },
+): HtmlShaderVisual {
+  const closed: HtmlShaderVisual = { ...value, kind: "shader" };
+  assertHtmlShaderVisual(closed);
+  return structuredClone(closed);
 }
 
 export function placeHtmlVisualInputs(value: HtmlVisual, inputs: Readonly<Record<string, string>>): string {

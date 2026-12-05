@@ -4,9 +4,11 @@ import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/tempor
 import {
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
+  assertHtmlPictureTemporalProgram,
   type HtmlPictureBlendMode,
   type HtmlPictureShaderProgram,
   type HtmlPictureSpatialProgram,
+  type HtmlPictureTemporalProgram,
   type PictureCompositorDocument,
   type PictureCompositorNode,
 } from "./gpu-compositor.js";
@@ -14,14 +16,17 @@ import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
 import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
 import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
-import { assertHtmlVisual, placeHtmlVisualInputs } from "./visual.js";
+import { assertHtmlCanvasVisual, assertHtmlVisual, placeHtmlVisualInputs } from "./visual.js";
 import type {
   HtmlArtifact,
   HtmlCanvas,
+  HtmlCanvasVisual,
   HtmlFrameSpan,
   HtmlProgram,
   HtmlVideoSource,
   HtmlVisual,
+  HtmlVisualDependency,
+  PictureTemporalSemantics,
 } from "./types.js";
 
 export type HtmlPictureStyle = { readonly name: string; readonly value: string | number };
@@ -77,10 +82,23 @@ export type HtmlPictureElement =
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
     })
   | (HtmlPictureElementBase & {
+      readonly kind: "temporal";
+      readonly content: HtmlPictureElement;
+      readonly temporal: HtmlPictureTemporalProgram;
+    })
+  | (HtmlPictureElementBase & {
       readonly kind: "shader";
       readonly inputs: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
       readonly shader: HtmlPictureShaderProgram;
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
+      readonly dependencies?: readonly HtmlVisualDependency[];
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "canvas";
+      readonly program: HtmlCanvasVisual;
+      /** Source visuals receive only this exact time. Keys use local sample indices. */
+      readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "program";
@@ -97,6 +115,7 @@ export type HtmlPictureElement =
     })
   | (HtmlPictureElementBase & {
       readonly kind: "video";
+      readonly assetPath?: string;
       readonly resource: MediaResource;
       readonly streamIndex: number;
       readonly presentationStart: ExactTemporalValue;
@@ -127,11 +146,14 @@ export type HtmlPictureDocument = {
   readonly compositor: PictureCompositorDocument;
   readonly entries: readonly {
     readonly id: string;
+    readonly kind?: "html" | "canvas";
     readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     readonly controls?: Readonly<Record<string, number>>;
     readonly data?: unknown;
     readonly reference?: HtmlPictureRect;
+    readonly prepare?: number;
     readonly setup: number;
+    readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[];
   readonly setups: readonly string[];
@@ -246,9 +268,18 @@ function collectArtifacts(root: HtmlPictureElement): {
     if (element.kind === "box") element.children.forEach(visit);
     else if (element.kind === "alpha-mask") { visit(element.content); visit(element.matte); }
     else if (element.kind === "alpha-mix") { visit(element.content); visit(element.effect); visit(element.matte); }
-    else if (element.kind === "rgb-transfer" || element.kind === "spatial") visit(element.content);
-    else if (element.kind === "shader") element.inputs.forEach(input => visit(input.element));
-    else if (element.kind === "program") {
+    else if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") visit(element.content);
+    else if (element.kind === "shader") {
+      for (const dependency of element.dependencies ?? []) {
+        add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
+      }
+      element.inputs.forEach(input => visit(input.element));
+    } else if (element.kind === "canvas") {
+      assertHtmlCanvasVisual(element.program);
+      for (const dependency of element.program.dependencies ?? []) {
+        add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
+      }
+    } else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       for (const dependency of element.program.dependencies ?? []) {
         add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
@@ -338,10 +369,25 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       assertHtmlPictureSpatialProgram(element.spatial);
       validate(element.content);
       validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "temporal") {
+      assertHtmlPictureTemporalProgram(element.temporal);
+      validate(element.content);
     } else if (element.kind === "shader") {
       assertHtmlPictureShaderProgram(element.shader);
       element.inputs.forEach(entry => validate(entry.element));
+      for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
+        assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
+          `HTML Picture ${element.id} source sampling index is invalid.`);
+        assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
+      }
       validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "canvas") {
+      assertHtmlCanvasVisual(element.program);
+      for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
+        assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
+          `HTML Picture ${element.id} source sampling index is invalid.`);
+        assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
+      }
     } else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       if (element.program.spatial !== undefined) assert(element.sourceTimes === undefined && element.geometry?.kind === "effect"
@@ -388,11 +434,14 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   const drawableVisualAssets: { readonly id: string; readonly urls: readonly string[] }[] = [];
   const programs: {
     readonly id: string;
+    readonly kind?: "html" | "canvas";
     readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     readonly controls?: Readonly<Record<string, number>>;
     readonly data?: unknown;
     readonly reference?: HtmlPictureRect;
+    readonly prepare?: number;
     readonly setup: number;
+    readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[] = [];
   const styles: Record<string, string> = Object.create(null);
@@ -533,9 +582,26 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       };
       return `<div ${common}>${content}</div>`;
     }
+    if (element.kind === "temporal") {
+      const content = render(element.content);
+      compositorNodes[domId] = {
+        kind: "temporal",
+        input: htmlPictureElementId(element.content.id),
+        samples: element.temporal.samples,
+        shutter: element.temporal.shutter,
+        ...(element.temporal.anchor !== undefined ? { anchor: element.temporal.anchor } : {}),
+        ...(element.temporal.weights !== undefined ? { weights: element.temporal.weights } : {}),
+        ...(element.temporal.decay !== undefined ? { decay: element.temporal.decay } : {}),
+        ...(element.temporal.mode !== undefined ? { mode: element.temporal.mode } : {}),
+        reference,
+      };
+      return `<div ${common}>${content}</div>`;
+    }
     if (element.kind === "shader") {
       const childMarkup = element.inputs.map(entry => render(entry.element)).join("");
       const controls = internControls(element.controlPositions);
+      const resources = element.dependencies === undefined || element.dependencies.length === 0 ? undefined
+        : Object.fromEntries(element.dependencies.map(dependency => [dependency.id, artifactUrl(dependency.resource)]));
       compositorNodes[domId] = {
         kind: "shader",
         inputs: Object.fromEntries(element.inputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
@@ -550,10 +616,44 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(element.shader.evaluate !== undefined ? { evaluate: intern(evaluators, element.shader.evaluate) } : {}),
         ...(element.shader.data !== undefined ? { data: element.shader.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
+        ...(element.sourceTimes !== undefined ? { sourceTimes: element.sourceTimes } : {}),
+        ...(resources !== undefined ? { resources } : {}),
         ...(element.shader.spatial !== undefined ? { spatial: element.shader.spatial } : {}),
         reference,
       };
       return `<div ${common}>${childMarkup}</div>`;
+    }
+    if (element.kind === "canvas") {
+      const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
+        [dependency.id, artifactUrl(dependency.resource)]));
+      for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
+        fontRules.add(fontRule(dependency, artifactUrl(dependency.resource)));
+      }
+      programs.push({
+        id: domId,
+        kind: "canvas",
+        reference,
+        ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
+        ...(element.program.data === undefined ? {} : { data: element.program.data }),
+        ...(element.program.prepare === undefined ? {} : { prepare: intern(setups, element.program.prepare) }),
+        setup: intern(setups, element.program.setup),
+        ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
+        resources,
+      });
+      compositorNodes[domId] = {
+        kind: "canvas-leaf",
+        reference,
+        ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
+      };
+      const fragment = (element.program.html ?? "<canvas></canvas>").replace(
+        /hypit-dependency:\/\/([^\s"'<>]+)/gu,
+        (_value, dependencyId: string) => {
+          const dependency = (element.program.dependencies ?? []).find((entry) => entry.id === decodeURIComponent(dependencyId));
+          assert(dependency !== undefined, `Canvas visual ${element.id} references undeclared dependency ${dependencyId}.`);
+          return artifactUrl(dependency.resource);
+        },
+      );
+      return `<div ${common}>${fragment}</div>`;
     }
     if (element.kind === "program") {
       const slots = Object.fromEntries(element.slots.map((slot) => [slot.name, render(slot.element)]));
@@ -588,6 +688,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           slots: Object.fromEntries(element.slots.map(slot => [slot.name, htmlPictureElementId(slot.element.id)])),
         } : {}),
         ...(element.program.spatial !== undefined ? { spatial: element.program.spatial } : {}),
+        ...(element.program.temporal !== undefined ? { temporal: element.program.temporal } : {}),
       };
       const fragment = placeHtmlVisualInputs(element.program, slots).replace(
         /hypit-dependency:\/\/([^\s"'<>]+)/gu,
@@ -609,6 +710,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     videoSources.push({
       id: sourceId,
       elementId: domId,
+      ...(element.assetPath === undefined ? {} : { assetPath: element.assetPath }),
       resource: structuredClone(element.resource),
       streamIndex: element.streamIndex,
       presentationStart: structuredClone(element.presentationStart),
@@ -654,7 +756,7 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
   if (element.kind === "program") return element.slots.map(slot => slot.element);
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer" || element.kind === "spatial") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   return [];
 }
@@ -664,7 +766,7 @@ function ownElement(element: HtmlPictureElement): HtmlPictureElement {
   const placeholder = (child: HtmlPictureElement): HtmlPictureElement => ({ kind: "box", id: child.id, spans: [], style: [], children: [] });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
   if (element.kind === "program") return { ...element, slots: element.slots.map(slot => ({ ...slot, element: placeholder(slot.element) })) };
-  if (element.kind === "rgb-transfer" || element.kind === "spatial") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
   if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
   return element;
 }
@@ -703,7 +805,9 @@ export class HtmlPictureCompilation {
 
   #own(element: HtmlPictureElement, add: boolean): void {
     if (element.spans.length === 0) return;
-    const dependencies = element.kind === "program" ? element.program.dependencies ?? [] : [];
+    const dependencies = element.kind === "program" || element.kind === "canvas"
+      ? element.program.dependencies ?? []
+      : element.kind === "shader" ? element.dependencies ?? [] : [];
     const resources = element.kind === "image" || element.kind === "video"
       ? [{ resource: element.resource, ...(element.kind === "image" ? { picture: element.picture } : {}) }]
       : dependencies.map(value => ({ resource: value.resource, ...(value.kind === "picture" ? { picture: value.picture } : {}) }));
@@ -740,12 +844,17 @@ export class HtmlPictureCompilation {
     const compiled: { element: HtmlPictureElement; previous: HtmlPictureElement; fragment: HtmlProgram }[] = [];
     for (const [id, element] of replacements) {
       const record = this.#elements.get(id);
-      if (record === undefined || !["box", "program", "rgb-transfer", "spatial", "shader"].includes(element.kind)
+      if (record === undefined || !["box", "program", "canvas", "rgb-transfer", "spatial", "temporal", "shader"].includes(element.kind)
         || record.element.kind !== element.kind
         || JSON.stringify(elementChildren(record.element).map(child => child.id)) !== JSON.stringify(elementChildren(element).map(child => child.id))) return this.#reset(input);
       if (element.kind === "program" && record.element.kind === "program"
         && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+      if (element.kind === "canvas" && record.element.kind === "canvas"
+        && (element.program.setup !== record.element.program.setup
+          || element.program.prepare !== record.element.program.prepare
+          || JSON.stringify(element.program.temporal) !== JSON.stringify(record.element.program.temporal)
+          || element.sourceTimes !== record.element.sourceTimes)) return this.#reset(input);
       if (element.kind === "rgb-transfer" && record.element.kind === "rgb-transfer"
         && (element.evaluate !== record.element.evaluate
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
@@ -825,8 +934,11 @@ export class HtmlPictureCompilation {
         const next = { ...transforms }; if (transform === undefined) delete next[id]; else next[id] = transform; transforms = next;
       }
       this.#own(previous, false); this.#own(element, true);
-      const previousFonts = previous.kind === "program" ? (previous.program.dependencies ?? []).flatMap(dependency =>
-        dependency.kind === "font" ? [htmlPictureElementId(fontRule(dependency, htmlArtifactUrl(`artifact-${htmlPictureElementId(resourceKey(dependency.resource))}`)))] : []) : [];
+      const previousDeps = previous.kind === "program" || previous.kind === "canvas"
+        ? previous.program.dependencies ?? []
+        : previous.kind === "shader" ? previous.dependencies ?? [] : [];
+      const previousFonts = previousDeps.flatMap(dependency =>
+        dependency.kind === "font" ? [htmlPictureElementId(fontRule(dependency, htmlArtifactUrl(`artifact-${htmlPictureElementId(resourceKey(dependency.resource))}`)))] : []);
       for (const key of previousFonts) if (this.#fontOwners.get(key)?.size === 0 && styles[key] !== undefined) {
         const next = { ...styles }; delete next[key]; styles = next; this.#fontOwners.delete(key);
       }
@@ -839,7 +951,12 @@ export class HtmlPictureCompilation {
         const index = entries.findIndex(value => value.id === id);
         if (index >= 0) {
           const prior = entries[index]!;
-          const replacement = { ...entry, setup: prior.setup, ...(prior.controls === undefined ? {} : { controls: prior.controls }) };
+          const replacement = {
+            ...entry,
+            setup: prior.setup,
+            ...(prior.prepare === undefined ? {} : { prepare: prior.prepare }),
+            ...(prior.controls === undefined ? {} : { controls: prior.controls }),
+          };
           const next = [...entries]; next[index] = replacement; entries = next;
         } else entries = [...entries, entry];
       } else if (entries.some(value => value.id === id)) {
@@ -854,7 +971,9 @@ export class HtmlPictureCompilation {
     }
     // A changed record can stop contributing to a still-shared resource's time coverage.
     for (const { previous } of compiled) {
-      const dependencies = previous.kind === "program" ? previous.program.dependencies ?? [] : [];
+      const dependencies = previous.kind === "program" || previous.kind === "canvas"
+        ? previous.program.dependencies ?? []
+        : previous.kind === "shader" ? previous.dependencies ?? [] : [];
       for (const { resource } of dependencies) dirtyArtifacts.add(`artifact-${htmlPictureElementId(resourceKey(resource))}`);
     }
     for (const id of dirtyArtifacts) {

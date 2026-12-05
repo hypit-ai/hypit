@@ -269,6 +269,8 @@ uniform vec4 u_reference;
 uniform vec4 u_region;
 uniform float u_frame;
 uniform float u_time;
+uniform float u_source_time;
+uniform float u_density;
 `;
 
 export const pictureCompositorRuntime = String.raw`
@@ -507,6 +509,7 @@ function createPictureCompositor(canvas) {
   const imageTextures = new Map();
   const videoTextures = new Map();
   const leafTextures = new Map();
+  const canvasTextures = new Map();
   const customPrograms = new Map();
   const evaluatorCache = new Map();
 
@@ -727,6 +730,75 @@ function createPictureCompositor(canvas) {
     return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
   }
 
+  function exactTimeFromSeconds(sec) {
+    const base = 1000000;
+    return Object.freeze({ ticks: String(Math.round(Math.max(0, sec) * base)), timeBase: Object.freeze({ numerator: 1, denominator: base }) });
+  }
+
+  function renderCanvasLeaf(nodeId, node, frame, density, signal) {
+    const leaf = rendersById.get(nodeId);
+    const cached = canvasTextures.get(nodeId);
+    if (!leaf || !leaf.ready) {
+      if (cached) return { fbo: null, tex: cached.tex, width: cached.width, height: cached.height, region: node.reference, pooled: false };
+      return null;
+    }
+    const refW = node.reference.width, refH = node.reference.height;
+    let pw = Math.max(1, Math.round(refW * density));
+    let ph = Math.max(1, Math.round(refH * density));
+    if (pw > maxTexSize || ph > maxTexSize) {
+      const k = Math.min(maxTexSize / pw, maxTexSize / ph);
+      pw = Math.max(1, Math.floor(pw * k));
+      ph = Math.max(1, Math.floor(ph * k));
+    }
+    const effectiveDensity = pw / refW;
+    const df = Math.max(0, Math.min(Math.max(0, state.frameCount - 1), Math.round(frame)));
+    const dt = state.frameRate.denominator / state.frameRate.numerator;
+    const baseTime = leaf.sourceTimes?.[df] ?? {
+      ticks: String(BigInt(programmeFrameAt(df)) * BigInt(state.frameRate.denominator)),
+      timeBase: { numerator: 1, denominator: state.frameRate.numerator },
+    };
+    const rawTime = Math.abs(frame - df) > 1e-6
+      ? exactTimeFromSeconds(Math.max(0, seconds(baseTime) + (frame - df) * dt))
+      : baseTime;
+    const tSec = seconds(rawTime);
+    const timeKey = rawTime.ticks + '/' + rawTime.timeBase.numerator + '/' + rawTime.timeBase.denominator;
+    const temporal = leaf.temporal ?? node.temporal ?? { mode: 'pure' };
+    const cacheKey = timeKey + '|' + pw + 'x' + ph;
+    if (temporal.mode === 'pure' && cached && cached.key === cacheKey) {
+      return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
+    }
+    const c = leaf.canvas;
+    if (c.width !== pw) c.width = pw;
+    if (c.height !== ph) c.height = ph;
+    if (temporal.mode === 'seekable') {
+      if (leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5) {
+        leaf.seek?.(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }));
+      }
+      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
+    } else if (temporal.mode === 'sequential') {
+      const needsPreroll = leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5;
+      if (needsPreroll) {
+        const prerollSec = Math.max(0, seconds(temporal.preroll));
+        const startSec = Math.max(0, tSec - prerollSec);
+        leaf.seek?.(exactTimeFromSeconds(startSec));
+        const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
+        for (let i = 0; i < steps; i++) {
+          signal?.throwIfAborted();
+          leaf.render(exactTimeFromSeconds(startSec + i * dt), effectiveDensity);
+        }
+      }
+      signal?.throwIfAborted();
+      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
+    } else {
+      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
+    }
+    leaf.lastTimeSec = tSec;
+    const tex = cached ? cached.tex : gl.createTexture();
+    uploadDomTexture(tex, c);
+    canvasTextures.set(nodeId, { tex, key: cacheKey, width: pw, height: ph });
+    return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
+  }
+
   function getCustomProgram(shaderIndex) {
     const src = state.document.compositor.shaders[shaderIndex];
     let entry = customPrograms.get(src);
@@ -754,12 +826,35 @@ function createPictureCompositor(canvas) {
     const context = Object.freeze({
       reference: Object.freeze({ ...node.reference }),
       frameRate: state.frameRate.numerator / state.frameRate.denominator,
+      resource(id) {
+        return node.resources?.[id];
+      },
       controlPosition(name, frame) {
         const indexInPlans = node.controls?.[name];
         const values = indexInPlans === undefined ? undefined : controlPlans[indexInPlans];
         if (values === undefined) throw new Error('Undeclared Control ' + name);
-        const idx = sampleIndices === null ? Math.max(0, Math.min(values.length - 1, Math.floor(frame))) : sampleIndices.get(Math.floor(frame));
-        return idx === undefined ? undefined : values[idx] ?? undefined;
+        if (sampleIndices === null) {
+          const clamped = Math.max(0, Math.min(values.length - 1, frame));
+          const f0 = Math.floor(clamped);
+          const f1 = Math.min(values.length - 1, Math.ceil(clamped));
+          const v0 = values[f0];
+          const v1 = values[f1];
+          if (f0 === f1 || !v0 || !v1) return v0 ?? undefined;
+          const frac = clamped - f0;
+          const s0 = seconds(v0), s1 = seconds(v1);
+          return exactTimeFromSeconds(s0 + (s1 - s0) * frac);
+        }
+        const f0 = Math.floor(frame), f1 = Math.ceil(frame);
+        const i0 = sampleIndices.get(f0);
+        if (i0 === undefined) return undefined;
+        const v0 = values[i0];
+        if (f0 === f1 || !v0) return v0 ?? undefined;
+        const i1 = sampleIndices.get(f1);
+        const v1 = i1 === undefined ? undefined : values[i1];
+        if (!v1) return v0;
+        const frac = frame - f0;
+        const s0 = seconds(v0), s1 = seconds(v1);
+        return exactTimeFromSeconds(s0 + (s1 - s0) * frac);
       },
     });
     const factory = new Function('data', 'context', script);
@@ -770,7 +865,7 @@ function createPictureCompositor(canvas) {
   }
 
   // Drawing primitives
-  function drawQuad(targetFbo, targetRegion, targetW, targetH, tex, quadRect, worldMatrix, opacity, clipRect, toScreen) {
+  function drawQuad(targetFbo, targetRegion, targetW, targetH, tex, quadRect, worldMatrix, opacity, clipRect, toScreen, blendMode) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
     gl.viewport(0, 0, targetW, targetH);
     gl.useProgram(blitProg);
@@ -790,8 +885,18 @@ function createPictureCompositor(canvas) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform1i(blitLoc.u_tex, 0);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (blendMode === 'add') {
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.ONE);
+    } else if (blendMode === 'max') {
+      gl.blendEquation(gl.MAX);
+      gl.blendFunc(gl.ONE, gl.ONE);
+    } else {
+      gl.blendEquation(gl.FUNC_ADD);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 6);
+    if (blendMode === 'max') gl.blendEquation(gl.FUNC_ADD);
     gl.disable(gl.BLEND);
   }
 
@@ -947,52 +1052,97 @@ function createPictureCompositor(canvas) {
     return rect;
   }
 
-  async function renderFrame(frame, signal) {
+  function temporalSampleSchedule(node, centerFrame) {
+    const count = node.samples;
+    const shutter = node.shutter;
+    const anchor = node.anchor ?? 'centered';
+    const offsets = [];
+    for (let i = 0; i < count; i++) {
+      const u = count === 1 ? 0 : i / (count - 1);
+      if (anchor === 'trailing') offsets.push(-shutter * (1 - u));
+      else if (anchor === 'leading') offsets.push(shutter * u);
+      else offsets.push((u - 0.5) * shutter);
+    }
+    let weights;
+    if (Array.isArray(node.weights) && node.weights.length === count) {
+      const sum = node.weights.reduce((a, b) => a + b, 0) || 1;
+      weights = node.weights.map(w => w / sum);
+    } else if (node.decay !== undefined && node.decay < 1) {
+      const raw = offsets.map(off => Math.pow(node.decay, Math.abs(off)));
+      const sum = raw.reduce((a, b) => a + b, 0) || 1;
+      weights = raw.map(w => w / sum);
+    } else {
+      weights = new Array(count).fill(1 / count);
+    }
+    return offsets.map((off, i) => ({
+      sampleFrame: Math.max(0, Math.min(state.frameCount - 1, centerFrame + off)),
+      weight: weights[i],
+    }));
+  }
+
+  async function renderFrame(frame, signal, outputDensity = 1) {
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
     const { width: canvasW, height: canvasH, background, alpha } = state.canvas;
+    const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
+      ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
+    const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
+    const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+    const rootDensity = pixelW / canvasW;
 
-    const pFrame = programmeFrameAt(frame);
-    const timeSec = pFrame * state.frameRate.denominator / state.frameRate.numerator;
+    const pFrameAt = f => {
+      if (outputFrames === null) return f;
+      const clamped = Math.max(0, Math.min(outputFrames.length - 1, f));
+      const f0 = Math.floor(clamped), f1 = Math.min(outputFrames.length - 1, Math.ceil(clamped));
+      return f0 === f1 ? outputFrames[f0] : outputFrames[f0] + (outputFrames[f1] - outputFrames[f0]) * (clamped - f0);
+    };
+    const nearestDiscrete = f => Math.max(0, Math.min(state.frameCount - 1, Math.round(f)));
+    const timeSecAt = f => pFrameAt(f) * state.frameRate.denominator / state.frameRate.numerator;
     const evalCache = new Map();
     const supportCache = new Map();
     const activeSnapshots = new Map();
 
-    function evalDynamic(nodeId, node) {
-      if (evalCache.has(nodeId)) return evalCache.get(nodeId);
+    function evalDynamic(nodeId, node, f = frame) {
+      const cacheKey = f === frame ? nodeId : nodeId + '@' + f;
+      if (evalCache.has(cacheKey)) return evalCache.get(cacheKey);
+      const pf = pFrameAt(f);
       let result = null;
       if (node.kind === 'spatial') {
         const fn = getEvaluator(nodeId, node);
-        result = fn ? fn(pFrame) : (node.state ?? {});
+        result = fn ? fn(pf) : (node.state ?? {});
       } else if (node.kind === 'shader') {
         const fn = getEvaluator(nodeId, node);
-        const dyn = fn ? fn(pFrame) : {};
+        const df = nearestDiscrete(f);
+        const sourceTime = node.sourceTimes?.[df];
+        const dyn = fn ? fn(sourceTime !== undefined ? exactTimeFromSeconds(seconds(sourceTime) + (f - df) * state.frameRate.denominator / state.frameRate.numerator) : pf, rootDensity) : {};
         result = {
           uniforms: { ...(node.uniforms ?? {}), ...(dyn?.uniforms ?? {}) },
           spatial: dyn?.spatial ?? (node.spatial && node.spatial !== 'render' ? node.spatial : undefined),
         };
       } else if (node.kind === 'rgb-transfer') {
         const fn = getEvaluator(nodeId, node);
-        result = fn ? fn(pFrame) : null;
+        result = fn ? fn(pf) : null;
       } else if (node.kind === 'html-leaf' && node.spatial === 'render') {
         const record = pictureGeometry.get(nodeId);
         result = record?.state ?? {};
       }
-      evalCache.set(nodeId, result);
+      evalCache.set(cacheKey, result);
       return result;
     }
 
-    function nodeSupport(nodeId) {
-      if (supportCache.has(nodeId)) return supportCache.get(nodeId);
+    function nodeSupport(nodeId, f = frame) {
+      const cacheKey = f === frame ? nodeId : nodeId + '@' + f;
+      if (supportCache.has(cacheKey)) return supportCache.get(cacheKey);
       const node = comp.nodes[nodeId];
-      if (!node || !isNodeActive(nodeId, frame)) { const e = rectEmpty(); supportCache.set(nodeId, e); return e; }
+      const df = nearestDiscrete(f);
+      if (!node || !isNodeActive(nodeId, df)) { const e = rectEmpty(); supportCache.set(cacheKey, e); return e; }
       let rect;
-      if (node.kind === 'image' || node.kind === 'video') {
+      if (node.kind === 'image' || node.kind === 'video' || node.kind === 'canvas-leaf') {
         rect = node.reference;
       } else if (node.kind === 'html-leaf') {
         if (node.slots && Object.keys(node.slots).length > 0) {
-          rect = rectUnion(Object.values(node.slots).map(nodeSupport));
-          const sp = node.spatial === 'render' ? evalDynamic(nodeId, node) : (node.spatial ?? {});
+          rect = rectUnion(Object.values(node.slots).map(cid => nodeSupport(cid, f)));
+          const sp = node.spatial === 'render' ? evalDynamic(nodeId, node, f) : (node.spatial ?? {});
           if (sp?.includeReference) rect = rectUnion([rect, node.reference]);
           if (sp?.outset) rect = rectExpand(rect, sp.outset);
           if (sp?.clip === 'reference') rect = rectIntersect(rect, node.reference);
@@ -1002,21 +1152,24 @@ function createPictureCompositor(canvas) {
         }
       } else if (node.kind === 'raster-reference') {
         const mix = comp.nodes[node.snapshot];
-        rect = mix && mix.kind === 'alpha-mix' ? nodeSupport(mix.content) : rectEmpty();
+        rect = mix && mix.kind === 'alpha-mix' ? nodeSupport(mix.content, f) : rectEmpty();
       } else if (node.kind === 'crop') {
-        rect = rectIntersect(nodeSupport(node.input), node.rect);
+        rect = rectIntersect(nodeSupport(node.input, f), node.rect);
       } else if (node.kind === 'remap') {
-        rect = projectPicture(nodeSupport(node.input), node.matrix);
+        rect = projectPicture(nodeSupport(node.input, f), node.matrix);
       } else if (node.kind === 'rgb-transfer') {
-        rect = nodeSupport(node.input);
+        rect = nodeSupport(node.input, f);
+      } else if (node.kind === 'temporal') {
+        const schedule = temporalSampleSchedule(node, f);
+        rect = rectUnion(schedule.map(s => nodeSupport(node.input, s.sampleFrame)));
       } else if (node.kind === 'alpha-mask') {
-        rect = node.invert ? nodeSupport(node.content) : rectIntersect(nodeSupport(node.content), nodeSupport(node.matte));
+        rect = node.invert ? nodeSupport(node.content, f) : rectIntersect(nodeSupport(node.content, f), nodeSupport(node.matte, f));
       } else if (node.kind === 'alpha-mix') {
-        rect = rectUnion([nodeSupport(node.content), nodeSupport(node.effect)]);
+        rect = rectUnion([nodeSupport(node.content, f), nodeSupport(node.effect, f)]);
       } else if (node.kind === 'box') {
         if (node.opacity !== undefined && node.opacity <= 0) rect = rectEmpty();
         else {
-          rect = rectUnion(node.children.map(nodeSupport));
+          rect = rectUnion(node.children.map(cid => nodeSupport(cid, f)));
           if (node.clip) rect = rectIntersect(rect, node.reference);
           if (node.matrix) rect = projectPicture(rect, node.matrix);
           else if (node.scale !== undefined || node.offset !== undefined) {
@@ -1026,10 +1179,10 @@ function createPictureCompositor(canvas) {
           }
         }
       } else if (node.kind === 'spatial') {
-        const ev = evalDynamic(nodeId, node) ?? {};
+        const ev = evalDynamic(nodeId, node, f) ?? {};
         if (ev.opacity !== undefined && ev.opacity <= 0) rect = rectEmpty();
         else {
-          rect = nodeSupport(node.input);
+          rect = nodeSupport(node.input, f);
           if (ev.includeReference) rect = rectUnion([rect, node.reference]);
           if (ev.outset) rect = rectExpand(rect, ev.outset);
           const clipRect = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
@@ -1037,9 +1190,10 @@ function createPictureCompositor(canvas) {
           if (ev.transform) rect = projectPicture(rect, ev.transform);
         }
       } else if (node.kind === 'shader') {
-        const ev = evalDynamic(nodeId, node);
+        const ev = evalDynamic(nodeId, node, f);
         const sp = ev?.spatial ?? {};
-        rect = rectUnion(Object.values(node.inputs).map(nodeSupport));
+        const inputIds = Object.values(node.inputs);
+        rect = inputIds.length === 0 ? node.reference : rectUnion(inputIds.map(cid => nodeSupport(cid, f)));
         if (sp.includeReference) rect = rectUnion([rect, node.reference]);
         for (const pass of node.passes) if (pass.outset) rect = rectExpand(rect, pass.outset);
         if (sp.outset) rect = rectExpand(rect, sp.outset);
@@ -1049,7 +1203,7 @@ function createPictureCompositor(canvas) {
       } else {
         rect = rectEmpty();
       }
-      supportCache.set(nodeId, rect);
+      supportCache.set(cacheKey, rect);
       return rect;
     }
 
@@ -1067,24 +1221,49 @@ function createPictureCompositor(canvas) {
       return { region: { x, y, width: w / d, height: h / d }, width: w, height: h };
     }
 
-    async function evalToSurface(nodeId, density, requestedRegion) {
+    async function evalToSurface(nodeId, density, requestedRegion, f = frame) {
       signal?.throwIfAborted();
       const node = comp.nodes[nodeId];
-      if (!node || !isNodeActive(nodeId, frame)) return null;
-      const sup = nodeSupport(nodeId);
+      const df = nearestDiscrete(f);
+      if (!node || !isNodeActive(nodeId, df)) return null;
+      const sup = nodeSupport(nodeId, f);
       if (sup.width <= 0 || sup.height <= 0) return null;
       const target = requestedRegion ? rectIntersect(sup, requestedRegion) : sup;
       if (target.width <= 0 || target.height <= 0) return null;
 
       if (node.kind === 'image') return getImageSurface(nodeId, node);
       if (node.kind === 'video') return getVideoSurface(nodeId, node);
+      if (node.kind === 'canvas-leaf') return renderCanvasLeaf(nodeId, node, f, density, signal);
       if (node.kind === 'raster-reference') return activeSnapshots.get(node.snapshot) ?? null;
+      if (node.kind === 'temporal') {
+        const schedule = temporalSampleSchedule(node, f);
+        const q = quantizeRegion(target, density);
+        const acc = acquireSurface(q.width, q.height, q.region);
+        const sampleSurf = acquireSurface(q.width, q.height, q.region);
+        const blend = node.mode === 'max' ? 'max' : 'add';
+        try {
+          clearTarget(acc.fbo, q.width, q.height, [0, 0, 0, 0]);
+          for (const { sampleFrame, weight } of schedule) {
+            signal?.throwIfAborted();
+            if (weight <= 0) continue;
+            clearTarget(sampleSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
+            await renderIntoTarget(node.input, sampleSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, sampleFrame);
+            drawQuad(acc.fbo, q.region, q.width, q.height, sampleSurf.tex, q.region, mat4Identity(), node.mode === 'max' ? 1 : weight, null, false, blend);
+          }
+          return acc;
+        } catch (err) {
+          releaseSurface(acc);
+          throw err;
+        } finally {
+          releaseSurface(sampleSurf);
+        }
+      }
       if (node.kind === 'html-leaf') {
         let slotSurfaces = null;
         if (node.slots && Object.keys(node.slots).length > 0) {
           slotSurfaces = new Map();
           for (const [, childId] of Object.entries(node.slots)) {
-            const s = await evalToSurface(childId, density, null);
+            const s = await evalToSurface(childId, density, null, f);
             if (s) slotSurfaces.set(childId, s);
           }
         }
@@ -1101,9 +1280,9 @@ function createPictureCompositor(canvas) {
         const inp = acquireSurface(q.width, q.height, q.region);
         try {
           clearTarget(inp.fbo, inp.width, inp.height, [0, 0, 0, 0]);
-          await renderIntoTarget(node.input, inp.fbo, inp.region, inp.width, inp.height, mat4Identity(), 1, null, density, false);
-          const override = node.evaluate !== undefined ? (evalDynamic(nodeId, node) ?? null) : null;
-          return runRgbTransfer(inp, node.transfer, frame, node.reference, override);
+          await renderIntoTarget(node.input, inp.fbo, inp.region, inp.width, inp.height, mat4Identity(), 1, null, density, false, f);
+          const override = node.evaluate !== undefined ? (evalDynamic(nodeId, node, f) ?? null) : null;
+          return runRgbTransfer(inp, node.transfer, df, node.reference, override);
         } catch (err) {
           releaseSurface(inp);
           throw err;
@@ -1116,8 +1295,8 @@ function createPictureCompositor(canvas) {
         try {
           clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
           clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-          await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
+          await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
           const out = acquireSurface(q.width, q.height, q.region);
           gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
           gl.viewport(0, 0, q.width, q.height);
@@ -1141,14 +1320,14 @@ function createPictureCompositor(canvas) {
         let matteSurf = null;
         try {
           clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
           activeSnapshots.set(nodeId, { ...contentSurf, pooled: false });
           effectSurf = acquireSurface(q.width, q.height, q.region);
           matteSurf = acquireSurface(q.width, q.height, q.region);
           clearTarget(effectSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
           clearTarget(matteSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
-          await renderIntoTarget(node.effect, effectSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
-          await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+          await renderIntoTarget(node.effect, effectSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
+          await renderIntoTarget(node.matte, matteSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
           const out = acquireSurface(q.width, q.height, q.region);
           gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
           gl.viewport(0, 0, q.width, q.height);
@@ -1169,9 +1348,10 @@ function createPictureCompositor(canvas) {
         }
       }
       if (node.kind === 'shader') {
-        const ev = evalDynamic(nodeId, node);
+        const ev = evalDynamic(nodeId, node, f);
         const sp = ev?.spatial ?? {};
-        let baseRegion = rectUnion(Object.values(node.inputs).map(nodeSupport));
+        const inputIds = Object.values(node.inputs);
+        let baseRegion = inputIds.length === 0 ? node.reference : rectUnion(inputIds.map(cid => nodeSupport(cid, f)));
         if (sp.includeReference) baseRegion = rectUnion([baseRegion, node.reference]);
         if (baseRegion.width <= 0 || baseRegion.height <= 0) return null;
         let currentRegion = baseRegion;
@@ -1180,6 +1360,10 @@ function createPictureCompositor(canvas) {
         const clipRect = computeSpatialClip(node.reference, sp.clip, sp.clipInset);
         if (clipRect) currentRegion = rectIntersect(currentRegion, clipRect);
         if (currentRegion.width <= 0 || currentRegion.height <= 0) return null;
+        const pf = pFrameAt(f);
+        const tSec = timeSecAt(f);
+        const sourceTime = node.sourceTimes?.[df];
+        const sourceTimeSec = sourceTime !== undefined ? (seconds(sourceTime) + (f - df) * state.frameRate.denominator / state.frameRate.numerator) : tSec;
 
         const qFull = quantizeRegion(currentRegion, density);
         const buffers = new Map();
@@ -1188,7 +1372,7 @@ function createPictureCompositor(canvas) {
           for (const [inputName, childId] of Object.entries(node.inputs)) {
             const surf = acquireSurface(qFull.width, qFull.height, qFull.region);
             clearTarget(surf.fbo, surf.width, surf.height, [0, 0, 0, 0]);
-            await renderIntoTarget(childId, surf.fbo, qFull.region, qFull.width, qFull.height, mat4Identity(), 1, null, density, false);
+            await renderIntoTarget(childId, surf.fbo, qFull.region, qFull.width, qFull.height, mat4Identity(), 1, null, density, false, f);
             buffers.set(inputName, surf);
             ownedBuffers.push(surf);
           }
@@ -1223,9 +1407,13 @@ function createPictureCompositor(canvas) {
             const uReg = getUniformLoc(entry, 'u_region');
             if (uReg !== null) gl.uniform4f(uReg, qFull.region.x, qFull.region.y, qFull.region.width, qFull.region.height);
             const uFrame = getUniformLoc(entry, 'u_frame');
-            if (uFrame !== null) gl.uniform1f(uFrame, pFrame);
+            if (uFrame !== null) gl.uniform1f(uFrame, pf);
             const uTime = getUniformLoc(entry, 'u_time');
-            if (uTime !== null) gl.uniform1f(uTime, timeSec);
+            if (uTime !== null) gl.uniform1f(uTime, inputIds.length === 0 ? sourceTimeSec : tSec);
+            const uSourceTime = getUniformLoc(entry, 'u_source_time');
+            if (uSourceTime !== null) gl.uniform1f(uSourceTime, sourceTimeSec);
+            const uDensity = getUniformLoc(entry, 'u_density');
+            if (uDensity !== null) gl.uniform1f(uDensity, density * passScale);
             if (ev?.uniforms) {
               for (const [name, value] of Object.entries(ev.uniforms)) applyUniform(entry, name, value);
             }
@@ -1248,7 +1436,7 @@ function createPictureCompositor(canvas) {
       const out = acquireSurface(q.width, q.height, q.region);
       try {
         clearTarget(out.fbo, q.width, q.height, [0, 0, 0, 0]);
-        await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false);
+        await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
         return out;
       } catch (err) {
         releaseSurface(out);
@@ -1256,12 +1444,13 @@ function createPictureCompositor(canvas) {
       }
     }
 
-    async function renderIntoTarget(nodeId, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, toScreen) {
+    async function renderIntoTarget(nodeId, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, toScreen, f = frame) {
       signal?.throwIfAborted();
       if (opacity <= 0) return;
       const node = comp.nodes[nodeId];
-      if (!node || !isNodeActive(nodeId, frame)) return;
-      const sup = nodeSupport(nodeId);
+      const df = nearestDiscrete(f);
+      if (!node || !isNodeActive(nodeId, df)) return;
+      const sup = nodeSupport(nodeId, f);
       if (sup.width <= 0 || sup.height <= 0) return;
 
       // Viewport culling in target space
@@ -1293,7 +1482,7 @@ function createPictureCompositor(canvas) {
           try {
             clearTarget(layer.fbo, targetW, targetH, [0, 0, 0, 0]);
             for (const childId of node.children) {
-              await renderIntoTarget(childId, layer.fbo, targetRegion, targetW, targetH, nextWorld, 1, node.clip ? node.reference : null, childDensity, false);
+              await renderIntoTarget(childId, layer.fbo, targetRegion, targetW, targetH, nextWorld, 1, node.clip ? node.reference : null, childDensity, false, f);
             }
             // Copy current targetFbo into backdrop
             gl.bindFramebuffer(gl.READ_FRAMEBUFFER, targetFbo);
@@ -1319,14 +1508,14 @@ function createPictureCompositor(canvas) {
         const needIsolation = (opacity * boxOpacity < 1 && node.children.length > 1)
           || (node.clip && !isAxisAligned2d(nextWorld));
         if (needIsolation) {
-          const childRect = node.clip ? rectIntersect(rectUnion(node.children.map(nodeSupport)), node.reference) : rectUnion(node.children.map(nodeSupport));
+          const childRect = node.clip ? rectIntersect(rectUnion(node.children.map(cid => nodeSupport(cid, f))), node.reference) : rectUnion(node.children.map(cid => nodeSupport(cid, f)));
           if (childRect.width <= 0 || childRect.height <= 0) return;
           const q = quantizeRegion(childRect, childDensity);
           const surf = acquireSurface(q.width, q.height, q.region);
           try {
             clearTarget(surf.fbo, q.width, q.height, [0, 0, 0, 0]);
             for (const childId of node.children) {
-              await renderIntoTarget(childId, surf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, childDensity, false);
+              await renderIntoTarget(childId, surf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, childDensity, false, f);
             }
             drawQuad(targetFbo, targetRegion, targetW, targetH, surf.tex, surf.region, nextWorld, opacity * boxOpacity, clipRect, toScreen);
           } finally {
@@ -1353,7 +1542,7 @@ function createPictureCompositor(canvas) {
           try {
             clearTarget(surf.fbo, q.width, q.height, [0, 0, 0, 0]);
             for (const childId of node.children) {
-              await renderIntoTarget(childId, surf.fbo, q.region, q.width, q.height, localMatrix, 1, null, childDensity, false);
+              await renderIntoTarget(childId, surf.fbo, q.region, q.width, q.height, localMatrix, 1, null, childDensity, false, f);
             }
             drawQuad(targetFbo, targetRegion, targetW, targetH, surf.tex, surf.region, worldMatrix, opacity * boxOpacity, clipRect, toScreen);
           } finally {
@@ -1362,23 +1551,23 @@ function createPictureCompositor(canvas) {
           return;
         }
         for (const childId of node.children) {
-          await renderIntoTarget(childId, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity * boxOpacity, childClip, childDensity, toScreen);
+          await renderIntoTarget(childId, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity * boxOpacity, childClip, childDensity, toScreen, f);
         }
         return;
       }
 
       if (node.kind === 'remap') {
         const nextWorld = mat4Multiply(worldMatrix, node.matrix);
-        const childDensity = density * pictureMagnification(nodeSupport(node.input), node.matrix);
+        const childDensity = density * pictureMagnification(nodeSupport(node.input, f), node.matrix);
         if (clipRect) {
           if (isAxisAligned2d(node.matrix)) {
-            await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity, unmapAxisAlignedRect(clipRect, node.matrix), childDensity, toScreen);
+            await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity, unmapAxisAlignedRect(clipRect, node.matrix), childDensity, toScreen, f);
           } else {
             const q = quantizeRegion(sup, density);
             const surf = acquireSurface(q.width, q.height, q.region);
             try {
               clearTarget(surf.fbo, q.width, q.height, [0, 0, 0, 0]);
-              await renderIntoTarget(node.input, surf.fbo, q.region, q.width, q.height, node.matrix, 1, null, childDensity, false);
+              await renderIntoTarget(node.input, surf.fbo, q.region, q.width, q.height, node.matrix, 1, null, childDensity, false, f);
               drawQuad(targetFbo, targetRegion, targetW, targetH, surf.tex, surf.region, worldMatrix, opacity, clipRect, toScreen);
             } finally {
               releaseSurface(surf);
@@ -1386,37 +1575,37 @@ function createPictureCompositor(canvas) {
           }
           return;
         }
-        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity, null, childDensity, toScreen);
+        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity, null, childDensity, toScreen, f);
         return;
       }
 
       if (node.kind === 'crop') {
         const nextClip = clipRect ? rectIntersect(clipRect, node.rect) : node.rect;
         if (nextClip.width <= 0 || nextClip.height <= 0) return;
-        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, nextClip, density, toScreen);
+        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, nextClip, density, toScreen, f);
         return;
       }
 
       if (node.kind === 'spatial') {
-        const ev = evalDynamic(nodeId, node) ?? {};
+        const ev = evalDynamic(nodeId, node, f) ?? {};
         const op = ev.opacity ?? 1;
         if (op <= 0) return;
         const m = ev.transform ?? mat4Identity();
         const nextWorld = mat4Multiply(worldMatrix, m);
-        const childDensity = ev.transform ? density * pictureMagnification(nodeSupport(node.input), m) : density;
+        const childDensity = ev.transform ? density * pictureMagnification(nodeSupport(node.input, f), m) : density;
         const localClip = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
         const inputNode = comp.nodes[node.input];
         const isGroup = inputNode?.kind === 'box' && inputNode.children.length > 1;
         const needIsolation = (opacity * op < 1 && isGroup) || (clipRect !== null && !isAxisAligned2d(m));
         if (needIsolation) {
-          let inputRect = nodeSupport(node.input);
+          let inputRect = nodeSupport(node.input, f);
           if (localClip) inputRect = rectIntersect(inputRect, localClip);
           if (inputRect.width <= 0 || inputRect.height <= 0) return;
           const q = quantizeRegion(inputRect, childDensity);
           const surf = acquireSurface(q.width, q.height, q.region);
           try {
             clearTarget(surf.fbo, q.width, q.height, [0, 0, 0, 0]);
-            await renderIntoTarget(node.input, surf.fbo, q.region, q.width, q.height, mat4Identity(), 1, localClip, childDensity, false);
+            await renderIntoTarget(node.input, surf.fbo, q.region, q.width, q.height, mat4Identity(), 1, localClip, childDensity, false, f);
             if (clipRect && !isAxisAligned2d(m)) {
               const q2 = quantizeRegion(sup, density);
               const surf2 = acquireSurface(q2.width, q2.height, q2.region);
@@ -1438,17 +1627,17 @@ function createPictureCompositor(canvas) {
           const mappedClip = unmapAxisAlignedRect(clipRect, m);
           nextClip = nextClip ? rectIntersect(nextClip, mappedClip) : mappedClip;
         }
-        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity * op, nextClip, childDensity, toScreen);
+        await renderIntoTarget(node.input, targetFbo, targetRegion, targetW, targetH, nextWorld, opacity * op, nextClip, childDensity, toScreen, f);
         return;
       }
 
       if (node.kind === 'shader') {
-        const ev = evalDynamic(nodeId, node);
+        const ev = evalDynamic(nodeId, node, f);
         const sp = ev?.spatial ?? {};
         const m = sp.transform ?? mat4Identity();
         const nextWorld = mat4Multiply(worldMatrix, m);
         const childDensity = sp.transform ? density * pictureMagnification(sup, m) : density;
-        const surf = await evalToSurface(nodeId, childDensity, null);
+        const surf = await evalToSurface(nodeId, childDensity, null, f);
         if (!surf) return;
         try {
           if (clipRect && !isAxisAligned2d(m)) {
@@ -1469,7 +1658,7 @@ function createPictureCompositor(canvas) {
         return;
       }
 
-      // Leaf or rasterizing node (image, video, html-leaf, rgb-transfer, alpha-mask, alpha-mix, raster-reference)
+      // Leaf or rasterizing node (image, video, html-leaf, canvas-leaf, temporal, rgb-transfer, alpha-mask, alpha-mix, raster-reference)
       let requestedRegion = null;
       if (isAxisAligned2d(worldMatrix)) {
         requestedRegion = unmapAxisAlignedRect(targetRegion, worldMatrix);
@@ -1477,7 +1666,7 @@ function createPictureCompositor(canvas) {
       } else if (clipRect) {
         requestedRegion = clipRect;
       }
-      const surf = await evalToSurface(nodeId, density, requestedRegion);
+      const surf = await evalToSurface(nodeId, density, requestedRegion, f);
       if (!surf) return;
       try {
         drawQuad(targetFbo, targetRegion, targetW, targetH, surf.tex, surf.region, worldMatrix, opacity, clipRect, toScreen);
@@ -1486,20 +1675,20 @@ function createPictureCompositor(canvas) {
       }
     }
 
-    // Compose the whole frame offscreen, then present it with one synchronous clear and blit.
+    // Compose the whole frame offscreen at requested outputDensity, then present it with one synchronous blit.
     // Clearing or resizing the visible canvas before the awaited traversal would let the browser
     // composite a blank frame while leaves rasterize, which reads as a flash on every seek/resize.
     const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const rootSurf = acquireSurface(canvasW, canvasH, canvasRegion);
+    const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
     try {
-      clearTarget(rootSurf.fbo, canvasW, canvasH, bgRgba);
-      await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, canvasW, canvasH, mat4Identity(), 1, null, 1, false);
+      clearTarget(rootSurf.fbo, pixelW, pixelH, bgRgba);
+      await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
       signal?.throwIfAborted();
-      if (canvas.width !== canvasW) canvas.width = canvasW;
-      if (canvas.height !== canvasH) canvas.height = canvasH;
-      clearTarget(null, canvasW, canvasH, [0, 0, 0, 0]);
-      drawQuad(null, canvasRegion, canvasW, canvasH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+      if (canvas.width !== pixelW) canvas.width = pixelW;
+      if (canvas.height !== pixelH) canvas.height = pixelH;
+      clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+      drawQuad(null, canvasRegion, pixelW, pixelH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
     } finally {
       releaseSurface(rootSurf);
     }
@@ -1509,6 +1698,8 @@ function createPictureCompositor(canvas) {
   function invalidateLeaf(nodeId) {
     const entry = leafTextures.get(nodeId);
     if (entry) { gl.deleteTexture(entry.tex); leafTextures.delete(nodeId); }
+    const canvasEntry = canvasTextures.get(nodeId);
+    if (canvasEntry) { gl.deleteTexture(canvasEntry.tex); canvasTextures.delete(nodeId); }
     const img = imageTextures.get(nodeId);
     if (img) { gl.deleteTexture(img.tex); imageTextures.delete(nodeId); }
     evaluatorCache.delete(nodeId);
@@ -1517,6 +1708,8 @@ function createPictureCompositor(canvas) {
   function invalidateAllLeaves() {
     for (const entry of leafTextures.values()) gl.deleteTexture(entry.tex);
     leafTextures.clear();
+    for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
+    canvasTextures.clear();
   }
 
   function clearTables() {
@@ -1527,6 +1720,7 @@ function createPictureCompositor(canvas) {
 
   function pruneLive(liveNodeIds, liveSourceIds) {
     for (const [id, entry] of leafTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); leafTextures.delete(id); }
+    for (const [id, entry] of canvasTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); canvasTextures.delete(id); }
     for (const [id, entry] of imageTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); imageTextures.delete(id); }
     for (const [id, tex] of videoTextures) if (!liveSourceIds.has(id)) { gl.deleteTexture(tex); videoTextures.delete(id); }
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);

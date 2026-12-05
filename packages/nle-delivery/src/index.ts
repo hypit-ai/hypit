@@ -5,7 +5,7 @@ import { NleCompilationCache } from "./compilation-cache.js";
 export { NleCompilationCache } from "./compilation-cache.js";
 import { randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/audio-program";
-import type { HtmlCanvas, HtmlFrameRate, HtmlFrameRequest, HtmlVisual } from "@hypit/html-program";
+import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest, type HtmlVisual } from "@hypit/html-program";
 import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
 import { compilePicture } from "./compiler/compile-picture.js";
@@ -20,8 +20,9 @@ export type { NleTextNode, NleTextTypography, ResolveNleTextFont } from "./text.
 import { nleRenderContributionKind, type NleRenderContribution } from "./render-contribution.js";
 export { nleRenderContributionKind } from "./render-contribution.js";
 export type {
-  NleAudioEffect, NleComponentPicture, NleComponentPreparation,
-  NlePictureEffect, NlePictureProcessEffect, NlePictureReconstructionContext, NleProcessRenderContext, NleRenderContribution,
+  NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentVisual,
+  NlePictureEffect, NlePictureProcessEffect, NlePictureReconstructionContext, NlePictureTemporalEffect,
+  NleProcessRenderContext, NleRenderContribution,
   NleRenderValue, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
@@ -102,16 +103,6 @@ export type PreparedNleCompilation = {
   compileVideo(profile: HtmlVideoDeliveryProfile, range?: TemporalRange, validateAudio?: HtmlVideoExecutor["validateAudio"]): HtmlVideoDeliveryPlan;
 };
 
-/**
- * Substituted Media reads for preview. A caller may return a rebuildable derived rendition such as a
- * proxy; delivery never supplies one. Preparation is keyed by `generation`, so the caller bumps it
- * when the available substitutes change and the next preparation reads them.
- */
-export type NlePreviewMedia = {
-  readonly generation: number;
-  resolve(reference: NleMediaReference, files: ProjectFileReads): Promise<ResolvedMedia>;
-};
-
 type NleCompilationInput = {
   readonly host: ProjectHost;
   readonly document: string;
@@ -119,7 +110,6 @@ type NleCompilationInput = {
   readonly composition?: string;
   readonly pictureOnly?: boolean;
   readonly pictureDemand?: NlePictureDemand;
-  readonly previewMedia?: NlePreviewMedia;
   readonly fileReads?: ProjectFileReads;
   readonly cache?: NleCompilationCache;
   readonly signal?: AbortSignal;
@@ -144,11 +134,9 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     }
   }
   const resolved = new Map<string, ResolvedMedia>();
-  const resolveMedia = input.previewMedia?.resolve
-    ?? ((reference: NleMediaReference, reads: ProjectFileReads) => input.host.media.resolveMedia(reference, reads));
   for (const reference of references) {
     input.signal?.throwIfAborted();
-    if (!resolved.has(reference.path)) resolved.set(reference.path, await resolveMedia(reference, files));
+    if (!resolved.has(reference.path)) resolved.set(reference.path, await input.host.media.resolveMedia(reference, files));
   }
   const contributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => {
     if (entry.value === null || typeof entry.value !== "object" || Array.isArray(entry.value)) {
@@ -166,7 +154,8 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   }, resolveFont, resolveLut, files, input.cache);
   const intrinsic = components.flatMap(({ track, item }) => {
     const { value: { picture }, dependencies } = files.capture(() => resolveComponentPicture(project, track, item, resolver));
-    return picture.region === "intrinsic" ? [{ id: item.id, visual: picture.visual, dependencies }] : [];
+    return picture.region === "intrinsic" && !isHtmlCanvasVisual(picture.visual) && !isHtmlShaderVisual(picture.visual)
+      ? [{ id: item.id, visual: picture.visual, dependencies }] : [];
   });
   if (intrinsic.length === 0) return resolver;
   const pending: { readonly id: string; readonly visual: HtmlVisual; readonly key: string;
@@ -208,10 +197,13 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
   const occurrence = program.occurrences[item.id]!;
+  const isStaticVisual = occurrence.content.kind === "visual"
+    && !isHtmlCanvasVisual(occurrence.content.visual)
+    && !isHtmlShaderVisual(occurrence.content.visual)
+    && occurrence.content.visual.setup === undefined;
   return {
     region: program.pictureDomain!.region,
-    constant: occurrence.picture?.kind === "constant" && occurrence.content.kind === "visual"
-      && occurrence.content.visual.setup === undefined,
+    constant: occurrence.picture?.kind === "constant" && isStaticVisual,
     compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
@@ -225,8 +217,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
     throw new Error(`NLE Project ${project.id} has no Composition ${selected}.`);
   }
   if (input.pictureDemand !== undefined && (!outputs.picture || outputs.audio)) throw new Error("Picture demand requires Picture-only preparation.");
-  if (input.previewMedia !== undefined && (!outputs.picture || outputs.audio)) throw new Error("Preview media requires Picture-only preparation.");
-  const key = JSON.stringify([input.document, selected, outputs, input.pictureDemand, input.previewMedia?.generation ?? 0]);
+  const key = JSON.stringify([input.document, selected, outputs, input.pictureDemand]);
   const previous = input.cache?.preparations.get(key);
   if (previous?.environment === input.host && files.inherit(previous.files)) {
     const affected = previous.lowering.affected(project);

@@ -1,8 +1,12 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
 import type {
+  HtmlCanvasVisual,
+  HtmlContentVisual,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
   HtmlPictureSpatialProgram,
+  HtmlPictureTemporalProgram,
+  HtmlShaderVisual,
   HtmlVisual,
 } from "@hypit/html-program";
 import type { ResolvedMedia } from "@hypit/media";
@@ -46,10 +50,14 @@ export type NleTransitionRenderContext = {
   readonly domain: import("@hypit/temporal/algebra").LocalTemporalDomain;
 };
 
+export type NleComponentVisual = HtmlContentVisual;
+export type { HtmlCanvasVisual, HtmlShaderVisual };
+
 export type NleComponentPicture = {
-  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects. */
+  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects.
+   *  Canvas and Shader content visuals require an explicit logical region. */
   readonly region: NlePictureRect | "intrinsic";
-  readonly visual: HtmlVisual;
+  readonly visual: NleComponentVisual;
 };
 
 export type NlePictureEffect = {
@@ -67,10 +75,15 @@ export type NlePictureShaderEffect = {
   readonly controls?: readonly string[];
 };
 
+export type NlePictureTemporalEffect = {
+  readonly temporal: HtmlPictureTemporalProgram;
+};
+
 export type NlePictureProcessEffect =
   | NlePictureEffect
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
+  | NlePictureTemporalEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/html-program").HtmlRgbTransfer, "lut"> & {
         readonly lut?: { readonly path: string; readonly amount: number };

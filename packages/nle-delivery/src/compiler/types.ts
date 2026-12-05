@@ -1,9 +1,11 @@
 import type { AudioFilterProgram } from "@hypit/audio-program";
 import type {
+  HtmlContentVisual,
   HtmlPictureBlendMode,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
   HtmlPictureSpatialProgram,
+  HtmlPictureTemporalProgram,
   HtmlRgbTransfer,
   HtmlVisual,
 } from "@hypit/html-program";
@@ -18,8 +20,8 @@ import type {
 import type { LocalSpatialDomain, SpatialMap, SpatialRegion } from "./spatial.js";
 
 export type SourceContent =
-  | { readonly kind: "media"; readonly media: ResolvedMedia }
-  | { readonly kind: "visual"; readonly visual: HtmlVisual };
+  | { readonly kind: "media"; readonly media: ResolvedMedia; readonly assetPath?: string }
+  | { readonly kind: "visual"; readonly visual: HtmlContentVisual };
 
 export type ResolvedSource = {
   readonly content: SourceContent;
@@ -85,6 +87,11 @@ export type PictureNode =
       readonly input: PictureNodeId;
       readonly spatial: HtmlPictureSpatialProgram;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "temporal";
+      readonly input: PictureNodeId;
+      readonly temporal: HtmlPictureTemporalProgram;
     }
   | {
       readonly kind: "shader";

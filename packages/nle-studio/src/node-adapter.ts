@@ -702,6 +702,11 @@ async function sendProgramme(
     sendJson(response, 200, await programme.transitionPictures(generation));
     return true;
   }
+  if (request.method === "GET" && route === "renditions.json") {
+    response.setHeader("access-control-allow-origin", "*");
+    sendJson(response, 200, await programme.renditions(generation, url.searchParams.get("window") ?? ""));
+    return true;
+  }
   if (request.method === "POST" && route === "activate") {
     programme.activate(generation);
     response.writeHead(204).end();

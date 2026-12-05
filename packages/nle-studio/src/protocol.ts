@@ -114,6 +114,7 @@ export type NleStudioProgrammeProjection = {
   readonly projectRevision: number;
   readonly document: string;
   readonly tier: NleStudioPreviewTier;
+  readonly proxyGeneration?: number;
 };
 
 export type NleStudioTransitionPictureEdgeRoom = {

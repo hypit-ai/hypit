@@ -4,6 +4,8 @@ import type { HtmlFrameRate } from '@hypit/html-program';
 export type NlePictureDemand = {
   readonly frameRate: HtmlFrameRate;
   readonly frames: readonly number[];
+  /** Optional multi-frame neighborhood required by temporal operators (e.g. motion blur, echo). */
+  readonly window?: { readonly beforeFrames: number; readonly afterFrames: number };
 };
 export type NlePictureSelection = (composition: NleComposition) => ReturnType<typeof selectNleCompositionOutputs>;
 type Sample = Pick<RationalTemporalMapEvaluation, 'position' | 'sourceSide'>;
@@ -67,10 +69,16 @@ export type NlePictureDemandIndex = Map<string, {
   links: Map<string, Set<string>>;
 }>;
 export function pictureDemandSelection(project: NleProject, entry: NleComposition, demand: NlePictureDemand, indices: NlePictureDemandIndex = new Map()): NlePictureSelection {
-  const { frameRate: rate, frames } = demand;
+  const { frameRate: rate, frames, window: demandWindow } = demand;
   if (!Number.isSafeInteger(rate.numerator) || rate.numerator <= 0 || !Number.isSafeInteger(rate.denominator) || rate.denominator <= 0
     || !frames.length || !frames.every((frame, i) => Number.isSafeInteger(frame) && frame >= 0 && (i === 0 || frame > frames[i - 1]!))) {
     throw new Error('NLE Picture demand requires a positive frame rate and increasing nonnegative frames.');
+  }
+  const beforeFrames = demandWindow?.beforeFrames ?? 0;
+  const afterFrames = demandWindow?.afterFrames ?? 0;
+  if (!Number.isSafeInteger(beforeFrames) || beforeFrames < 0 || beforeFrames > 120
+    || !Number.isSafeInteger(afterFrames) || afterFrames < 0 || afterFrames > 120) {
+    throw new Error('NLE Picture demand window requires nonnegative integer frame radii up to 120.');
   }
   const compositions = new Map(project.compositions.map(c => [c.id, c]));
   const selected = new Map<string, Set<string>>();
@@ -163,7 +171,14 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
       visiting.pop();
     }
   };
-  visit(entry, frames.map(frame => ({ position: exactTemporalRational({ ticks: String(BigInt(frame) * BigInt(rate.denominator)), timeBase: { numerator: 1, denominator: rate.numerator } }), sourceSide: 'after' })));
+  const expandedFrames = beforeFrames === 0 && afterFrames === 0
+    ? frames
+    : [...new Set(frames.flatMap(frame => {
+      const start = Math.max(0, frame - beforeFrames);
+      const end = frame + afterFrames;
+      return Array.from({ length: end - start + 1 }, (_, i) => start + i);
+    }))].sort((a, b) => a - b);
+  visit(entry, expandedFrames.map(frame => ({ position: exactTemporalRational({ ticks: String(BigInt(frame) * BigInt(rate.denominator)), timeBase: { numerator: 1, denominator: rate.numerator } }), sourceSide: 'after' })));
   return composition => {
     const { full } = index(composition), wanted = selected.get(composition.id) ?? new Set<string>();
     return { ...full, pictureOrder: full.pictureOrder.filter(id => wanted.has(id)),

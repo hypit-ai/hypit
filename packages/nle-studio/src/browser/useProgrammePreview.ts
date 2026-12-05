@@ -1,6 +1,6 @@
 import type { NlePictureExtent } from "@hypit/nle";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { programmeAudioSampleRate } from "../programme-transport.js";
+import { nleStudioPreviewTierScale, programmeAudioSampleRate } from "../programme-transport.js";
 import type { NleStudioProgrammeProjection } from "../protocol.js";
 import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
 
@@ -148,6 +148,25 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     page.element.contentWindow?.postMessage({ kind: "programme-update", generation: programme.generation,
       frame: current.current.target, base: new URL("./", new URL(programme.document, location.href)).href }, "*");
   }, [programme, surface, installation]);
+  useEffect(() => {
+    if (programme === undefined) return;
+    const page = mounted.current.get(programme.generation);
+    if (page === undefined || page.generation !== programme.generation) return;
+    page.element.contentWindow?.postMessage({
+      kind: "programme-density",
+      generation: programme.generation,
+      density: nleStudioPreviewTierScale[programme.tier],
+    }, "*");
+  }, [programme?.generation, programme?.tier]);
+  useEffect(() => {
+    if (programme === undefined || programme.proxyGeneration === undefined) return;
+    const page = mounted.current.get(programme.generation);
+    if (page === undefined || page.generation !== programme.generation) return;
+    page.element.contentWindow?.postMessage({
+      kind: "programme-renditions",
+      generation: programme.generation,
+    }, "*");
+  }, [programme?.generation, programme?.proxyGeneration]);
   useLayoutEffect(() => {
     if (ready) setActive(programme);
   }, [ready, programme]);

@@ -207,7 +207,7 @@ function resolveItem(
         && evaluateTemporalMap(picture.map, item.sourceTime.pieces[0]!.sourceAtStart, "after") !== undefined,
       `NLE Item ${item.id} requires a readable video sample from Media ${item.asset.path}.`);
     }
-    return resolvedMediaSource(`${item.id}:source`, media);
+    return resolvedMediaSource(`${item.id}:source`, media, item.asset.path);
   }
   assert(item.source === "component", `NLE Item ${item.id} is not a resolvable Media or Component source.`);
   const { picture: { region, visual }, duration } = resolveComponentPicture(project, track, item, host);
@@ -346,6 +346,8 @@ function pictureEffectNode(
     };
   } else if ("spatial" in effect) {
     nodes[id] = { kind: "spatial", input, spatial: effect.spatial, controlMappings: controls(effect.controls) };
+  } else if ("temporal" in effect) {
+    nodes[id] = { kind: "temporal", input, temporal: effect.temporal };
   } else if ("shader" in effect) {
     nodes[id] = { kind: "shader", inputs: { signal: input }, shader: effect.shader, controlMappings: controls(effect.controls) };
   } else {

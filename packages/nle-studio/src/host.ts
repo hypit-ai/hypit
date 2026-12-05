@@ -912,7 +912,7 @@ export class NleStudioProductSession {
     const { activeComposition } = this.#editing;
     const { editRate } = project;
     const composition = project.compositions.find(entry => entry.id === activeComposition);
-    const key = JSON.stringify([revision, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration, this.programme.proxyGeneration, this.#previewEffective]);
+    const key = JSON.stringify([revision, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration]);
     const programme = composition === undefined || nleCompositionDuration(project, composition).ticks === "0" ? undefined
       : this.programme.select(key, composition.id, project, editRate, revision,
         draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence },

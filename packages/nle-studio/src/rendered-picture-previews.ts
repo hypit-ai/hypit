@@ -25,7 +25,7 @@ type PreparedPicture = {
   readonly constant?: boolean;
   readonly compilePicture: PreparedNleCompilation["compilePicture"];
 };
-type SampleGrid = { readonly density: bigint; readonly count: number; readonly firstFrame: number; sample(slot: number): Sample };
+type SampleGrid = { readonly samplesPerSecond: bigint; readonly count: number; readonly firstFrame: number; sample(slot: number): Sample };
 type PicturePage = {
   readonly program: ReturnType<PreparedPicture["compilePicture"]>;
   readonly ordinals: ReadonlyMap<number, number>;
@@ -60,7 +60,7 @@ function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesP
     { ticks: String(slot), timeBase: { numerator: 1, denominator: Number(samplesPerSecond) } });
   return {
     count: Number(count),
-    density: samplesPerSecond,
+    samplesPerSecond,
     firstFrame: Number(firstFrame),
     sample(slot) {
       const start = tick(slot);
@@ -82,7 +82,7 @@ function sampleSlots(positions: readonly ExactTemporalValue[], range: TemporalRa
     if (grid.count === 0 || compareExactTemporalValues(position, range.start) < 0
       || compareExactTemporalValues(position, range.end) >= 0) continue;
     const value = exactTemporalRational(subtractExactTemporalValues(position, range.start));
-    const slot = Number(value.numerator * grid.density / value.denominator);
+    const slot = Number(value.numerator * grid.samplesPerSecond / value.denominator);
     if (!result.has(slot)) result.set(slot, grid.sample(slot));
   }
   return [...result.values()];
@@ -114,12 +114,12 @@ export class RenderedPicturePreviews {
     if (request.positions.length === 0 || request.positions.length > maxPositions) {
       throw new Error("Picture source preview requires one to 24 positions.");
     }
-    const density = request.samplesPerSecond ?? 2;
-    if (!isPicturePreviewRate(density)) throw new Error("Picture preview requires a supported sampling density.");
+    const samplesPerSecond = request.samplesPerSecond ?? 2;
+    if (!isPicturePreviewRate(samplesPerSecond)) throw new Error("Picture preview requires a supported sampling rate.");
     const { composition, item } = subject;
     const range = item === undefined ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
       : { start: item.start, end: nleItemEnd(item) };
-    const grid = sampleGrid(range, project.editRate, BigInt(density));
+    const grid = sampleGrid(range, project.editRate, BigInt(samplesPerSecond));
     const samples = sampleSlots(request.positions, range, grid);
     const uncovered = grid.count === 0 && request.positions.some(position =>
       compareExactTemporalValues(position, range.start) >= 0 && compareExactTemporalValues(position, range.end) < 0);
@@ -180,11 +180,11 @@ export class RenderedPicturePreviews {
     const results = new Map<number, CachedFrame>();
     for (const [first, wanted] of groups) {
       signal.throwIfAborted();
-      const requestKey = `${version}:${compilation.constant ? "constant" : grid.density}:${first}`;
+      const requestKey = `${version}:${compilation.constant ? "constant" : grid.samplesPerSecond}:${first}`;
       let compiled = this.#compiledPages.get(requestKey);
       if (compiled === undefined) {
         const count = compilation.constant ? 1 : Math.min(pageSamples, grid.count - first);
-        // A still can use any valid frame inside the placement. Reuse the same sample at every density.
+        // A still can use any valid frame inside the placement. Reuse the same sample at every sampling rate.
         const firstFrame = compilation.constant ? grid.firstFrame : undefined;
         const frames = firstFrame === undefined
           ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
