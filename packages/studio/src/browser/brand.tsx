@@ -18,7 +18,7 @@ export function HypitBrandMark({ compact = false }: { readonly compact?: boolean
             <path d="M674.19 297.63c-8.46-21.2-28.09-21.76-37.64-22.58-7.78-.66-37.08.93-47.69 1.54-2.17.13-3.86 1.92-3.86 4.1v119.88c0 1.74 1.41 3.14 3.14 3.14h14.17c1.74 0 3.14-1.41 3.14-3.14v-34.16c45.01 4.23 52.91-1.5 60.82-8.86 8.8-8.2 15.13-37.91 7.91-59.92Zm-17.73 33.19c-.27 4.64-1.91 18-19.5 19.22-17.59 1.23-31.5-2.32-31.5-2.32v-54.21c4.62-.18 16.65-.61 25.09-.61 10.64 0 15.27 1.5 21.82 8.32s4.37 24.96 4.09 29.59Z" />
             <path d="M784.34 292.92c1.41 0 2.56-1.15 2.56-2.56v-11.6c0-1.41-1.15-2.56-2.56-2.56h-27.3v-19.11c0-1.32-1.07-2.38-2.38-2.38h-14.87c-1.32 0-2.38 1.07-2.38 2.38v19.11h-10.74c-1.41 0-2.56 1.15-2.56 2.56v11.6c0 1.41 1.15 2.56 2.56 2.56h10.74v48.61c0 14.46 11.72 26.19 26.19 26.19h19.46c2.13 0 3.86-1.73 3.86-3.86v-9.69c0-2.13-1.73-3.86-3.86-3.86h-13.53c-6.9 0-12.48-5.59-12.48-12.48v-44.92h27.3Z" />
           </g>
-          <circle fill="var(--studio-accent-hover, #e4434d)" cx="703.1" cy="250.37" r="14.18" />
+          <circle fill="var(--brand-fill-hover)" cx="703.1" cy="250.37" r="14.18" />
         </svg>
       )}
     </span>
@@ -45,7 +45,7 @@ export function CurationPoster({ poster }: { readonly poster: CurationPosterId }
           <rect width="640" height="360" fill="url(#cp-keynote-glow)" />
           <circle cx="468" cy="112" r="96" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="1" />
           <circle cx="468" cy="112" r="144" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
-          <text x="42" y="130" fill="rgba(255,255,255,0.45)" fontSize="12" letterSpacing="3">HYPIT STUDIO · FILM</text>
+          <text x="42" y="130" fill="rgba(255,255,255,0.45)" fontSize="12" letterSpacing="3">HYPIT STUDIO FILM</text>
           <text x="42" y="186" fill="#ffffff" fontSize="42" fontWeight="650" letterSpacing="-1.2">Keynote 01</text>
           <rect x="42" y="214" width="112" height="3" rx="1.5" fill="#de3b67" />
           <rect x="42" y="280" width="556" height="38" rx="6" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.09)" />
@@ -58,7 +58,7 @@ export function CurationPoster({ poster }: { readonly poster: CurationPosterId }
       return (
         <svg className="curation-svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
           <rect width="640" height="360" fill="#131419" />
-          <text x="44" y="64" fill="rgba(255,255,255,0.5)" fontSize="11" letterSpacing="2.4">TIER BOARD · 60FPS</text>
+          <text x="44" y="64" fill="rgba(255,255,255,0.5)" fontSize="11" letterSpacing="2.4">TIER BOARD / 60FPS</text>
           {[
             { y: 92, label: "S", color: "#de3b67", w: 410 },
             { y: 146, label: "A", color: "#f59e0b", w: 340 },
@@ -82,15 +82,15 @@ export function CurationPoster({ poster }: { readonly poster: CurationPosterId }
           <path d="M226 242 C 282 242, 286 204, 344 204" fill="none" stroke="rgba(255,255,255,0.28)" strokeWidth="1.8" />
           <rect x="52" y="88" width="174" height="114" rx="12" fill="#1d1f28" stroke="rgba(255,255,255,0.12)" />
           <rect x="66" y="102" width="146" height="68" rx="7" fill="#2c2030" />
-          <text x="66" y="190" fill="rgba(255,255,255,0.72)" fontSize="12">Concept Image · 1K</text>
+          <text x="66" y="190" fill="rgba(255,255,255,0.72)" fontSize="12">Concept Image / 1K</text>
           <rect x="52" y="218" width="174" height="72" rx="12" fill="#1b1d25" stroke="rgba(255,255,255,0.1)" />
-          <text x="66" y="250" fill="rgba(255,255,255,0.52)" fontSize="11">Voice Design · 2.5</text>
+          <text x="66" y="250" fill="rgba(255,255,255,0.52)" fontSize="11">Voice Design / 2.5</text>
           <rect x="66" y="262" width="128" height="12" rx="6" fill="rgba(255,255,255,0.12)" />
           <rect x="344" y="110" width="242" height="168" rx="14" fill="#1d1e27" stroke="rgba(222,59,103,0.55)" strokeWidth="1.5" />
           <rect x="360" y="126" width="210" height="116" rx="8" fill="#2b1724" />
           <circle cx="465" cy="184" r="22" fill="rgba(255,255,255,0.16)" />
           <polygon points="460,174 476,184 460,194" fill="#fff" />
-          <text x="360" y="264" fill="#fff" fontSize="12" fontWeight="600">Image → Video · 0:04</text>
+          <text x="360" y="264" fill="#fff" fontSize="12" fontWeight="600">Image → Video / 0:04</text>
         </svg>
       );
     case "vertical-cut":
@@ -126,11 +126,11 @@ export function CurationPoster({ poster }: { readonly poster: CurationPosterId }
         <svg className="curation-svg" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
           <rect width="640" height="360" fill="#18191e" />
           <rect x="64" y="66" width="210" height="120" rx="12" fill="rgba(255,255,255,0.05)" stroke="rgba(255,255,255,0.14)" />
-          <text x="86" y="114" fill="#fff" fontSize="20" fontWeight="650">01 · Concept</text>
+          <text x="86" y="114" fill="#fff" fontSize="20" fontWeight="650">01 Concept</text>
           <text x="86" y="144" fill="rgba(255,255,255,0.52)" fontSize="13">Chapter card & callouts</text>
           <path d="M292 126 L 352 186" stroke="#de3b67" strokeWidth="2.4" strokeDasharray="5 5" />
           <rect x="366" y="156" width="210" height="128" rx="12" fill="rgba(222,59,103,0.12)" stroke="rgba(222,59,103,0.45)" />
-          <text x="388" y="206" fill="#fff" fontSize="20" fontWeight="650">02 · Diagram</text>
+          <text x="388" y="206" fill="#fff" fontSize="20" fontWeight="650">02 Diagram</text>
           <text x="388" y="236" fill="rgba(255,255,255,0.62)" fontSize="13">Synced voice + motion</text>
         </svg>
       );

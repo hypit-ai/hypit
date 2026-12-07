@@ -150,7 +150,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
     auto: localize("自动", "Auto"), full: localize("全分辨率", "Full"), half: "1/2", quarter: "1/4",
   };
   const tiers = nleStudioPreviewPreferences.map(value => ({ value, label: tierLabels[value] }));
-  const qualityLabel = preference === "auto" ? `${tierLabels.auto} · ${tierLabels[effective]}` : tierLabels[preference];
+  const qualityLabel = preference === "auto" ? `${tierLabels.auto} (${tierLabels[effective]})` : tierLabels[preference];
   const tierLabel = localize("预览画质", "Preview quality");
   const transportLabels: Readonly<Record<ProgrammePlaybackMode, string>> = {
     realtime: localize("实时", "Realtime"), "render-locked": localize("逐帧", "Frame-locked"),
@@ -182,7 +182,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
     <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
       {source === undefined && <Menu.Root modal={false}>
         <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={tierLabel}
-          title={`${tierLabel} · ${qualityLabel}`}>
+          title={`${tierLabel} / ${qualityLabel}`}>
           <Gauge size={15} aria-hidden="true"/>
         </Menu.Trigger>
         <Menu.Portal>
@@ -190,7 +190,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
             <Menu.Popup className="dropdown-content dropdown-menu" aria-label={tierLabel}>
               <Menu.RadioGroup value={preference} onValueChange={value => onPreference(value as NleStudioPreviewPreference)}>
                 {tiers.map(option => <Menu.RadioItem className="dropdown-item" key={option.value} value={option.value} closeOnClick>
-                  <span>{option.label}{option.value === "auto" ? ` · ${tierLabels[effective]}` : ""}</span>
+                  <span>{option.label}{option.value === "auto" ? ` (${tierLabels[effective]})` : ""}</span>
                   <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
                 </Menu.RadioItem>)}
               </Menu.RadioGroup>
@@ -200,7 +200,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
       </Menu.Root>}
       {source === undefined && <Menu.Root modal={false}>
         <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={transportLabel}
-          title={`${transportLabel} · ${transportLabels[transport]}`}>
+          title={`${transportLabel} / ${transportLabels[transport]}`}>
           <Timer size={15} aria-hidden="true"/>
         </Menu.Trigger>
         <Menu.Portal>

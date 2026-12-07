@@ -82,7 +82,7 @@ export function ExportVideo({
     ...(option.state === "available" ? {} : { disabled: true, title: option.diagnostic }),
   }));
   const rendererError = renderer === undefined
-    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" · ") || localize("本机没有可用的导出方式。", "No export renderer is available.")
+    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" / ") || localize("本机没有可用的导出方式。", "No export renderer is available.")
     : undefined;
   const filename = (session.project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "Hypit") + ".mp4";
   const destination = (path ?? `exports/${filename}`).trim();
@@ -129,14 +129,14 @@ export function ExportVideo({
   const error = failure || (action?.state === "failed" && action.diagnostic);
   const execution = action?.state === "complete" ? action.result.execution : undefined;
   const executionLabel = execution === undefined ? undefined
-    : `${rendererLabels[execution.renderer]} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
+    : `${rendererLabels[execution.renderer]} / ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
   const progressLabel = visual === undefined ? undefined
     : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
   return <Dialog.Root>
     <Dialog.Trigger className="button primary nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
       <ArrowUpFromLine size={14} strokeWidth={1.8} aria-hidden="true"/>{localize("导出", "Export")}
     </Dialog.Trigger>
-    <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal nle-export-dialog">
+    <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog nle-export-dialog">
       <Dialog.Title>{localize("导出 MP4", "Export MP4")}</Dialog.Title>
       <form onSubmit={event => { event.preventDefault(); void begin(); }}>
         <Row label={localize("项目内路径", "Project path")}>

@@ -94,7 +94,7 @@ export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undef
     parts.push(label);
     specs++;
   }
-  return parts.join(" · ");
+  return parts.join(" / ");
 }
 
 export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | undefined {

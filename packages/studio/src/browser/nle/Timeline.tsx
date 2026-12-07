@@ -866,7 +866,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
               const transitionWidth = (end - start) * pixels;
               const title = session.timeline.transitionTitles[id] ?? localize("转场", "Transition");
               const duration = timecode(end - start, fps);
-              const label = `${title} · ${duration}`;
+              const label = `${title} / ${duration}`;
               const selected = selectedTransition === id;
               const exactRollRange = session.timeline.rollRanges[id];
               const rollRange = exactRollRange === undefined ? undefined : timeRange(exactRollRange);

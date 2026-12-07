@@ -58,10 +58,7 @@ export function SettingsPage(props: SettingsPageProps) {
         <section className="settings-group">
           <h2>{tr("外观与语言", "Appearance & Language")}</h2>
           <div className="settings-row">
-            <div>
-              <strong>{tr("主题", "Theme")}</strong>
-              <p>{tr("自动同步至所有打开的首页与工作台。", "Synced across Home and every open workspace.")}</p>
-            </div>
+            <strong>{tr("主题", "Theme")}</strong>
             <div className="studio-segmented">
               {(["light", "dark", "system"] as const).map((choice) => (
                 <button
@@ -77,10 +74,7 @@ export function SettingsPage(props: SettingsPageProps) {
           </div>
 
           <div className="settings-row">
-            <div>
-              <strong>{tr("界面语言", "Language")}</strong>
-              <p>{tr("应用至顶栏、首页、画布与时间线。", "Applied to Topbar, Home, Canvas and Timeline.")}</p>
-            </div>
+            <strong>{tr("界面语言", "Language")}</strong>
             <div className="studio-segmented">
               <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>简体中文</button>
               <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>English</button>
@@ -92,10 +86,7 @@ export function SettingsPage(props: SettingsPageProps) {
           <section className="settings-group">
             <h2>{tr("本地项目目录", "Local Projects")}</h2>
             <form className="settings-row settings-row--stack" onSubmit={(e) => void saveProjectsDir(e)}>
-              <div>
-                <strong>{tr("默认新建目录", "Default parent directory")}</strong>
-                <p>{tr("在首页点击「新建项目」时默认创建的父级文件夹。", "Parent folder used when creating new projects from Home.")}</p>
-              </div>
+              <strong>{tr("默认新建目录", "Default parent directory")}</strong>
               <div className="settings-inline-form">
                 <input value={projectsDir} onChange={(e) => setProjectsDir(e.target.value)} />
                 <button type="submit" className="studio-btn-primary" disabled={savingDir}>
@@ -126,18 +117,12 @@ export function SettingsPage(props: SettingsPageProps) {
             </button>
           </div>
           <div className="settings-row">
-            <div>
-              <strong>{tr("当前引擎", "Active Engine")}</strong>
-              <p>{capabilities.deployment === "remote" ? tr("云端隔离沙箱后端", "Remote isolated sandbox backend") : tr("本机统一单进程 ApplicationHost", "Unified single local ApplicationHost engine")}</p>
-            </div>
+            <strong>{tr("当前引擎", "Active Engine")}</strong>
             <span className="settings-status-tag" data-ok="true">{tr("在线", "Online")}</span>
           </div>
           {execution.map((env) => (
             <div className="settings-row" key={env.id}>
-              <div>
-                <strong>{env.title}</strong>
-                <p>{env.id} · {env.kind}</p>
-              </div>
+              <strong>{env.title}</strong>
               <span className="settings-status-tag" data-ok={env.authStatus === "connected" ? "true" : undefined}>
                 {env.authStatus === "connected" ? tr("已授权", "Connected") : env.authStatus ?? tr("待连接", "Disconnected")}
               </span>

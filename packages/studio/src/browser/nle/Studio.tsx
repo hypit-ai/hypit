@@ -1296,7 +1296,7 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
     "--nle-properties-preferred": `${panelWidths.properties}px`,
   } as React.CSSProperties}>
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
-        <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal">
+        <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog">
           <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
           <Dialog.Description>{localize("当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。", "Your changes are unsaved. Using the file version discards those changes and clears undo history.")}</Dialog.Description>
           <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{localize("暂不处理", "Later")}</button>
