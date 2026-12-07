@@ -1,9 +1,16 @@
 export { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
 export {
   createNodeProjectPackageResolver,
+  loadNodeProjectPackages,
   loadNodeProjectPackageEnvironment,
   type BundledNodeHypitPackage,
+  type NodeProjectPackageLocator,
 } from "./packages.js";
+export {
+  openNodeProjectComponentService,
+  type NodeProjectComponentService,
+  type OpenNodeProjectComponentServiceOptions,
+} from "./components.js";
 export {
   assertNodeProjectBoundaryNotNested,
   findNodeProjectBoundary,

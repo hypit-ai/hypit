@@ -6,8 +6,8 @@ export function packageSymbolKey(value: PackageSymbol): string {
 }
 
 export function assertContributionOwner(owner: string, symbols: readonly PackageSymbol[], label: string): void {
-  if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(owner)) {
-    throw new Error(`${label} package must be an unversioned npm package name.`);
+  if (!/^(?:(?:@[a-z0-9][a-z0-9._-]*|local)\/)?[a-z0-9][a-z0-9._-]*$/u.test(owner)) {
+    throw new Error(`${label} package must be an unversioned npm package name or local/<id>.`);
   }
   for (const symbol of symbols) {
     assertPackageSymbol(symbol, `${label} symbol`);

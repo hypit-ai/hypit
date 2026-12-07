@@ -12,10 +12,19 @@ export {
   assertProjectIdentity,
   assertProjectManifest,
   createProjectManifest,
+  isLocalComponentPackage,
   parseProjectManifest,
   sealProjectManifest,
   serializeProjectManifest,
 } from "./manifest.js";
+export type {
+  ProjectComponentChange,
+  ProjectComponentDiagnostic,
+  ProjectComponentListener,
+  ProjectComponentService,
+  ProjectComponentSourceKind,
+  ProjectLocalComponentRecord,
+} from "./components.js";
 export {
   ProjectPackageEnvironment,
   createProjectPackageEnvironment,

@@ -52,8 +52,8 @@ export type NleEditingSurfaceOptions = {
  */
 export class NleEditingSurface {
   readonly #projectService: NleProjectService;
-  readonly #options: NleEditingSurfaceOptions;
-  readonly #inspector: ReturnType<typeof createNleInspectorPresentationHost>;
+  #options: NleEditingSurfaceOptions;
+  #inspector: ReturnType<typeof createNleInspectorPresentationHost>;
   readonly #listeners = new Set<NleEditingSurfaceListener>();
   readonly #unsubscribeProject: () => void;
   #closed = false;
@@ -119,6 +119,20 @@ export class NleEditingSurface {
   transitionTitle(transition: NleTransition, locale?: string): string {
     this.#assertOpen();
     return this.#inspector.transitionTitle(transition, locale);
+  }
+
+  /** Hot-swap package-derived authoring, component definitions, and inspector presentations without resetting document state. */
+  updatePackages(
+    packages: Pick<NleEditingSurfaceOptions, "authoring" | "componentDefinitions" | "inspectorPresentations" | "packageMessage">,
+  ): void {
+    this.#assertOpen();
+    this.#options = { ...this.#options, ...packages };
+    this.#inspector = createNleInspectorPresentationHost(
+      this.#options.inspectorPresentations ?? [],
+      this.#options.authoring,
+      this.#options.componentDefinitions,
+      this.#options.packageMessage,
+    );
   }
 
   #observations(

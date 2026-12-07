@@ -20,8 +20,9 @@ export function assertIdentity(value: string, label: string): void {
 export function assertPackageSymbol(value: PackageSymbol, label = "Package symbol"): void {
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
   assert(typeof value.package === "string"
-    && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value.package),
-  `${label}.package must be an unversioned npm package name.`);
+    && (/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value.package)
+      || /^local\/[a-z0-9][a-z0-9._-]*$/u.test(value.package)),
+  `${label}.package must be an npm package name or local/<id> component identifier.`);
   assertIdentity(value.symbol, `${label}.symbol`);
 }
 

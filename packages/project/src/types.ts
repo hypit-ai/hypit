@@ -19,6 +19,8 @@ export type ProjectStandardLibrarySelection = "default" | "none";
 
 export type ProjectPackageSelection = {
   readonly name: string;
+  /** Exact version pin for Official Global Library packages resolved from `<data-root>/library/`. */
+  readonly version?: string;
   readonly catalog: readonly string[];
 };
 

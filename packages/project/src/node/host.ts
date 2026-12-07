@@ -1,5 +1,4 @@
 import { realpath, stat } from "node:fs/promises";
-import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
 import {
@@ -16,10 +15,12 @@ import {
   type ProjectCanonicalFiles,
   type ProjectExecutionClient,
   type ProjectExecutionDiscovery,
+  type ProjectFiles,
   type ProjectHost,
 } from "../index.js";
+import { openNodeProjectComponentService, type NodeProjectComponentService } from "./components.js";
 import { readNodeProjectManifest } from "./manifest.js";
-import { loadNodeProjectPackageEnvironment, type BundledNodeHypitPackage } from "./packages.js";
+import type { BundledNodeHypitPackage, NodeProjectPackageLocator } from "./packages.js";
 import { createNodeProjectFiles } from "./files.js";
 
 async function filePresent(root: string, relativePath: string): Promise<boolean> {
@@ -47,12 +48,19 @@ export type OpenNodeProjectHostOptions = {
   /** The Media Executor step this Host binds for adoption. */
   readonly mediaInspector?: ProjectMediaInspector;
   readonly bundledPackages?: readonly BundledNodeHypitPackage[];
+  /** Optional external package locator (e.g. Global Library cache `<data-root>/library/components`). */
+  readonly packageLocator?: NodeProjectPackageLocator;
+  /** Optional specifier bridge for `@hypit/sdk` & `@hypit/*` when compiling `<project>/components/`. */
+  readonly componentModuleBridge?: Readonly<Record<string, string>>;
+  /** Disable fs.watch for `<project>/components/` (defaults to true). */
+  readonly watchComponents?: boolean;
   readonly executionClients?: readonly ProjectExecutionClient[];
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
 };
 
 export type NodeProjectHost = ProjectHost & {
   readonly assets: NodeProjectAssetService;
+  readonly components: NodeProjectComponentService;
 };
 
 export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): Promise<NodeProjectHost> {
@@ -62,7 +70,14 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   const root = await realpath(requested);
   const manifest = await readNodeProjectManifest(root);
   const bundled = options.bundledPackages ?? [];
-  const packages = await loadNodeProjectPackageEnvironment(root, manifest, bundled);
+  const components = await openNodeProjectComponentService({
+    root,
+    manifest,
+    bundled,
+    ...(options.packageLocator === undefined ? {} : { packageLocator: options.packageLocator }),
+    ...(options.componentModuleBridge === undefined ? {} : { moduleBridge: options.componentModuleBridge }),
+    ...(options.watchComponents === undefined ? {} : { watch: options.watchComponents }),
+  });
   const files = createNodeProjectFiles(root);
   const executor = options.mediaViewExecutor?.(resolve(root, ".hypit/cache/media"));
   const proxyDirectory = options.mediaProxyDirectory === undefined ? undefined : resolve(options.mediaProxyDirectory);
@@ -71,24 +86,23 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
       proxies: { directory: proxyDirectory, executor: options.mediaProxyExecutor },
     }),
     ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }) });
-  const bundledDirectories = new Map(bundled.map((entry) => [entry.module.package, entry.directory]));
-  const localSelected = new Set(manifest.packages.map((entry) => entry.name));
-  const packageFiles = new Map(packages.packages().map((name) => {
-    const directory = localSelected.has(name)
-      ? realpathSync(resolve(root, "node_modules", name))
-      : realpathSync(bundledDirectories.get(name)!);
-    return [name, createNodeProjectFiles(directory)] as const;
-  }));
+  const packageFilesCache = new Map<string, ProjectFiles>();
   const resources = openProjectResourceGateway(assets, (packageName, path) => {
-    const installed = packageFiles.get(packageName);
-    if (installed === undefined) throw new Error(`Project package ${packageName} is not active.`);
+    const directory = components.packageDirectory(packageName);
+    if (directory === undefined) throw new Error(`Project package ${packageName} is not active.`);
+    let installed = packageFilesCache.get(directory);
+    if (installed === undefined) {
+      installed = createNodeProjectFiles(directory);
+      packageFilesCache.set(directory, installed);
+    }
     const { address, size } = installed.resolve(path);
     return { address, size };
   });
   const pictureCacheDirectory = options.pictureCacheDirectory === undefined ? undefined : resolve(options.pictureCacheDirectory);
   return openProjectHost({
     boundary: { root, manifest },
-    packages,
+    packages: components.environment,
+    components,
     assets,
     files,
     resources,

@@ -1,0 +1,42 @@
+import type { ProjectPackageEnvironment } from "./package-environment.js";
+
+export type ProjectComponentSourceKind = "file" | "directory" | "declarative";
+
+export type ProjectComponentDiagnostic = {
+  readonly id: string;
+  readonly package: string;
+  readonly path: string;
+  readonly message: string;
+};
+
+export type ProjectLocalComponentRecord = {
+  readonly id: string;
+  readonly package: string;
+  readonly path: string;
+  readonly directory: string;
+  readonly sourceKind: ProjectComponentSourceKind;
+  readonly clientBundlePath?: string;
+};
+
+export type ProjectComponentChange = {
+  readonly generation: number;
+  readonly environment: ProjectPackageEnvironment;
+  readonly diagnostics: readonly ProjectComponentDiagnostic[];
+};
+
+export type ProjectComponentListener = (change: ProjectComponentChange) => void;
+
+/**
+ * Owner service for a Project's `<project>/components/` source directory and live package environment.
+ * Symmetric to ProjectAssetService (`<project>/assets/`).
+ */
+export interface ProjectComponentService {
+  readonly environment: ProjectPackageEnvironment;
+  readonly generation: number;
+  diagnostics(): readonly ProjectComponentDiagnostic[];
+  localComponents(): readonly ProjectLocalComponentRecord[];
+  packageDirectory(packageName: string): string | undefined;
+  refresh(): Promise<void>;
+  subscribe(listener: ProjectComponentListener): () => void;
+  close(): void;
+}

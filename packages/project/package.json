@@ -36,6 +36,7 @@
   "dependencies": {
     "@hypit/execution": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/temporal": "workspace:^0.1.0",
+    "esbuild": "0.28.2"
   }
 }

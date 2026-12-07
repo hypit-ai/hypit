@@ -195,7 +195,7 @@ export class NleStudioProductSession {
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
   readonly #autoSave: NleAutoSaveLease | undefined;
-  readonly #packages: NleStudioPackageBridge;
+  #packages: NleStudioPackageBridge;
   readonly #preview: NleStudioPreview | undefined;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
@@ -302,6 +302,29 @@ export class NleStudioProductSession {
       }
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
+        return;
+      }
+      if (event.kind === "components.changed") {
+        this.#packages = createNleStudioPackageBridge(this.#project.packages);
+        this.#surface.updatePackages({
+          authoring: this.#packages.authoring,
+          componentDefinitions: this.#packages.componentDefinitions,
+          inspectorPresentations: this.#packages.inspectorPresentations,
+          packageMessage: this.#project.packages.message.bind(this.#project.packages),
+        });
+        for (const token of this.#catalogTokens) this.#project.resources.revoke(token);
+        this.#catalogTokens.clear();
+        this.#catalogResources.clear();
+        this.#fileGeneration += 1;
+        this.#preview?.invalidate();
+        this.programme?.invalidateAudio();
+        this.#emit({
+          scope: "project",
+          kind: "components.changed",
+          status: this.#status(),
+          invalidated: ["catalog", "timeline", "canvas", "inspector", "preview"],
+          generation: event.generation,
+        });
         return;
       }
       if (event.kind !== "media.catalog") return;
@@ -582,7 +605,11 @@ export class NleStudioProductSession {
       })),
     ];
     const diagnostics: NleStudioCatalogProjection["diagnostics"][number][] = [];
-    return { diagnostics, entries: entries.map(entry => {
+    const componentDiagnostics = this.#project.components?.diagnostics() ?? [];
+    return {
+      diagnostics,
+      ...(componentDiagnostics.length === 0 ? {} : { componentDiagnostics }),
+      entries: entries.map(entry => {
       const declared = this.#context.packages.offering(entry.package, entry.offering);
       const title = declared?.titleMessage === undefined ? entry.title
         : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);

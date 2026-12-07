@@ -33,6 +33,12 @@ export type NleComponentPreparation = {
   readonly resources: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
     readonly resolveTextFont: ResolveNleTextFont;
+    /** Resolve a private file packaged alongside the Component (returns file path and inferred/explicit mediaType). */
+    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
+      readonly address: string;
+      readonly mediaType: string;
+      readonly size?: number;
+    };
   };
 };
 

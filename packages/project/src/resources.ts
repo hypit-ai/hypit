@@ -49,6 +49,12 @@ export class ProjectResourceGateway {
     return this.#register({ ...this.resolvePackageFile(packageName, path), mediaType });
   }
 
+  resolvePackageFilePath(packageName: string, path: string): { readonly address: string; readonly size: number } {
+    this.#assertOpen();
+    if (this.resolvePackageFile === undefined) throw new Error("Project package resources are unavailable.");
+    return this.resolvePackageFile(packageName, path);
+  }
+
   #register(resource: ProjectHostResourceResolution): ProjectHostResource {
     let token: string;
     do token = globalThis.crypto.randomUUID();

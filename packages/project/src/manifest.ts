@@ -16,9 +16,14 @@ function exactFields(value: Readonly<Record<string, unknown>>, fields: readonly 
   assert(missing.length === 0, `${label} is missing fields: ${missing.join(", ")}.`);
 }
 
+export function isLocalComponentPackage(name: string): boolean {
+  return /^local\/[a-z0-9][a-z0-9._-]*$/u.test(name);
+}
+
 export function assertNpmPackageName(value: unknown, label = "npm package name"): asserts value is string {
   assert(typeof value === "string"
-    && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value), `${label} is invalid.`);
+    && (/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/u.test(value) || isLocalComponentPackage(value)),
+    `${label} is invalid.`);
 }
 
 export function assertProjectIdentity(value: unknown, label: string): asserts value is string {
@@ -28,8 +33,15 @@ export function assertProjectIdentity(value: unknown, label: string): asserts va
 function assertSelection(value: unknown, index: number): asserts value is ProjectPackageSelection {
   const label = `Project packages[${index}]`;
   record(value, label);
-  exactFields(value, ["name", "catalog"], label);
+  const allowed = new Set(["name", "version", "catalog"]);
+  const unknown = Object.keys(value).filter((field) => !allowed.has(field));
+  assert(unknown.length === 0, `${label} has unknown fields: ${unknown.join(", ")}.`);
+  assert(Object.hasOwn(value, "name") && Object.hasOwn(value, "catalog"), `${label} requires name and catalog.`);
   assertNpmPackageName(value.name, `${label}.name`);
+  if (value.version !== undefined) {
+    assert(typeof value.version === "string" && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/u.test(value.version),
+      `${label}.version must be a pinned semver string.`);
+  }
   assert(Array.isArray(value.catalog), `${label}.catalog must be an array.`);
   const ids = new Set<string>();
   value.catalog.forEach((id, offeringIndex) => {

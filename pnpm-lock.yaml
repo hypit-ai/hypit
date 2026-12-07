@@ -158,6 +158,9 @@ importers:
       '@hypit/temporal':
         specifier: workspace:^0.1.0
         version: link:../temporal
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   packages/provider-hypihub:
     dependencies:

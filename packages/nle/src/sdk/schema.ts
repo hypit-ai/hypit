@@ -1,0 +1,928 @@
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import type {
+  NleComponentMediaInput,
+  NleInspectorAssetKind,
+  NleInspectorButtonIcon,
+  NleInspectorCollectionDraft,
+  NleInspectorFieldDraft,
+  NleInspectorFormDraft,
+  NleInspectorListEdit,
+  NleInspectorSlider,
+  NleInspectorTextEdit,
+  NleInspectorTimeRange,
+} from "../surface/index.js";
+
+export type SdkTextField = {
+  readonly kind: "text";
+  readonly label: string;
+  readonly default: string;
+  readonly size?: "short" | "long";
+};
+
+export type SdkMultilineField = {
+  readonly kind: "multiline";
+  readonly label: string;
+  readonly default: string;
+};
+
+export type SdkNumberField = {
+  readonly kind: "number";
+  readonly label: string;
+  readonly default: number;
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly unit?: string;
+  readonly slider?: boolean | NleInspectorSlider;
+};
+
+export type SdkBooleanField = {
+  readonly kind: "boolean";
+  readonly label: string;
+  readonly default: boolean;
+};
+
+export type SdkSelectOption<T extends string = string> = {
+  readonly value: T;
+  readonly label: string;
+  readonly icon?: NleInspectorButtonIcon;
+};
+
+export type SdkSelectField<T extends string = string> = {
+  readonly kind: "select";
+  readonly label: string;
+  readonly default: T;
+  readonly options: readonly SdkSelectOption<T>[];
+  readonly display?: "segments";
+};
+
+export type SdkColorField = {
+  readonly kind: "color";
+  readonly label: string;
+  readonly default: string;
+};
+
+export type SdkFontField = {
+  readonly kind: "font";
+  readonly label: string;
+  readonly default: readonly string[];
+};
+
+export type SdkTimeField = {
+  readonly kind: "time";
+  readonly label: string;
+  readonly default: ExactTemporalValue;
+  readonly unit?: "frames";
+  readonly positive?: true;
+};
+
+export type SdkTimeRangeField = {
+  readonly kind: "timeRange";
+  readonly label: string;
+  readonly default: NleInspectorTimeRange | null;
+};
+
+export type SdkAssetField = {
+  readonly kind: "asset";
+  readonly label: string;
+  readonly default: string;
+  readonly kinds?: readonly NleInspectorAssetKind[];
+  readonly mediaSlot?: boolean;
+  readonly required?: boolean;
+  readonly picture?: "any" | "constant" | "signal";
+  readonly audio?: true;
+};
+
+export type SdkVec2Field = {
+  readonly kind: "vec2";
+  readonly label: string;
+  readonly default: readonly [number, number];
+  readonly prefixes: readonly [string, string];
+  readonly min?: number;
+  readonly max?: number;
+  readonly step?: number;
+  readonly unit?: string;
+};
+
+export type SdkLeafField =
+  | SdkTextField
+  | SdkMultilineField
+  | SdkNumberField
+  | SdkBooleanField
+  | SdkSelectField<string>
+  | SdkColorField
+  | SdkFontField
+  | SdkTimeField
+  | SdkTimeRangeField
+  | SdkAssetField
+  | SdkVec2Field;
+
+export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
+  readonly kind: "group";
+  readonly label: string;
+  readonly collapsed?: true;
+  readonly fields: Fields;
+};
+
+export type SdkListField<Item extends Record<string, SdkLeafField> = Record<string, SdkLeafField>> = {
+  readonly kind: "list";
+  readonly label: string;
+  readonly item: Item;
+  readonly default?: readonly Record<string, unknown>[];
+  readonly minItems?: number;
+};
+
+export type SdkVariantBranch<Fields extends Record<string, SdkLeafField> = Record<string, SdkLeafField>> = {
+  readonly label: string;
+  readonly icon?: NleInspectorButtonIcon;
+  readonly fields?: Fields;
+};
+
+export type SdkVariantField<
+  Branches extends Record<string, SdkVariantBranch> = Record<string, SdkVariantBranch>,
+> = {
+  readonly kind: "variant";
+  readonly label: string;
+  readonly default: Extract<keyof Branches, string>;
+  readonly options: Branches;
+  readonly display?: "segments";
+};
+
+export type SdkField =
+  | SdkLeafField
+  | SdkGroupField
+  | SdkListField
+  | SdkVariantField;
+
+export interface SdkSchemaShape {
+  readonly [key: string]: SdkField;
+}
+
+export type InferFieldValue<F> =
+  F extends SdkTextField ? string :
+  F extends SdkMultilineField ? string :
+  F extends SdkNumberField ? number :
+  F extends SdkBooleanField ? boolean :
+  F extends SdkSelectField<infer T> ? T :
+  F extends SdkColorField ? string :
+  F extends SdkFontField ? readonly string[] :
+  F extends SdkTimeField ? ExactTemporalValue :
+  F extends SdkTimeRangeField ? NleInspectorTimeRange | null :
+  F extends SdkAssetField ? string :
+  F extends SdkVec2Field ? readonly [number, number] :
+  F extends SdkGroupField<infer Fields> ? InferSchema<Fields> :
+  F extends SdkListField<infer Item> ? readonly (InferLeafRecord<Item> & { readonly id: string })[] :
+  F extends SdkVariantField<infer Branches> ? {
+    [K in Extract<keyof Branches, string>]: { readonly kind: K } & (
+      Branches[K] extends { readonly fields: infer Fields extends Record<string, SdkLeafField> }
+        ? InferLeafRecord<Fields>
+        : Record<string, never>
+    );
+  }[Extract<keyof Branches, string>] :
+  unknown;
+
+type InferLeafRecord<R extends Record<string, SdkLeafField>> = {
+  readonly [K in keyof R]: InferFieldValue<R[K]>;
+};
+
+export type InferSchema<S extends SdkSchemaShape> = {
+  readonly [K in keyof S]: InferFieldValue<S[K]>;
+};
+
+/** Declarative parameter schema builders for `@hypit/sdk`. */
+export const p = {
+  text(options: { readonly label: string; readonly default?: string; readonly size?: "short" | "long" }): SdkTextField {
+    return {
+      kind: "text",
+      label: options.label,
+      default: options.default ?? "",
+      ...(options.size === undefined ? {} : { size: options.size }),
+    };
+  },
+  multiline(options: { readonly label: string; readonly default?: string }): SdkMultilineField {
+    return { kind: "multiline", label: options.label, default: options.default ?? "" };
+  },
+  number(options: {
+    readonly label: string;
+    readonly default: number;
+    readonly min?: number;
+    readonly max?: number;
+    readonly step?: number;
+    readonly unit?: string;
+    readonly slider?: boolean | NleInspectorSlider;
+  }): SdkNumberField {
+    return {
+      kind: "number",
+      label: options.label,
+      default: options.default,
+      ...(options.min === undefined ? {} : { min: options.min }),
+      ...(options.max === undefined ? {} : { max: options.max }),
+      ...(options.step === undefined ? {} : { step: options.step }),
+      ...(options.unit === undefined ? {} : { unit: options.unit }),
+      ...(options.slider === undefined ? {} : { slider: options.slider }),
+    };
+  },
+  boolean(options: { readonly label: string; readonly default: boolean }): SdkBooleanField {
+    return { kind: "boolean", label: options.label, default: options.default };
+  },
+  select<const T extends string>(options: {
+    readonly label: string;
+    readonly default: T;
+    readonly options: readonly SdkSelectOption<T>[];
+    readonly display?: "segments";
+  }): SdkSelectField<T> {
+    return {
+      kind: "select",
+      label: options.label,
+      default: options.default,
+      options: options.options,
+      ...(options.display === undefined ? {} : { display: options.display }),
+    };
+  },
+  color(options: { readonly label: string; readonly default: string }): SdkColorField {
+    return { kind: "color", label: options.label, default: options.default };
+  },
+  font(options: { readonly label: string; readonly default?: readonly string[] }): SdkFontField {
+    return { kind: "font", label: options.label, default: options.default ?? ["sans-serif"] };
+  },
+  time(options: {
+    readonly label: string;
+    readonly default: ExactTemporalValue;
+    readonly unit?: "frames";
+    readonly positive?: true;
+  }): SdkTimeField {
+    return {
+      kind: "time",
+      label: options.label,
+      default: options.default,
+      ...(options.unit === undefined ? {} : { unit: options.unit }),
+      ...(options.positive === undefined ? {} : { positive: options.positive }),
+    };
+  },
+  timeRange(options: { readonly label: string; readonly default?: NleInspectorTimeRange | null }): SdkTimeRangeField {
+    return { kind: "timeRange", label: options.label, default: options.default ?? null };
+  },
+  asset(options: {
+    readonly label: string;
+    readonly default?: string;
+    readonly kinds?: readonly NleInspectorAssetKind[];
+    readonly mediaSlot?: boolean;
+    readonly required?: boolean;
+    readonly picture?: "any" | "constant" | "signal";
+    readonly audio?: true;
+  }): SdkAssetField {
+    return {
+      kind: "asset",
+      label: options.label,
+      default: options.default ?? "",
+      ...(options.kinds === undefined ? {} : { kinds: options.kinds }),
+      ...(options.mediaSlot === undefined ? {} : { mediaSlot: options.mediaSlot }),
+      ...(options.required === undefined ? {} : { required: options.required }),
+      ...(options.picture === undefined ? {} : { picture: options.picture }),
+      ...(options.audio === undefined ? {} : { audio: options.audio }),
+    };
+  },
+  vec2(options: {
+    readonly label: string;
+    readonly default: readonly [number, number];
+    readonly prefixes?: readonly [string, string];
+    readonly min?: number;
+    readonly max?: number;
+    readonly step?: number;
+    readonly unit?: string;
+  }): SdkVec2Field {
+    return {
+      kind: "vec2",
+      label: options.label,
+      default: options.default,
+      prefixes: options.prefixes ?? ["X", "Y"],
+      ...(options.min === undefined ? {} : { min: options.min }),
+      ...(options.max === undefined ? {} : { max: options.max }),
+      ...(options.step === undefined ? {} : { step: options.step }),
+      ...(options.unit === undefined ? {} : { unit: options.unit }),
+    };
+  },
+  group<Fields extends SdkSchemaShape>(options: {
+    readonly label: string;
+    readonly collapsed?: true;
+    readonly fields: Fields;
+  }): SdkGroupField<Fields> {
+    return {
+      kind: "group",
+      label: options.label,
+      ...(options.collapsed === undefined ? {} : { collapsed: options.collapsed }),
+      fields: options.fields,
+    };
+  },
+  list<Item extends Record<string, SdkLeafField>>(options: {
+    readonly label: string;
+    readonly item: Item;
+    readonly default?: readonly Partial<InferLeafRecord<Item>>[];
+    readonly minItems?: number;
+  }): SdkListField<Item> {
+    return {
+      kind: "list",
+      label: options.label,
+      item: options.item,
+      ...(options.default === undefined ? {} : { default: options.default as readonly Record<string, unknown>[] }),
+      ...(options.minItems === undefined ? {} : { minItems: options.minItems }),
+    };
+  },
+  variant<Branches extends Record<string, SdkVariantBranch>>(options: {
+    readonly label: string;
+    readonly default: Extract<keyof Branches, string>;
+    readonly options: Branches;
+    readonly display?: "segments";
+  }): SdkVariantField<Branches> {
+    return {
+      kind: "variant",
+      label: options.label,
+      default: options.default,
+      options: options.options,
+      ...(options.display === undefined ? {} : { display: options.display }),
+    };
+  },
+} as const;
+
+const hexColorPattern = /^#[\da-f]{6}$/iu;
+
+function clampNumber(value: number, field: { readonly min?: number; readonly max?: number }): number {
+  let result = value;
+  if (field.min !== undefined && result < field.min) result = field.min;
+  if (field.max !== undefined && result > field.max) result = field.max;
+  return result;
+}
+
+function defaultLeafValue(field: SdkLeafField): unknown {
+  switch (field.kind) {
+    case "font": return [...field.default];
+    case "vec2": return [field.default[0], field.default[1]];
+    case "time": return structuredClone(field.default);
+    case "timeRange": return field.default === null ? null : structuredClone(field.default);
+    default: return field.default;
+  }
+}
+
+function readLeafValue(field: SdkLeafField, raw: unknown): unknown {
+  if (raw === undefined) return defaultLeafValue(field);
+  switch (field.kind) {
+    case "text":
+    case "multiline":
+      return typeof raw === "string" ? raw : field.default;
+    case "number":
+      return typeof raw === "number" && Number.isFinite(raw) ? clampNumber(raw, field) : field.default;
+    case "boolean":
+      return typeof raw === "boolean" ? raw : field.default;
+    case "select":
+      return typeof raw === "string" && field.options.some(option => option.value === raw) ? raw : field.default;
+    case "color":
+      return typeof raw === "string" && hexColorPattern.test(raw) ? raw.toLowerCase() : field.default;
+    case "font":
+      return Array.isArray(raw) && raw.every(item => typeof item === "string" && item.trim().length > 0)
+        ? [...raw] : [...field.default];
+    case "time":
+      return raw !== null && typeof raw === "object" && "ticks" in raw && "timeBase" in raw
+        ? structuredClone(raw) : structuredClone(field.default);
+    case "timeRange":
+      if (raw === null) return null;
+      return raw !== null && typeof raw === "object" && "start" in raw && "end" in raw
+        ? structuredClone(raw) : (field.default === null ? null : structuredClone(field.default));
+    case "asset":
+      return typeof raw === "string" ? raw : field.default;
+    case "vec2":
+      if (Array.isArray(raw) && raw.length === 2
+        && typeof raw[0] === "number" && Number.isFinite(raw[0])
+        && typeof raw[1] === "number" && Number.isFinite(raw[1])) {
+        return [clampNumber(raw[0], field), clampNumber(raw[1], field)];
+      }
+      return [field.default[0], field.default[1]];
+  }
+}
+
+function readLeafRecord(shape: Record<string, SdkLeafField>, raw: unknown): Record<string, unknown> {
+  const source = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const result: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(shape)) {
+    result[key] = readLeafValue(field, source[key]);
+  }
+  return result;
+}
+
+function defaultListRow(field: SdkListField, index: number, seed?: Record<string, unknown>): Record<string, unknown> {
+  const id = typeof seed?.id === "string" && seed.id.trim().length > 0 ? seed.id : `item-${index + 1}`;
+  return { id, ...readLeafRecord(field.item, seed) };
+}
+
+function nextRowId(existing: readonly Record<string, unknown>[]): string {
+  const used = new Set(existing.map(row => String(row.id)));
+  let candidate = existing.length + 1;
+  while (used.has(`item-${candidate}`)) candidate += 1;
+  return `item-${candidate}`;
+}
+
+export function defaultSchemaValues<S extends SdkSchemaShape>(schema: S): InferSchema<S> {
+  return readSchemaValues(schema, {});
+}
+
+export function readSchemaValues<S extends SdkSchemaShape>(
+  schema: S,
+  raw: Readonly<Record<string, unknown>> | undefined,
+): InferSchema<S> {
+  const source = raw ?? {};
+  const result: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(schema)) {
+    const value = source[key];
+    if (field.kind === "group") {
+      const nested = value !== null && typeof value === "object" && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : {};
+      result[key] = readSchemaValues(field.fields, nested);
+    } else if (field.kind === "list") {
+      const minItems = Math.max(field.minItems ?? 1, 1);
+      const rawRows = Array.isArray(value) ? value : (field.default ?? [{}]);
+      const normalized = rawRows.map((row, index) =>
+        defaultListRow(field, index, row !== null && typeof row === "object" && !Array.isArray(row) ? row as Record<string, unknown> : undefined));
+      while (normalized.length < minItems) normalized.push(defaultListRow(field, normalized.length));
+      result[key] = normalized;
+    } else if (field.kind === "variant") {
+      const record = value !== null && typeof value === "object" && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : {};
+      const activeKind = typeof record.kind === "string" && Object.hasOwn(field.options, record.kind)
+        ? record.kind
+        : field.default;
+      const branch = field.options[activeKind]!;
+      result[key] = { kind: activeKind, ...readLeafRecord(branch.fields ?? {}, record) };
+    } else {
+      result[key] = readLeafValue(field, value);
+    }
+  }
+  return result as InferSchema<S>;
+}
+
+function applyTextReplacements(text: string, edit: NleInspectorTextEdit): string {
+  let next = text;
+  for (const replacement of edit.replacements) {
+    next = next.slice(0, replacement.start) + replacement.text + next.slice(replacement.end);
+  }
+  return next;
+}
+
+type SdkOp =
+  | { readonly kind: "set"; readonly path: readonly string[]; readonly value: unknown }
+  | { readonly kind: "text"; readonly path: readonly string[]; readonly edit: NleInspectorTextEdit }
+  | { readonly kind: "vec2"; readonly path: readonly string[]; readonly index: 0 | 1; readonly value: number }
+  | { readonly kind: "variant"; readonly path: readonly string[]; readonly variant: string }
+  | { readonly kind: "list"; readonly path: readonly string[]; readonly edit: NleInspectorListEdit }
+  | { readonly kind: "list-set"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly value: unknown }
+  | { readonly kind: "list-text"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly edit: NleInspectorTextEdit }
+  | { readonly kind: "list-vec2"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly index: 0 | 1; readonly value: number };
+
+function projectLeafField(
+  id: string,
+  field: SdkLeafField,
+  value: unknown,
+  path: readonly string[],
+  listRow?: { readonly rowId: string; readonly fieldKey: string },
+  mediaSlotId?: string,
+): {
+  readonly fields: readonly NleInspectorFieldDraft[];
+  readonly pair?: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] };
+} {
+  const setOp = (next: unknown): SdkOp => listRow === undefined
+    ? { kind: "set", path, value: next }
+    : { kind: "list-set", path, rowId: listRow.rowId, field: listRow.fieldKey, value: next };
+
+  switch (field.kind) {
+    case "text":
+      return {
+        fields: [{
+          id, label: field.label, control: "text", value: String(value),
+          ...(field.size === undefined ? {} : { textSize: field.size }),
+          operation: next => setOp(String(next)),
+        }],
+      };
+    case "multiline":
+      return {
+        fields: [{
+          id, label: field.label, control: "multiline", value: String(value),
+          textOperation: edit => listRow === undefined
+            ? { kind: "text", path, edit }
+            : { kind: "list-text", path, rowId: listRow.rowId, field: listRow.fieldKey, edit },
+        }],
+      };
+    case "number": {
+      const hasBounds = field.min !== undefined && field.max !== undefined && field.max > field.min;
+      const step = field.step ?? (hasBounds ? Math.max((field.max! - field.min!) / 100, 0.01) : 1);
+      const slider: NleInspectorSlider | undefined = field.slider === true
+        ? (hasBounds ? {} : undefined)
+        : (typeof field.slider === "object" ? field.slider : undefined);
+      return {
+        fields: [{
+          id, label: field.label, control: "number", value: Number(value),
+          ...(field.min === undefined ? {} : { minimum: field.min }),
+          ...(field.max === undefined ? {} : { maximum: field.max }),
+          step,
+          ...(field.unit === undefined ? {} : { unit: field.unit }),
+          ...(slider === undefined || !hasBounds ? {} : { slider }),
+          operation: next => setOp(Number(next)),
+        }],
+      };
+    }
+    case "boolean":
+      return {
+        fields: [{
+          id, label: field.label, control: "boolean", value: Boolean(value),
+          operation: next => setOp(Boolean(next)),
+        }],
+      };
+    case "select":
+      return {
+        fields: [{
+          id, label: field.label, control: "select", value: String(value),
+          options: field.options.map(option => ({
+            value: option.value,
+            label: option.label,
+            ...(option.icon === undefined ? {} : { icon: option.icon }),
+          })),
+          ...(field.display === undefined ? {} : { display: field.display }),
+          operation: next => setOp(String(next)),
+        }],
+      };
+    case "color":
+      return {
+        fields: [{
+          id, label: field.label, control: "color", value: String(value),
+          operation: next => setOp(String(next)),
+        }],
+      };
+    case "font":
+      return {
+        fields: [{
+          id, label: field.label, control: "font-stack", value: value as readonly string[],
+          fontOperation: sources => setOp([...sources]),
+        }],
+      };
+    case "time":
+      return {
+        fields: [{
+          id, label: field.label, control: "exact-time", value: value as ExactTemporalValue,
+          ...(field.unit === undefined ? {} : { timeUnit: field.unit }),
+          ...(field.positive === undefined ? {} : { positiveTime: field.positive }),
+          timeOperation: next => setOp(next),
+        }],
+      };
+    case "timeRange":
+      return {
+        fields: [{
+          id, label: field.label, control: "exact-time-range", value: value as NleInspectorTimeRange | null,
+          timeRangeOperation: next => setOp(next),
+        }],
+      };
+    case "asset":
+      if (field.mediaSlot === true) {
+        return {
+          fields: [{
+            id, label: field.label, control: "media-input", value: "",
+            mediaSlot: mediaSlotId ?? path.join("."),
+          }],
+        };
+      }
+      return {
+        fields: [{
+          id, label: field.label, control: "asset-input", value: String(value),
+          ...(field.kinds === undefined ? {} : { assetKinds: field.kinds }),
+          operation: next => setOp(String(next)),
+        }],
+      };
+    case "vec2": {
+      const tuple = value as readonly [number, number];
+      const firstId = `${id}.0`;
+      const secondId = `${id}.1`;
+      const vecOp = (index: 0 | 1) => (next: string | number | boolean): SdkOp =>
+        listRow === undefined
+          ? { kind: "vec2", path, index, value: Number(next) }
+          : { kind: "list-vec2", path, rowId: listRow.rowId, field: listRow.fieldKey, index, value: Number(next) };
+      return {
+        fields: [
+          {
+            id: firstId, label: `${field.label} ${field.prefixes[0]}`, control: "number", value: tuple[0],
+            ...(field.min === undefined ? {} : { minimum: field.min }),
+            ...(field.max === undefined ? {} : { maximum: field.max }),
+            ...(field.step === undefined ? {} : { step: field.step }),
+            ...(field.unit === undefined ? {} : { unit: field.unit }),
+            operation: vecOp(0),
+          },
+          {
+            id: secondId, label: `${field.label} ${field.prefixes[1]}`, control: "number", value: tuple[1],
+            ...(field.min === undefined ? {} : { minimum: field.min }),
+            ...(field.max === undefined ? {} : { maximum: field.max }),
+            ...(field.step === undefined ? {} : { step: field.step }),
+            ...(field.unit === undefined ? {} : { unit: field.unit }),
+            operation: vecOp(1),
+          },
+        ],
+        pair: { label: field.label, fields: [firstId, secondId], prefixes: field.prefixes },
+      };
+    }
+  }
+}
+
+export function projectSchemaForm<S extends SdkSchemaShape>(
+  schema: S,
+  raw: Readonly<Record<string, unknown>>,
+): NleInspectorFormDraft | undefined {
+  const values = readSchemaValues(schema, raw) as Record<string, unknown>;
+  const fields: NleInspectorFieldDraft[] = [];
+  const pairs: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] }[] = [];
+  const groups: { readonly id: string; readonly label: string; readonly fields: readonly string[]; readonly collapsed?: true }[] = [];
+  const collections: NleInspectorCollectionDraft[] = [];
+
+  const visit = (shape: SdkSchemaShape, data: Record<string, unknown>, prefix: readonly string[]) => {
+    for (const [key, field] of Object.entries(shape)) {
+      const path = [...prefix, key];
+      const fieldId = path.join(".");
+      const value = data[key];
+      if (field.kind === "group") {
+        const before = fields.length;
+        visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
+        const groupFieldIds = fields.slice(before).map(entry => entry.id);
+        if (groupFieldIds.length > 0) {
+          groups.push({
+            id: fieldId,
+            label: field.label,
+            fields: groupFieldIds,
+            ...(field.collapsed === true ? { collapsed: true as const } : {}),
+          });
+        }
+      } else if (field.kind === "list") {
+        const rows = (value as readonly Record<string, unknown>[]) ?? [];
+        collections.push({
+          id: fieldId,
+          label: field.label,
+          display: "disclosures",
+          listEdits: {
+            operation: edit => ({ kind: "list", path, edit } satisfies SdkOp),
+          },
+          rows: rows.map(row => {
+            const rowId = String(row.id);
+            const rowFields: NleInspectorFieldDraft[] = [];
+            for (const [itemKey, itemField] of Object.entries(field.item)) {
+              const projected = projectLeafField(
+                `${fieldId}.${rowId}.${itemKey}`,
+                itemField,
+                row[itemKey],
+                path,
+                { rowId, fieldKey: itemKey },
+                `${fieldId}.${rowId}.${itemKey}`,
+              );
+              rowFields.push(...projected.fields);
+            }
+            return { id: rowId, fields: rowFields };
+          }),
+        });
+      } else if (field.kind === "variant") {
+        const record = (value ?? {}) as Record<string, unknown>;
+        const activeKind = String(record.kind);
+        fields.push({
+          id: `${fieldId}.kind`,
+          label: field.label,
+          control: "select",
+          value: activeKind,
+          options: Object.entries(field.options).map(([variantKey, branch]) => ({
+            value: variantKey,
+            label: branch.label,
+            ...(branch.icon === undefined ? {} : { icon: branch.icon }),
+          })),
+          ...(field.display === undefined ? {} : { display: field.display }),
+          operation: next => ({ kind: "variant", path, variant: String(next) } satisfies SdkOp),
+        });
+        const branch = field.options[activeKind];
+        if (branch?.fields !== undefined) {
+          for (const [branchKey, branchField] of Object.entries(branch.fields)) {
+            const projected = projectLeafField(
+              `${fieldId}.${branchKey}`,
+              branchField,
+              record[branchKey],
+              [...path, branchKey],
+            );
+            fields.push(...projected.fields);
+            if (projected.pair !== undefined) pairs.push(projected.pair);
+          }
+        }
+      } else {
+        const projected = projectLeafField(fieldId, field, value, path);
+        fields.push(...projected.fields);
+        if (projected.pair !== undefined) pairs.push(projected.pair);
+      }
+    }
+  };
+
+  visit(schema, values, []);
+  if (fields.length === 0 && collections.length === 0) return undefined;
+  return {
+    fields,
+    ...(pairs.length === 0 ? {} : { pairs }),
+    ...(groups.length === 0 ? {} : { groups }),
+    ...(collections.length === 0 ? {} : { collections }),
+  };
+}
+
+function locateField(schema: SdkSchemaShape, path: readonly string[]): SdkField | undefined {
+  let current: SdkSchemaShape = schema;
+  for (let i = 0; i < path.length; i += 1) {
+    const key = path[i]!;
+    const field = current[key];
+    if (field === undefined) return undefined;
+    if (i === path.length - 1) return field;
+    if (field.kind === "group") {
+      current = field.fields;
+      continue;
+    }
+    if (field.kind === "variant") {
+      // Variant branch field path is [...variantPath, branchFieldKey]
+      const branchKey = path[i + 1];
+      if (branchKey === undefined) return undefined;
+      for (const branch of Object.values(field.options)) {
+        if (branch.fields !== undefined && Object.hasOwn(branch.fields, branchKey)) {
+          return branch.fields[branchKey];
+        }
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+function setAtPath(target: Record<string, unknown>, path: readonly string[], updater: (current: unknown) => unknown): void {
+  let cursor = target;
+  for (let i = 0; i < path.length - 1; i += 1) {
+    const key = path[i]!;
+    const next = cursor[key];
+    if (next === null || typeof next !== "object" || Array.isArray(next)) {
+      throw new Error(`SDK parameter path ${path.join(".")} is invalid.`);
+    }
+    cursor = next as Record<string, unknown>;
+  }
+  const leafKey = path[path.length - 1]!;
+  cursor[leafKey] = updater(cursor[leafKey]);
+}
+
+export function applySchemaOperation<S extends SdkSchemaShape>(
+  schema: S,
+  raw: Readonly<Record<string, unknown>>,
+  operation: unknown,
+): Readonly<Record<string, unknown>> {
+  if (operation === null || typeof operation !== "object" || !("kind" in operation) || !("path" in operation)) {
+    throw new Error("SDK parameter edit operation is invalid.");
+  }
+  const op = operation as SdkOp;
+  const next = structuredClone(readSchemaValues(schema, raw)) as Record<string, unknown>;
+  const field = locateField(schema, op.path);
+  if (field === undefined) throw new Error(`Unknown SDK parameter path ${op.path.join(".")}.`);
+
+  switch (op.kind) {
+    case "set":
+      if (field.kind === "group" || field.kind === "list" || field.kind === "variant") {
+        throw new Error(`Cannot assign scalar value to ${op.path.join(".")}.`);
+      }
+      setAtPath(next, op.path, () => readLeafValue(field, op.value));
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    case "text":
+      if (field.kind !== "multiline") throw new Error(`Text edit requires multiline field at ${op.path.join(".")}.`);
+      setAtPath(next, op.path, current => applyTextReplacements(String(current ?? ""), op.edit));
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    case "vec2":
+      if (field.kind !== "vec2") throw new Error(`Vec2 edit requires vec2 field at ${op.path.join(".")}.`);
+      setAtPath(next, op.path, current => {
+        const tuple = Array.isArray(current) && current.length === 2 ? [...current] : [...field.default];
+        tuple[op.index] = clampNumber(op.value, field);
+        return tuple;
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    case "variant":
+      if (field.kind !== "variant" || !Object.hasOwn(field.options, op.variant)) {
+        throw new Error(`Unknown variant ${op.variant} at ${op.path.join(".")}.`);
+      }
+      setAtPath(next, op.path, current => {
+        const prev = current !== null && typeof current === "object" && !Array.isArray(current)
+          ? current as Record<string, unknown>
+          : {};
+        const branch = field.options[op.variant]!;
+        return { kind: op.variant, ...readLeafRecord(branch.fields ?? {}, prev) };
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    case "list": {
+      if (field.kind !== "list") throw new Error(`List edit requires list field at ${op.path.join(".")}.`);
+      const listEdit = op.edit;
+      setAtPath(next, op.path, current => {
+        const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
+        const minItems = Math.max(field.minItems ?? 1, 1);
+        if (listEdit.kind === "append") {
+          rows.push({ id: nextRowId(rows), ...readLeafRecord(field.item, {}) });
+        } else if (listEdit.kind === "remove") {
+          if (rows.length <= minItems) return rows;
+          const idx = rows.findIndex(row => row.id === listEdit.row);
+          if (idx >= 0) rows.splice(idx, 1);
+        } else if (listEdit.kind === "move") {
+          const from = rows.findIndex(row => row.id === listEdit.row);
+          if (from >= 0) {
+            const [moved] = rows.splice(from, 1);
+            if (listEdit.before === null) rows.push(moved!);
+            else {
+              const target = rows.findIndex(row => row.id === listEdit.before);
+              if (target >= 0) rows.splice(target, 0, moved!);
+              else rows.push(moved!);
+            }
+          }
+        }
+        return rows;
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    }
+    case "list-set":
+    case "list-text":
+    case "list-vec2": {
+      if (field.kind !== "list") throw new Error(`List row edit requires list field at ${op.path.join(".")}.`);
+      const itemField = field.item[op.field];
+      if (itemField === undefined) throw new Error(`Unknown list row field ${op.field}.`);
+      setAtPath(next, op.path, current => {
+        const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
+        return rows.map(row => {
+          if (row.id !== op.rowId) return row;
+          if (op.kind === "list-set") {
+            return { ...row, [op.field]: readLeafValue(itemField, op.value) };
+          }
+          if (op.kind === "list-text") {
+            return { ...row, [op.field]: applyTextReplacements(String(row[op.field] ?? ""), op.edit) };
+          }
+          if (itemField.kind !== "vec2") throw new Error(`List row vec2 edit requires vec2 field ${op.field}.`);
+          const tuple = Array.isArray(row[op.field]) && (row[op.field] as unknown[]).length === 2
+            ? [...(row[op.field] as number[])]
+            : [...itemField.default];
+          tuple[op.index] = clampNumber(op.value, itemField);
+          return { ...row, [op.field]: tuple };
+        });
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    }
+  }
+}
+
+export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
+  schema: S,
+  raw: Readonly<Record<string, unknown>>,
+): readonly NleComponentMediaInput[] {
+  const values = readSchemaValues(schema, raw) as Record<string, unknown>;
+  const inputs: NleComponentMediaInput[] = [];
+
+  const toMediaInput = (slot: string, field: SdkAssetField): NleComponentMediaInput => ({
+    slot,
+    label: field.label,
+    required: field.required ?? false,
+    ...(field.picture === undefined && field.audio === undefined
+      ? { picture: "any" as const }
+      : {
+          ...(field.picture === undefined ? {} : { picture: field.picture }),
+          ...(field.audio === true ? { audio: true as const } : {}),
+        }),
+  });
+
+  const visit = (shape: SdkSchemaShape, data: Record<string, unknown>, prefix: readonly string[]) => {
+    for (const [key, field] of Object.entries(shape)) {
+      const path = [...prefix, key];
+      const value = data[key];
+      if (field.kind === "group") {
+        visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
+      } else if (field.kind === "asset" && field.mediaSlot === true) {
+        inputs.push(toMediaInput(path.join("."), field));
+      } else if (field.kind === "variant") {
+        const record = (value ?? {}) as Record<string, unknown>;
+        const branch = field.options[String(record.kind)];
+        if (branch?.fields !== undefined) {
+          for (const [branchKey, branchField] of Object.entries(branch.fields)) {
+            if (branchField.kind === "asset" && branchField.mediaSlot === true) {
+              inputs.push(toMediaInput([...path, branchKey].join("."), branchField));
+            }
+          }
+        }
+      } else if (field.kind === "list") {
+        const rows = (value as readonly Record<string, unknown>[]) ?? [];
+        for (const row of rows) {
+          const rowId = String(row.id);
+          for (const [itemKey, itemField] of Object.entries(field.item)) {
+            if (itemField.kind === "asset" && itemField.mediaSlot === true) {
+              inputs.push(toMediaInput(`${path.join(".")}.${rowId}.${itemKey}`, itemField));
+            }
+          }
+        }
+      }
+    }
+  };
+
+  visit(schema, values, []);
+  return inputs;
+}

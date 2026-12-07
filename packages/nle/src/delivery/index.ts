@@ -148,11 +148,37 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   const assetCatalog = await input.host.assets.observe();
   const resolveFont = createProjectFontResolver(input.host.boundary.root, files);
   const resolveLut = createProjectLutResolver(files, input.cache, assetCatalog);
+  const packageMediaType = (path: string, explicit?: string): string => {
+    if (explicit !== undefined && explicit.length > 0) return explicit;
+    const dot = path.lastIndexOf(".");
+    const ext = dot >= 0 ? path.slice(dot).toLowerCase() : "";
+    switch (ext) {
+      case ".png": return "image/png";
+      case ".jpg":
+      case ".jpeg": return "image/jpeg";
+      case ".webp": return "image/webp";
+      case ".gif": return "image/gif";
+      case ".svg": return "image/svg+xml";
+      case ".json": return "application/json";
+      case ".js":
+      case ".mjs": return "text/javascript";
+      case ".wasm": return "application/wasm";
+      case ".woff2": return "font/woff2";
+      case ".woff": return "font/woff";
+      case ".ttf": return "font/ttf";
+      case ".otf": return "font/otf";
+      case ".glb": return "model/gltf-binary";
+      default: return "application/octet-stream";
+    }
+  };
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
     const value = resolved.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
     return structuredClone(value);
-  }, resolveFont, resolveLut, files, input.cache);
+  }, resolveFont, resolveLut, files, input.cache, (packageName, path, mediaType) => {
+    const { address, size } = input.host.resources.resolvePackageFilePath(packageName, path);
+    return { address, size, mediaType: packageMediaType(path, mediaType) };
+  });
   const intrinsic = components.flatMap(({ track, item }) => {
     const { value: { picture }, dependencies } = files.capture(() => resolveComponentPicture(project, track, item, resolver));
     return picture.region === "intrinsic" && !isHtmlCanvasVisual(picture.visual) && !isHtmlShaderVisual(picture.visual)

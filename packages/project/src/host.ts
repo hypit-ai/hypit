@@ -1,4 +1,5 @@
 import type { ProjectAssetCatalog, ProjectAssetService } from "@hypit/media/asset/service";
+import type { ProjectComponentService } from "./components.js";
 import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
@@ -8,6 +9,7 @@ import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient } f
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
   readonly packages: ProjectPackageEnvironment;
+  readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
@@ -36,6 +38,7 @@ export type ProjectHostEvent =
       readonly entries?: readonly string[];
     }
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
+  | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
   | { readonly kind: "picture.cache"; readonly invalidated: readonly ["picture-cache"]; readonly composition?: string };
 
@@ -53,7 +56,8 @@ export type ProjectHostProjection = {
 
 export class ProjectHost {
   readonly boundary: ProjectBoundary;
-  readonly packages: ProjectPackageEnvironment;
+  readonly #staticPackages: ProjectPackageEnvironment;
+  readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
@@ -67,6 +71,7 @@ export class ProjectHost {
   readonly documents: ProjectDocumentRegistry<ProjectHostContext>;
   readonly #listeners = new Set<ProjectHostEventListener>();
   readonly #unsubscribeMedia: () => void;
+  readonly #unsubscribeComponents: () => void;
   readonly #unsubscribeDocuments: () => void;
   #closePromise: Promise<void> | undefined;
 
@@ -85,7 +90,8 @@ export class ProjectHost {
       root: options.boundary.root,
       manifest: structuredClone(options.boundary.manifest),
     };
-    this.packages = options.packages;
+    this.#staticPackages = options.packages;
+    if (options.components !== undefined) this.components = options.components;
     this.assets = options.assets;
     this.files = options.files;
     this.resources = options.resources;
@@ -106,8 +112,14 @@ export class ProjectHost {
     const unsubscribeLibrary = this.assets.subscribeLibrary(revision =>
       this.#emit({ kind: "media.library", revision, invalidated: ["media-library"] }));
     this.#unsubscribeMedia = () => { unsubscribeCatalog(); unsubscribeLibrary(); };
+    this.#unsubscribeComponents = this.components?.subscribe(({ generation }) =>
+      this.#emit({ kind: "components.changed", generation, invalidated: ["components"] })) ?? (() => undefined);
     this.#unsubscribeDocuments = this.documents.subscribe(() =>
       this.#emit({ kind: "documents.changed", invalidated: ["documents"] }));
+  }
+
+  get packages(): ProjectPackageEnvironment {
+    return this.components?.environment ?? this.#staticPackages;
   }
 
   get executionClients(): readonly ProjectExecutionClient[] { return [...this.#executionClients.values()]; }
@@ -176,10 +188,12 @@ export class ProjectHost {
     this.#closePromise ??= (async () => {
       this.#lifetime.abort();
       this.#unsubscribeMedia();
+      this.#unsubscribeComponents();
       this.#unsubscribeDocuments();
       this.#listeners.clear();
       const failures: unknown[] = [];
       await this.documents.close().catch((error) => failures.push(error));
+      this.components?.close();
       this.resources.close();
       await this.assets.views?.close().catch((error) => failures.push(error));
       await this.assets.proxies?.close().catch((error) => failures.push(error));

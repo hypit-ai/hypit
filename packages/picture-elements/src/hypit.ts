@@ -1,106 +1,106 @@
-import type { NleCanvas, NlePictureLayout } from "@hypit/nle";
-import type { NleAuthoringContribution, NleComponentDefinitionContribution,
-  NleInspectorPresentationContribution } from "@hypit/nle/surface";
-import type { NleRenderContribution } from "@hypit/nle/delivery";
-import type { HypitPackageModule } from "@hypit/project";
-import { editShape, inspectShape, readElementColor, renderShape, shapePresets } from "./shape.js";
+import { defineComponent, definePack, h, p, rawHtml } from "@hypit/nle/sdk";
 
 const packageName = "@hypit/picture-elements";
-const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
-const roles = ["sticker", "shape"] as const;
-type Role = typeof roles[number];
-const component = (role: Role) => ({ package: packageName, symbol: role });
-const stickers = {
-  arrow: { title: "手绘箭头", color: "#ef6349",
-    geometry: '<path d="M12 70Q38 47 69 35L51 27 79 15 94 43 77 51 73 42Q41 58 28 83Z"/>' },
-  star: { title: "手绘星标", color: "#f4ad38",
-    geometry: '<path d="M50 8 62 36 93 38 70 58 77 90 50 73 22 90 29 58 7 38 38 36Z"/>' },
+
+const stickerPaths = {
+  arrow: '<path d="M12 70Q38 47 69 35L51 27 79 15 94 43 77 51 73 42Q41 58 28 83Z"/>',
+  star: '<path d="M50 8 62 36 93 38 70 58 77 90 50 73 22 90 29 58 7 38 38 36Z"/>',
 } as const;
 
-function readSticker(parameters: Readonly<Record<string, unknown>>) {
-  const { element, color } = parameters;
-  if (typeof element !== "string" || !Object.hasOwn(stickers, element)) {
-    throw new Error("Picture sticker requires an available element.");
-  }
-  return { element, color: readElementColor(color), geometry: stickers[element as keyof typeof stickers].geometry };
-}
+const svgFillCss = ":scope > svg { position:absolute; inset:0; width:100%; height:100%; display:block }";
 
-function editSticker(operation: unknown, parameters: Readonly<Record<string, unknown>>) {
-  if (operation === null || typeof operation !== "object" || !("kind" in operation) || operation.kind !== "color" || !("value" in operation)) {
-    throw new Error("Picture sticker edit requires a color.");
-  }
-  return { element: readSticker(parameters).element, color: readElementColor(operation.value) };
-}
-
-function layout(role: Role, canvas: NleCanvas): NlePictureLayout {
-  const edge = Math.min(canvas.width, canvas.height) * (role === "sticker" ? .24 : .42);
-  return { x: (canvas.width - edge) / 2, y: (canvas.height - edge) / 2, width: edge, height: edge,
-    fit: "fill" };
-}
-
-const definitions = {
-  kind: "hypit.nle-component-definition",
-  package: packageName,
-  components: roles.map(role => ({ component: component(role), role, sourceTime: () => ({ kind: "constant" as const }) })),
-} satisfies NleComponentDefinitionContribution;
-
-const authoring = {
-  kind: "hypit.nle-authoring",
-  package: packageName,
-  components: [
-    { component: component("sticker"), editParameters: (operation, { item }) => editSticker(operation, item.parameters) },
-    { component: component("shape"), editParameters: (operation, { item }) => editShape(operation, item.parameters) },
+const sticker = defineComponent({
+  id: "sticker",
+  title: "贴纸",
+  role: "sticker",
+  duration: 5,
+  props: {
+    element: p.select({
+      label: "图形",
+      default: "arrow",
+      options: [
+        { value: "arrow", label: "手绘箭头" },
+        { value: "star", label: "手绘星标" },
+      ],
+    }),
+    color: p.color({ label: "颜色", default: "#ef6349" }),
+  },
+  presets: [
+    { id: "arrow", title: "手绘箭头", props: { element: "arrow", color: "#ef6349" } },
+    { id: "star", title: "手绘星标", props: { element: "star", color: "#f4ad38" } },
   ],
-  operators: [],
-} satisfies NleAuthoringContribution;
+  render: ({ props }) => ({
+    region: { x: 0, y: 0, width: 100, height: 100 },
+    html: h(
+      "svg",
+      {
+        viewBox: "0 0 100 100",
+        fill: props.color,
+        stroke: "#ffffff",
+        strokeWidth: 6,
+        strokeLinejoin: "round",
+        "aria-hidden": "true",
+      },
+      rawHtml(stickerPaths[props.element]),
+    ),
+    css: svgFillCss,
+  }),
+});
 
-const inspector = {
-  kind: "hypit.nle-inspector-presentation",
-  package: packageName,
-  components: [
-    { component: component("sticker"), title: "贴纸", project: ({ item }) => ({
-      fields: [{ id: "color", label: "颜色", control: "color", value: readSticker(item.parameters).color,
-        operation: value => ({ kind: "color", value }) }],
-    }) },
-    { component: component("shape"), title: "形状", project: ({ item }) => inspectShape(item.parameters) },
+const shape = defineComponent({
+  id: "shape",
+  title: "形状",
+  role: "shape",
+  duration: 5,
+  props: {
+    kind: p.select({
+      label: "类型",
+      default: "rectangle",
+      display: "segments",
+      options: [
+        { value: "rectangle", label: "矩形", icon: "square" },
+        { value: "circle", label: "圆形", icon: "circle" },
+      ],
+    }),
+    fill: p.group({
+      label: "填充",
+      fields: {
+        color: p.color({ label: "颜色", default: "#ffffff" }),
+        opacity: p.number({ label: "不透明度", default: 1, min: 0, max: 1, step: 0.01, slider: true }),
+      },
+    }),
+  },
+  presets: [
+    { id: "rectangle", title: "矩形", props: { kind: "rectangle" } },
+    { id: "circle", title: "圆形", props: { kind: "circle" } },
   ],
-  operators: [],
-} satisfies NleInspectorPresentationContribution;
-
-const render = {
-  components: [
-    { symbol: "sticker", prepare(item) {
-      const { geometry, color } = readSticker(item.parameters);
-      return {
-        region: { x: 0, y: 0, width: 100, height: 100 },
-        visual: {
-          html: `<svg viewBox="0 0 100 100" fill="${color}" stroke="#ffffff" stroke-width="6" stroke-linejoin="round" aria-hidden="true">${geometry}</svg>`,
-          css: ":scope > svg { position:absolute; inset:0; width:100%; height:100%; display:block }",
+  render: ({ props, sourceSize }) => {
+    const width = sourceSize?.width ?? 100;
+    const height = sourceSize?.height ?? 100;
+    const rx = width / 2;
+    const ry = height / 2;
+    const geometry = props.kind === "circle"
+      ? h("ellipse", { cx: rx, cy: ry, rx, ry })
+      : h("rect", { width, height });
+    return {
+      region: { x: 0, y: 0, width, height },
+      html: h(
+        "svg",
+        {
+          viewBox: `0 0 ${width} ${height}`,
+          preserveAspectRatio: "none",
+          fill: props.fill.color,
+          fillOpacity: props.fill.opacity,
+          "aria-hidden": "true",
         },
-      };
-    } },
-    { symbol: "shape", prepare: item => renderShape(item.parameters, item.sourceSize) },
-  ],
-} satisfies NleRenderContribution;
+        rawHtml(geometry),
+      ),
+      css: svgFillCss,
+    };
+  },
+});
 
-export const hypitPackage = {
+export const hypitPackage = definePack({
   package: packageName,
-  contributions: [
-    { kind: definitions.kind, value: definitions },
-    { kind: authoring.kind, value: authoring },
-    { kind: inspector.kind, value: inspector },
-    { kind: "hypit.nle-render", value: render },
-  ],
-  catalog: [
-    ...Object.entries(stickers).map(([id, { title, color }]) => ({
-      id, title, kind: "hypit.nle-component",
-      value: { component: component("sticker"), duration, parameters: { element: id, color },
-        layout: (canvas: NleCanvas) => layout("sticker", canvas) },
-    })),
-    ...shapePresets.map(({ id, title }) => ({
-      id, title, kind: "hypit.nle-component",
-      value: { component: component("shape"), duration, parameters: { kind: id },
-        layout: (canvas: NleCanvas) => layout("shape", canvas) },
-    })),
-  ],
-} satisfies HypitPackageModule;
+  entries: [sticker, shape],
+});

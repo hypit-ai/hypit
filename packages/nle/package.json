@@ -25,6 +25,11 @@
       "types": "./dist/authoring.d.ts",
       "import": "./dist/authoring.js"
     },
+    "./sdk": {
+      "hypit-source": "./src/sdk/index.ts",
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js"
+    },
     "./delivery": {
       "hypit-source": "./src/delivery/index.ts",
       "types": "./dist/delivery/index.d.ts",

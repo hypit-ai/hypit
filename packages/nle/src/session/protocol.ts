@@ -99,6 +99,7 @@ export type NleStudioCatalogProjection = {
     | { readonly kind: "subcategory"; readonly category: NleStudioCatalogEntry["category"]; readonly subcategory: string }
     | { readonly kind: "preview"; readonly asset: "poster" | "motion"; readonly path: string; readonly message: string }
   ))[];
+  readonly componentDiagnostics?: readonly import("@hypit/project").ProjectComponentDiagnostic[];
 };
 
 export type NleStudioPreviewProjection =

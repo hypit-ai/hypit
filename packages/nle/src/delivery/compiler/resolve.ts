@@ -68,6 +68,11 @@ export function createNleRenderResolver(
   resolveLut: (path: string) => HtmlLut3d,
   files: ProjectFileReads,
   cache?: NleCompilationCache,
+  resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
+    readonly address: string;
+    readonly mediaType: string;
+    readonly size?: number;
+  },
 ) {
   const component = select(contributions, value => value.components, "Component", "prepare");
   const pictureProcess = select(contributions, value => value.pictureProcesses, "Picture Process");
@@ -113,12 +118,19 @@ export function createNleRenderResolver(
       };
       const picture = evaluate(`component:${item.id}`, implementation.prepare, [item.component, inputs], () => implementation.prepare({
         ...inputs,
-        resources: { ...inputs.resources, resolveTextFont(source, weight, style) {
-          try { return resolveTextFont(source, weight, style); }
-          catch (cause) {
-            throw new Error("NLE Item " + item.id + ": " + (cause instanceof Error ? cause.message : String(cause)), { cause });
-          }
-        } },
+        resources: {
+          ...inputs.resources,
+          resolveTextFont(source, weight, style) {
+            try { return resolveTextFont(source, weight, style); }
+            catch (cause) {
+              throw new Error("NLE Item " + item.id + ": " + (cause instanceof Error ? cause.message : String(cause)), { cause });
+            }
+          },
+          ...(resolvePackageResource === undefined ? {} : {
+            resolvePackageResource: (path: string, mediaType?: string) =>
+              resolvePackageResource(item.component.package, path, mediaType),
+          }),
+        },
       }));
       if (Object.keys(picture).some(key => key !== "region" && key !== "visual")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
