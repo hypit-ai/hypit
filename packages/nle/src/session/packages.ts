@@ -227,7 +227,7 @@ function processOffering(entry: ProjectPackageCatalogResolution): NleStudioProce
   const label = `NLE Studio Process offering ${entry.package}#${entry.id}`;
   assertClosedRecord(entry.value, label);
   const { category, ...recipe } = entry.value;
-  assert(category === "style" || category === "animation" || category === "effect",
+  assert(category === "style" || category === "animation",
     `${label} requires an explicit style, animation or effect category.`);
   return { package: entry.package, id: entry.id, title: entry.title,
     value: { ...processRecipe(recipe, entry.package, label), category } };

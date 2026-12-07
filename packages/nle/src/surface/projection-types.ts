@@ -191,10 +191,39 @@ export const nlePictureInspectorSections = {
 export const nleInspectorButtonIcons = [
   "align-left", "align-center", "align-right", "align-top", "align-middle", "align-bottom", "align-justify",
   "bold", "italic", "underline", "strikethrough",
-  "square", "circle",
+  "square", "circle", "triangle", "star", "minus",
+  "arrow-left", "arrow-right", "arrow-up", "arrow-down",
 ] as const;
 
-export type NleInspectorButtonIcon = typeof nleInspectorButtonIcons[number];
+export type NleInspectorBuiltinIcon = typeof nleInspectorButtonIcons[number];
+
+/** Safe monochrome inline SVG vector icon declared by any component without changing NLE core. */
+export type NleInspectorCustomIcon = {
+  /** Safe SVG path `d` command string rendered in `currentColor`. */
+  readonly path: string;
+  /** Optional SVG viewBox (defaults to `"0 0 24 24"`). */
+  readonly viewBox?: string;
+  /** Render solid fill instead of default monochrome stroke. */
+  readonly fill?: boolean;
+};
+
+export type NleInspectorButtonIcon = NleInspectorBuiltinIcon | NleInspectorCustomIcon;
+
+const safeSvgPathPattern = /^[0-9eE.+\-,\sMmLlHhVvCcSsQqTtAaZz]{1,2048}$/u;
+const safeViewBoxPattern = /^-?\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?\s+\d+(?:\.\d+)?\s+\d+(?:\.\d+)?$/u;
+
+export function isNleInspectorButtonIcon(value: unknown): value is NleInspectorButtonIcon {
+  if (typeof value === "string") {
+    return (nleInspectorButtonIcons as readonly string[]).includes(value);
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Readonly<Record<string, unknown>>;
+  if (!Object.keys(candidate).every(key => key === "path" || key === "viewBox" || key === "fill")) return false;
+  if (typeof candidate.path !== "string" || !safeSvgPathPattern.test(candidate.path.trim())) return false;
+  if (candidate.viewBox !== undefined && (typeof candidate.viewBox !== "string" || !safeViewBoxPattern.test(candidate.viewBox.trim()))) return false;
+  if (candidate.fill !== undefined && typeof candidate.fill !== "boolean") return false;
+  return true;
+}
 
 export type NleInspectorField = {
   readonly id: string;

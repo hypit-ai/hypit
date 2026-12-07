@@ -1,12 +1,23 @@
 export type ProjectFontSource =
   | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "package"; readonly package: string; readonly path: string }
   | { readonly kind: "fontsource"; readonly package: string }
   | { readonly kind: "family"; readonly name: string };
+
+const packageFontPattern = /^package:((?:@[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*|local\/[a-z0-9][a-z0-9._-]*|[a-z0-9][a-z0-9._-]*)):((?:[^/]+\/)*[^/]+\.(?:woff2?|otf|ttf))$/iu;
 
 export function readProjectFontSource(value: unknown): ProjectFontSource {
   if (typeof value !== "string" || value.length === 0 || value !== value.trim()
     || /[;<>:"'{}\\\u0000-\u001f\u007f]/u.test(value)) {
-    throw new Error("Font source requires a family name, project-relative font file or Fontsource package.");
+    throw new Error("Font source requires a family name, project-relative font file, component-bundled font, or Fontsource package.");
+  }
+  const bundled = packageFontPattern.exec(value);
+  if (bundled !== null) {
+    const rel = bundled[2]!;
+    if (rel.split("/").every(part => part !== "" && part !== "." && part !== "..")) {
+      return { kind: "package", package: bundled[1]!, path: rel };
+    }
+    throw new Error(`Invalid bundled font source ${value}.`);
   }
   if (/^@fontsource(?:-variable)?\/[a-z0-9][a-z0-9-]*$/u.test(value)) return { kind: "fontsource", package: value };
   if (/^\.\/(?:[^/]+\/)*[^/]+\.(?:woff2?|otf|ttf)$/iu.test(value)

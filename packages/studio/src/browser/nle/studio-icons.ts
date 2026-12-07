@@ -1,5 +1,5 @@
 import type { NleTrackRole } from "@hypit/nle";
-import { AudioLines, Blend, Blocks, Captions, Clapperboard, createLucideIcon, Film, Group, Layers, Link, Paintbrush, Palette, Pipette, Spline, Type, type LucideIcon } from "lucide-react";
+import { AudioLines, Blend, Blocks, Captions, Clapperboard, createLucideIcon, Film, Group, Layers, Link, Paintbrush, Palette, Spline, Type, type LucideIcon } from "lucide-react";
 
 export const studioIcons = {
   assets: Clapperboard,
@@ -22,7 +22,6 @@ export const studioIcons = {
   animation: Spline,
   transition: Blend,
   filter: Palette,
-  adjustment: Pipette,
   effect: createLucideIcon("VisualEffect", [
     ["path", { d: "M4 20c2 0 2.6-1.3 3-3.5L9 7c.4-2 1.6-3 3.5-3H14M5.5 10.5h7", key: "f" }],
     ["path", { d: "m14 12 6 8m0-8-6 8", key: "x" }],

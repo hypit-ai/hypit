@@ -24,7 +24,7 @@ import type {
   NleTransitionAuthoringContext,
 } from "./authoring.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
-import { nleInspectorButtonIcons, nlePictureInspectorSections } from "./projection-types.js";
+import { isNleInspectorButtonIcon, nlePictureInspectorSections } from "./projection-types.js";
 import type {
   NleInspectorColorWheelEdit,
   NleInspectorCurve,
@@ -313,7 +313,7 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
       `${label} select options are invalid.`);
     assert(new Set(value.options.map(option => option.value)).size === value.options.length
       && value.options.every(option => option.icon === undefined || value.display === "segments"
-        && nleInspectorButtonIcons.includes(option.icon)),
+        && isNleInspectorButtonIcon(option.icon)),
     `${label} select options contain duplicate values or unsupported icons.`);
     assert(value.options.some((option) => option.value === value.value), `${label} select value is not an option.`);
   } else assert(value.options === undefined, `${label}.options belong only to select fields.`);
@@ -432,7 +432,7 @@ function assertForm(value: NleInspectorFormDraft, label: string): void {
       for (const [index, button] of row.buttons.entries()) {
         const field = value.fields[start + index];
         assert(start >= 0 && button !== null && typeof button === "object" && typeof button.field === "string"
-          && field?.id === button.field && field.control === "boolean" && nleInspectorButtonIcons.includes(button.icon)
+          && field?.id === button.field && field.control === "boolean" && isNleInspectorButtonIcon(button.icon)
           && !arranged.has(field.id) && groupedFields.get(field.id) === group,
         `${label} toggle rows require consecutive boolean fields in the same group and supported icons.`);
         arranged.add(field.id);

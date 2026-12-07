@@ -231,7 +231,7 @@ function catalogCategoryForOffering(
     return { kind: "adjust", category: role, role };
   }
   if (offering.kind === "hypit.nle-process") {
-    const category = typeof val.category === "string" ? val.category : "effect";
+    const category = typeof val.category === "string" ? val.category : "style";
     const medium = val.medium === "audio" ? "audio" : "picture";
     return { kind: "process", category, medium };
   }

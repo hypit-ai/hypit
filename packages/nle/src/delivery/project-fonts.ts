@@ -83,7 +83,15 @@ function fontsourceFiles(
 }
 
 /** File access and the cache live inside one prepared compilation. */
-export function createProjectFontResolver(root: string, files: ProjectFiles): ResolveNleTextFont {
+export function createProjectFontResolver(
+  root: string,
+  files: ProjectFiles,
+  resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
+    readonly address: string;
+    readonly mediaType: string;
+    readonly size?: number;
+  },
+): ResolveNleTextFont {
   const installed = createNodeProjectPackageResolver(root);
   const cache = new Map<string, { readonly output: ReturnType<ResolveNleTextFont>; readonly trackedPaths: readonly string[] }>();
   const projectRelative = (address: string): string | undefined => {
@@ -125,6 +133,13 @@ export function createProjectFontResolver(root: string, files: ProjectFiles): Re
       if (selected.kind === "file") {
         tracked.add(selected.path);
         face = { files: [projectFile(selected.path)], weight: String(weight), style };
+      } else if (selected.kind === "package") {
+        if (resolvePackageResource === undefined) {
+          throw new Error(`Bundled font ${selected.package}:${selected.path} requires package resource resolution.`);
+        }
+        const resolved = resolvePackageResource(selected.package, selected.path);
+        recordAddress(resolved.address);
+        face = { files: [{ resource: fontFile(resolved.address) }], weight: String(weight), style };
       } else {
         face = fontsourceFiles(installed, recordAddress, selected.package, weight, style);
       }

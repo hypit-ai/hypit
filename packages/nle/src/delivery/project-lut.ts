@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { htmlLut3dMaximumSize, type HtmlLut3d } from "@hypit/picture-program";
 import type { ProjectAssetCatalog } from "@hypit/media/asset/service";
 import { ProjectFileReads, type ProjectFiles } from "@hypit/project";
@@ -61,12 +62,19 @@ function parseNumbers(values: readonly string[]): number[] {
   return numbers.every(Number.isFinite) ? numbers : [];
 }
 
-/** Close the authored file to a table once for a prepared NLE compilation, preferring ProjectAssetService index. */
+export type ResolveNleLut = (path: string, ownerPackage?: string) => HtmlLut3d;
+
+/** Close a project-owned or component-bundled .cube LUT to a 3D table once per prepared NLE compilation. */
 export function createProjectLutResolver(
   files: ProjectFiles,
   cache?: NleCompilationCache,
   assets?: ProjectAssetCatalog,
-): (path: string) => HtmlLut3d {
+  resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
+    readonly address: string;
+    readonly mediaType: string;
+    readonly size?: number;
+  },
+): ResolveNleLut {
   const tables = new Map<string, HtmlLut3d>();
   const fileReads = cache !== undefined && files instanceof ProjectFileReads ? files : undefined;
   const indexedLuts = new Set(
@@ -74,10 +82,22 @@ export function createProjectLutResolver(
       .filter(entry => entry.state === "available" && entry.kind === "lut")
       .map(entry => entry.reference.path),
   );
-  return path => {
+  return (path, ownerPackage) => {
     const normalized = path.startsWith("./") ? path.slice(2) : path;
     try {
       if (!/\.cube$/iu.test(normalized)) throw new Error("a .cube file is required.");
+      if (ownerPackage !== undefined) {
+        if (resolvePackageResource === undefined) {
+          throw new Error(`bundled LUT requires package resource access for ${ownerPackage}.`);
+        }
+        const resolved = resolvePackageResource(ownerPackage, normalized, "text/plain");
+        const cacheKey = `pkg:${resolved.address}`;
+        const cached = tables.get(cacheKey);
+        if (cached !== undefined) return cached;
+        const table = readCube(readFileSync(resolved.address, "utf8"));
+        tables.set(cacheKey, table);
+        return table;
+      }
       const target = indexedLuts.has(normalized) ? normalized : normalized;
       const cached = tables.get(target);
       if (cached !== undefined) {
@@ -101,8 +121,8 @@ export function createProjectLutResolver(
       return table;
     } catch (cause) {
       const missing = cause instanceof Error && "code" in cause && cause.code === "ENOENT";
-      const reason = missing ? "file not found in the Project." : (cause instanceof Error ? cause.message : String(cause));
-      throw new Error(`LUT "${path}": ${reason}`, { cause });
+      const reason = missing ? "file not found." : (cause instanceof Error ? cause.message : String(cause));
+      throw new Error(`LUT "${ownerPackage !== undefined ? `${ownerPackage}:${path}` : path}": ${reason}`, { cause });
     }
   };
 }

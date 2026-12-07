@@ -19,7 +19,6 @@ const tabClusters = [
   ],
   [
     { id: "filter", zh: "滤镜", en: "Filters", Icon: studioIcons.filter },
-    { id: "adjustment", zh: "调节", en: "Adjustments", Icon: studioIcons.adjustment },
     { id: "effect", zh: "特效", en: "Effects", Icon: studioIcons.effect },
     { id: "style", zh: "样式", en: "Styles", Icon: studioIcons.style },
     { id: "animation", zh: "动画", en: "Animation", Icon: studioIcons.animation },

@@ -325,7 +325,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
       `${label} must be a Component Present on Track ${track.id}.`);
   }
   const adjustTrack = acceptsNleAdjustTrackRole(track.role, track.kind);
-  assert(!adjustTrack || track.role === "effect" || value.kind === "adjust",
+  assert(!adjustTrack || value.kind === "adjust",
     `${label} must be an Adjust on a ${track.role} Track.`);
   identity(value.id, `${label}.id`);
   assert(!ids.has(value.id), `NLE Project repeats Item ${value.id}.`);
@@ -335,7 +335,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   assertPositiveTime(value.duration, `${label}.duration`);
   assert(typeof value.enabled === "boolean", `${label}.enabled must be boolean.`);
   if (value.kind === "adjust") {
-    assert(adjustTrack, `${label} requires a filter, adjustment or effect Track.`);
+    assert(adjustTrack, `${label} requires a filter or effect Track.`);
     record(value.operator, `${label}.operator`);
     onlyKeys(value.operator, ["package", "symbol"], `${label}.operator`);
     assertPackageSymbol(value.operator as NleProcess["operator"], `${label}.operator`);
@@ -823,7 +823,7 @@ export function nleItemEnd(value: NleItem): ExactTemporalValue {
 }
 
 export function acceptsNleAdjustTrackRole(role: unknown, medium: NleTrack["kind"]): role is NleAdjustTrackRole {
-  return medium === "picture" && (role === "filter" || role === "adjustment" || role === "effect");
+  return medium === "picture" && (role === "filter" || role === "effect");
 }
 
 export function resolveNleItemAudioBus(

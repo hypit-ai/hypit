@@ -49,6 +49,12 @@ export type NleProcessRenderContext = {
   readonly controlDuration: ExactTemporalValue;
   readonly resources?: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
+    /** Resolve a private file packaged alongside the Operator (textures, .cube LUTs, shaders, etc.). */
+    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
+      readonly address: string;
+      readonly mediaType: string;
+      readonly size?: number;
+    };
   };
 };
 
@@ -92,7 +98,11 @@ export type NlePictureProcessEffect =
   | NlePictureTemporalEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
-        readonly lut?: { readonly path: string; readonly amount: number };
+        readonly lut?: {
+          readonly source?: "project" | "package";
+          readonly path: string;
+          readonly amount: number;
+        };
       };
       readonly controls?: readonly string[];
       /** Optional synchronous JS evaluator `(data, context) => (frame) => { linear?, lutAmount?, detail? }`. */

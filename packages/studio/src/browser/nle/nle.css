@@ -50,7 +50,6 @@
   --nle-text-clip: color-mix(in srgb, #ebd7af, #645031 var(--studio-theme-weight));
   --nle-subtitle-clip: color-mix(in srgb, #dbdaec, #504963 var(--studio-theme-weight));
   --nle-filter-clip: color-mix(in srgb, #d8e2d5, #3c5141 var(--studio-theme-weight));
-  --nle-adjustment-clip: color-mix(in srgb, #d5e1e9, #3c4b5b var(--studio-theme-weight));
   --nle-effect-clip: color-mix(in srgb, #e7d8e5, #594052 var(--studio-theme-weight));
   --nle-sticker-clip: color-mix(in srgb, #efd1c1, #63483e var(--studio-theme-weight));
   --nle-shape-clip: color-mix(in srgb, #dcdedc, #444846 var(--studio-theme-weight));
@@ -999,9 +998,8 @@
 .nle-clip.shape { --clip: var(--nle-shape-clip); }
 .nle-clip.layout { --clip: var(--nle-layout-clip); }
 .nle-clip.filter { --clip: var(--nle-filter-clip); }
-.nle-clip.adjustment { --clip: var(--nle-adjustment-clip); }
 .nle-clip.effect { --clip: var(--nle-effect-clip); }
-.nle-clip:is(.text, .subtitle, .sticker, .shape, .layout, .filter, .adjustment, .effect) {
+.nle-clip:is(.text, .subtitle, .sticker, .shape, .layout, .filter, .effect) {
   --clip-label: var(--nle-role-clip-label);
   --clip-chip-bg: color-mix(in srgb, var(--clip-label) 10%, transparent);
 }
@@ -1238,7 +1236,7 @@
 .nle-track.locked .nle-track-label .nle-track-lock, .nle-track.locked .nle-track-label .nle-track-lock:hover:not(:disabled) { color: var(--pink); }
 @media (prefers-reduced-motion: reduce) { .nle-track-content::after, .nle-track-label .nle-track-lock { transition: none; } }
 
-.nle-clip:is(.text, .subtitle, .sticker, .shape, .layout, .filter, .adjustment, .effect) .nle-clip-title { top: 50%; transform: translateY(-50%); }
+.nle-clip:is(.text, .subtitle, .sticker, .shape, .layout, .filter, .effect) .nle-clip-title { top: 50%; transform: translateY(-50%); }
 
 .nle-row-content > .nle-font-trigger { display: flex; align-items: center; justify-content: space-between; }
 .nle-picker-popup { inline-size: min(292px, var(--available-width)); max-block-size: var(--available-height); display: flex; flex-direction: column; }

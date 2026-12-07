@@ -36,10 +36,10 @@ export type OpenNodeProjectComponentServiceOptions = {
 };
 
 type DeclarativeComponentConfig = {
-  readonly kind: "sticker" | "effect-overlay" | "lottie";
+  readonly kind: "sticker" | "effect-overlay" | "lottie" | "lut-filter";
   readonly title: string;
   readonly file: string;
-  readonly role?: "sticker" | "effect" | "picture";
+  readonly role?: "sticker" | "picture";
   readonly subcategory?: string;
   readonly poster?: string;
   readonly motion?: string;
@@ -48,6 +48,7 @@ type DeclarativeComponentConfig = {
   readonly height?: number;
   readonly blend?: string;
   readonly loop?: boolean;
+  readonly amount?: number;
 };
 
 function inferMediaType(filePath: string): string {
@@ -80,8 +81,8 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
     throw new Error("component.json must be a JSON object.");
   }
   const cfg = rawConfig as Partial<DeclarativeComponentConfig>;
-  if (cfg.kind !== "sticker" && cfg.kind !== "effect-overlay" && cfg.kind !== "lottie") {
-    throw new Error(`component.json kind must be "sticker", "effect-overlay", or "lottie".`);
+  if (cfg.kind !== "sticker" && cfg.kind !== "effect-overlay" && cfg.kind !== "lottie" && cfg.kind !== "lut-filter") {
+    throw new Error(`component.json kind must be "sticker", "effect-overlay", "lottie", or "lut-filter".`);
   }
   if (typeof cfg.title !== "string" || cfg.title.trim().length === 0) {
     throw new Error("component.json title must be a non-empty string.");
@@ -95,7 +96,7 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
 
   const packageName = `local/${id}`;
   const symbol = { package: packageName, symbol: id };
-  const role = cfg.role ?? (cfg.kind === "effect-overlay" ? "effect" : cfg.kind === "lottie" ? "picture" : "sticker");
+  const role = cfg.role ?? (cfg.kind === "sticker" ? "sticker" : "picture");
   const width = typeof cfg.width === "number" && Number.isFinite(cfg.width) && cfg.width > 0 ? cfg.width : 512;
   const height = typeof cfg.height === "number" && Number.isFinite(cfg.height) && cfg.height > 0 ? cfg.height : 512;
   const duration = defaultDuration(cfg.duration);
@@ -105,9 +106,98 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
         poster: cfg.poster,
         ...(cfg.motion !== undefined && existsSync(resolve(directory, cfg.motion)) ? { motion: cfg.motion } : {}),
       }
-    : (cfg.kind !== "lottie" && [".png", ".webp", ".jpg", ".jpeg"].includes(extname(cfg.file).toLowerCase())
+    : (cfg.kind !== "lottie" && cfg.kind !== "lut-filter" && [".png", ".webp", ".jpg", ".jpeg"].includes(extname(cfg.file).toLowerCase())
         ? { poster: cfg.file }
         : undefined);
+
+  if (cfg.kind === "lut-filter") {
+    const defaultAmount = typeof cfg.amount === "number" && Number.isFinite(cfg.amount)
+      ? Math.max(0, Math.min(1, cfg.amount))
+      : 1;
+    const readAmount = (raw: Readonly<Record<string, unknown>>) => {
+      const value = typeof raw.amount === "number" && Number.isFinite(raw.amount) ? raw.amount : defaultAmount;
+      return Math.max(0, Math.min(1, value));
+    };
+    return {
+      package: packageName,
+      contributions: [
+        {
+          kind: "hypit.nle-authoring",
+          value: {
+            kind: "hypit.nle-authoring",
+            package: packageName,
+            components: [],
+            operators: [{
+              operator: symbol,
+              editParameters: (operation: unknown, ctx: { readonly parameters: Readonly<Record<string, unknown>> }) => {
+                if (operation !== null && typeof operation === "object" && !Array.isArray(operation)) {
+                  const op = operation as { field?: unknown; value?: unknown };
+                  if (op.field === "amount" && typeof op.value === "number" && Number.isFinite(op.value)) {
+                    return { amount: Math.max(0, Math.min(1, op.value / 100)) };
+                  }
+                }
+                return { amount: readAmount(ctx.parameters) };
+              },
+            }],
+          },
+        },
+        {
+          kind: "hypit.nle-inspector-presentation",
+          value: {
+            kind: "hypit.nle-inspector-presentation",
+            package: packageName,
+            components: [],
+            operators: [{
+              operator: symbol,
+              title: cfg.title,
+              processTiming: false,
+              project: ({ parameters }: { readonly parameters: Readonly<Record<string, unknown>> }) => ({
+                fields: [{
+                  id: "amount",
+                  label: "强度",
+                  control: "number",
+                  value: Math.round(readAmount(parameters) * 100),
+                  minimum: 0,
+                  maximum: 100,
+                  step: 1,
+                  unit: "%",
+                  slider: {},
+                  operation: (value: unknown) => ({ field: "amount", value }),
+                }],
+              }),
+            }],
+          },
+        },
+        {
+          kind: "hypit.nle-render",
+          value: {
+            pictureProcesses: [{
+              symbol: id,
+              render: (_value: unknown, ctx: { readonly parameters: Readonly<Record<string, unknown>> }) => ({
+                rgbTransfer: {
+                  lut: { source: "package", path: cfg.file!, amount: readAmount(ctx.parameters) },
+                },
+              }),
+            }],
+          },
+        },
+      ],
+      catalog: [{
+        id,
+        kind: "hypit.nle-adjust",
+        title: cfg.title,
+        ...(cfg.subcategory === undefined ? {} : { subcategory: cfg.subcategory }),
+        ...(preview === undefined ? {} : { preview }),
+        value: {
+          role: "filter",
+          operator: symbol,
+          parameters: { amount: defaultAmount },
+          duration,
+          onItem: { medium: "picture", operator: symbol, parameters: { amount: defaultAmount } },
+        },
+      }],
+    };
+  }
 
   if (cfg.kind === "sticker") {
     const readParams = (raw: Readonly<Record<string, unknown>>) => ({

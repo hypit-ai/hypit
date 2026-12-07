@@ -332,15 +332,38 @@ function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps,
   const assets = useContext(ProjectAssetsContext);
   const options = assets.filter(entry => entry.state === "available" && matchesAssetKind(entry, field.assetKinds));
   const selected = String(field.value ?? "");
+  const [dragOver, setDragOver] = useState(false);
+  const canEdit = !disabled && field.editable === true;
   return <Row label={field.label}>
-    <SelectField label={field.label} size="long" disabled={disabled || field.editable !== true}
-      value={selected} onChange={value => void onEdit(section, field.id, value)}
-      options={[
-        { value: "", label: "未选择" },
-        ...(selected !== "" && !options.some(entry => entry.id === selected)
-          ? [{ value: selected, label: selected }] : []),
-        ...options.map(entry => ({ value: entry.id, label: entry.name })),
-      ]}/>
+    <div className={dragOver ? "nle-asset-slot is-drag-over" : "nle-asset-slot"}
+      data-asset-slot-kinds={field.assetKinds?.join(",") ?? ""}
+      onDragOver={event => {
+        if (!canEdit) return;
+        const assetId = event.dataTransfer.getData("application/x-hypit-asset") || event.dataTransfer.getData("text/plain");
+        if (assetId && !options.some(entry => entry.id === assetId)) return;
+        event.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={event => {
+        setDragOver(false);
+        if (!canEdit) return;
+        const assetId = event.dataTransfer.getData("application/x-hypit-asset") || event.dataTransfer.getData("text/plain");
+        if (!assetId) return;
+        const match = options.find(entry => entry.id === assetId);
+        if (match === undefined) return;
+        event.preventDefault();
+        void onEdit(section, field.id, match.id);
+      }}>
+      <SelectField label={field.label} size="long" disabled={!canEdit}
+        value={selected} onChange={value => void onEdit(section, field.id, value)}
+        options={[
+          { value: "", label: "未选择" },
+          ...(selected !== "" && !options.some(entry => entry.id === selected)
+            ? [{ value: selected, label: selected }] : []),
+          ...options.map(entry => ({ value: entry.id, label: entry.name })),
+        ]}/>
+    </div>
   </Row>;
 }
 

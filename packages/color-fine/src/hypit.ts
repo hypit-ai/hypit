@@ -2,13 +2,12 @@ import type { NleAuthoringContribution, NleInspectorPresentationContribution } f
 import type { NleRenderContribution } from "@hypit/nle/delivery";
 import type { HypitPackageModule } from "@hypit/project";
 import { neutralColorFineParameters } from "./parameters.js";
-import { renderColorFine, renderLutFilter } from "./render.js";
-import { editColorFine, editLutFilter, projectColorFine, projectLutFilter } from "./inspector.js";
+import { renderColorFine } from "./render.js";
+import { editColorFine, projectColorFine } from "./inspector.js";
 
 const packageName = "@hypit/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
 const gradeSymbol = { package: packageName, symbol: "grade" };
-const lutSymbol = { package: packageName, symbol: "lut" };
 
 const authoring: NleAuthoringContribution = {
   kind: "hypit.nle-authoring",
@@ -16,7 +15,6 @@ const authoring: NleAuthoringContribution = {
   components: [],
   operators: [
     { operator: gradeSymbol, editParameters: (operation, { parameters }) => editColorFine(operation, parameters) },
-    { operator: lutSymbol, editParameters: (operation, { parameters }) => editLutFilter(operation, parameters) },
   ],
 };
 
@@ -27,17 +25,10 @@ const inspector: NleInspectorPresentationContribution = {
   operators: [
     {
       operator: gradeSymbol,
-      title: "调节",
+      title: "调色",
       titleMessage: "grade.title",
       processTiming: false,
       project: ({ parameters }, text) => projectColorFine(parameters, text),
-    },
-    {
-      operator: lutSymbol,
-      title: "LUT 滤镜",
-      titleMessage: "lut.title",
-      processTiming: false,
-      project: ({ parameters }, text) => projectLutFilter(parameters, text),
     },
   ],
 };
@@ -45,7 +36,6 @@ const inspector: NleInspectorPresentationContribution = {
 const render: NleRenderContribution = {
   pictureProcesses: [
     { symbol: "grade", render: (_value, { parameters, controlDuration }) => renderColorFine(parameters, controlDuration) },
-    { symbol: "lut", render: (_value, { parameters }) => renderLutFilter(parameters) },
   ],
 };
 
@@ -55,8 +45,7 @@ export const hypitPackage = {
     defaultLocale: "zh-CN",
     messages: {
       "zh-CN": {
-        "grade.title": "调节",
-        "lut.title": "LUT 滤镜",
+        "grade.title": "调色",
         "area.light": "明暗", "area.color": "色彩", "area.detail": "细节与质感", "area.lut": "LUT",
         "area.hsl": "HSL", "area.curves": "明度与 RGB 曲线", "area.selective-curves": "选择性曲线", "area.wheels": "色轮",
         "grade.exposure": "曝光", "grade.contrast": "对比度", "grade.highlights": "高光", "grade.shadows": "阴影",
@@ -72,8 +61,7 @@ export const hypitPackage = {
         "grade.lut.path": "LUT", "grade.lut.amount": "强度",
       },
       en: {
-        "grade.title": "Adjustment",
-        "lut.title": "LUT Filter",
+        "grade.title": "Color Grading",
         "area.light": "Light", "area.color": "Color", "area.detail": "Detail & texture", "area.lut": "LUT",
         "area.hsl": "HSL", "area.curves": "Luma & RGB curves", "area.selective-curves": "Selective curves", "area.wheels": "Color wheels",
         "grade.exposure": "Exposure", "grade.contrast": "Contrast", "grade.highlights": "Highlights", "grade.shadows": "Shadows",
@@ -97,29 +85,16 @@ export const hypitPackage = {
   ],
   catalog: [
     {
-      id: "adjustment",
-      title: "调节",
+      id: "grade",
+      title: "调色",
       titleMessage: "grade.title",
       kind: "hypit.nle-adjust",
       value: {
-        role: "adjustment",
+        role: "filter",
         operator: gradeSymbol,
         parameters: neutralColorFineParameters(),
         duration,
         onItem: { medium: "picture", operator: gradeSymbol, parameters: neutralColorFineParameters() },
-      },
-    },
-    {
-      id: "lut-filter",
-      title: "LUT 滤镜",
-      titleMessage: "lut.title",
-      kind: "hypit.nle-adjust",
-      value: {
-        role: "filter",
-        operator: lutSymbol,
-        parameters: { amount: 1 },
-        duration,
-        onItem: { medium: "picture", operator: lutSymbol, parameters: { amount: 1 } },
       },
     },
   ],

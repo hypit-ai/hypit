@@ -5,7 +5,7 @@ import { studioText as localize } from "./studio-locale.js";
 const trackRoleLabels = {
   picture: ["画面轨道", "Picture track"], audio: ["音频轨道", "Audio track"], text: ["文字轨道", "Text track"],
   subtitle: ["字幕轨道", "Caption track"], sticker: ["贴纸轨道", "Sticker track"], shape: ["形状轨道", "Shape track"],
-  filter: ["滤镜轨道", "Filter track"], adjustment: ["调节轨道", "Adjustment track"], effect: ["特效轨道", "Effects track"],
+  filter: ["滤镜轨道", "Filter track"], effect: ["特效轨道", "Effects track"],
 } as const;
 const trackRoleLabel = (role: keyof typeof trackRoleLabels) => {
   const [chinese, english] = trackRoleLabels[role];

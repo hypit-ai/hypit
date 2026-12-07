@@ -126,7 +126,7 @@ function readPreviewPreference(): NleStudioPreviewPreference {
 const inspectorRoleLabels = {
   picture: ["画面", "Picture"], audio: ["音频", "Audio"], text: ["文本", "Text"],
   subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
-  filter: ["滤镜", "Filter"], adjustment: ["调节", "Adjustment"], effect: ["特效", "Effect"],
+  filter: ["滤镜", "Filter"], effect: ["特效", "Effect"],
 } as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], readonly [string, string]>;
 type EditPosition = { readonly at: ExactTemporalValue; readonly selection: readonly string[]; readonly transition: string | undefined };
 type EditHistoryEntry = {
@@ -863,7 +863,7 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
           expectedProjectRevision: rev,
           kind: "process.materialize",
           package: "@hypit/color-fine",
-          offering: "lut",
+          offering: "grade",
           items: targets,
         });
         nextRevision = receipt.status.projectRevision;
@@ -875,7 +875,7 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
           expectedProjectRevision: rev,
           kind: "adjust.materialize",
           package: "@hypit/color-fine",
-          offering: "lut",
+          offering: "grade",
           at: editTime(frame),
         });
         nextRevision = receipt.status.projectRevision;

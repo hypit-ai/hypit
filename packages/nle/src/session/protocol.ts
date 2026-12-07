@@ -73,7 +73,7 @@ export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
 
 export type NleStudioProcessCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "process";
-  readonly category: "animation" | "style" | "effect";
+  readonly category: "animation" | "style";
   readonly medium: "picture" | "audio";
 };
 

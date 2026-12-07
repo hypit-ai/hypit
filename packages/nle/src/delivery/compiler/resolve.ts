@@ -65,7 +65,7 @@ export function createNleRenderResolver(
   componentDefinitions: NleComponentDefinitions,
   resolveMedia: ResolveNleMedia,
   resolveTextFont: ResolveNleTextFont,
-  resolveLut: (path: string) => HtmlLut3d,
+  resolveLut: (path: string, ownerPackage?: string) => HtmlLut3d,
   files: ProjectFileReads,
   cache?: NleCompilationCache,
   resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
@@ -83,11 +83,16 @@ export function createNleRenderResolver(
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
   const rendered = new Map<string, NleComponentPicture>();
-  const resolveRgbTransfer = (effect: NleRgbTransferEffect) => {
+  const resolveRgbTransfer = (effect: NleRgbTransferEffect, ownerPackage: string) => {
     const { lut, ...stages } = effect.rgbTransfer;
     const rgbTransfer = {
       ...stages,
-      ...(lut === undefined ? {} : { lut: { table: resolveLut(lut.path), amount: lut.amount } }),
+      ...(lut === undefined ? {} : {
+        lut: {
+          table: resolveLut(lut.path, lut.source === "package" ? ownerPackage : undefined),
+          amount: lut.amount,
+        },
+      }),
     };
     assertHtmlRgbTransfer(rgbTransfer);
     if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
@@ -156,7 +161,13 @@ export function createNleRenderResolver(
             {
               parameters: structuredClone(context.parameters),
               controlDuration: structuredClone(context.controlDuration),
-              ...(context.resources === undefined ? {} : { resources: structuredClone(context.resources) }),
+              resources: {
+                media: structuredClone(context.resources?.media ?? {}),
+                ...(resolvePackageResource === undefined ? {} : {
+                  resolvePackageResource: (path: string, mediaType?: string) =>
+                    resolvePackageResource(process.operator.package, path, mediaType),
+                }),
+              },
             },
           );
           if ("spatial" in rendered) {
@@ -173,7 +184,7 @@ export function createNleRenderResolver(
           }
           return rendered;
         });
-        return "rgbTransfer" in effect ? resolveRgbTransfer(effect) : effect;
+        return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : String(cause);
         const subject = `Process ${process.id}`;

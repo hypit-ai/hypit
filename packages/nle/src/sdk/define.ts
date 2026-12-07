@@ -119,7 +119,7 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly render: (ctx: SdkComponentRenderContext<S>) => SdkComponentRenderResult;
 } & ComponentRoleFields<S>;
 
-export type SdkProcessCategory = "style" | "animation" | "effect";
+export type SdkProcessCategory = "style" | "animation";
 
 export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly id: string;
@@ -237,7 +237,7 @@ function normalizeDuration(value: SdkDuration | undefined, fallbackSeconds: numb
 }
 
 function defaultComponentLayout(role: NleComponentTrackRole, canvas: NleCanvas): NlePictureLayout {
-  if (role === "effect" || role === "picture") {
+  if (role === "picture") {
     return { x: 0, y: 0, width: canvas.width, height: canvas.height, fit: "fill" };
   }
   const edge = Math.min(canvas.width, canvas.height) * (role === "sticker" ? 0.24 : 0.42);

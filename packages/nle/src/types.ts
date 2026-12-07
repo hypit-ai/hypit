@@ -214,8 +214,8 @@ export type NleAdjustItem = NleOperatorAdjustItem;
 
 export type NleItem = NlePresentItem | NleAdjustItem;
 
-export type NleAdjustTrackRole = "filter" | "adjustment" | "effect";
-const componentTrackRoles = ["picture", "text", "subtitle", "sticker", "shape", "effect"] as const;
+export type NleAdjustTrackRole = "filter" | "effect";
+const componentTrackRoles = ["picture", "text", "subtitle", "sticker", "shape"] as const;
 export type NleComponentTrackRole = typeof componentTrackRoles[number];
 export type NleTrackRole = NleComponentTrackRole | "audio" | NleAdjustTrackRole;
 
