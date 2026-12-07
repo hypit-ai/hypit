@@ -236,3 +236,69 @@ export type ApplicationProjection = {
     readonly authStatus?: "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
   }[];
 };
+
+export type GlobalLibraryCatalogComponentEntry = {
+  readonly id: string;
+  readonly package: string;
+  readonly version: string;
+  readonly title: string;
+  readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly category: string;
+  readonly role?: string;
+  readonly medium?: "picture" | "audio";
+  readonly subcategory?: string;
+  readonly posterUrl?: string;
+  readonly motionUrl?: string;
+  readonly tarballUrl?: string;
+  readonly sha256?: string;
+  readonly bundled?: boolean;
+};
+
+export type GlobalLibraryCatalogAssetEntry = {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: "video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
+  readonly category: "audio" | "media" | "lut" | "font" | "lottie" | "model-3d" | "data";
+  readonly filename: string;
+  readonly mediaType?: string;
+  readonly subcategory?: string;
+  readonly posterUrl?: string;
+  readonly downloadUrl: string;
+  readonly sha256?: string;
+  readonly durationSeconds?: number;
+};
+
+export type GlobalLibraryCatalogTemplateEntry = {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly category?: string;
+  readonly posterUrl?: string;
+  readonly archiveUrl: string;
+  readonly sha256?: string;
+};
+
+export type GlobalLibraryCatalogIndex = {
+  readonly format: "hypit.global-library.v1";
+  readonly updatedAt?: string;
+  readonly components: readonly GlobalLibraryCatalogComponentEntry[];
+  readonly assets: readonly GlobalLibraryCatalogAssetEntry[];
+  readonly templates: readonly GlobalLibraryCatalogTemplateEntry[];
+};
+
+export type GlobalLibraryProjectedComponent = GlobalLibraryCatalogComponentEntry & {
+  readonly resident: boolean;
+};
+
+export type GlobalLibraryProjectedAsset = GlobalLibraryCatalogAssetEntry & {
+  readonly resident: boolean;
+  readonly localPath?: string;
+};
+
+export type GlobalLibraryProjection = {
+  readonly source: "bundled" | "cache" | "remote";
+  readonly updatedAt?: string;
+  readonly components: readonly GlobalLibraryProjectedComponent[];
+  readonly assets: readonly GlobalLibraryProjectedAsset[];
+  readonly templates: readonly GlobalLibraryCatalogTemplateEntry[];
+};

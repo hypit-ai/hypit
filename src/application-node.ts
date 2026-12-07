@@ -18,9 +18,11 @@ import {
   loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
+  openNodeGlobalLibrary,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
+  type NodeGlobalLibrary,
 } from "@hypit/application/node";
 import { studioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas } from "@hypit/canvas/node";
@@ -59,6 +61,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly cacheRoot?: string;
   readonly capabilities?: ApplicationCapabilities;
   readonly state?: ApplicationStateStore;
+  readonly library?: NodeGlobalLibrary;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
@@ -143,13 +146,20 @@ export function openNodeHypitApplication(
     dataRoot,
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
+  const bundledPackages = bundledStandardLibrary();
+  const library = options.library ?? openNodeGlobalLibrary({
+    dataRoot,
+    bundledPackages,
+    catalogUrl: () => state.settings().registryUrl,
+  });
   const video = createLocalHtmlVideoExecutor(options.localHtmlVideo ?? {});
   return openApplicationHost({
     state,
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
     projects: createNodeApplicationProjectProvider({
-      bundledPackages: bundledStandardLibrary(),
+      bundledPackages,
+      packageLocator: library.packageLocator(),
       mediaInspector: (path, mediaType, signal) => inspectMediaFileForAdoption(path, mediaType, {
         ...(options.localHtmlVideo?.ffprobePath === undefined ? {} : { ffprobePath: options.localHtmlVideo.ffprobePath }),
         ...(signal === undefined ? {} : { signal }),
@@ -191,11 +201,21 @@ export function openNodeHypitApplicationServer(
   options: OpenNodeHypitApplicationServerOptions = {},
 ): NodeApplicationServer {
   const dataRoot = options.dataRoot ?? nodeHypitDataRoot();
-  const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot });
+  const state = options.state ?? openNodeApplicationStateStore({
+    dataRoot,
+    defaultProjectsDir: nodeHypitDefaultProjectsDir(),
+  });
+  const library = options.library ?? openNodeGlobalLibrary({
+    dataRoot,
+    bundledPackages: bundledStandardLibrary(),
+    catalogUrl: () => state.settings().registryUrl,
+  });
+  const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state, library });
   const cookieSecret = options.cookieSecret ?? loadOrCreateNodeBrowserSessionKey(dataRoot);
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
+    library,
     home: studioAppNodeAdapter,
     projectAdapters: [canvasProjectAdapter()],
     release: hypitRelease,

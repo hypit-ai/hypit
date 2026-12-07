@@ -1,6 +1,16 @@
 export { createNodeApplicationProjectProvider } from "./project-provider.js";
 export { serveApplicationEventStream } from "./event-stream.js";
 export {
+  extractTarGzSafely,
+  openNodeGlobalLibrary,
+  type EjectComponentResult,
+  type EnsureLibraryAssetResult,
+  type EnsureLibraryComponentInput,
+  type EnsureLibraryComponentResult,
+  type NodeGlobalLibrary,
+  type OpenNodeGlobalLibraryOptions,
+} from "./library.js";
+export {
   loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationStateStore,
   type OpenNodeApplicationStateStoreOptions,

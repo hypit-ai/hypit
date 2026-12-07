@@ -83,7 +83,10 @@ async function initializeNodeApplicationDirectory(
 }
 
 export type NodeApplicationProjectProviderOptions =
-  Pick<OpenNodeProjectHostOptions, "mediaViewExecutor" | "mediaProxyExecutor" | "mediaInspector" | "bundledPackages">
+  Pick<
+    OpenNodeProjectHostOptions,
+    "mediaViewExecutor" | "mediaProxyExecutor" | "mediaInspector" | "bundledPackages" | "packageLocator" | "componentModuleBridge" | "watchComponents"
+  >
   & {
     /** One cache directory per canonical project root, outside the Project Boundary. Unregistered projects skip the cache. */
     readonly mediaProxyDirectory?: (projectRoot: string) => string | undefined;
