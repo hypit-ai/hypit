@@ -3,7 +3,7 @@
 Hypit is a federated, modular, local-first video production system.
 
 A local Project Boundary (`hypit.project.json`) holds canonical root documents (`timeline.svml`, `canvas.json`,
-`comments.json`, lazily initialized on first use), accepted `media/`, optional project `packages/`, `exports/`,
+`comments.json`, lazily initialized on first use), accepted `assets/`, project-local `components/`, `exports/`,
 and explicit references. Studio, Desktop shells, CLI, Agents and project programs call the same single-engine
 `ApplicationHost` through owner Services and specialized Executors.
 
@@ -13,21 +13,21 @@ Repository work follows [AGENTS.md](AGENTS.md).
 TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioProgram -> video delivery
 ```
 
-## Workspace architecture (14 packages + `@hypit/hypit` CLI)
+## Workspace architecture (15 packages + `@hypit/hypit` CLI)
 
 - `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
-- `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and shared Project Media Service (`./asset/service`).
+- `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and generalized Project Asset Service (`./asset/service`, indexing `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data).
 - `@hypit/script` — script documents, speech timing (`./timing`), and timed transcripts (`./transcript`).
 - `@hypit/execution` — data-driven Capability Catalog (JSON model descriptors), protocols (`./protocol`), durable Capability Invocations and Publications.
 - `@hypit/provider-hypihub` — HypiHub Provider Endpoint and credential integration.
-- `@hypit/project` — Project Boundary (`hypit.project.json`), package environment, unified Error envelope, and project comments (`./comments`).
+- `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` `ProjectComponentService` (`components/`), package environment, unified Error envelope, and project comments (`./comments`).
 - `@hypit/picture-program` — picture, audio (`./audio`), and video (`./video`) terminal programme IR and GPU compositor runtime.
 - `@hypit/render-local` — local Chromium (`./chromium`) and Electron (`./electron`) capture, FFmpeg video delivery (`./video`), and local media probing/proxy encoding (`./media`).
-- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, embedded local Execution Environment).
+- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, Global Library Virtual Page Table, template materialization, embedded local Execution Environment).
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
-- `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
+- `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), unified authoring SDK (`./sdk`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build and shared design tokens.
-- `@hypit/text-fine` & `@hypit/picture-elements` — official typography and parametric shape component packages.
+- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine` — bundled official standard packages for typography/captions, parametric shapes/overlays, and multi-section color grading & LUT filters.
 - `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
 
 ## Quick start
