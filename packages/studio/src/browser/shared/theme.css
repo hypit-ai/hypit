@@ -122,7 +122,7 @@
   --panel-header-height: 40px;
   --scrollbar-size: 6px;
 
-  /* Light theme — pure neutral surfaces, accent reserved for flow & primary CTA */
+  /* Light theme with neutral surfaces and accents for connections and primary actions */
   color-scheme: light;
   --bg: #ffffff;
   --card-bg: #f5f5f5;
@@ -138,7 +138,7 @@
   --border-strong: rgb(0 0 0 / 16%);
   --node-frame-hover: rgb(0 0 0 / 22%);
   --node-frame-selected: rgb(0 0 0 / 44%);
-  --canvas-dot: rgb(0 0 0 / 15%);
+  --canvas-dot: color-mix(in srgb, var(--text) 20%, transparent);
   --media-scrim: rgb(16 16 16 / 74%);
   --media-scrim-strong: rgb(16 16 16 / 86%);
   --media-scrim-text: #f3f3f3;
@@ -167,7 +167,7 @@
 
 :root[data-theme="dark"] .canvas-workspace-host {
   color-scheme: dark;
-  --bg: #0d0d0d;
+  --bg: var(--neutral-bg);
   --card-bg: #141414;
   --surface: #1b1b1b;
   --hover: #262626;
@@ -181,7 +181,6 @@
   --border-strong: rgb(255 255 255 / 16%);
   --node-frame-hover: rgb(255 255 255 / 22%);
   --node-frame-selected: rgb(255 255 255 / 46%);
-  --canvas-dot: rgb(255 255 255 / 16%);
   --media-scrim: rgb(13 13 13 / 76%);
   --media-scrim-strong: rgb(13 13 13 / 88%);
   --media-scrim-text: #f0f0f0;

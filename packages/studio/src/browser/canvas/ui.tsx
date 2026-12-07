@@ -1,22 +1,15 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { Menu } from "@base-ui/react/menu";
-import { AlertCircle, Check, ChevronDown, X } from "lucide-react";
-import { enterMotion, popupMotion } from "./motion.js";
+import { Check, ChevronDown, X } from "lucide-react";
+import { popupMotion } from "./motion.js";
 
 import { t } from "./locale.js";
 export { t, zh } from "./locale.js";
 
 export function IconButton({ label, className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return <button type="button" className={`icon-button ${className ?? ""}`} title={label} aria-label={label} {...props}/>;
-}
-
-export function Notice({ message, problem, close }: { message: string; problem: boolean; close: () => void }) {
-  const reduced = useReducedMotion();
-  return <AnimatePresence>{message && <motion.div {...enterMotion(reduced)} className={`canvas-notice${problem ? " problem" : ""}`} role={problem ? "alert" : "status"}>
-    {problem && <AlertCircle size={17}/>}<span>{message}</span><IconButton label={t("Dismiss", "关闭提示")} onClick={close}><X size={15}/></IconButton>
-  </motion.div>}</AnimatePresence>;
 }
 
 export function Dialog({ title, children, close, wide = false, lightbox = false, headerExtra }: {

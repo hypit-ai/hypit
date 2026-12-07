@@ -103,7 +103,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
 
   useEffect(() => {
     const modeLabel = props.mode === "canvas" ? "Canvas" : props.mode === "comments" ? "Comments" : "Timeline";
-    document.title = `${displayName} / ${modeLabel} — Hypit`;
+    document.title = `${displayName} / ${modeLabel} - Hypit`;
   }, [displayName, props.mode]);
 
   const handleModeChange = useCallback((nextMode: WorkspaceMode) => {

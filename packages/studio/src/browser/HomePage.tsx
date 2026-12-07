@@ -1,3 +1,4 @@
+import { Notice } from "./shared/Notice.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
 import { useMemo, useState } from "react";
 import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
@@ -150,7 +151,7 @@ export function HomePage(props: HomePageProps) {
   const [cloneBusy, setCloneBusy] = useState(false);
   const [cloneError, setCloneError] = useState("");
 
-  const [toast, setToast] = useState("");
+  const [projectError, setProjectError] = useState<string>();
 
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -330,12 +331,12 @@ export function HomePage(props: HomePageProps) {
                   onTogglePin={() => {
                     void patchProjectMeta(project.id, { pinned: !project.pinned })
                       .then(() => props.onRefresh())
-                      .catch((error) => setToast(error instanceof Error ? error.message : String(error)));
+                      .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
                   }}
                   onRemove={() => {
                     void removeProjectFromRegistry(project.id)
                       .then(() => props.onRefresh())
-                      .catch((error) => setToast(error instanceof Error ? error.message : String(error)));
+                      .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
                   }}
                 />
               ))}
@@ -390,12 +391,8 @@ export function HomePage(props: HomePageProps) {
         </section>
       </main>
 
-      {toast && (
-        <div className="studio-toast" role="status">
-          <span>{toast}</span>
-          <button type="button" onClick={() => setToast("")} aria-label={tr("关闭", "Close")}>×</button>
-        </div>
-      )}
+      <Notice message={projectError} closeLabel={tr("关闭错误提示", "Dismiss error")}
+        onClose={() => setProjectError(undefined)}/>
 
       <StudioDialog open={createOpen} title={tr("新建项目", "New project")} className="studio-modal"
         onOpenChange={open => { if (!createBusy) setCreateOpen(open); }}>

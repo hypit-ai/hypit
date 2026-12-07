@@ -8,11 +8,8 @@
  * Dialogs use their own 400ms curve in `components/common.tsx`. With reduced motion, positions and sizes do not
  * animate (MotionConfig in `main.tsx`), and passing `reduced` also drops the fade.
  */
-export const softEase = [.4, 0, .2, 1] as const;
-
-export function enterMotion(reduced?: boolean | null) {
-  return { initial: { opacity: 0, y: 4 }, animate: { opacity: 1, y: 0 }, exit: { opacity: 0, y: 0 }, transition: { duration: reduced ? 0 : .2, ease: softEase } };
-}
+import { softEase } from "../shared/motion.js";
+export { enterMotion, softEase } from "../shared/motion.js";
 
 export function expandMotion(reduced?: boolean | null) {
   return { initial: { opacity: 0, height: 0 }, animate: { opacity: 1, height: 'auto' }, exit: { opacity: 0, height: 0 }, transition: { duration: reduced ? 0 : .2, ease: softEase } };

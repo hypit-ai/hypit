@@ -218,7 +218,7 @@ function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: Med
 }
 
 /**
- * Decoupled side-anchored Node History Strip — docked cleanly beside the node card so the bottom
+ * The Node History Strip docks beside the node card so the bottom
  * Composer remains unobstructed. Single-click selects directly (`result.select`); clicking an active
  * run tile follows that invocation (`result.follow`); double-click opens the full-screen Lightbox.
  */

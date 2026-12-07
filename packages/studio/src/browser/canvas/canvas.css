@@ -1,4 +1,4 @@
-/* Hypit Canvas Studio — Unified Visual Design System
+/* Hypit Canvas Studio
    Quiet neutral canvas & chrome; accent strictly reserved for edges, targets, alignment guides, and generation CTA. */
 
 .generation-canvas {
@@ -133,7 +133,6 @@
   z-index: 14;
   display: flex;
   flex-direction: column;
-  width: 320px;
   max-height: min(560px, calc(100% - 108px));
   max-width: calc(100% - 84px);
   border-radius: var(--radius-xl);
@@ -141,6 +140,10 @@
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-lg);
 }
+
+.graph-model-library { width: 360px; }
+.graph-media-library { width: 320px; height: 420px; }
+.graph-media-library > .canvas-media-picker { flex: 1; }
 
 .graph-library-heading {
   flex: none;
@@ -393,7 +396,10 @@
   scrollbar-width: thin;
   overscroll-behavior: contain;
 }
-.graph-media-library .canvas-media-picker-body { height: auto; }
+.graph-media-library .canvas-media-picker-body {
+  height: auto;
+  scrollbar-gutter: stable;
+}
 
 .canvas-media-grid {
   display: grid;
@@ -638,6 +644,8 @@
   font-size: var(--font-size-caption);
   text-align: center;
 }
+
+.graph-media-library .canvas-media-empty { min-height: 100%; }
 
 .canvas-media-picker-footer {
   flex: none;

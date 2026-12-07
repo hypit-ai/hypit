@@ -209,9 +209,6 @@
   min-height: 69px;
   max-height: 180px;
 }
-.agent-controls-popover > .region-notice {
-  margin: 0 10px 10px;
-}
 @keyframes agent-effort-spark {
   0% { opacity: 0; transform: translate(-4px, 2px) scale(0.5); }
   35% { opacity: 0.9; transform: translate(2px, -1px) scale(1); }
