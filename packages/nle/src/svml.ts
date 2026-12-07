@@ -11,10 +11,6 @@ import {
 } from "./animated.js";
 import { normalizeNlePictureLayout } from "./picture.js";
 import {
-  nleGradeAnimatedProperties, nleGradeCurves, nleGradeNumbers, nleGradeWheels,
-  type NleGrade, type NleGradeCurveName, type NleGradeCurvePoint, type NleGradeHslRange, type NleGradeNumber, type NleGradeWheel,
-} from "./grade.js";
-import {
   defaultNleAudioBusId,
   defaultNleEditRate,
   nlePictureAnimatedProperties,
@@ -501,62 +497,6 @@ function readAnimations<Property extends string>(value: XmlElement, properties: 
   return entries;
 }
 
-const gradeNumberAttributes = Object.keys(nleGradeNumbers) as NleGradeNumber[];
-
-function readGrade(value: XmlElement): NleGrade {
-  attributes(value, [], [...gradeNumberAttributes, "lut", "lut-amount", "wheel-amount"]);
-  assertChildren(value, ["wheel", "hsl-range", "curve", "animate"]);
-  const numbers = Object.fromEntries(gradeNumberAttributes.flatMap(field =>
-    optionalAttr(value, field) === undefined ? [] : [[field, numberAttr(value, field)]]));
-  const lut = optionalAttr(value, "lut");
-  if ((lut === undefined) !== (optionalAttr(value, "lut-amount") === undefined)) fail("<grade> lut and lut-amount are supplied together.");
-  const wheels: Record<string, NleGradeWheel | number> = {};
-  if (optionalAttr(value, "wheel-amount") !== undefined) wheels.amount = numberAttr(value, "wheel-amount");
-  const hsl: NleGradeHslRange[] = [];
-  const curves: Partial<Record<NleGradeCurveName, readonly NleGradeCurvePoint[]>> = {};
-  for (const child of value.children) {
-    if (child.name === "wheel") {
-      attributes(child, ["name"], ["a", "b", "lightness"]);
-      assertChildren(child, []);
-      const name = attr(child, "name");
-      if (!nleGradeWheels.some(wheel => wheel === name) || wheels[name] !== undefined) fail(`<wheel> name ${name} is invalid or repeated.`);
-      wheels[name] = Object.fromEntries((["a", "b", "lightness"] as const).flatMap(axis =>
-        optionalAttr(child, axis) === undefined ? [] : [[axis, numberAttr(child, axis)]]));
-    } else if (child.name === "hsl-range") {
-      attributes(child, ["id", "color", "range", "radius"], ["hue", "saturation", "lightness"]);
-      assertChildren(child, []);
-      const range = attr(child, "range");
-      if (range !== "hue" && range !== "color") fail(`<hsl-range> range must be hue or color.`);
-      hsl.push({
-        id: attr(child, "id"), color: attr(child, "color").toUpperCase(), range, radius: numberAttr(child, "radius"),
-        ...Object.fromEntries((["hue", "saturation", "lightness"] as const).flatMap(field =>
-          optionalAttr(child, field) === undefined ? [] : [[field, numberAttr(child, field)]])),
-      });
-    } else if (child.name === "curve") {
-      attributes(child, ["name"]);
-      assertChildren(child, ["point"]);
-      const name = attr(child, "name");
-      if (!Object.hasOwn(nleGradeCurves, name) || curves[name as NleGradeCurveName] !== undefined) {
-        fail(`<curve> name ${name} is invalid or repeated.`);
-      }
-      curves[name as NleGradeCurveName] = child.children.map(point => {
-        attributes(point, ["id", "x", "y"]);
-        assertChildren(point, []);
-        return { id: attr(point, "id"), x: numberAttr(point, "x"), y: numberAttr(point, "y") };
-      });
-    }
-  }
-  const animations = readAnimations(value, nleGradeAnimatedProperties);
-  return {
-    ...numbers,
-    ...(lut === undefined ? {} : { lut: { path: lut, amount: numberAttr(value, "lut-amount") } }),
-    ...(Object.keys(wheels).length === 0 ? {} : { wheels: wheels as NonNullable<NleGrade["wheels"]> }),
-    ...(hsl.length === 0 ? {} : { hsl }),
-    ...(Object.keys(curves).length === 0 ? {} : { curves }),
-    ...(animations === undefined ? {} : { animations }),
-  };
-}
-
 function readReconstruction(value: XmlElement): NlePictureReconstruction {
   attributes(value, ["package", "symbol"]);
   assertChildren(value, ["parameters"]);
@@ -634,9 +574,8 @@ function readProcessTime(value: XmlElement): NleProcessControlTime {
 
 function readPicture(value: XmlElement, media: boolean): NleMediaPictureAppearance {
   attributes(value, [], ["opacity", "blend-mode"]);
-  assertChildren(value, media ? ["crop", "layout", "animate", "grade", "reconstruction", "process"] : ["crop", "layout", "animate", "grade", "process"]);
+  assertChildren(value, media ? ["crop", "layout", "animate", "reconstruction", "process"] : ["crop", "layout", "animate", "process"]);
   const crop = optionalChild(value, "crop");
-  const grade = optionalChild(value, "grade");
   const sampling = media ? optionalChild(value, "reconstruction") : undefined;
   const opacity = optionalAttr(value, "opacity");
   const blendMode = optionalAttr(value, "blend-mode");
@@ -647,7 +586,6 @@ function readPicture(value: XmlElement, media: boolean): NleMediaPictureAppearan
     ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
     ...(crop === undefined ? {} : { crop: readCrop(crop) }),
     ...(animations === undefined ? {} : { animations }),
-    ...(grade === undefined ? {} : { grade: readGrade(grade) }),
     ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
     ...(value.children.some((child) => child.name === "process") ? {
       processes: value.children.filter((child) => child.name === "process").map(readProcess),
@@ -775,19 +713,6 @@ function readPresent(value: XmlElement): NlePresentItem {
 }
 
 function readAdjust(value: XmlElement): NleItem {
-  if (optionalAttr(value, "package") === undefined) {
-    attributes(value, ["id", "start", "duration", "enabled"], ["name"]);
-    assertChildren(value, ["grade"]);
-    return {
-      id: attr(value, "id"),
-      ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
-      kind: "adjust",
-      start: time(attr(value, "start"), `Adjust ${attr(value, "id")} start`),
-      duration: time(attr(value, "duration"), `Adjust ${attr(value, "id")} duration`),
-      enabled: booleanAttr(value, "enabled"),
-      grade: readGrade(onlyChild(value, "grade")),
-    };
-  }
   attributes(value, ["id", "package", "symbol", "start", "duration", "enabled"], ["name"]);
   assertChildren(value, ["parameters", "parameter-ref", "media-input", "control-time"]);
   const controlTime = optionalChild(value, "control-time");
@@ -1050,30 +975,6 @@ function printAnimations<Property extends string>(
   return result;
 }
 
-function printGrade(value: NleGrade, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const open = `${indent}<grade${gradeNumberAttributes.map(field => a(field, value[field])).join("")}`
-    + `${a("lut", value.lut?.path)}${a("lut-amount", value.lut?.amount)}${a("wheel-amount", value.wheels?.amount)}`;
-  let body = "";
-  for (const name of nleGradeWheels) {
-    const wheel = value.wheels?.[name];
-    if (wheel !== undefined) body += `${indent}  <wheel${a("name", name)}${a("a", wheel.a)}${a("b", wheel.b)}${a("lightness", wheel.lightness)} />\n`;
-  }
-  for (const range of value.hsl ?? []) {
-    body += `${indent}  <hsl-range${a("id", range.id)}${a("color", range.color)}${a("range", range.range)}${a("radius", range.radius)}`
-      + `${a("hue", range.hue)}${a("saturation", range.saturation)}${a("lightness", range.lightness)} />\n`;
-  }
-  for (const name of Object.keys(nleGradeCurves) as NleGradeCurveName[]) {
-    const points = value.curves?.[name];
-    if (points === undefined) continue;
-    body += `${indent}  <curve${a("name", name)}>\n`;
-    for (const point of points) body += `${indent}    <point${a("id", point.id)}${a("x", point.x)}${a("y", point.y)} />\n`;
-    body += `${indent}  </curve>\n`;
-  }
-  body += printAnimations(value.animations, nleGradeAnimatedProperties, depth + 1);
-  return body === "" ? `${open} />\n` : `${open}>\n${body}${indent}</grade>\n`;
-}
-
 function reconstruction(value: NlePictureReconstruction, depth: number): string {
   const indent = "  ".repeat(depth);
   return `${indent}<reconstruction${a("package", value.using.package)}${a("symbol", value.using.symbol)}>\n`
@@ -1113,7 +1014,6 @@ function picture(value: NleMediaPictureAppearance, depth: number): string {
   }
   result += layout(value.layout, depth + 1);
   result += printAnimations(value.animations, nlePictureAnimatedProperties, depth + 1);
-  if (value.grade !== undefined) result += printGrade(value.grade, depth + 1);
   if (value.reconstruction !== undefined) result += reconstruction(value.reconstruction, depth + 1);
   for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
   return `${result}${indent}</picture>\n`;
@@ -1150,11 +1050,6 @@ function present(value: NlePresentItem, depth: number): string {
 
 function adjust(value: Extract<NleItem, { readonly kind: "adjust" }>, depth: number): string {
   const indent = "  ".repeat(depth);
-  if (value.grade !== undefined) {
-    return `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("start", exact(value.start))}`
-      + `${a("duration", exact(value.duration))}${a("enabled", value.enabled)}>\n`
-      + printGrade(value.grade, depth + 1) + `${indent}</adjust>\n`;
-  }
   let result = `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("package", value.operator.package)}`
     + `${a("symbol", value.operator.symbol)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
     + `${a("enabled", value.enabled)}>\n`

@@ -13,16 +13,16 @@ import {
 } from "@hypit/picture-program";
 import {
   assertPackageSymbol,
-  type NleComponentItem, type NleGrade, type NleProcess, type NlePictureReconstruction,
+  type NleComponentItem, type NleProcess, type NlePictureReconstruction,
   type NleTransition, type PackageSymbol,
 } from "../../index.js";
 import type {
-  NleComponentPicture, NleComponentPreparation, NlePictureReconstructionContext, NleProcessRenderContext,
+  NleComponentPicture, NleComponentPreparation, NlePictureProcessEffect, NlePictureReconstructionContext, NleProcessRenderContext,
   NleRenderContribution, NleTransitionRenderContext, ResolveNleMedia, SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { closeNleGrade, type NleGradeEffect } from "./grade.js";
+type NleRgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
 import type { NleComponentDefinitions } from "../../surface/index.js";
 function select<T extends { readonly symbol: string }>(
   contributions: readonly SelectedNleRenderContribution[],
@@ -78,7 +78,7 @@ export function createNleRenderResolver(
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
   const rendered = new Map<string, NleComponentPicture>();
-  const resolveRgbTransfer = (effect: NleGradeEffect) => {
+  const resolveRgbTransfer = (effect: NleRgbTransferEffect) => {
     const { lut, ...stages } = effect.rgbTransfer;
     const rgbTransfer = {
       ...stages,
@@ -134,16 +134,6 @@ export function createNleRenderResolver(
       const picture = rendered.get(item);
       if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
       rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
-    },
-    /** First-class grade of one Item or Adjust whose keyframes are authored on `duration`. */
-    resolveGrade(grade: NleGrade, duration: ExactTemporalValue, scopeId: string) {
-      try {
-        const effect = evaluate(`grade:${scopeId}`, closeNleGrade, [grade, duration], () => closeNleGrade(grade, duration));
-        return resolveRgbTransfer(effect);
-      } catch (cause) {
-        const message = cause instanceof Error ? cause.message : String(cause);
-        throw new Error(`NLE ${scopeId} grade: ${message}`, { cause });
-      }
     },
     resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);

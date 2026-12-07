@@ -1,5 +1,5 @@
 import { fitNlePictureContent, type NlePictureExtent, type NlePictureLayout, type NleTrackRole } from "@hypit/nle";
-import type { NleInspectorArea, NleInspectorCollection, NleInspectorColorWheelEdit, NleInspectorCurveEdit, NleInspectorField, NleInspectorListEdit, NleInspectorRowAction, NleInspectorScene, NleInspectorSection, NleInspectorTextEdit, NleInspectorTimeRange, NleInspectorValue, NleParameterSourceEdit } from "@hypit/nle/surface";
+import type { NleInspectorCollection, NleInspectorColorWheelEdit, NleInspectorCurveEdit, NleInspectorField, NleInspectorListEdit, NleInspectorRowAction, NleInspectorScene, NleInspectorSection, NleInspectorTextEdit, NleInspectorTimeRange, NleInspectorValue, NleParameterSourceEdit } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { nlePictureInspectorSections } from "@hypit/nle/surface";
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from "lucide-react";
@@ -16,7 +16,6 @@ import { FontPicker } from "./FontPicker.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 import type { InspectorGestureView } from "./inspector-gestures.js";
 import { Check, MultilineField, NumberField, RangeField, Row, Section, SelectField, TextField, Toggle } from "./controls.js";
-import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
 import { ParameterSourcePicker } from "./ParameterSourcePicker.js";
 import { TimedTextCollection } from "./TimedTextCollection.js";
 import { inspectorNumberFormat } from "./number-format.js";
@@ -58,6 +57,7 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
   const preview = useContext(InspectorDraftContext);
   const onPreview = (value: import("@hypit/nle/surface").NleInspectorEditValue | undefined) => preview?.(section, field.id, value);
   if (field.mediaSlot !== undefined) return <InlineMediaInput slot={field.mediaSlot} label={field.label} locked={disabled}/>;
+  if (field.control === "asset-input") return <InlineAssetInput section={section} field={field} disabled={disabled} onEdit={onEdit}/>;
   if (field.control === "exact-time") return <ExactTimeField label={field.label} value={field.value as ExactTemporalValue}
     disabled={disabled || field.editable !== true} rate={field.timeEditRate} positive={field.positiveTime === true}
     onEdit={value => onEdit(section, field.id, value)}/>;
@@ -317,6 +317,33 @@ type ComponentMedia = {
   readonly onMedia: (item: string, slot: string, media: string) => void;
 };
 
+export const ProjectAssetsContext = createContext<readonly NleStudioMediaEntry[]>([]);
+
+function matchesAssetKind(entry: NleStudioMediaEntry, kinds: readonly string[] | undefined): boolean {
+  if (kinds === undefined || kinds.length === 0) return true;
+  if (kinds.includes(entry.kind)) return true;
+  if (entry.kind === "picture" && entry.pictureKind === "constant" && kinds.includes("image")) return true;
+  if ((entry.kind === "picture" || entry.kind === "audiovisual") && entry.pictureKind === "signal" && kinds.includes("video")) return true;
+  if (entry.kind === "audiovisual" && kinds.includes("audio")) return true;
+  return false;
+}
+
+function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps, "section" | "field" | "disabled" | "onEdit">) {
+  const assets = useContext(ProjectAssetsContext);
+  const options = assets.filter(entry => entry.state === "available" && matchesAssetKind(entry, field.assetKinds));
+  const selected = String(field.value ?? "");
+  return <Row label={field.label}>
+    <SelectField label={field.label} size="long" disabled={disabled || field.editable !== true}
+      value={selected} onChange={value => void onEdit(section, field.id, value)}
+      options={[
+        { value: "", label: "未选择" },
+        ...(selected !== "" && !options.some(entry => entry.id === selected)
+          ? [{ value: selected, label: selected }] : []),
+        ...options.map(entry => ({ value: entry.id, label: entry.name })),
+      ]}/>
+  </Row>;
+}
+
 const ComponentMediaContext = createContext<ComponentMedia | undefined>(undefined);
 
 function InlineMediaInput({ slot, label, locked = false }: { readonly slot: string; readonly label: string; readonly locked?: boolean }) {
@@ -407,7 +434,7 @@ export function InspectorSections({ sections, ...writes }: InspectorSectionProps
     const key = `${writes.item}:${section.id}`;
     const fields = <InspectorSectionFields section={section} {...writes}/>;
     return section.label === undefined ? <div className="nle-section" key={key}><div className="nle-section-content">{fields}</div></div>
-      : <Section title={section.label} key={key}>{fields}</Section>;
+      : <Section title={section.label} defaultOpen={section.collapsed !== true} key={key}>{fields}</Section>;
   })}</>;
 }
 
@@ -419,7 +446,12 @@ export function InspectorParameterSection({ title, actions, children, sections, 
   return <Section title={title} actions={actions}>
     {children}
     {children === undefined && sections.length === 0 && <p className="nle-inspector-readout">无可调参数</p>}
-    {sections.map(section => <InspectorSectionFields key={`${writes.item}:${section.id}`} section={section} {...writes}/>)}
+    {sections.map(section => {
+      const key = `${writes.item}:${section.id}`;
+      const body = <InspectorSectionFields section={section} {...writes}/>;
+      return section.label === undefined ? <Fragment key={key}>{body}</Fragment>
+        : <Section key={key} title={section.label} defaultOpen={section.collapsed !== true} nested>{body}</Section>;
+    })}
   </Section>;
 }
 
@@ -484,38 +516,17 @@ function isPackageParameterSection({ owner }: NleInspectorSection): boolean {
   return owner.kind === "package";
 }
 
-const adjustmentPages = [
-  { id: "overall", label: "整体", areas: ["color", "light", "detail", "lut"] },
-  { id: "hsl", label: "HSL", areas: ["hsl"] },
-  { id: "curves", label: "曲线", areas: ["curves", "selective-curves"] },
-  { id: "wheels", label: "色轮", areas: ["wheels"] },
-] as const satisfies readonly { id: string; label: string; areas: readonly NleInspectorArea[] }[];
-
-/** The first-class grade's editing areas, as secondary pages. */
-export function GradeInspector({ sections, ...writes }: InspectorSectionProps) {
-  const page = ({ id, label, areas }: { readonly id: string; readonly label: string; readonly areas: readonly NleInspectorArea[] }): InspectorPage => ({
-    id, label, content: <InspectorSections sections={sections.filter(section => section.area !== undefined && areas.includes(section.area))} {...writes}/>,
-  });
-  const [overall, ...rest] = adjustmentPages;
-  return <InspectorTabs secondary pages={[page(overall), ...rest.map(page)]}/>;
-}
-
-export function ItemInspector({ sections, role, parameterTitle, componentMedia, details, timelineCaptions, ...writes }: InspectorSectionProps & {
+export function ItemInspector({ sections, parameterTitle, componentMedia, details, ...writes }: InspectorSectionProps & {
   readonly role: NleTrackRole;
   readonly parameterTitle?: string | undefined;
   readonly componentMedia?: ComponentMedia | undefined;
   readonly details?: ReactNode;
-  readonly timelineCaptions?: InspectorPage | undefined;
 }) {
   const slotted = new Set(sections.flatMap(section => [...section.fields,
     ...(section.collections ?? []).flatMap(collection => collection.rows.flatMap(row => row.fields))]).map(field => field.mediaSlot));
   const unplaced = componentMedia?.component.inputs.filter(input => !slotted.has(input.slot)) ?? [];
   const mediaInputs = unplaced.length === 0 ? undefined : unplaced.map(input => <InlineMediaInput key={input.slot} slot={input.slot} label={input.label}/>);
   const inputs = mediaInputs === undefined ? undefined : <Section title="媒体输入">{mediaInputs}</Section>;
-  // A grade Adjust carries only the grade's areas.
-  if (sections.length > 0 && sections.every(section => section.area !== undefined)) {
-    return <GradeInspector sections={sections} {...writes}/>;
-  }
 
   const parameters = sections.filter(isPackageParameterSection);
   const content = parameterTitle === undefined ? <>{inputs}<InspectorSections sections={sections} {...writes}/>{details}</> : <>
@@ -524,7 +535,5 @@ export function ItemInspector({ sections, role, parameterTitle, componentMedia, 
     <InspectorSections sections={sections.filter(section => !isPackageParameterSection(section))} {...writes}/>
     {details}
   </>;
-  return <ComponentMediaContext.Provider value={componentMedia}>
-    {timelineCaptions === undefined ? content : <InspectorTabs secondary pages={[{ id: "subtitle", label: "字幕", content }, timelineCaptions]}/>}
-  </ComponentMediaContext.Provider>;
+  return <ComponentMediaContext.Provider value={componentMedia}>{content}</ComponentMediaContext.Provider>;
 }

@@ -95,15 +95,18 @@
   "dependencies": {
     "@hypit/application": "workspace:^0.1.0",
     "@hypit/canvas": "workspace:^0.1.0",
+    "@hypit/color-fine": "workspace:^0.1.0",
     "@hypit/execution": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
     "@hypit/nle": "workspace:^0.1.0",
+    "@hypit/picture-elements": "workspace:^0.1.0",
     "@hypit/picture-program": "workspace:^0.1.0",
     "@hypit/project": "workspace:^0.1.0",
     "@hypit/provider-hypihub": "workspace:^0.1.0",
     "@hypit/render-local": "workspace:^0.1.0",
     "@hypit/script": "workspace:^0.1.0",
-    "@hypit/studio": "workspace:^0.1.0"
+    "@hypit/studio": "workspace:^0.1.0",
+    "@hypit/text-fine": "workspace:^0.1.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

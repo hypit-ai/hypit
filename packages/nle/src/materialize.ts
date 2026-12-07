@@ -1,4 +1,3 @@
-import type { NleGrade } from "./grade.js";
 import { assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import { mediaPictureExtent, sealMediaInterpretation } from "@hypit/media";
 import {
@@ -150,30 +149,26 @@ export function createComponentMaterialization(project: NleProject, input: {
   }] };
 }
 
-/** Plan one independently timed Adjust: a first-class grade or one package Operator over the Picture below. */
+/** Plan one independently timed Adjust operator over the Picture below. */
 export function createAdjustMaterialization(project: NleProject, input: {
   readonly id: string;
   readonly name?: string;
   readonly track: string;
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
-} & ({ readonly grade: NleGrade } | {
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly controlTime?: NleTimeMapping;
-})): NleTransaction {
+}): NleTransaction {
   assertNleProject(project);
   track(project, input.track);
-  const base = {
+  const item: NleAdjustItem = {
     id: input.id,
-    kind: "adjust" as const,
+    kind: "adjust",
     ...(input.name === undefined ? {} : { name: input.name }),
     start: structuredClone(input.at),
     duration: structuredClone(input.duration),
     enabled: true,
-  };
-  const item: NleAdjustItem = "grade" in input ? { ...base, grade: structuredClone(input.grade) } : {
-    ...base,
     operator: structuredClone(input.operator),
     parameters: structuredClone(input.parameters),
     controlTime: structuredClone(input.controlTime ?? nleLinearTimeMapping(input.duration)),

@@ -55,7 +55,6 @@ import {
 } from "../../index.js";
 import type {
   NleAdjustItem,
-  NleGrade,
   NleOperatorAdjustItem,
   NleProcessControlTime,
   NleComponentItem,
@@ -354,21 +353,6 @@ function pictureEffectNode(
     nodes[id] = { kind: "apply", visual: effect.visual, inputs: { signal: input }, controlMappings: controls(effect.controls) };
   }
   return id;
-}
-
-/** A first-class grade reads its keyframes on its own Item or Adjust clock. */
-function pictureGradeNode(
-  nodes: Record<string, PictureNode>,
-  input: string,
-  grade: NleGrade,
-  scope: ProcessScope,
-  host: NleRenderResolver,
-  parent: LocalTemporalDomain,
-  itemClock?: TemporalMap,
-): string {
-  const effect = host.resolveGrade(grade, scope.duration, scope.id);
-  const context: ProcessContext = { parameters: {}, scope, controlDuration: scope.duration };
-  return pictureEffectNode(nodes, input, `${scope.id}:grade`, effect, undefined, context, parent, itemClock);
 }
 
 function pictureProcessNode(
@@ -695,11 +679,6 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     const placed = `${id}:picture-placed`;
     const restricted = `${id}:picture-range`;
     let root = fitItemPicture(pictureNodes, placements, item, input, fitted, localPicture, space);
-    if (picture.grade !== undefined) {
-      const graded = pictureGradeNode(pictureNodes, root, picture.grade, item, host, domain, placementClock);
-      if (graded !== root) placements.set(graded, { kind: "bounds", item: id });
-      root = graded;
-    }
     for (const process of item.picture!.processes ?? []) {
       if (!process.enabled) continue;
       const { resolved, context: procCtx } = processContext(project, process, item, host);
@@ -942,13 +921,8 @@ export function lowerItem(project: NleProject, composition: NleComposition, trac
   if (item.kind === "present") return lowerPresent(project, composition, track, item, host, children, context, record);
   if (context.processInput === undefined) throw new Error(`NLE Adjust ${item.id} has no bound Picture input.`);
   const pictureNodes: Record<string, PictureNode> = {};
-  let root: string;
-  if (item.grade !== undefined) {
-    root = pictureGradeNode(pictureNodes, context.processInput, item.grade, item, host, context.domain);
-  } else {
-    const { resolved, context: procCtx } = processContext(project, item, item, host);
-    root = pictureProcessNode(pictureNodes, context.processInput, resolved, procCtx, host, context.domain);
-  }
+  const { resolved, context: procCtx } = processContext(project, item, item, host);
+  const root = pictureProcessNode(pictureNodes, context.processInput, resolved, procCtx, host, context.domain);
   return { occurrences: {}, pictureNodes, audioNodes: {}, itemPictureRoots: new Map([[item.id, root]]),
     itemAudioRoots: new Map(), placements: new Map(), movingRoom: new Map() };
 }

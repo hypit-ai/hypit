@@ -64,7 +64,7 @@ export function planStudioPaste(clipboard: StudioClipboard, project: NleProject,
       };
       let copy = { ...structuredClone(item), id: ids.get(item.id)!, start: addExactTemporalValues(item.start, delta) };
       if (copy.kind === "adjust") {
-        if (copy.grade === undefined) copy = inlineMissing(copy);
+        copy = inlineMissing(copy);
       } else {
         if (copy.source === "component") copy = inlineMissing(copy);
         if (copy.picture?.processes?.length) {

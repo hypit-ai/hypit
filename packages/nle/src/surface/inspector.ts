@@ -2,8 +2,6 @@ import { readProjectFontSource } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
-import { neutralNleGrade, type NleGrade } from "../grade.js";
-import { editNleGrade, nleGradeMessages, projectNleGrade } from "./grade-inspector.js";
 import type { NleEditingContext } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
 import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
@@ -15,7 +13,7 @@ import { indexNleProject } from "../indexing.js";
 import {
   resolveNlePictureLayout,
 } from "../project.js";
-import { nlePictureBlendModes, type NleComponentItem, type NleGradeAdjustItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
+import { nlePictureBlendModes, type NleComponentItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
@@ -37,9 +35,7 @@ import type {
   NleInspectorScene,
   NleInspectorSection,
   NleInspectorFormDraft,
-  NleInspectorArea,
-  NleAdjustmentInspectorArea,
-  NleAdjustmentInspectorDraft,
+  NleInspectorOperatorDraft,
   NleInspectorTextEdit,
   NleInspectorEditValue,
   NleInspectorTimeRange,
@@ -67,7 +63,7 @@ export type NleInspectorOperatorPresentation = {
   /** Omit occurrence timing controls for a time-invariant treatment. */
   readonly processTiming?: false;
   readonly processTitle?: (process: NleProcess, text: NleInspectorText) => string;
-  readonly project?: (context: NleProcessAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft | NleAdjustmentInspectorDraft;
+  readonly project?: (context: NleProcessAuthoringContext, text: NleInspectorText) => NleInspectorOperatorDraft;
 };
 
 export type NleInspectorTransitionPresentation = {
@@ -130,14 +126,12 @@ export type NleInspectorPresentationHost = {
   ) => NleTransaction;
 };
 
-const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "media-input", "exact-time", "exact-time-range"]);
+const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "media-input", "asset-input", "exact-time", "exact-time-range"]);
+const assetKinds = new Set(["image", "video", "audio", "lut", "font", "lottie", "model-3d", "data"]);
 const curveInputs = new Set(["lightness", "red", "green", "blue", "hue", "saturation"]);
 const formKeys = new Set(["fields", "pairs", "toggleRows", "groups", "collections", "curvePlot", "colorWheels"]);
 const inspectorMessages = {
   "zh-CN": {
-    ...nleGradeMessages["zh-CN"],
-    "area.color": "色彩", "area.light": "明暗", "area.detail": "细节与质感", "area.lut": "LUT", "area.hsl": "HSL",
-    "area.curves": "明度与 RGB 曲线", "area.selective-curves": "选择性曲线", "area.wheels": "色轮",
     "frame": "定格", "frame.asset": "素材", "frame.sample": "源取样时间",
     "placement": "画面布局", "width": "宽度", "height": "高度", "rotation": "旋转", "anchorX": "锚点 X", "anchorY": "锚点 Y",
     "mirrored": "镜像", "mirrored.value": "已镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
@@ -147,9 +141,6 @@ const inspectorMessages = {
     "blend.hard-light": "强光", "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧",
   },
   en: {
-    ...nleGradeMessages.en,
-    "area.color": "Color", "area.light": "Light", "area.detail": "Detail & texture", "area.lut": "LUT", "area.hsl": "HSL",
-    "area.curves": "Luma & RGB curves", "area.selective-curves": "Selective curves", "area.wheels": "Color wheels",
     "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
     "placement": "Placement", "width": "Width", "height": "Height", "rotation": "Rotation", "anchorX": "Anchor X", "anchorY": "Anchor Y",
     "mirrored": "Mirror", "mirrored.value": "Mirrored", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
@@ -175,12 +166,6 @@ function inspectorText(locale: string | undefined): (key: InspectorMessage) => s
   }
   return key => inspectorMessages["zh-CN"][key];
 }
-
-const adjustmentAreaList: readonly NleAdjustmentInspectorArea[] = ["color", "light", "detail", "lut", "hsl", "curves", "selective-curves", "wheels"];
-const adjustmentAreas = (locale: string | undefined): Readonly<Record<NleAdjustmentInspectorArea, string>> => {
-  const t = inspectorText(locale);
-  return Object.fromEntries(adjustmentAreaList.map(area => [area, t(`area.${area}`)])) as Record<NleAdjustmentInspectorArea, string>;
-};
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -292,6 +277,13 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
       && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
     `${label} requires a declared media slot.`);
   } else assert(value.mediaSlot === undefined, `${label}.mediaSlot requires a media-input control.`);
+  if (value.control === "asset-input") {
+    assert(typeof value.value === "string", `${label}.value must be a string path.`);
+    if (value.assetKinds !== undefined) {
+      assert(Array.isArray(value.assetKinds) && value.assetKinds.length > 0 && value.assetKinds.every(kind => assetKinds.has(kind)),
+        `${label}.assetKinds is invalid.`);
+    }
+  } else assert(value.assetKinds === undefined, `${label}.assetKinds requires an asset-input control.`);
   if (value.control === "font-stack") assertFontStack(value.value);
   else if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
   else if (value.control === "exact-time-range") assertTimeRange(value.value, label);
@@ -346,7 +338,10 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
     assert(origin === undefined || (Number.isFinite(origin) && origin >= minimum && origin <= maximum),
       `${label} slider origin must be inside the numeric bounds.`);
     assert(rail === undefined || rail === "temperature" || rail === "tint" || rail === "saturation" || rail === "vibrance"
-      || (rail !== null && typeof rail === "object" && !Array.isArray(rail)
+      || (rail !== null && typeof rail === "object" && !Array.isArray(rail) && "gradient" in rail
+        && Object.keys(rail).length === 1 && Array.isArray(rail.gradient) && rail.gradient.length >= 2
+        && rail.gradient.every(stop => typeof stop === "string" && stop.trim().length > 0))
+      || (rail !== null && typeof rail === "object" && !Array.isArray(rail) && "color" in rail && "channel" in rail
         && Object.keys(rail).every(key => key === "color" || key === "channel")
         && typeof rail.color === "string" && /^#[\da-f]{6}$/iu.test(rail.color)
         && (rail.channel === "hue" || rail.channel === "chroma" || rail.channel === "lightness")),
@@ -658,7 +653,6 @@ function processContexts(
   track: NleTrack,
   item: NleItem,
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
-  if (item.kind === "adjust" && item.grade !== undefined) return [];
   if (item.kind === "adjust") return [{
     context: {
       project, composition, track, item, process: resolveNleProcess(project, item),
@@ -697,21 +691,28 @@ function processContexts(
   ];
 }
 
-type InspectorFormArea = { readonly area?: NleInspectorArea; readonly label?: string };
+type InspectorFormChrome = { readonly subId?: string; readonly label?: string; readonly collapsed?: true };
 
 function formEntries(
-  draft: NleInspectorFormDraft | NleAdjustmentInspectorDraft | undefined,
-  areas: Readonly<Partial<Record<NleInspectorArea, string | undefined>>> | undefined,
-): readonly { readonly form: NleInspectorFormDraft; readonly chrome: InspectorFormArea }[] {
+  draft: NleInspectorOperatorDraft | undefined,
+): readonly { readonly form: NleInspectorFormDraft; readonly chrome: InspectorFormChrome }[] {
   if (draft === undefined) return [];
-  if (areas === undefined) return [{ form: draft as NleInspectorFormDraft, chrome: {} }];
-  assert(draft !== null && typeof draft === "object" && !Array.isArray(draft)
-    && Object.keys(draft).every(key => Object.hasOwn(areas, key)), "NLE Inspector requires forms for the subject's editing areas.");
-  const forms = draft as Readonly<Partial<Record<NleInspectorArea, NleInspectorFormDraft>>>;
-  return (Object.keys(areas) as NleInspectorArea[]).flatMap(area => {
-    const form = forms[area];
-    const label = areas[area];
-    return form === undefined ? [] : [{ form, chrome: { area, ...(label === undefined ? {} : { label }) } }];
+  if (!Array.isArray(draft)) return [{ form: draft as NleInspectorFormDraft, chrome: {} }];
+  const seen = new Set<string>();
+  return draft.map((entry, index) => {
+    assert(entry !== null && typeof entry === "object" && !Array.isArray(entry), `NLE Inspector sub-section ${index} must be an object.`);
+    assert(typeof entry.id === "string" && entry.id.trim().length > 0 && !seen.has(entry.id),
+      `NLE Inspector sub-section ${index} requires a distinct non-empty id.`);
+    assert(typeof entry.label === "string" && entry.label.trim().length > 0,
+      `NLE Inspector sub-section ${entry.id} requires a non-empty label.`);
+    assert(entry.collapsed === undefined || entry.collapsed === true,
+      `NLE Inspector sub-section ${entry.id}.collapsed must be true when present.`);
+    seen.add(entry.id);
+    const { id: subId, label, collapsed, ...form } = entry;
+    return {
+      form: form as NleInspectorFormDraft,
+      chrome: { subId, label, ...(collapsed === true ? { collapsed: true as const } : {}) },
+    };
   });
 }
 
@@ -721,7 +722,7 @@ function sceneSection(
   owner: NleInspectorSection["owner"],
   editable: boolean,
   editRate: TemporalRate,
-  chrome: InspectorFormArea = {},
+  chrome: InspectorFormChrome = {},
   managed?: { readonly project: NleProject; readonly item: NleComponentItem;
     readonly groups: readonly NleParameterGroup[]; readonly writable: boolean;
     readonly mediaSlots: () => ReadonlySet<string> },
@@ -759,7 +760,10 @@ function sceneSection(
   const curvePlot = draft.curvePlot;
   const colorWheels = draft.colorWheels;
   return {
-    id, ...chrome, domain: "how",
+    id,
+    ...(chrome.label === undefined ? {} : { label: chrome.label }),
+    ...(chrome.collapsed === true ? { collapsed: true as const } : {}),
+    domain: "how",
     owner: structuredClone(owner),
     fields: draft.fields.map(projectField),
     ...(draft.pairs === undefined ? {} : { pairs: structuredClone(draft.pairs) }),
@@ -862,11 +866,11 @@ export function createNleInspectorPresentationHost(
       const presentation = operators.get(packageSymbolKey(context.process.operator));
       if (presentation?.project === undefined) continue;
       const symbol = context.process.operator;
-      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)), undefined)) {
+      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)))) {
         const scope = address.kind === "adjust"
           ? "adjust"
           : `${address.medium}:${address.process}`;
-        const id = `operator:${scope}:${chrome.area ?? "parameters"}`;
+        const id = `operator:${scope}:${chrome.subId ?? "parameters"}`;
         sections.push({
           section: sceneSection(id, draft, { kind: "package", symbol },
             writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome),
@@ -874,26 +878,6 @@ export function createNleInspectorPresentationHost(
           context,
           address,
           editable: writable && authoring?.hasOperatorParameterAuthoring(symbol) === true,
-        });
-      }
-    }
-    const authoredGrade = item.kind === "adjust" ? item.grade : item.picture?.grade;
-    // Every Picture clip shows the grade areas; only an edit stores a grade.
-    if (item.kind === "adjust" || item.picture !== undefined) {
-      const shown = authoredGrade ?? neutralNleGrade();
-      const replace = (next: NleGrade): NleTransaction => {
-        if (item.kind === "adjust") {
-          return { commands: [{ kind: "item.replace", item: { ...item, grade: next } as NleGradeAdjustItem }] };
-        }
-        const { grade: _previous, ...picture } = item.picture!;
-        return { commands: [{ kind: "item.replace", item: {
-          ...item, picture: Object.keys(next).length === 0 ? picture : { ...picture, grade: next },
-        } as typeof item }] };
-      };
-      for (const { form: draft, chrome } of formEntries(projectNleGrade(shown, inspectorText(locale)), adjustmentAreas(locale))) {
-        sections.push({
-          section: sceneSection(`grade:${chrome.area}`, draft, { kind: "nle" }, writable, project.editRate, chrome),
-          draft, editable: writable, plan: operation => replace(editNleGrade(authoredGrade ?? {}, operation)),
         });
       }
     }
@@ -937,8 +921,7 @@ export function createNleInspectorPresentationHost(
   return {
     itemTitle(item, locale) {
       if (item.kind === "adjust") {
-        return item.grade !== undefined ? inspectorText(locale)("grade.title")
-          : titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
+        return titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
       }
       if (item.kind === "present" && item.source === "component") {
         return titleFor(item.component, components.get(packageSymbolKey(item.component)), locale);

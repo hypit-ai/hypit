@@ -2,7 +2,6 @@ import { assertNleAnimatedTrack } from "./animated.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
 import { assertProjectRelativePath } from "@hypit/project";
-import { assertNleGrade } from "./grade.js";
 import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
 import {
   addExactTemporalValues,
@@ -262,8 +261,8 @@ function assertPictureAppearance(
 ): void {
   record(value, label);
   onlyKeys(value, media
-    ? ["crop", "layout", "opacity", "blendMode", "animations", "grade", "reconstruction", "processes"]
-    : ["crop", "layout", "opacity", "blendMode", "animations", "grade", "processes"], label);
+    ? ["crop", "layout", "opacity", "blendMode", "animations", "reconstruction", "processes"]
+    : ["crop", "layout", "opacity", "blendMode", "animations", "processes"], label);
   if (value.crop !== undefined) assertNlePictureCrop(value.crop, `${label}.crop`);
   assertNlePictureLayout(value.layout, `${label}.layout`);
   if (value.opacity !== undefined) {
@@ -288,7 +287,6 @@ function assertPictureAppearance(
       assertNleAnimatedTrack(track, `${label}.animations.${property}`, bounds);
     }
   }
-  if (value.grade !== undefined) assertNleGrade(value.grade, `${label}.grade`);
   if (value.reconstruction !== undefined) {
     record(value.reconstruction, `${label}.reconstruction`);
     onlyKeys(value.reconstruction, ["using", "parameters"], `${label}.reconstruction`);
@@ -311,8 +309,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   const common = ["id", "name", "kind", "start", "duration", "enabled"];
   assert(value.kind === "present" || value.kind === "adjust", `${label}.kind is invalid.`);
   if (value.kind === "adjust") {
-    onlyKeys(value, Object.hasOwn(value, "grade") ? [...common, "grade"]
-      : [...common, "operator", "parameters", "parameterRefs", "media", "controlTime"], label);
+    onlyKeys(value, [...common, "operator", "parameters", "parameterRefs", "media", "controlTime"], label);
   } else {
     assert(value.source === "media" || value.source === "media-frame" || value.source === "component" || value.source === "composition",
       `${label}.source is invalid.`);
@@ -339,10 +336,6 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   assert(typeof value.enabled === "boolean", `${label}.enabled must be boolean.`);
   if (value.kind === "adjust") {
     assert(adjustTrack, `${label} requires a filter, adjustment or effect Track.`);
-    if (Object.hasOwn(value, "grade")) {
-      assertNleGrade(value.grade, `${label}.grade`);
-      return;
-    }
     record(value.operator, `${label}.operator`);
     onlyKeys(value.operator, ["package", "symbol"], `${label}.operator`);
     assertPackageSymbol(value.operator as NleProcess["operator"], `${label}.operator`);

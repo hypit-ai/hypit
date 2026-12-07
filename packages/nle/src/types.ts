@@ -1,5 +1,4 @@
 import type { NleAnimatedTrack } from "./animated.js";
-import type { NleGrade } from "./grade.js";
 import type { PackageSymbol } from "./implementation.js";
 import type { MediaInterpretation } from "@hypit/media";
 import type { ExactTemporalValue, TemporalMapPiece, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
@@ -85,8 +84,6 @@ export type NlePictureAppearance = {
   readonly blendMode?: NlePictureBlendMode;
   /** Optional keyframed animation tracks overriding base layout/opacity properties in item-local time. */
   readonly animations?: NlePictureAnimations;
-  /** First-class grade of the fitted Picture, applied before its Processes. */
-  readonly grade?: NleGrade;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
   readonly processes?: readonly NleProcess[];
 };
@@ -209,24 +206,11 @@ export type NleCompositionItem = NlePresentBase & {
 export type NlePresentItem = NleMediaItem | NleMediaFrameItem | NleComponentItem | NleCompositionItem;
 
 /** Programme-scoped Picture processing over the Picture accumulated below this Track position. */
-export type NleAdjustItem = NleGradeAdjustItem | NleOperatorAdjustItem;
-
-/** Applies a first-class grade to the Picture below. */
-export type NleGradeAdjustItem = NleTimelineItemBase & {
-  readonly kind: "adjust";
-  readonly grade: NleGrade;
-  readonly operator?: never;
-  readonly parameters?: never;
-  readonly parameterRefs?: never;
-  readonly media?: never;
-  readonly controlTime?: never;
-};
-
-/** Applies one package Operator to the Picture below. */
 export type NleOperatorAdjustItem = NleTimelineItemBase & Omit<NleProcess, "activeRange"> & {
   readonly kind: "adjust";
-  readonly grade?: never;
 };
+
+export type NleAdjustItem = NleOperatorAdjustItem;
 
 export type NleItem = NlePresentItem | NleAdjustItem;
 

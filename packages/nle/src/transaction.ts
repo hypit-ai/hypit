@@ -1,5 +1,4 @@
 import { sliceNleAnimatedTrack, type NleAnimatedTrack } from "./animated.js";
-import type { NleGrade } from "./grade.js";
 import { recordNleProjectTransaction } from "./project-changes.js";
 import {
   addExactTemporalValues,
@@ -263,7 +262,6 @@ function itemTime(item: NleItem): NleTimeMapping {
 }
 
 function setItemTime(item: MutableItem, time: NleTimeMapping): void {
-  if (item.kind === "adjust" && item.grade !== undefined) throw new Error(`NLE Adjust ${item.id} grade has no Control clock.`);
   if (item.kind === "adjust") (item as { controlTime?: NleProcessControlTime }).controlTime = time;
   else (item as { sourceTime: NleTimeMapping }).sourceTime = time;
   if (item.kind === "present" && item.source === "composition") delete (item as { sourceWindow?: unknown }).sourceWindow;
@@ -309,9 +307,8 @@ function sliceOccurrenceOperators(
   };
   sliceList(item.picture as { processes?: NleProcess[] } | undefined);
   sliceList(item.audio as { processes?: NleProcess[] } | undefined);
-  const picture = item.picture as { animations?: Record<string, NleAnimatedTrack | undefined>; grade?: NleGrade } | undefined;
+  const picture = item.picture as { animations?: Record<string, NleAnimatedTrack | undefined> } | undefined;
   sliceAnimations(picture?.animations, oldDuration, range, splitFragment);
-  sliceAnimations(picture?.grade?.animations as Record<string, NleAnimatedTrack | undefined> | undefined, oldDuration, range, splitFragment);
 }
 
 function sliceAnimations(
@@ -331,10 +328,6 @@ function sliceItemTime(
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  if (item.kind === "adjust" && item.grade !== undefined) {
-    sliceAnimations(item.grade.animations as Record<string, NleAnimatedTrack | undefined> | undefined, oldDuration, range, splitFragment);
-    return;
-  }
   if (item.kind === "adjust") {
     const sliced = sliceNleProcessTime(item.controlTime, oldDuration, range, splitFragment);
     if (sliced === undefined) delete (item as { controlTime?: unknown }).controlTime;
@@ -551,8 +544,6 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
         }
         if (compareExactTemporalValues(command.delta, exactTemporalZero()) === 0) break;
-        // A grade follows its Adjust window; there is no clock to slip.
-        if (item.kind === "adjust" && item.grade !== undefined) break;
         const time = item.kind === "present" && item.source === "composition" ? nleVisibleCompositionTime(item) : itemTime(item);
         setItemTime(item, shiftNleTimeMapping(time, item.duration, command.delta));
         break;

@@ -694,6 +694,9 @@
   --nle-slider-colors: oklch(from var(--nle-slider-swatch) l 0 h), var(--nle-slider-swatch),
     oklch(from var(--nle-slider-swatch) l calc(c * 2) h);
 }
+.nle-slider[data-rail="gradient"] {
+  --nle-rail-background: var(--nle-slider-gradient);
+}
 .nle-slider[data-rail="sample-lightness"] {
   --nle-slider-colors: oklch(from var(--nle-slider-swatch) max(0, l - .25) c h), var(--nle-slider-swatch),
     oklch(from var(--nle-slider-swatch) min(1, l + .25) c h);

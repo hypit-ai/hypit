@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { hypitPackage as colorFinePackage } from "@hypit/color-fine/hypit";
+import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/hypit";
+import { hypitPackage as textFinePackage } from "@hypit/text-fine/hypit";
 import {
   openApplicationHost,
   type ApplicationCapabilities,
@@ -28,7 +32,7 @@ import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
 import { nleStudioNodeProductAdapter } from "@hypit/nle/session/node";
-import { prepareNodeProjectFile } from "@hypit/project/node";
+import { prepareNodeProjectFile, type BundledNodeHypitPackage } from "@hypit/project/node";
 import {
   createLocalHtmlVideoExecutor,
   type LocalHtmlVideoTools,
@@ -121,6 +125,15 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
+function bundledStandardLibrary(): readonly BundledNodeHypitPackage[] {
+  const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
+  return [
+    { module: textFinePackage, directory: resolveDir("@hypit/text-fine/hypit") },
+    { module: pictureElementsPackage, directory: resolveDir("@hypit/picture-elements/hypit") },
+    { module: colorFinePackage, directory: resolveDir("@hypit/color-fine/hypit") },
+  ];
+}
+
 export function openNodeHypitApplication(
   options: OpenNodeHypitApplicationOptions = {},
 ): ApplicationHost {
@@ -136,6 +149,7 @@ export function openNodeHypitApplication(
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
     projects: createNodeApplicationProjectProvider({
+      bundledPackages: bundledStandardLibrary(),
       mediaInspector: (path, mediaType, signal) => inspectMediaFileForAdoption(path, mediaType, {
         ...(options.localHtmlVideo?.ffprobePath === undefined ? {} : { ffprobePath: options.localHtmlVideo.ffprobePath }),
         ...(signal === undefined ? {} : { signal }),

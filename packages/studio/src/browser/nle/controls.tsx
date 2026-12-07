@@ -387,10 +387,16 @@ export function SliderField({ label, value, min, max, step, unit, origin, rail, 
   const startPercent = 100 * (Math.min(current, zero) - low) / (high - low);
   const fillPercent = 100 * Math.abs(current - zero) / (high - low);
   const originPercent = 100 * (zero - low) / (high - low);
-  const sampleRail = typeof rail === "object" ? rail : undefined;
+  const sampleRail = typeof rail === "object" && "channel" in rail ? rail : undefined;
+  const gradientRail = typeof rail === "object" && "gradient" in rail ? rail.gradient : undefined;
+  const railStyle = sampleRail !== undefined
+    ? { "--nle-slider-swatch": sampleRail.color } as CSSProperties
+    : gradientRail !== undefined
+      ? { "--nle-slider-gradient": `linear-gradient(90deg, ${gradientRail.join(", ")})` } as CSSProperties
+      : undefined;
   return <Slider.Root className="nle-slider" min={low} max={high} step={sliderStep}
-    data-rail={typeof rail === "object" ? `sample-${rail.channel}` : rail}
-    style={sampleRail === undefined ? undefined : { "--nle-slider-swatch": sampleRail.color } as CSSProperties}
+    data-rail={sampleRail !== undefined ? `sample-${sampleRail.channel}` : gradientRail !== undefined ? "gradient" : rail}
+    style={railStyle}
     thumbAlignment="center" value={current} disabled={disabled}
     onValueChange={(_, details) => { if (cancelDrag.current) details.cancel(); }}
     onValueCommitted={onCommit === undefined ? undefined : coordinate => onCommit(valueAtPosition(coordinate))}>

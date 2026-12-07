@@ -1,5 +1,5 @@
-import { acceptsNleAdjustTrackRole, assertImplementationBinding, assertNleGrade, assertNlePictureLayout, assertPackageSymbol,
-  neutralNleGrade, type NleCanvas, type NleGrade, type NlePictureLayout, type NleProcessControlTime, type PackageSymbol } from "../index.js";
+import { acceptsNleAdjustTrackRole, assertImplementationBinding, assertNlePictureLayout, assertPackageSymbol,
+  type NleCanvas, type NlePictureLayout, type NleProcessControlTime, type PackageSymbol } from "../index.js";
 import {
   createNleAuthoringHost,
   resolveNleComponentDefinitions,
@@ -56,16 +56,13 @@ export type NleStudioProcessOfferingValue = NleStudioProcessRecipe & {
 };
 
 /**
- * Adjust is Picture processing over the Picture accumulated below its Track position: a first-class grade, which can
- * also grade one dropped Item, or a package Operator with an optional recipe for one dropped Item.
+ * Adjust is Picture processing over the Picture accumulated below its Track position: a package Operator with an
+ * optional recipe for one dropped Item.
  */
 export type NleStudioAdjustOfferingValue = {
   readonly role: NleStudioAdjustCatalogEntry["role"];
   readonly duration: ExactTemporalValue;
-} & ({ readonly grade: NleGrade } | Omit<NleStudioOperatorRecipe, "medium"> & { readonly onItem?: NleStudioProcessRecipe });
-
-/** NLE owns the grade, so a neutral one is always offered. */
-export const nleStudioGradeOffering = { package: "@hypit/nle", id: "grade" } as const;
+} & Omit<NleStudioOperatorRecipe, "medium"> & { readonly onItem?: NleStudioProcessRecipe };
 
 export type NleStudioProcessOffering = {
   readonly package: string;
@@ -170,17 +167,6 @@ function adjustOffering(entry: ProjectPackageCatalogResolution): NleStudioAdjust
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
     `${label} value must be an object.`);
   const value = entry.value as Readonly<Record<string, unknown>>;
-  if (Object.hasOwn(value, "grade")) {
-    assert(Object.keys(value).every(field => ["role", "grade", "duration"].includes(field)), `${label} fields are invalid.`);
-    assert(acceptsNleAdjustTrackRole(value.role, "picture"), `${label} role is invalid.`);
-    assertNleGrade(value.grade, `${label} grade`);
-    assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
-    assert(compareExactTemporalValues(value.duration as ExactTemporalValue, exactTemporalZero()) > 0,
-      `${label} duration must be positive.`);
-    return { package: entry.package, id: entry.id, title: entry.title, value: {
-      role: value.role, grade: structuredClone(value.grade), duration: structuredClone(value.duration as ExactTemporalValue),
-    } };
-  }
   const fields = ["role", "operator", "parameters", "duration"];
   assert(Object.keys(value).every(field => [...fields, "onItem"].includes(field))
     && fields.every(field => Object.hasOwn(value, field)),
@@ -283,10 +269,7 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
     packages, nleInspectorPresentationContributionKind,
   );
   const components = packages.catalog(nleStudioComponentOfferingKind).map(entry => componentOffering(entry, componentDefinitions));
-  const adjusts: NleStudioAdjustOffering[] = [{
-    ...nleStudioGradeOffering, title: "调节",
-    value: { role: "adjustment", grade: neutralNleGrade(), duration: { ticks: "5", timeBase: { numerator: 1, denominator: 1 } } },
-  }, ...packages.catalog(nleStudioAdjustOfferingKind).map(adjustOffering)];
+  const adjusts: NleStudioAdjustOffering[] = packages.catalog(nleStudioAdjustOfferingKind).map(adjustOffering);
   const processes = packages.catalog(nleStudioProcessOfferingKind).map(processOffering);
   const transitions = packages.catalog(nleStudioTransitionOfferingKind).map(transitionOffering);
   const keys = new Set<string>();
@@ -311,7 +294,7 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
     },
     process(packageName, offering) {
       return processes.find(entry => entry.package === packageName && entry.id === offering)?.value
-        ?? adjusts.flatMap(entry => entry.package === packageName && entry.id === offering && "onItem" in entry.value
+        ?? adjusts.flatMap(entry => entry.package === packageName && entry.id === offering && entry.value.onItem !== undefined
           ? [entry.value.onItem] : [])[0];
     },
     transition(packageName, offering) {

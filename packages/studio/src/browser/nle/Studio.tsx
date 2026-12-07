@@ -43,7 +43,7 @@ import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewT
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
 import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
 import { IconButton } from "./common.js";
-import { GradeInspector, InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, type InspectorGestures } from "./Inspector.js";
+import { InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, ProjectAssetsContext, type InspectorGestures } from "./Inspector.js";
 import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
 import { TimelineSettings } from "./TimelineSettings.js";
 import { PanelResizeHandle, TimelineResizeHandle, defaultPanelWidths, minimumPanelWidths, maximumPanelWidths, type PanelSide } from "./PanelResizeHandle.js";
@@ -67,7 +67,6 @@ import { editableSelection, resolveGroupSelection, selectionAtFrame } from "./se
 import { useClipClipboard } from "./useClipClipboard.js";
 import { ErrorNotice } from "./ErrorNotice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
-import { TimelineCaptionList } from "./TimelineCaptionList.js";
 import { useAssetDrag } from "./useAssetDrag.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { catalogDragId } from "./catalogDrag.js";
@@ -1239,24 +1238,16 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
           ? { ...operationContext, kind: "component-media.unbind", item, slot }
           : { ...operationContext, kind: "component-media.bind", item, slot, media }));
       }) };
-    const timelineCaptions: InspectorPage | undefined = selectedTrack.role === "subtitle" ? { id: "timeline-captions", label: localize("列表", "List"), content:
-      <TimelineCaptionList scene={scene} selection={selection}
-        onSelect={item => { seekProgramme(item.startFrame); select([item.id]); }}/> } : undefined;
     const [roleChinese, roleEnglish] = inspectorRoleLabels[selectedTrack.role];
     inspectorPages = [{ id: selectedTrack.role, label: localize(roleChinese, roleEnglish), content:
       itemInspector === undefined ? <p className="nle-empty" role="status">{localize("正在读取片段属性", "Loading clip properties")}</p>
         : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section =>
-            !isPictureInspectorSection(section) && (selectedProjectItem.kind === "adjust" || section.area === undefined))}
-            parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia} timelineCaptions={timelineCaptions}
+            !isPictureInspectorSection(section))}
+            parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia}
             details={<><PictureInspector key={inspectorTarget} item={inspectorTarget}
               sections={itemInspector.scene.sections} alignment={alignment} layout={selectionLayer?.layout} pictureExtent={pictureExtent}
               linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.layoutCount : undefined}
               {...writes}/>{speed}</>} {...writes}/> }];
-    const gradeSections = itemInspector?.scene.sections.filter(section => section.area !== undefined) ?? [];
-    if (selectedProjectItem.kind === "present" && acceptsNleMediaTrackRole(selectedTrack.role) && gradeSections.length > 0) {
-      inspectorPages.push({ id: "grade", label: localize("调节", "Adjust"), content:
-        <GradeInspector item={inspectorTarget} sections={gradeSections} {...writes}/> });
-    }
     if (itemInspector !== undefined && itemInspector.scene.processes.length > 0) {
       inspectorPages.push({ id: "process", label: localize("处理", "Processing"), content:
         <ProcessInspector scene={itemInspector.scene} onProcessEdit={editProcess} {...writes}/> });
@@ -1271,7 +1262,7 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
     }
     else if (selection[0] !== undefined) drafts.preview({ kind: "inspector.edit", item: selection[0], section, field, value });
   };
-  return <InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded="true" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
+  return <ProjectAssetsContext.Provider value={session.media.entries}><InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded="true" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
     if (!event.dataTransfer.types.includes("Files")) return;
     const intoTimeline = !editingDisabled && isTimelineFileTarget(event.target);
     const intoLibrary = !editingDisabled && event.defaultPrevented;
@@ -1472,5 +1463,5 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
           : FloatingIcon && <span className="nle-drag-card-icon"><FloatingIcon size={16}/></span>}
         <span className="nle-drag-card-name">{floatingDrag.kind === "media" ? mediaFileLabel(floatingDrag.entry) : floatingDrag.entry.title}</span>
       </div>}
-    </div></div></InspectorDraftContext.Provider>;
+    </div></div></InspectorDraftContext.Provider></ProjectAssetsContext.Provider>;
 }

@@ -144,7 +144,8 @@ export type NleCanvasScene = {
 export type NleSpatialEditKind = NleSpatialEdit["kind"];
 
 export type NleInspectorDomain = "where" | "when" | "how";
-export type NleInspectorControl = "readout" | "text" | "multiline" | "number" | "boolean" | "select" | "color" | "font-stack" | "managed-parameter" | "media-input" | "exact-time" | "exact-time-range";
+export type NleInspectorAssetKind = "image" | "video" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
+export type NleInspectorControl = "readout" | "text" | "multiline" | "number" | "boolean" | "select" | "color" | "font-stack" | "managed-parameter" | "media-input" | "asset-input" | "exact-time" | "exact-time-range";
 export type NleInspectorTimeRange = { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue };
 export type NleInspectorValue = string | number | boolean | readonly string[] | ExactTemporalValue | NleInspectorTimeRange | null;
 export type NleInspectorEditValue = NleInspectorValue | NleInspectorTextEdit | NleParameterSourceEdit;
@@ -170,10 +171,16 @@ export type NleInspectorTextEdit = {
 export type NleInspectorSlider = {
   /** The value from which the rail fills. Defaults to the minimum. */
   readonly origin?: number;
-  readonly rail?: "temperature" | "tint" | "saturation" | "vibrance" | {
-    readonly color: string;
-    readonly channel: "hue" | "chroma" | "lightness";
-  };
+  readonly rail?:
+    | "temperature"
+    | "tint"
+    | "saturation"
+    | "vibrance"
+    | { readonly gradient: readonly string[] }
+    | {
+        readonly color: string;
+        readonly channel: "hue" | "chroma" | "lightness";
+      };
 };
 
 export const nlePictureInspectorSections = {
@@ -211,6 +218,8 @@ export type NleInspectorField = {
   readonly parameterSource?: NleInspectorParameterSource;
   /** A declared Component Media input; its binding is edited through the Media input operation. */
   readonly mediaSlot?: string;
+  /** Asset kinds accepted by an `asset-input` control (resolved from ProjectAssetService). */
+  readonly assetKinds?: readonly NleInspectorAssetKind[];
   readonly editable?: true;
 };
 
@@ -333,15 +342,13 @@ export type NleInspectorColorWheelEdit =
   | { readonly kind: "amount"; readonly value: number }
   | { readonly kind: "reset"; readonly wheel: string };
 
-export type NleAdjustmentInspectorArea = "color" | "light" | "detail" | "lut" | "hsl" | "curves" | "selective-curves" | "wheels";
-export type NleInspectorArea = NleAdjustmentInspectorArea;
-
 export type NleInspectorSection = {
   readonly id: string;
   /** Optional visible heading; the id addresses fields with or without a heading. */
   readonly label?: string;
+  /** When true, nested sub-section starts collapsed in the Inspector. */
+  readonly collapsed?: true;
   readonly domain: NleInspectorDomain;
-  readonly area?: NleInspectorArea;
   readonly owner:
     | { readonly kind: "nle" }
     | { readonly kind: "package"; readonly symbol: import("../implementation.js").PackageSymbol }
@@ -372,7 +379,13 @@ export type NleInspectorFormDraft = Pick<NleInspectorSection, "pairs" | "toggleR
   };
 };
 
-export type NleAdjustmentInspectorDraft = Readonly<Partial<Record<NleAdjustmentInspectorArea, NleInspectorFormDraft>>>;
+export type NleInspectorSubSectionDraft = NleInspectorFormDraft & {
+  readonly id: string;
+  readonly label: string;
+  readonly collapsed?: true;
+};
+
+export type NleInspectorOperatorDraft = NleInspectorFormDraft | readonly NleInspectorSubSectionDraft[];
 
 export type NleInspectorScene = {
   readonly item: string;

@@ -14,6 +14,9 @@ importers:
       '@hypit/canvas':
         specifier: workspace:^0.1.0
         version: link:packages/canvas
+      '@hypit/color-fine':
+        specifier: workspace:^0.1.0
+        version: link:packages/color-fine
       '@hypit/execution':
         specifier: workspace:^0.1.0
         version: link:packages/execution
@@ -23,6 +26,9 @@ importers:
       '@hypit/nle':
         specifier: workspace:^0.1.0
         version: link:packages/nle
+      '@hypit/picture-elements':
+        specifier: workspace:^0.1.0
+        version: link:packages/picture-elements
       '@hypit/picture-program':
         specifier: workspace:^0.1.0
         version: link:packages/picture-program
@@ -41,6 +47,9 @@ importers:
       '@hypit/studio':
         specifier: workspace:^0.1.0
         version: link:packages/studio
+      '@hypit/text-fine':
+        specifier: workspace:^0.1.0
+        version: link:packages/text-fine
     devDependencies:
       '@types/node':
         specifier: 24.10.1
@@ -75,6 +84,21 @@ importers:
       '@hypit/render-local':
         specifier: workspace:^0.1.0
         version: link:../render-local
+
+  packages/color-fine:
+    dependencies:
+      '@hypit/nle':
+        specifier: workspace:^0.1.0
+        version: link:../nle
+      '@hypit/picture-program':
+        specifier: workspace:^0.1.0
+        version: link:../picture-program
+      '@hypit/project':
+        specifier: workspace:^0.1.0
+        version: link:../project
+      '@hypit/temporal':
+        specifier: workspace:^0.1.0
+        version: link:../temporal
 
   packages/execution: {}
 

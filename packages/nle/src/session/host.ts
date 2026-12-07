@@ -81,7 +81,6 @@ import {
 } from "../node/index.js";
 import {
   createNleStudioPackageBridge,
-  nleStudioGradeOffering,
   type NleStudioPackageBridge,
 } from "./packages.js";
 import { catalogSubcategories } from "./catalog-categories.js";
@@ -568,8 +567,7 @@ export class NleStudioProductSession {
         offering: entry.id,
         title: entry.title,
         role: entry.value.role,
-        ...("grade" in entry.value ? { onItem: "picture" as const }
-          : entry.value.onItem === undefined ? {} : { onItem: entry.value.onItem.medium }),
+        ...(entry.value.onItem === undefined ? {} : { onItem: entry.value.onItem.medium }),
         durationFrames: durationFrames(entry.value.duration),
       })),
       ...this.#packages.processes.map<NleStudioCatalogEntry>(entry => ({
@@ -585,10 +583,8 @@ export class NleStudioProductSession {
     ];
     const diagnostics: NleStudioCatalogProjection["diagnostics"][number][] = [];
     return { diagnostics, entries: entries.map(entry => {
-      const builtIn = entry.package === nleStudioGradeOffering.package;
-      const declared = builtIn ? undefined : this.#context.packages.offering(entry.package, entry.offering);
-      const title = builtIn ? (locale?.toLowerCase().startsWith("en") ? "Adjustment" : "调节")
-        : declared?.titleMessage === undefined ? entry.title
+      const declared = this.#context.packages.offering(entry.package, entry.offering);
+      const title = declared?.titleMessage === undefined ? entry.title
         : this.#context.packages.message(entry.package, locale, declared.titleMessage, entry.title);
       const subcategory = declared?.subcategory;
       const recognized = subcategory !== undefined && catalogSubcategories[entry.category]?.some(category => category.id === subcategory);
@@ -1460,30 +1456,11 @@ export class NleStudioProductSession {
         const item = identity("adjust");
         const materialization = createAdjustMaterialization(placement.project, {
           id: item, track: placement.track, at: start, duration: length,
-          ...("grade" in offering.value ? { grade: offering.value.grade }
-            : { operator: offering.value.operator, parameters: offering.value.parameters }),
+          operator: offering.value.operator, parameters: offering.value.parameters,
         });
         return commit([...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
       case "process.materialize": {
-        const look = this.#packages.adjust(operation.package, operation.offering)?.value;
-        if (look !== undefined && "grade" in look) {
-          const { items } = operation;
-          if (items.length === 0 || new Set(items).size !== items.length || operation.before !== undefined) {
-            throw new Error("NLE Studio grade requires distinct target Items.");
-          }
-          const index = indexNleComposition(composition);
-          const commands = items.map((id): NleCommand => {
-            const located = index.item(id);
-            if (located === undefined || located.item.kind !== "present" || located.item.picture === undefined) {
-              throw new Error(`NLE Studio grade ${operation.offering} requires Item ${id} to be a Present with Picture in ${composition.id}.`);
-            }
-            const { item, track } = located;
-            if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name ?? track.id}.`);
-            return { kind: "item.replace", item: { ...item, picture: { ...item.picture!, grade: structuredClone(look.grade) } } as typeof item };
-          });
-          return commit(commands, { count: commands.length, ...(items.length === 1 ? { item: items[0] } : {}) });
-        }
         const offering = this.#packages.process(operation.package, operation.offering);
         if (offering === undefined) {
           throw new Error(`NLE Studio Process offering ${operation.package}#${operation.offering} is not selected.`);

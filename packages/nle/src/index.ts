@@ -1,11 +1,5 @@
 export { snapshotNleProject, nleProjectChanges, type NleProjectPath } from "./project-changes.js";
 export type * from "./types.js";
-export {
-  assertNleGrade, neutralNleGrade, neutralNleGradeCurve, nleGradeAnimatedProperties, nleGradeCurveMaxPoints,
-  nleGradeCurveMinimumSpacing, nleGradeCurves, nleGradeHslValues, nleGradeNumbers, nleGradeWheels, nleGradeWheelValues,
-  type NleGrade, type NleGradeAnimatedProperty, type NleGradeCurveName, type NleGradeCurvePoint, type NleGradeHslRange,
-  type NleGradeNumber, type NleGradeWheel, type NleGradeWheelName,
-} from "./grade.js";
 export { resolveNleComponentItem, resolveNleProcess } from "./managed-parameters.js";
 export { assertIdentity, assertImplementationBinding, assertPackageSymbol, type PackageSymbol } from "./implementation.js";
 export {

@@ -1,21 +1,26 @@
 import { htmlRgbCurveSamples, type HtmlRgbCurveName } from "@hypit/picture-program";
-import {
-  compileNleAnimatedTrack, nleAnimatedEvaluatorHelper, nleGradeCurves,
-  type NleGrade, type NleGradeAnimatedProperty, type NleGradeCurveName, type NleGradeWheelName,
-} from "../../index.js";
-import { evaluateShapePreservingCurve } from "../../surface/index.js";
+import { compileNleAnimatedTrack, nleAnimatedEvaluatorHelper } from "@hypit/nle";
+import type { NlePictureProcessEffect } from "@hypit/nle/delivery";
+import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { NlePictureProcessEffect } from "../render-contribution.js";
+import {
+  assertColorFineParameters,
+  assertLutFilterParameters,
+  colorFineCurves,
+  type ColorFineAnimatedProperty,
+  type ColorFineCurveName,
+  type ColorFineParameters,
+  type ColorFineWheelName,
+} from "./parameters.js";
 
-/** The compositor's RGB transfer stages before the LUT path resolves to a table. */
-export type NleGradeEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
-type RgbTransfer = NleGradeEffect["rgbTransfer"];
+type RgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
+type RgbTransfer = RgbTransferEffect["rgbTransfer"];
 
-export const nleGradeControl = "grade";
+const gradeControl = "grade";
 
 const gradeAnimationEvaluator = `${nleAnimatedEvaluatorHelper}
 return (frame) => {
-  const t = ctrlSec(context, "${nleGradeControl}", frame);
+  const t = ctrlSec(context, "${gradeControl}", frame);
   const b = data.base, tr = data.tracks;
   const val = (k, lo, hi) => Math.max(lo, Math.min(hi, tr[k] ? evalTrack(tr[k], t) : b[k]));
   const out = {};
@@ -59,7 +64,7 @@ const selectiveRows = {
   saturationToLightness: "saturationLightness",
 } as const;
 
-function closeTransfer(grade: NleGrade): RgbTransfer {
+function closeTransfer(grade: ColorFineParameters): RgbTransfer {
   const {
     exposure = 0, contrast = 0, highlights = 0, shadows = 0, whites = 0, blacks = 0,
     temperature = 0, tint = 0, saturation = 0, vibrance = 0,
@@ -75,9 +80,9 @@ function closeTransfer(grade: NleGrade): RgbTransfer {
     const row = Array.from({ length: htmlRgbCurveSamples }, (_, i) => Math.fround(sample(i / (htmlRgbCurveSamples - 1))));
     if (row.some(value => value !== 0)) rows[name] = row;
   };
-  const curve = (name: NleGradeCurveName) => {
+  const curve = (name: ColorFineCurveName) => {
     const points = grade.curves?.[name];
-    const kind = nleGradeCurves[name].kind;
+    const kind = colorFineCurves[name].kind;
     if (points === undefined || points.every(point => point.y === (kind === "mapping" ? point.x : 0))) return;
     return evaluateShapePreservingCurve(points, kind === "hue");
   };
@@ -100,7 +105,7 @@ function closeTransfer(grade: NleGrade): RgbTransfer {
 
   const amount = grade.wheels?.amount ?? 1;
   if (grade.wheels !== undefined && amount > 0) {
-    const component = (wheel: NleGradeWheelName, axis: "lightness" | "a" | "b") => grade.wheels?.[wheel]?.[axis] ?? 0;
+    const component = (wheel: ColorFineWheelName, axis: "lightness" | "a" | "b") => grade.wheels?.[wheel]?.[axis] ?? 0;
     for (const [axis, row] of [["lightness", "wheelL"], ["a", "wheelA"], ["b", "wheelB"]] as const) {
       const global = component("global", axis), low = component("shadows", axis);
       const middle = component("midtones", axis), high = component("highlights", axis);
@@ -134,25 +139,32 @@ function closeTransfer(grade: NleGrade): RgbTransfer {
   };
 }
 
-/** Lower one first-class grade whose keyframes are authored on a scope of `duration`. */
-export function closeNleGrade(grade: NleGrade, duration: ExactTemporalValue): NleGradeEffect {
-  const rgbTransfer = closeTransfer(grade);
-  const tracks: Partial<Record<NleGradeAnimatedProperty, ReturnType<typeof compileNleAnimatedTrack>>> = {};
-  for (const [key, track] of Object.entries(grade.animations ?? {})) {
-    if (track !== undefined) tracks[key as NleGradeAnimatedProperty] = compileNleAnimatedTrack(track, duration);
+export function renderColorFine(parameters: unknown, duration: ExactTemporalValue): RgbTransferEffect {
+  assertColorFineParameters(parameters);
+  const rgbTransfer = closeTransfer(parameters);
+  const tracks: Partial<Record<ColorFineAnimatedProperty, ReturnType<typeof compileNleAnimatedTrack>>> = {};
+  for (const [key, track] of Object.entries(parameters.animations ?? {})) {
+    if (track !== undefined) tracks[key as ColorFineAnimatedProperty] = compileNleAnimatedTrack(track, duration);
   }
   if (Object.keys(tracks).length === 0) return { rgbTransfer };
   return {
     rgbTransfer,
-    controls: [nleGradeControl],
+    controls: [gradeControl],
     evaluate: gradeAnimationEvaluator,
     data: {
       base: {
-        exposure: grade.exposure ?? 0, contrast: grade.contrast ?? 0, temperature: grade.temperature ?? 0,
-        tint: grade.tint ?? 0, saturation: grade.saturation ?? 0, sharpen: grade.sharpen ?? 0,
-        clarity: grade.clarity ?? 0, vignette: grade.vignette ?? 0, grain: grade.grain ?? 0, lutAmount: grade.lut?.amount ?? 0,
+        exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0, temperature: parameters.temperature ?? 0,
+        tint: parameters.tint ?? 0, saturation: parameters.saturation ?? 0, sharpen: parameters.sharpen ?? 0,
+        clarity: parameters.clarity ?? 0, vignette: parameters.vignette ?? 0, grain: parameters.grain ?? 0,
+        lutAmount: parameters.lut?.amount ?? 0,
       },
       tracks,
     },
   };
+}
+
+export function renderLutFilter(parameters: unknown): RgbTransferEffect {
+  assertLutFilterParameters(parameters);
+  if (parameters.path === undefined || parameters.amount <= 0) return { rgbTransfer: {} };
+  return { rgbTransfer: { lut: { path: parameters.path, amount: parameters.amount } } };
 }
