@@ -20,11 +20,11 @@ import type { NleStudioPreviewTier } from "./programme-transport.js";
 export type NleStudioMediaEntry = {
   readonly id: string;
   readonly name: string;
-  readonly kind: "picture" | "audio" | "audiovisual" | "unknown";
+  readonly kind: "picture" | "audio" | "audiovisual" | "lut" | "font" | "lottie" | "model-3d" | "data" | "unknown";
   readonly state: "available" | "missing" | "invalid";
   readonly mediaType?: string;
   readonly fileExtension?: string;
-  /** Present when the Media Asset manifest was read successfully. */
+  /** Present when the Asset metadata was read successfully. */
   readonly adoptedAt?: string;
   readonly pictureKind?: "constant" | "signal";
   readonly displayAspectRatio?: number;

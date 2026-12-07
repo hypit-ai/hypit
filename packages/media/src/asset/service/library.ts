@@ -1,4 +1,4 @@
-import { verifyMediaAssetReference, type MediaAssetReference } from "../index.js";
+import { verifyProjectAssetReference, type ProjectAssetReference } from "../index.js";
 import { assertUtcTimestamp } from "../timestamp.js";
 
 export const projectMediaLibraryFile = "library.json";
@@ -9,7 +9,7 @@ export type ProjectMediaLibraryFolder = {
   readonly name: string;
   readonly createdAt: string;
   readonly folders: readonly ProjectMediaLibraryFolder[];
-  readonly assets: readonly MediaAssetReference[];
+  readonly assets: readonly ProjectAssetReference[];
 };
 
 export type ProjectMediaLibraryDocument = {
@@ -19,7 +19,7 @@ export type ProjectMediaLibraryDocument = {
 
 export type ProjectMediaLibrarySnapshot = {
   readonly revision: string;
-  readonly root: ProjectMediaLibraryDocument["root"] & { readonly assets: readonly MediaAssetReference[] };
+  readonly root: ProjectMediaLibraryDocument["root"] & { readonly assets: readonly ProjectAssetReference[] };
 };
 
 export type ProjectMediaLibraryChange =
@@ -27,7 +27,7 @@ export type ProjectMediaLibraryChange =
   | { readonly kind: "folder.rename"; readonly folder: string; readonly name: string }
   | { readonly kind: "folder.move"; readonly folder: string; readonly parent: string | null }
   | { readonly kind: "folder.remove"; readonly folder: string }
-  | { readonly kind: "asset.move"; readonly asset: MediaAssetReference; readonly folder: string | null };
+  | { readonly kind: "asset.move"; readonly asset: ProjectAssetReference; readonly folder: string | null };
 
 export type ProjectMediaLibraryEdit = { readonly expectedRevision: string } & ProjectMediaLibraryChange;
 
@@ -85,7 +85,7 @@ export function readProjectMediaLibraryEdit(value: unknown): ProjectMediaLibrary
     case "folder.move": return { kind, expectedRevision, folder: folderId(request.folder), parent: nullableFolder(request.parent) };
     case "folder.remove": return { kind, expectedRevision, folder: folderId(request.folder) };
     case "asset.move": {
-      verifyMediaAssetReference(request.asset);
+      verifyProjectAssetReference(request.asset);
       return { kind, expectedRevision, asset: request.asset, folder: nullableFolder(request.folder) };
     }
     default: throw new Error("Media library edit kind is invalid.");
@@ -97,14 +97,14 @@ type Folder = {
   name: string;
   createdAt: string;
   folders: Folder[];
-  assets: MediaAssetReference[];
+  assets: ProjectAssetReference[];
 };
 type Library = { format: typeof format; root: { folders: Folder[] } };
 
 export function projectMediaLibrary(
   revision: string,
   root: ProjectMediaLibraryDocument["root"],
-  catalog: readonly MediaAssetReference[],
+  catalog: readonly ProjectAssetReference[],
 ): ProjectMediaLibrarySnapshot {
   const organized = new Set<string>();
   const visit = (folders: readonly ProjectMediaLibraryFolder[]) => {
@@ -139,7 +139,7 @@ export function parseProjectMediaLibrary(source: string | undefined): Library {
       siblings.add(name);
       if (!Array.isArray(folder.assets)) throw new Error(`Media folder ${name} assets must be an array.`);
       const assets = folder.assets.map(reference => {
-        verifyMediaAssetReference(reference);
+        verifyProjectAssetReference(reference);
         if (placements.has(reference.path)) throw new Error(`Media library repeats ${reference.path}.`);
         placements.add(reference.path);
         return reference;
@@ -164,7 +164,7 @@ export function requireProjectMediaFolder(root: Library["root"], id: string): No
   return result;
 }
 
-export function moveProjectMediaAsset(root: Library["root"], reference: MediaAssetReference, destination: string | null): boolean {
+export function moveProjectMediaAsset(root: Library["root"], reference: ProjectAssetReference, destination: string | null): boolean {
   const target = destination === null ? undefined : requireProjectMediaFolder(root, destination).folder;
   const findPlacement = (folders: Folder[]): Folder | undefined => {
     for (const folder of folders) {

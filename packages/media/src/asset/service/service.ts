@@ -1,5 +1,5 @@
 import type { ResolvedMedia } from "../../index.js";
-import type { MediaAssetDocument, MediaAssetReference } from "../index.js";
+import type { MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
 import { ProjectMediaAssetRevisionConflict, readProjectMediaAssetEdit, type ProjectMediaAssetEdit } from "./asset-edit.js";
 import {
   editProjectMediaFolders, moveProjectMediaAsset, parseProjectMediaLibrary, projectMediaLibrary, projectMediaLibraryFile,
@@ -7,28 +7,31 @@ import {
   type ProjectMediaLibraryEdit, type ProjectMediaLibrarySnapshot,
 } from "./library.js";
 import type {
-  ProjectMediaCatalog,
-  ProjectMediaCollectionAdapter,
+  ProjectAssetCatalog,
+  ProjectAssetCatalogEntry,
+  ProjectAssetCollectionAdapter,
+  ProjectAssetKind,
+  ProjectAssetServiceListener,
   ProjectMediaFiles,
-  ProjectMediaServiceListener,
+  ResolvedProjectAsset,
 } from "./types.js";
 import type { ProjectMediaProxies } from "./proxies.js";
 import type { ProjectMediaViews } from "./views.js";
 
-/** One open lifetime for the Media Asset collection in a ProjectHost. */
-export class ProjectMediaService {
+/** One open lifetime for the unified Project Asset collection in a ProjectHost. */
+export class ProjectAssetService {
   readonly views: ProjectMediaViews | undefined = undefined;
   readonly proxies: ProjectMediaProxies | undefined = undefined;
-  readonly #adapter: ProjectMediaCollectionAdapter;
-  readonly #listeners = new Set<ProjectMediaServiceListener>();
+  readonly #adapter: ProjectAssetCollectionAdapter;
+  readonly #listeners = new Set<ProjectAssetServiceListener>();
   readonly #libraryListeners = new Set<(revision: string) => void>();
   #writes: Promise<void> = Promise.resolve();
-  #catalog: ProjectMediaCatalog = { generation: 0, entries: [] };
+  #catalog: ProjectAssetCatalog = { generation: 0, entries: [] };
   #observed = false;
-  #refreshing: Promise<ProjectMediaCatalog> | undefined;
+  #refreshing: Promise<ProjectAssetCatalog> | undefined;
   #closed = false;
 
-  constructor(adapter: ProjectMediaCollectionAdapter) {
+  constructor(adapter: ProjectAssetCollectionAdapter) {
     if (adapter === null || typeof adapter !== "object"
       || typeof adapter.scan !== "function"
       || typeof adapter.readLibrary !== "function"
@@ -36,23 +39,32 @@ export class ProjectMediaService {
       || typeof adapter.open !== "function"
       || typeof adapter.renameAsset !== "function"
       || typeof adapter.stageAssetRemoval !== "function"
-      || typeof adapter.resolveMedia !== "function") {
-      throw new Error("Project Media Service requires a complete collection adapter.");
+      || typeof adapter.resolveMedia !== "function"
+      || typeof adapter.resolveAsset !== "function") {
+      throw new Error("Project Asset Service requires a complete collection adapter.");
     }
     this.#adapter = adapter;
   }
 
   #assertOpen(): void {
-    if (this.#closed) throw new Error("Project Media Service is closed.");
+    if (this.#closed) throw new Error("Project Asset Service is closed.");
   }
 
-  async observe(): Promise<ProjectMediaCatalog> {
+  async observe(): Promise<ProjectAssetCatalog> {
     this.#assertOpen();
     if (!this.#observed) return await this.refresh();
     return structuredClone(this.#catalog);
   }
 
-  async refresh(): Promise<ProjectMediaCatalog> {
+  async listAssets(filter?: { readonly kinds?: readonly ProjectAssetKind[] }): Promise<readonly ProjectAssetCatalogEntry[]> {
+    const catalog = await this.observe();
+    const kinds = filter?.kinds;
+    if (kinds === undefined || kinds.length === 0) return catalog.entries;
+    const allowed = new Set(kinds);
+    return catalog.entries.filter(entry => entry.state !== "invalid" && allowed.has(entry.kind));
+  }
+
+  async refresh(): Promise<ProjectAssetCatalog> {
     this.#assertOpen();
     if (this.#refreshing !== undefined) return await this.#refreshing;
     const task = this.#adapter.scan().then((entries) => {
@@ -85,7 +97,7 @@ export class ProjectMediaService {
     return await this.#adapter.open(structuredClone(reference));
   }
 
-  editAsset(value: ProjectMediaAssetEdit, assertUnused: (asset: MediaAssetReference) => Promise<void>): Promise<ProjectMediaCatalog> {
+  editAsset(value: ProjectMediaAssetEdit, assertUnused: (asset: ProjectAssetReference) => Promise<void>): Promise<ProjectAssetCatalog> {
     const request = readProjectMediaAssetEdit(value);
     return this.serializeWrite(async () => {
       const catalog = await this.observe();
@@ -101,7 +113,7 @@ export class ProjectMediaService {
       const placed = moveProjectMediaAsset(library.document.root, request.asset, null);
       await assertUnused(request.asset);
       const staged = await this.#adapter.stageAssetRemoval(request.asset);
-      if (staged === undefined && !placed) throw new Error(`Project Media ${request.asset.path} is absent.`);
+      if (staged === undefined && !placed) throw new Error(`Project Asset ${request.asset.path} is absent.`);
       let revision: string | undefined;
       try {
         if (placed) revision = await this.writeLibrary(library);
@@ -119,7 +131,7 @@ export class ProjectMediaService {
     });
   }
 
-  async #refreshEditedCatalog(): Promise<ProjectMediaCatalog> {
+  async #refreshEditedCatalog(): Promise<ProjectAssetCatalog> {
     await this.#refreshing;
     return await this.refresh();
   }
@@ -130,11 +142,11 @@ export class ProjectMediaService {
     try {
       return { revision, document: parseProjectMediaLibrary(source) };
     } catch (error) {
-      throw new Error(`Media ${projectMediaLibraryFile}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(`Asset ${projectMediaLibraryFile}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
 
-  protected async writeLibrary(library: Awaited<ReturnType<ProjectMediaService["readLibrary"]>>): Promise<string> {
+  protected async writeLibrary(library: Awaited<ReturnType<ProjectAssetService["readLibrary"]>>): Promise<string> {
     this.#assertOpen();
     return await this.#adapter.writeLibrary(JSON.stringify(library.document, null, 2) + "\n", library.revision);
   }
@@ -169,7 +181,7 @@ export class ProjectMediaService {
       let changed: boolean;
       if (request.kind === "asset.move") {
         if (request.folder !== null && !catalog.some(reference => reference.path === request.asset.path)) {
-          throw new Error(`Project Media ${request.asset.path} is absent from the Catalog.`);
+          throw new Error(`Project Asset ${request.asset.path} is absent from the Catalog.`);
         }
         changed = moveProjectMediaAsset(root, request.asset, request.folder);
       } else {
@@ -196,21 +208,31 @@ export class ProjectMediaService {
     return await this.#adapter.resolveMedia(structuredClone(reference), files);
   }
 
-  subscribe(listener: ProjectMediaServiceListener): () => void {
+  async resolveAsset(
+    reference: ProjectAssetReference,
+    files?: ProjectMediaFiles,
+  ): Promise<ResolvedProjectAsset> {
     this.#assertOpen();
-    if (typeof listener !== "function") throw new Error("Project Media Service listener must be callable.");
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    return await this.#adapter.resolveAsset(structuredClone(reference), files);
   }
 
-  close(): void {
-    if (this.#closed) return;
+  subscribe(listener: ProjectAssetServiceListener): () => void {
+    this.#assertOpen();
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  async close(): Promise<void> {
     this.#closed = true;
     this.#listeners.clear();
     this.#libraryListeners.clear();
+    await this.views?.close();
+    await this.proxies?.close();
   }
 }
 
-export function openProjectMediaService(adapter: ProjectMediaCollectionAdapter): ProjectMediaService {
-  return new ProjectMediaService(adapter);
+export function openProjectAssetService(adapter: ProjectAssetCollectionAdapter): ProjectAssetService {
+  return new ProjectAssetService(adapter);
 }

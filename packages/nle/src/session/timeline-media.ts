@@ -78,7 +78,7 @@ export function timelinePreviewSources(
       if (!options.media || !("asset" in item)) continue;
       const media = item.asset.path;
       const entry = entries.get(media);
-      if (entry?.state !== "available") continue;
+      if (entry?.state !== "available" || entry.family === undefined) continue;
       const { picture, duration } = entry;
       const clock = duration === undefined ? undefined : { duration, sourceTime: sourceClock(item, duration) };
       const picturePreview = item.picture !== undefined && picture !== undefined && (picture.kind === "constant" || clock !== undefined)

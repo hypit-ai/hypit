@@ -99,7 +99,7 @@ export class CanvasStudioProductSession {
   constructor(project: ProjectHost, canvas: NodeCanvas, private readonly mediaOptions: CanvasStudioOptions = {}) {
     this.#project = project;
     this.canvas = canvas;
-    this.#mediaViews = project.media.views?.lease(observation => {
+    this.#mediaViews = project.assets.views?.lease(observation => {
       if (observation.state === "queued" || observation.state === "running") return;
       const resolve = this.#pendingViews.get(observation.handle);
       if (resolve !== undefined) {
@@ -138,7 +138,7 @@ export class CanvasStudioProductSession {
 
   async observeMediaLibrary(): Promise<CanvasMediaLibraryProjection> {
     try {
-      return { state: "available", ...await this.#project.media.observeLibrary() };
+      return { state: "available", ...await this.#project.assets.observeLibrary() };
     } catch (error) {
       return { state: "invalid", diagnostic: error instanceof Error ? error.message : String(error) };
     }
@@ -146,13 +146,13 @@ export class CanvasStudioProductSession {
 
   async editMediaLibrary(value: unknown): Promise<CanvasMediaLibraryProjection> {
     const edit = readProjectMediaLibraryEdit(value);
-    const snapshot = await this.#project.media.editLibrary(edit);
+    const snapshot = await this.#project.assets.editLibrary(edit);
     return { state: "available", ...snapshot };
   }
 
   async editMediaAsset(value: unknown) {
     const edit = readProjectMediaAssetEdit(value);
-    return await this.#project.media.editAsset(edit, async asset => {
+    return await this.#project.assets.editAsset(edit, async asset => {
       if (this.mediaOptions.assertMediaUnused === undefined) {
         throw new CanvasError("unsupported", "素材删除需要项目引用检查。");
       }

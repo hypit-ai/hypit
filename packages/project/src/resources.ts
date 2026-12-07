@@ -1,5 +1,5 @@
-import type { MediaAssetReference } from "@hypit/media/asset";
-import type { ProjectMediaService } from "@hypit/media/asset/service";
+import type { MediaAssetReference, ProjectAssetReference } from "@hypit/media/asset";
+import type { ProjectAssetService } from "@hypit/media/asset/service";
 
 export type ProjectHostResource = {
   readonly token: string;
@@ -17,12 +17,12 @@ type ResolvePackageFile = (packageName: string, path: string) => { readonly addr
 
 /** Project-scoped capability addresses for resources exposed by trusted product adapters. */
 export class ProjectResourceGateway {
-  readonly #media: ProjectMediaService;
+  readonly #assets: ProjectAssetService;
   readonly #resources = new Map<string, ProjectHostResourceResolution>();
   #closed = false;
 
-  constructor(media: ProjectMediaService, private readonly resolvePackageFile?: ResolvePackageFile) {
-    this.#media = media;
+  constructor(assets: ProjectAssetService, private readonly resolvePackageFile?: ResolvePackageFile) {
+    this.#assets = assets;
   }
 
   #assertOpen(): void {
@@ -31,9 +31,16 @@ export class ProjectResourceGateway {
 
   async openMedia(reference: MediaAssetReference): Promise<ProjectHostResource> {
     this.#assertOpen();
-    const resolved = await this.#media.resolveMedia(reference);
+    const resolved = await this.#assets.resolveMedia(reference);
     this.#assertOpen();
     return this.#register(resolved.resource);
+  }
+
+  async openAsset(reference: ProjectAssetReference): Promise<ProjectHostResource> {
+    this.#assertOpen();
+    const resolved = await this.#assets.resolveAsset(reference);
+    this.#assertOpen();
+    return this.#register({ address: resolved.address, mediaType: resolved.mediaType, size: resolved.size });
   }
 
   openPackageFile(packageName: string, path: string, mediaType: string): ProjectHostResource {
@@ -74,8 +81,8 @@ export class ProjectResourceGateway {
 }
 
 export function openProjectResourceGateway(
-  media: ProjectMediaService,
+  assets: ProjectAssetService,
   resolvePackageFile?: ResolvePackageFile,
 ): ProjectResourceGateway {
-  return new ProjectResourceGateway(media, resolvePackageFile);
+  return new ProjectResourceGateway(assets, resolvePackageFile);
 }

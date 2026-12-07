@@ -1,14 +1,49 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { ResolvedMedia } from "../../index.js";
-import type { MediaAssetDocument, MediaAssetReference } from "../index.js";
+import type { MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
 
 export interface ProjectMediaFiles {
   resolve(path: string): { readonly path: string; readonly address: string; readonly size: number; readonly version: string };
   read(path: string): { readonly path: string; readonly version: string; readonly bytes: Uint8Array };
 }
 
-/** What an entry presents: a constant Picture, a signal Picture, or Audio alone. */
+/** Audiovisual media families interpreted by @hypit/media. */
 export type ProjectMediaFamily = "image" | "video" | "audio";
+
+/** Non-audiovisual production asset kinds indexed by ProjectAssetService. */
+export type ProjectProductionAssetKind = "lut" | "font" | "lottie" | "model-3d" | "data";
+
+/** All eight supported user-owned project asset kinds. */
+export type ProjectAssetKind = ProjectMediaFamily | ProjectProductionAssetKind;
+
+export function isAudiovisualAssetKind(kind: ProjectAssetKind): kind is ProjectMediaFamily {
+  return kind === "image" || kind === "video" || kind === "audio";
+}
+
+export type ProjectLutAssetMetadata = {
+  readonly size: number;
+  readonly title?: string;
+};
+
+export type ProjectFontAssetMetadata = {
+  readonly format: "woff2" | "woff" | "ttf" | "otf";
+  readonly family?: string;
+};
+
+export type ProjectLottieAssetMetadata = {
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly frames?: number;
+};
+
+export type ProjectModel3dAssetMetadata = {
+  readonly format: "glb" | "gltf";
+};
+
+export type ProjectDataAssetMetadata = {
+  readonly format: "json" | "csv" | "srt" | "vtt";
+};
 
 export type ProjectMediaCatalogPicture = {
   readonly kind: "constant" | "signal";
@@ -22,7 +57,8 @@ export type ProjectMediaCatalogPicture = {
 export type ProjectMediaCatalogEntry =
   | {
       readonly state: "available" | "missing";
-      readonly reference: MediaAssetReference;
+      readonly reference: ProjectAssetReference;
+      readonly kind: ProjectMediaFamily;
       readonly mediaType: string;
       readonly adoptedAt: string;
       readonly displayName: string;
@@ -35,28 +71,61 @@ export type ProjectMediaCatalogEntry =
       readonly diagnostic?: string;
     }
   | {
+      readonly state: "available" | "missing";
+      readonly reference: ProjectAssetReference;
+      readonly kind: ProjectProductionAssetKind;
+      readonly mediaType: string;
+      readonly adoptedAt: string;
+      readonly displayName: string;
+      readonly family?: never;
+      readonly fileExtension?: string;
+      readonly size?: number;
+      readonly version?: string;
+      readonly audio: false;
+      readonly lut?: ProjectLutAssetMetadata;
+      readonly font?: ProjectFontAssetMetadata;
+      readonly lottie?: ProjectLottieAssetMetadata;
+      readonly model3d?: ProjectModel3dAssetMetadata;
+      readonly data?: ProjectDataAssetMetadata;
+      readonly diagnostic?: string;
+    }
+  | {
       readonly state: "invalid";
-      readonly reference: MediaAssetReference;
+      readonly reference: ProjectAssetReference;
       readonly diagnostic: string;
     };
 
-export type ProjectMediaCatalog = {
+export type ProjectAssetCatalogEntry = ProjectMediaCatalogEntry;
+
+export type ProjectAssetCatalog = {
   /** Process-local generation of this open collection. */
   readonly generation: number;
-  readonly entries: readonly ProjectMediaCatalogEntry[];
+  readonly entries: readonly ProjectAssetCatalogEntry[];
 };
 
-export type ProjectMediaCollectionAdapter = {
-  scan(): Promise<readonly ProjectMediaCatalogEntry[]>;
+export type ProjectMediaCatalog = ProjectAssetCatalog;
+
+export type ResolvedProjectAsset = {
+  readonly kind: ProjectAssetKind;
+  readonly reference: ProjectAssetReference;
+  readonly address: string;
+  readonly mediaType: string;
+  readonly size: number;
+  readonly version: string;
+};
+
+export type ProjectAssetCollectionAdapter = {
+  scan(): Promise<readonly ProjectAssetCatalogEntry[]>;
   readLibrary(): Promise<{ readonly revision: string; readonly source?: string }>;
   writeLibrary(source: string, expectedRevision: string): Promise<string>;
   open(reference: MediaAssetReference): Promise<MediaAssetDocument>;
-  renameAsset(reference: MediaAssetReference, displayName: string): Promise<boolean>;
-  stageAssetRemoval(reference: MediaAssetReference): Promise<{
+  renameAsset(reference: ProjectAssetReference, displayName: string): Promise<boolean>;
+  stageAssetRemoval(reference: ProjectAssetReference): Promise<{
     restore(): Promise<void>;
     discard(): Promise<void>;
   } | undefined>;
   resolveMedia(reference: MediaAssetReference, files?: ProjectMediaFiles): Promise<ResolvedMedia>;
+  resolveAsset(reference: ProjectAssetReference, files?: ProjectMediaFiles): Promise<ResolvedProjectAsset>;
 };
 
-export type ProjectMediaServiceListener = (catalog: ProjectMediaCatalog) => void;
+export type ProjectAssetServiceListener = (catalog: ProjectAssetCatalog) => void;

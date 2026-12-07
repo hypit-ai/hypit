@@ -59,7 +59,7 @@ export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: nu
     return cardSize;
   }
   const asset = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
-  if (!asset || asset.state !== "available") return cardSize;
+  if (!asset || asset.state !== "available" || asset.family === undefined) return cardSize;
   if (asset.mediaType.startsWith("audio/")) return audioCardSize;
   if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
     return sizeForAspect(naturalAspect);

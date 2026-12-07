@@ -11,7 +11,7 @@ import type {
   ProjectMediaProxyExecutor, ProjectMediaProxyObservation, ProjectMediaProxyOptions, ProjectMediaProxies,
   ProjectMediaProxyResolution,
 } from "../proxies.js";
-import type { ProjectMediaService } from "../service.js";
+import type { ProjectAssetService } from "../service.js";
 import type { ProjectMediaFiles } from "../types.js";
 
 type SourceIdentity = {
@@ -81,7 +81,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
   #closed = false;
   #lastWrittenDirectory: string | undefined;
 
-  constructor(private readonly service: ProjectMediaService, options: ProjectMediaProxyOptions) {
+  constructor(private readonly service: ProjectAssetService, options: ProjectMediaProxyOptions) {
     this.#directory = options.directory;
     this.#executor = options.executor;
     this.#budget = options.budgetBytes ?? defaultBudgetBytes;

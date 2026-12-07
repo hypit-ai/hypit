@@ -451,7 +451,7 @@ export class NleStudioProgramme {
     readonly onProxyReady?: () => void) {
     this.#pictureCache = projectPictureCache(host);
     this.#compilationCache = this.#pictureCache.compilationCache;
-    this.#unsubscribeProxies = host.media.proxies?.subscribe(change => {
+    this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
     });
   }
@@ -492,7 +492,7 @@ export class NleStudioProgramme {
     readonly profile: MediaProxyProfile;
   }[]): void {
     const value = this.#current;
-    const proxies = this.host.media.proxies;
+    const proxies = this.host.assets.proxies;
     if (value === undefined || proxies === undefined) return;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
     if (composition === undefined) return;
@@ -531,7 +531,7 @@ export class NleStudioProgramme {
   }
 
   async #resolveRenditions(value: Programme, program: HtmlProgram, window: PictureWindow): Promise<ResolvedRenditions> {
-    const proxies = this.host.media.proxies;
+    const proxies = this.host.assets.proxies;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
     const profile = composition === undefined ? undefined : previewMediaProfile(composition.canvas);
     const nativeSources: string[] = [];

@@ -1,24 +1,29 @@
-import { stat } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, parse, relative, resolve, sep } from "node:path";
+import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { defaultMediaSelection, type MediaInspection } from "../../../index.js";
 import {
   type MediaAdoptionContext,
   type MediaAssetReference,
+  type ProjectAssetReference,
   verifyMediaAssetReference,
+  verifyProjectAssetReference,
 } from "../../index.js";
 import { adoptMediaFile, type AdoptMediaFileResult } from "../../node/index.js";
 import {
-  ProjectMediaService,
-  type ProjectMediaCatalog,
+  ProjectAssetService,
+  type ProjectAssetCatalog,
+  type ProjectAssetKind,
   type ProjectMediaProxyOptions,
   type ProjectMediaProxies,
   type ProjectMediaViewExecutor,
   type ProjectMediaViews,
 } from "../index.js";
 import { moveProjectMediaAsset, requireProjectMediaFolder } from "../library.js";
+import { classifyProductionAssetFile } from "./asset-parsers.js";
 import {
-  createNodeProjectMediaCollection,
-  type NodeProjectMediaCollectionOptions,
+  createNodeProjectAssetCollection,
+  defaultProjectAssetsDirectory,
+  type NodeProjectAssetCollectionOptions,
 } from "./collection.js";
 import { NodeProjectMediaProxies } from "./proxies.js";
 import { NodeProjectMediaViews } from "./views.js";
@@ -30,18 +35,18 @@ class MediaAdoptionRejected extends Error {
   constructor(message: string) { super(message); }
 }
 
-/** The Media Executor step a ProjectHost binds for adoption: inspect a local file of a declared media type. */
+/** The Media Executor step a ProjectHost binds for AV adoption: inspect a local file of a declared media type. */
 export type ProjectMediaInspector = (path: string, mediaType: string, signal?: AbortSignal) => Promise<MediaInspection>;
 
-type NodeProjectMediaServiceOptions = NodeProjectMediaCollectionOptions & {
+type NodeProjectAssetServiceOptions = NodeProjectAssetCollectionOptions & {
   readonly previews?: ProjectMediaViewExecutor;
   readonly proxies?: ProjectMediaProxyOptions;
   readonly inspect?: ProjectMediaInspector;
 };
 
 /**
- * Adopt a local file into Project Media. The caller names the source and its media type, and either a library folder and
- * display name or a manifest path. The display name defaults to the source name as given.
+ * Adopt a local AV file into Project Assets. The caller names the source and its media type, and either a library
+ * folder and display name or a manifest path.
  */
 export type AdoptProjectMediaRequest = {
   readonly sourcePath: string;
@@ -55,7 +60,23 @@ export type AdoptProjectMediaRequest = {
 
 export type AdoptProjectMediaResult = AdoptMediaFileResult & {
   readonly reference: MediaAssetReference;
-  readonly catalog: ProjectMediaCatalog;
+  readonly catalog: ProjectAssetCatalog;
+};
+
+/** Adopt a non-AV production asset (.cube, font, .lottie.json, .glb/.gltf, .json/.csv/.srt/.vtt) without ffprobe. */
+export type AdoptProjectAssetRequest = {
+  readonly sourcePath: string;
+  readonly sourceName?: string;
+  readonly folder?: string;
+  readonly target?: ProjectAssetReference;
+  readonly filePolicy?: "copy" | "link";
+};
+
+export type AdoptProjectAssetResult = {
+  readonly kind: ProjectAssetKind;
+  readonly reference: ProjectAssetReference;
+  readonly assetPath: string;
+  readonly catalog: ProjectAssetCatalog;
 };
 
 function portable(path: string): string {
@@ -65,16 +86,16 @@ function portable(path: string): string {
 function inside(root: string, target: string, subject: string): string {
   const local = relative(root, target);
   if (local === "" || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) {
-    throw new Error(`${subject} leaves the Project Media collection.`);
+    throw new Error(`${subject} leaves the Project Asset collection.`);
   }
   return target;
 }
 
-function sourceFileName(request: AdoptProjectMediaRequest): string {
-  const requested = request.sourceName ?? basename(request.sourcePath);
+function sourceFileName(sourcePath: string, sourceName?: string): string {
+  const requested = sourceName ?? basename(sourcePath);
   const name = requested.replaceAll("\\", "/").split("/").at(-1) ?? "";
   if (name.length === 0 || name === "." || name === "..") {
-    throw new Error("Project Media adoption requires a source filename.");
+    throw new Error("Project Asset adoption requires a source filename.");
   }
   return name;
 }
@@ -83,31 +104,34 @@ function safeStem(value: string): string {
   const normalized = value.normalize("NFKD")
     .replace(/[^A-Za-z0-9._-]+/gu, "-")
     .replace(/^[._-]+|[._-]+$/gu, "");
-  const stem = normalized.length === 0 ? "media" : normalized;
-  return (/^[A-Za-z]/u.test(stem) ? stem : `media-${stem}`).slice(0, 128);
+  const stem = normalized.length === 0 ? "asset" : normalized;
+  return (/^[A-Za-z]/u.test(stem) ? stem : `asset-${stem}`).slice(0, 128);
 }
 
-function safeMediaFile(value: string): string {
-  const extension = extname(value).toLowerCase().replace(/[^a-z0-9.]+/gu, "");
-  return `${safeStem(parse(value).name)}${extension}`;
+function safeFileName(value: string, extensionOverride?: string): string {
+  const extension = extensionOverride ?? extname(value).toLowerCase().replace(/[^a-z0-9.]+/gu, "");
+  const stemSource = extensionOverride !== undefined && value.toLowerCase().endsWith(extensionOverride)
+    ? value.slice(0, -extensionOverride.length)
+    : parse(value).name;
+  return `${safeStem(stemSource)}${extension}`;
 }
 
 async function exists(path: string): Promise<boolean> {
   return await stat(path).then(() => true, () => false);
 }
 
-/** Node facet of the one Project Media Service owned by a ProjectHost. */
-export class NodeProjectMediaService extends ProjectMediaService {
+/** Node facet of the one Project Asset Service owned by a ProjectHost. */
+export class NodeProjectAssetService extends ProjectAssetService {
   override readonly views: ProjectMediaViews | undefined;
   override readonly proxies: ProjectMediaProxies | undefined;
   readonly #root: string;
   readonly #directory: string;
   readonly #inspect: ProjectMediaInspector | undefined;
 
-  constructor(options: NodeProjectMediaServiceOptions) {
-    super(createNodeProjectMediaCollection(options));
+  constructor(options: NodeProjectAssetServiceOptions) {
+    super(createNodeProjectAssetCollection(options));
     this.#root = resolve(options.root);
-    this.#directory = inside(this.#root, resolve(this.#root, options.directory ?? "media"), "Project Media collection");
+    this.#directory = inside(this.#root, resolve(this.#root, options.directory ?? defaultProjectAssetsDirectory), "Project Asset collection");
     this.#inspect = options.inspect;
     this.views = options.previews === undefined ? undefined
       : new NodeProjectMediaViews(this, options.previews);
@@ -115,7 +139,7 @@ export class NodeProjectMediaService extends ProjectMediaService {
       : new NodeProjectMediaProxies(this, options.proxies);
   }
 
-  async #target(request: AdoptProjectMediaRequest, sourceName: string): Promise<MediaAssetReference> {
+  async #mediaTarget(request: AdoptProjectMediaRequest, sourceName: string): Promise<MediaAssetReference> {
     if (request.target !== undefined) {
       verifyMediaAssetReference(request.target);
       const path = resolve(this.#root, request.target.path);
@@ -132,6 +156,24 @@ export class NodeProjectMediaService extends ProjectMediaService {
     }
   }
 
+  async #productionTarget(request: AdoptProjectAssetRequest, sourceName: string, extension: string): Promise<ProjectAssetReference> {
+    if (request.target !== undefined) {
+      verifyProjectAssetReference(request.target);
+      const path = resolve(this.#root, request.target.path);
+      inside(this.#directory, path, `Project Asset ${request.target.path}`);
+      return { path: portable(relative(this.#root, path)) };
+    }
+    const baseFile = safeFileName(sourceName, extension);
+    const stem = baseFile.slice(0, -extension.length);
+    for (let suffix = 1; ; suffix += 1) {
+      const fileName = suffix === 1 ? baseFile : `${stem}-${suffix}${extension}`;
+      const path = resolve(this.#directory, fileName);
+      if (!await exists(path)) {
+        return { path: portable(relative(this.#root, path)) };
+      }
+    }
+  }
+
   adopt(request: AdoptProjectMediaRequest, context: MediaAdoptionContext = {}): Promise<AdoptProjectMediaResult> {
     const inspect = this.#inspect;
     if (inspect === undefined) return Promise.reject(new Error("This Project has no Media Executor for adoption."));
@@ -139,14 +181,14 @@ export class NodeProjectMediaService extends ProjectMediaService {
       context.signal?.throwIfAborted();
       const placement = request.folder === undefined ? undefined : { folder: request.folder, library: await this.readLibrary() };
       if (placement !== undefined) requireProjectMediaFolder(placement.library.document.root, placement.folder);
-      const sourceName = sourceFileName(request);
-      const reference = await this.#target(request, sourceName);
+      const sourceName = sourceFileName(request.sourcePath, request.sourceName);
+      const reference = await this.#mediaTarget(request, sourceName);
       const result = await adoptMediaFile({
         sourcePath: request.sourcePath,
         assetPath: resolve(this.#root, reference.path),
         mediaType: request.mediaType,
         filePolicy: request.filePolicy ?? "copy",
-        mediaFile: safeMediaFile(sourceName),
+        mediaFile: safeFileName(sourceName),
         displayName: request.displayName ?? request.sourceName ?? sourceName,
       }, {
         inspect: async (path, step) => {
@@ -162,7 +204,7 @@ export class NodeProjectMediaService extends ProjectMediaService {
           if (moveProjectMediaAsset(library.document.root, reference, folder)) revision = await this.writeLibrary(library);
         } catch (error) {
           await this.refresh();
-          throw new Error(`Media was adopted at ${reference.path}, but could not be placed in folder ${folder}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          throw new Error(`Asset was adopted at ${reference.path}, but could not be placed in folder ${folder}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
       const catalog = await this.refresh();
@@ -170,8 +212,48 @@ export class NodeProjectMediaService extends ProjectMediaService {
       return { ...result, reference, catalog };
     });
   }
+
+  adoptAsset(request: AdoptProjectAssetRequest): Promise<AdoptProjectAssetResult> {
+    return this.serializeWrite(async () => {
+      const source = resolve(request.sourcePath);
+      const sourceInfo = await stat(source).catch(() => undefined);
+      if (sourceInfo?.isFile() !== true) throw new Error(`Project Asset adoption source ${source} is not a readable file.`);
+      const sourceName = sourceFileName(source, request.sourceName);
+      const classified = classifyProductionAssetFile(sourceName);
+      if (classified === undefined) {
+        throw new MediaAdoptionRejected(`Unsupported production asset file ${sourceName}.`);
+      }
+      const placement = request.folder === undefined ? undefined : { folder: request.folder, library: await this.readLibrary() };
+      if (placement !== undefined) requireProjectMediaFolder(placement.library.document.root, placement.folder);
+      const reference = await this.#productionTarget(request, sourceName, classified.extension);
+      const destination = resolve(this.#root, reference.path);
+      const policy = request.filePolicy ?? "copy";
+      if (policy === "copy" && destination !== source) {
+        if (await exists(destination)) throw new Error(`Project Asset destination ${destination} already exists.`);
+        await mkdir(dirname(destination), { recursive: true });
+        const temporaryDir = await mkdtemp(join(dirname(destination), ".hypit-asset-adopt-"));
+        const temporary = join(temporaryDir, basename(destination));
+        try {
+          await copyFile(source, temporary);
+          await link(temporary, destination);
+        } finally {
+          await rm(temporaryDir, { recursive: true, force: true });
+        }
+      } else if (policy === "link" && destination !== source) {
+        throw new Error("Linked production asset adoption requires the source file to reside at the target path inside assets/.");
+      }
+      let revision: string | undefined;
+      if (placement !== undefined) {
+        const { library, folder } = placement;
+        if (moveProjectMediaAsset(library.document.root, reference, folder)) revision = await this.writeLibrary(library);
+      }
+      const catalog = await this.refresh();
+      if (revision !== undefined) this.publishLibrary(revision);
+      return { kind: classified.kind, reference, assetPath: destination, catalog };
+    });
+  }
 }
 
-export function openNodeProjectMediaService(options: NodeProjectMediaServiceOptions): NodeProjectMediaService {
-  return new NodeProjectMediaService(options);
+export function openNodeProjectAssetService(options: NodeProjectAssetServiceOptions): NodeProjectAssetService {
+  return new NodeProjectAssetService(options);
 }

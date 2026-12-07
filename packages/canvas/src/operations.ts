@@ -9,7 +9,7 @@ import {
   type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
 } from "@hypit/execution";
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
-import { NodeProjectMediaService } from "@hypit/media/asset/service/node";
+import { NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import { mediaFileExtension } from "@hypit/render-local/media";
 import { errorCategory, type ProjectHostContext } from "@hypit/project";
 import {
@@ -422,7 +422,7 @@ export class CanvasOperations {
         return connections.length ? [{ model: item.id, connections }] : [];
       });
     }
-    const media = "recipe" in anchor ? anchor.media : (await this.#context.media.resolveMedia(anchor.media)).resource.mediaType.split("/")[0]!;
+    const media = "recipe" in anchor ? anchor.media : (await this.#context.assets.resolveMedia(anchor.media)).resource.mediaType.split("/")[0]!;
     const output = "recipe" in anchor ? anchor.media : "media";
     return palette.flatMap(item => {
       const modeField = item.authoring.find(field => field.name === "mode" && field.kind === "choice");
@@ -749,7 +749,7 @@ export class CanvasOperations {
   }
 
   async openMedia(reference: MediaReference) {
-    const { resource, interpretation } = await this.#context.media.resolveMedia(reference);
+    const { resource, interpretation } = await this.#context.assets.resolveMedia(reference);
     const duration = interpretation.domain?.duration;
     const durationSeconds = duration === undefined ? undefined
       : Number(duration.ticks) * duration.timeBase.numerator / duration.timeBase.denominator;
@@ -1157,8 +1157,8 @@ export class CanvasOperations {
     const { resource, execution } = await this.#output(selection);
     const extension = mediaFileExtension(resource.mediaType);
     if (extension === undefined) throw new CanvasError("incompatible-publication", "Unsupported Media type " + resource.mediaType + ".");
-    const media = this.#context.media;
-    if (!(media instanceof NodeProjectMediaService)) throw new CanvasError("unavailable-owner", "Project Media file adoption is unavailable.");
+    const media = this.#context.assets;
+    if (!(media instanceof NodeProjectAssetService)) throw new CanvasError("unavailable-owner", "Project Media file adoption is unavailable.");
     const card = document.nodes.find(item => item.id === node);
     const dir = await mkdtemp(join(tmpdir(), "hypit-canvas-"));
     const file = join(dir, "output." + extension);

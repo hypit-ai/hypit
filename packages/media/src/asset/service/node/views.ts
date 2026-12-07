@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MediaResource } from "../../../index.js";
-import { ProjectMediaAssetRevisionConflict, type ProjectMediaService } from "../index.js";
+import { ProjectMediaAssetRevisionConflict, type ProjectAssetService } from "../index.js";
 import type { ProjectMediaPreviewResource, ProjectMediaViewExecutor, ProjectMediaViewLease, ProjectMediaViewObservation,
   ProjectMediaViewRequest, ProjectMediaViews } from "../views.js";
 
@@ -27,7 +27,7 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
   #closed = false;
 
   constructor(
-    private readonly media: ProjectMediaService,
+    private readonly media: ProjectAssetService,
     private readonly executor: ProjectMediaViewExecutor,
   ) {}
 

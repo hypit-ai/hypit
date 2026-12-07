@@ -3,7 +3,7 @@ import type { ProjectMediaCatalogEntry, ProjectMediaLibraryFolder } from "@hypit
 import { t } from "./locale.js";
 import { values } from "./wiring.js";
 
-export type PresentMediaEntry = Exclude<ProjectMediaCatalogEntry, { readonly state: "invalid" }>;
+export type PresentMediaEntry = Extract<ProjectMediaCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
 export type AvailableMediaEntry = PresentMediaEntry;
 
 export type LibraryMediaType = "image" | "video" | "audio";

@@ -1,8 +1,8 @@
-import { normalizeMediaAssetDisplayName, verifyMediaAssetReference, type MediaAssetReference } from "../index.js";
+import { normalizeMediaAssetDisplayName, verifyProjectAssetReference, type ProjectAssetReference } from "../index.js";
 
 export type ProjectMediaAssetChange =
-  | { readonly kind: "asset.rename"; readonly asset: MediaAssetReference; readonly displayName: string }
-  | { readonly kind: "asset.remove"; readonly asset: MediaAssetReference };
+  | { readonly kind: "asset.rename"; readonly asset: ProjectAssetReference; readonly displayName: string }
+  | { readonly kind: "asset.remove"; readonly asset: ProjectAssetReference };
 
 export type ProjectMediaAssetEdit = ProjectMediaAssetChange & { readonly expectedGeneration: number };
 
@@ -10,8 +10,8 @@ export function readProjectMediaAssetEdit(value: unknown): ProjectMediaAssetEdit
   const request = value as Partial<ProjectMediaAssetEdit> | null | undefined;
   if (!request || (request.kind !== "asset.rename" && request.kind !== "asset.remove")
     || typeof request.expectedGeneration !== "number" || !Number.isSafeInteger(request.expectedGeneration)
-    || request.expectedGeneration < 0) throw new Error("Project Media Asset edit is invalid.");
-  verifyMediaAssetReference(request.asset);
+    || request.expectedGeneration < 0) throw new Error("Project Asset edit is invalid.");
+  verifyProjectAssetReference(request.asset);
   if (Object.keys(request).length !== (request.kind === "asset.rename" ? 4 : 3)) {
     throw new Error("Project Media Asset edit fields are invalid.");
   }

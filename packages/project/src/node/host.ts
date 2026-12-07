@@ -3,8 +3,8 @@ import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
 import {
-  openNodeProjectMediaService,
-  type NodeProjectMediaService,
+  openNodeProjectAssetService,
+  type NodeProjectAssetService,
   type ProjectMediaInspector,
 } from "@hypit/media/asset/service/node";
 import {
@@ -52,7 +52,7 @@ export type OpenNodeProjectHostOptions = {
 };
 
 export type NodeProjectHost = ProjectHost & {
-  readonly media: NodeProjectMediaService;
+  readonly assets: NodeProjectAssetService;
 };
 
 export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): Promise<NodeProjectHost> {
@@ -66,7 +66,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   const files = createNodeProjectFiles(root);
   const executor = options.mediaViewExecutor?.(resolve(root, ".hypit/cache/media"));
   const proxyDirectory = options.mediaProxyDirectory === undefined ? undefined : resolve(options.mediaProxyDirectory);
-  const media = openNodeProjectMediaService({ root, files, ...(executor === undefined ? {} : { previews: executor }),
+  const assets = openNodeProjectAssetService({ root, files, ...(executor === undefined ? {} : { previews: executor }),
     ...(proxyDirectory === undefined || options.mediaProxyExecutor === undefined ? {} : {
       proxies: { directory: proxyDirectory, executor: options.mediaProxyExecutor },
     }),
@@ -79,7 +79,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
       : realpathSync(bundledDirectories.get(name)!);
     return [name, createNodeProjectFiles(directory)] as const;
   }));
-  const resources = openProjectResourceGateway(media, (packageName, path) => {
+  const resources = openProjectResourceGateway(assets, (packageName, path) => {
     const installed = packageFiles.get(packageName);
     if (installed === undefined) throw new Error(`Project package ${packageName} is not active.`);
     const { address, size } = installed.resolve(path);
@@ -89,7 +89,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   return openProjectHost({
     boundary: { root, manifest },
     packages,
-    media,
+    assets,
     files,
     resources,
     ...(pictureCacheDirectory === undefined ? {} : { pictureCacheDirectory }),

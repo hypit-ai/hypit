@@ -126,7 +126,7 @@ export async function openNodeCanvas(project: ProjectHost, path: string = projec
       const input = record(value, "Canvas observation", ["kind", "node", "model", "side", "environment", "endpoint", "refresh"]);
       switch (input.kind) {
         case "catalog": return { kind: "catalog" as const, ...await operations.catalog(locale),
-          media: input.refresh === true ? await project.media.refresh() : await project.media.observe() };
+          media: input.refresh === true ? await project.assets.refresh() : await project.assets.observe() };
         case "board": return { kind: "board" as const, ...await service.refresh() };
         case "node": {
           const snapshot = await service.refresh();

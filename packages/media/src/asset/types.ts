@@ -14,6 +14,11 @@ export type MediaAssetReference = {
   readonly path: string;
 };
 
+export type ProjectAssetReference = {
+  /** Project-relative path to any Project Asset (.media.json manifest or production asset file). */
+  readonly path: string;
+};
+
 export type MediaAssetFile = {
   /** Portable path relative to the Media Asset manifest. */
   readonly path: string;

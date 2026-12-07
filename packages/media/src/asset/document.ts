@@ -15,6 +15,7 @@ import type {
   MediaRepresentationBinding,
   MediaRepresentationDeclaration,
   MediaRepresentationType,
+  ProjectAssetReference,
   ResolvedMediaAsset,
 } from "./types.js";
 
@@ -55,6 +56,12 @@ export function verifyMediaAssetReference(value: unknown): asserts value is Medi
   exactFields(item, ["path"], "MediaAssetReference");
   portablePath(item.path, "MediaAssetReference.path");
   assert((item.path as string).endsWith(".media.json"), "MediaAssetReference.path must name a .media.json manifest.");
+}
+
+export function verifyProjectAssetReference(value: unknown): asserts value is ProjectAssetReference {
+  const item = object(value, "ProjectAssetReference");
+  exactFields(item, ["path"], "ProjectAssetReference");
+  portablePath(item.path, "ProjectAssetReference.path");
 }
 
 export function normalizeMediaAssetDisplayName(value: unknown): string {

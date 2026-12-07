@@ -2,13 +2,13 @@ import type { BigIntStats } from "node:fs";
 import { link, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { projectMediaLibraryFile, ProjectMediaLibraryRevisionConflict } from "../library.js";
-import type { ProjectMediaCollectionAdapter } from "../types.js";
+import type { ProjectAssetCollectionAdapter } from "../types.js";
 
 const absent = "absent";
 /** The library file as the operating system identifies it: modification time, size and file node. */
 const revisionOf = (stats: BigIntStats) => `${stats.mtimeNs}-${stats.size}-${stats.ino}`;
 
-export function nodeMediaLibraryFile(directory: string): Pick<ProjectMediaCollectionAdapter, "readLibrary" | "writeLibrary"> {
+export function nodeMediaLibraryFile(directory: string): Pick<ProjectAssetCollectionAdapter, "readLibrary" | "writeLibrary"> {
   const path = join(directory, projectMediaLibraryFile);
   const readLibrary = async () => {
     try {

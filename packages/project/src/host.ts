@@ -1,4 +1,4 @@
-import type { ProjectMediaCatalog, ProjectMediaService } from "@hypit/media/asset/service";
+import type { ProjectAssetCatalog, ProjectAssetService } from "@hypit/media/asset/service";
 import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
@@ -8,7 +8,7 @@ import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient } f
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
   readonly packages: ProjectPackageEnvironment;
-  readonly media: ProjectMediaService;
+  readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
   /** Optional OS-cache directory allocated for this project's rebuildable L2 picture preview cache. */
@@ -48,13 +48,13 @@ export type ProjectHostProjection = {
   readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
   readonly documents: readonly OpenProjectDocumentObservation[];
   readonly canonicalFiles: ProjectCanonicalFiles;
-  readonly media: ProjectMediaCatalog;
+  readonly media: ProjectAssetCatalog;
 };
 
 export class ProjectHost {
   readonly boundary: ProjectBoundary;
   readonly packages: ProjectPackageEnvironment;
-  readonly media: ProjectMediaService;
+  readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
   readonly pictureCacheDirectory?: string;
@@ -86,7 +86,7 @@ export class ProjectHost {
       manifest: structuredClone(options.boundary.manifest),
     };
     this.packages = options.packages;
-    this.media = options.media;
+    this.assets = options.assets;
     this.files = options.files;
     this.resources = options.resources;
     if (options.pictureCacheDirectory !== undefined) this.pictureCacheDirectory = options.pictureCacheDirectory;
@@ -95,7 +95,7 @@ export class ProjectHost {
     this.#observeCanonicalFiles = options.observeCanonicalFiles;
     this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
     let catalogEntries: ReadonlyMap<string, string> | undefined;
-    const unsubscribeCatalog = this.media.subscribe(({ generation, entries }) => {
+    const unsubscribeCatalog = this.assets.subscribe(({ generation, entries }) => {
       const current = new Map(entries.map(entry => [entry.reference.path, JSON.stringify(entry)]));
       const changed = catalogEntries === undefined ? undefined
         : [...new Set([...catalogEntries.keys(), ...current.keys()])]
@@ -103,7 +103,7 @@ export class ProjectHost {
       catalogEntries = current;
       this.#emit({ kind: "media.catalog", generation, invalidated: ["media"], ...(changed === undefined ? {} : { entries: changed }) });
     });
-    const unsubscribeLibrary = this.media.subscribeLibrary(revision =>
+    const unsubscribeLibrary = this.assets.subscribeLibrary(revision =>
       this.#emit({ kind: "media.library", revision, invalidated: ["media-library"] }));
     this.#unsubscribeMedia = () => { unsubscribeCatalog(); unsubscribeLibrary(); };
     this.#unsubscribeDocuments = this.documents.subscribe(() =>
@@ -136,7 +136,7 @@ export class ProjectHost {
 
   async observe(): Promise<ProjectHostProjection> {
     const [media, canonicalFiles] = await Promise.all([
-      this.media.observe(),
+      this.assets.observe(),
       this.#observeCanonicalFiles?.() ?? Promise.resolve({ timeline: false, canvas: false, comments: false }),
     ]);
     const documents = this.documents.observe();
@@ -181,9 +181,9 @@ export class ProjectHost {
       const failures: unknown[] = [];
       await this.documents.close().catch((error) => failures.push(error));
       this.resources.close();
-      await this.media.views?.close().catch((error) => failures.push(error));
-      await this.media.proxies?.close().catch((error) => failures.push(error));
-      this.media.close();
+      await this.assets.views?.close().catch((error) => failures.push(error));
+      await this.assets.proxies?.close().catch((error) => failures.push(error));
+      this.assets.close();
       await this.#refreshingExecution?.catch(() => undefined);
       for (const entry of [...this.executionClients].reverse()) {
         try { await entry.close(); } catch (error) { failures.push(error); }

@@ -136,7 +136,7 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   const resolved = new Map<string, ResolvedMedia>();
   for (const reference of references) {
     input.signal?.throwIfAborted();
-    if (!resolved.has(reference.path)) resolved.set(reference.path, await input.host.media.resolveMedia(reference, files));
+    if (!resolved.has(reference.path)) resolved.set(reference.path, await input.host.assets.resolveMedia(reference, files));
   }
   const contributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => {
     if (entry.value === null || typeof entry.value !== "object" || Array.isArray(entry.value)) {
@@ -145,8 +145,9 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
     return { package: entry.package, value: entry.value as NleRenderContribution };
   });
   input.signal?.throwIfAborted();
+  const assetCatalog = await input.host.assets.observe();
   const resolveFont = createProjectFontResolver(input.host.boundary.root, files);
-  const resolveLut = createProjectLutResolver(files, input.cache);
+  const resolveLut = createProjectLutResolver(files, input.cache, assetCatalog);
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
     const value = resolved.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);

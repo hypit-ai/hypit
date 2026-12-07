@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
 import type { HtmlFrameExecutor, HtmlVideoExecutor } from "@hypit/picture-program/video";
-import type { NodeProjectMediaService } from "@hypit/media/asset/service/node";
+import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import type { ProjectMediaCatalog, ProjectMediaCatalogEntry, ProjectMediaViewLease, ProjectMediaViewObservation } from "@hypit/media/asset/service";
@@ -275,7 +275,7 @@ export class NleStudioProductSession {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument,
         value.mediaTools, action => this.#publishAction(action));
     }
-    this.#mediaViews = this.#project.media.views?.lease(action => this.#publishAction(action));
+    this.#mediaViews = this.#project.assets.views?.lease(action => this.#publishAction(action));
     this.#mediaImport = value.mediaImport;
     this.#assertMediaUnused = value.assertMediaUnused;
     this.#delivery = value.delivery;
@@ -427,8 +427,26 @@ export class NleStudioProductSession {
     return pending;
   }
 
+  async #openAssetResource(path: string): Promise<ProjectHostResource> {
+    const existing = this.#mediaResources.get(path);
+    if (existing !== undefined) return existing;
+    const pending = this.#project.resources.openAsset({ path }).then(resource => {
+      if (this.closed.aborted || this.#mediaResources.get(path) !== pending) {
+        this.#project.resources.revoke(resource.token);
+        throw new Error("NLE Studio Session refreshed or closed while opening Asset.");
+      }
+      this.#mediaTokens.add(resource.token);
+      return resource;
+    }, error => {
+      if (this.#mediaResources.get(path) === pending) this.#mediaResources.delete(path);
+      throw error;
+    });
+    this.#mediaResources.set(path, pending);
+    return pending;
+  }
+
   async #projectMedia(observed?: ProjectMediaCatalog): Promise<NleStudioMediaProjection> {
-    const catalog = observed ?? await this.#project.media.observe();
+    const catalog = observed ?? await this.#project.assets.observe();
     this.#assertOpen();
     const { editRate } = this.#projectLease.service.snapshot().project;
     if (catalog.generation !== this.#mediaGeneration) {
@@ -444,6 +462,24 @@ export class NleStudioProductSession {
         if (entry.state === "invalid") {
           return { id: entry.reference.path, name, kind: "unknown" as const, state: "invalid" as const,
             diagnostic: entry.diagnostic };
+        }
+        if (entry.family === undefined) {
+          const asset = {
+            id: entry.reference.path, name, kind: entry.kind, mediaType: entry.mediaType, adoptedAt: entry.adoptedAt,
+            ...(entry.fileExtension === undefined ? {} : { fileExtension: entry.fileExtension }),
+          };
+          if (entry.state === "missing") {
+            return { ...asset, state: "missing" as const,
+              ...(entry.diagnostic === undefined ? {} : { diagnostic: entry.diagnostic }) };
+          }
+          try {
+            const resource = await this.#openAssetResource(entry.reference.path);
+            return { ...asset, state: "available" as const,
+              resource: `api/resources/${encodeURIComponent(resource.token)}` };
+          } catch (error) {
+            return { ...asset, state: "missing" as const,
+              diagnostic: error instanceof Error ? error.message : String(error) };
+          }
         }
         const kind = entry.picture === undefined ? "audio" as const
           : entry.audio ? "audiovisual" as const : "picture" as const;
@@ -660,7 +696,7 @@ export class NleStudioProductSession {
           if (item.kind !== "present" || sourceForItem(item)?.kind !== "timed") return [];
           if (item.source === "media") {
             const entry = entries.get(item.asset.path);
-            if (entry?.state !== "available" || (entry.picture?.kind !== "signal" && !entry.audio)) return [];
+            if (entry?.state !== "available" || entry.family === undefined || (entry.picture?.kind !== "signal" && !entry.audio)) return [];
           }
           const curve = projectSpeedCurve(item);
           return curve === undefined ? [] : [[item.id, curve]];
@@ -679,15 +715,15 @@ export class NleStudioProductSession {
       return { kind: "timed", duration: nleCompositionDuration(project, project.compositions.find(value => value.id === item.composition)!) };
     }
     const entry = entries.get(item.asset.path);
-    if (entry?.state !== "available") return undefined;
+    if (entry?.state !== "available" || entry.family === undefined) return undefined;
     return entry.duration === undefined ? { kind: "constant" } : { kind: "timed", duration: entry.duration };
   }
 
   async #resolveMediaBinding(media: string, observed?: ProjectMediaCatalog) {
-    const catalog = observed ?? await this.#project.media.observe();
+    const catalog = observed ?? await this.#project.assets.observe();
     const entry = catalog.entries.find(candidate => candidate.reference.path === media);
-    if (entry?.state !== "available") throw new Error(`Project Media ${media} is unavailable.`);
-    const { media: { interpretation } } = await this.#project.media.open(entry.reference);
+    if (entry?.state !== "available" || entry.family === undefined) throw new Error(`Project Media ${media} is unavailable.`);
+    const { media: { interpretation } } = await this.#project.assets.open(entry.reference);
     return { asset: entry.reference, interpretation, catalog };
   }
 
@@ -868,7 +904,7 @@ export class NleStudioProductSession {
   }
 
   async #openProjection(locale?: string): Promise<NleStudioOpenProjection> {
-    const catalog = await this.#project.media.observe();
+    const catalog = await this.#project.assets.observe();
     const [media, mediaLibrary, delivery] = await Promise.all([this.#projectMedia(catalog), this.#mediaLibrary(), this.#deliveryProjection()]);
     return {
       project: this.#projectProjection(),
@@ -895,7 +931,7 @@ export class NleStudioProductSession {
 
   async #mediaLibrary(): Promise<NleStudioOpenProjection["mediaLibrary"]> {
     try {
-      return { state: "available", ...await this.#project.media.observeLibrary() };
+      return { state: "available", ...await this.#project.assets.observeLibrary() };
     } catch (error) {
       return { state: "invalid", diagnostic: error instanceof Error ? error.message : String(error) };
     }
@@ -943,7 +979,7 @@ export class NleStudioProductSession {
       case "open": return { kind: "open", value: await this.#openProjection(locale) };
       case "project": return { kind: "project", value: this.#projectProjection() };
       case "status": return { kind: "status", value: this.#status() };
-      case "timeline": return { kind: "timeline", value: this.#timeline(await this.#project.media.observe(), locale) };
+      case "timeline": return { kind: "timeline", value: this.#timeline(await this.#project.assets.observe(), locale) };
       case "timeline-drop": {
         const project = this.#projectLease.service.snapshot();
         if (project.revision !== request.drop.expectedProjectRevision) {
@@ -1060,9 +1096,9 @@ export class NleStudioProductSession {
           }),
         } };
       }
-      case "canvas": return { kind: "canvas", value: this.#canvas(await this.#project.media.observe(), locale) };
+      case "canvas": return { kind: "canvas", value: this.#canvas(await this.#project.assets.observe(), locale) };
       case "inspector": {
-        const catalog = await this.#project.media.observe();
+        const catalog = await this.#project.assets.observe();
         const observation = this.#surface.observe({ kind: "inspector", item: request.item, observations: this.#mediaTitles(catalog) }, locale);
         if (observation.kind !== "inspector") throw new Error("NLE Studio received an invalid Inspector projection.");
         return { kind: "inspector", value: observation.value };
@@ -1154,13 +1190,13 @@ export class NleStudioProductSession {
 
   async editMediaLibrary(request: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
-    await this.#project.media.editLibrary(request);
+    await this.#project.assets.editLibrary(request);
     return this.#observationReceipt(request.kind, ["media-library"]);
   }
 
   async editMediaAsset(request: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
-    await this.#project.media.editAsset(request, async asset => {
+    await this.#project.assets.editAsset(request, async asset => {
       if (this.#assertMediaUnused === undefined) throw new Error("素材删除需要项目引用检查。");
       await this.#assertMediaUnused(this.#project, asset);
     });
@@ -1299,7 +1335,7 @@ export class NleStudioProductSession {
       case "timeline.close-gap": {
         const plan = planTimelineEdit(context, operation);
         if (operation.kind === "timeline.trim" && plan.commands.length > 0) {
-          const catalog = await this.#project.media.observe();
+          const catalog = await this.#project.assets.observe();
           const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
           const trims = plan.commands.filter(command => command.kind === "item.trim");
           const preparation = prepareOrdinaryTrims(composition, lockedTracks, trims, item => this.#trimSource(project, item, entries));
@@ -1307,7 +1343,7 @@ export class NleStudioProductSession {
         }
         const roll = plan.commands.find(command => command.kind === "item.roll");
         if (roll !== undefined) {
-          const catalog = await this.#project.media.observe();
+          const catalog = await this.#project.assets.observe();
           const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
           const index = indexNleComposition(composition);
           const commands = prepareRoll(index.item(roll.left)!.item, index.item(roll.right)!.item,
@@ -1316,7 +1352,7 @@ export class NleStudioProductSession {
         }
         const trims = plan.commands.filter(command => command.kind === "item.ripple-trim");
         if (trims.length > 0) {
-          const catalog = await this.#project.media.observe();
+          const catalog = await this.#project.assets.observe();
           const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
           const index = indexNleProject(project);
           const preparation = trims.flatMap(({ id, edge, at }) => {
@@ -1348,7 +1384,7 @@ export class NleStudioProductSession {
         return commit(plan.commands, plan.result);
       }
       case "media.place-on-new-tracks": {
-        const catalog = await this.#project.media.observe();
+        const catalog = await this.#project.assets.observe();
         const sources = await Promise.all(operation.media.map(media => this.#resolveMediaBinding(media, catalog)));
         const { commands, item, count } = planMediaOnNewTracks(project, composition, sources, operation.at);
         return commit(commands, { item, count });
@@ -1641,7 +1677,7 @@ export class NleStudioProductSession {
       const previews = this.#renderedAudio;
       if (previews === undefined) throw new Error("NLE Studio rendered Audio previews are unavailable.");
       const readSource = async () => {
-        const catalog = await this.#project.media.observe();
+        const catalog = await this.#project.assets.observe();
         this.#assertOpen();
         const { project, revision } = this.#projectLease.service.snapshot();
         if (!project.compositions.some(value => value.id === request.target.composition)) {
@@ -1660,7 +1696,7 @@ export class NleStudioProductSession {
       if (previews === undefined) throw new Error("NLE Studio rendered Picture previews are unavailable.");
       const { target } = request;
       const readSource = async () => {
-        const catalog = await this.#project.media.observe();
+        const catalog = await this.#project.assets.observe();
         this.#assertOpen();
         const { project, revision } = this.#projectLease.service.snapshot();
         const composition = project.compositions.find(value => value.id === target.composition);
@@ -1845,9 +1881,17 @@ export function createNleStudioProductProvider(
     ],
     async open(project, value) {
       const selected = productInput(value);
-      const media = project.media as Partial<NodeProjectMediaService>;
+      const media = project.assets as Partial<NodeProjectAssetService>;
       const mediaImport: NleStudioMediaImportPort | undefined = typeof media.adopt !== "function" ? undefined : {
         async adopt(request) {
+          if (classifyProductionAssetFile(request.sourceName) !== undefined && typeof media.adoptAsset === "function") {
+            const result = await media.adoptAsset({
+              sourcePath: request.sourcePath,
+              sourceName: request.sourceName,
+              ...(request.folder === undefined ? {} : { folder: request.folder }),
+            });
+            return { reference: result.reference };
+          }
           const result = await media.adopt!({ ...request, mediaType: mediaTypeFromFile(request.sourceName) });
           return { reference: result.reference };
         },
