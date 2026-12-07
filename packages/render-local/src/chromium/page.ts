@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { chromiumGpuLaunchArgs, type GpuRendererInfo } from "../hardware.js";
 import { terminateLocalProcessTree } from "../index.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
@@ -38,11 +39,14 @@ export class ChromiumHtmlPage {
   readonly #events = new Map<string, PendingCall[]>();
   readonly #onMessage: (event: MessageEvent) => void;
   readonly #onClose: () => void;
+  readonly gpuInfo: GpuRendererInfo | undefined;
+  #lastTransparent: boolean | undefined;
   #nextId = 1;
 
   private constructor(process: ChildProcessByStdio<null, Readable, Readable>, socket: WebSocket,
-    directory: string, sessionId: string) {
+    directory: string, sessionId: string, gpuInfo?: GpuRendererInfo) {
     this.#process = process; this.#socket = socket; this.#directory = directory; this.#sessionId = sessionId;
+    this.gpuInfo = gpuInfo;
     this.#onMessage = (event) => {
       const message = JSON.parse(String(event.data)) as ProtocolMessage;
       if (message.id !== undefined) {
@@ -76,6 +80,7 @@ export class ChromiumHtmlPage {
   }
 
   static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
+    readonly sourceFormat?: "png" | "rgba";
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
     input.signal?.throwIfAborted();
@@ -84,6 +89,7 @@ export class ChromiumHtmlPage {
     const windowWidth = Math.max(256, input.width);
     const windowHeight = Math.max(256, input.height);
     const process = spawn(input.executable, ["--headless=new",
+      ...chromiumGpuLaunchArgs(),
       "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--allow-file-access-from-files",
       "--remote-debugging-port=0", `--user-data-dir=${join(directory, "profile")}`,
       `--window-size=${windowWidth},${windowHeight}`, "about:blank"],
@@ -131,8 +137,21 @@ export class ChromiumHtmlPage {
       });
       await Promise.all([page.#event("Page.loadEventFired"), navigation]);
       stage = "preparing the HTML program";
-      await page.#evaluate("window.__hypitUsePreparedSourceFrames('/__hypit_source')", true);
+      const sourceFormat = input.sourceFormat === "rgba" ? "rgba" : "png";
+      await page.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', ${JSON.stringify(sourceFormat)})`, true);
       await page.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(input.selection)})`, true);
+      const rawGpuInfo = await page.#evaluate("window.__hypitFrameProgram.getGpuInfo?.()", true).catch(() => undefined);
+      const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+        && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
+        ? {
+            vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
+            renderer: (rawGpuInfo as { renderer: string }).renderer,
+            hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),
+          }
+        : undefined;
+      if (gpuInfo !== undefined) {
+        (page as { gpuInfo: GpuRendererInfo | undefined }).gpuInfo = gpuInfo;
+      }
       return page;
     };
     try {
@@ -157,15 +176,35 @@ export class ChromiumHtmlPage {
     signal?.addEventListener("abort", abort, { once: true });
     try { await applied; signal?.throwIfAborted(); }
     finally { signal?.removeEventListener("abort", abort); }
-    await this.#call("Emulation.setDefaultBackgroundColorOverride", transparent
-      ? { color: { r: 0, g: 0, b: 0, a: 0 } }
-      : {}, true);
+    if (this.#lastTransparent !== transparent) {
+      await this.#call("Emulation.setDefaultBackgroundColorOverride", transparent
+        ? { color: { r: 0, g: 0, b: 0, a: 0 } }
+        : {}, true);
+      this.#lastTransparent = transparent;
+    }
     const result = await this.#call("Page.captureScreenshot", {
       format: "png", fromSurface: true, captureBeyondViewport: false,
     }, true) as { data?: unknown };
     if (typeof result.data !== "string") throw new Error("Chromium returned no frame image.");
     signal?.throwIfAborted();
     return Buffer.from(result.data, "base64");
+  }
+
+  async captureRaw(frame: number, transparent: boolean, uploadUrl: string, signal?: AbortSignal): Promise<{ readonly repeated: boolean }> {
+    signal?.throwIfAborted();
+    const captured = this.#evaluate(
+      `window.__hypitFrameProgram.captureFrameTo(${frame}, ${JSON.stringify(uploadUrl)}, ${transparent ? "true" : "false"})`,
+      true,
+    );
+    const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const value = await captured as { repeated?: unknown } | undefined;
+      signal?.throwIfAborted();
+      return { repeated: value?.repeated === true };
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   }
 
   async update(update: import("@hypit/picture-program").HtmlProgramUpdate): Promise<void> {

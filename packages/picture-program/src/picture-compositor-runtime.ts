@@ -850,13 +850,36 @@ function createPictureCompositor(canvas) {
     frameCacheBytes = 0;
   }
 
+  function getGpuInfo() {
+    let vendor = '';
+    let renderer = '';
+    try {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      vendor = String(ext ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL) : gl.getParameter(gl.VENDOR) || '');
+      renderer = String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '');
+    } catch {
+      renderer = String(gl.getParameter(gl.RENDERER) || '');
+    }
+    const software = /(swiftshader|llvmpipe|softpipe|basic render driver|software rasterizer|subzero)/i.test(renderer);
+    return { vendor, renderer, hardwareAccelerated: renderer.length > 0 && !software };
+  }
+
+  function staticSignatureAt(frame) {
+    const seg = segmentAt(frame);
+    return seg && seg.static ? seg.signature : null;
+  }
+
   function uploadDomTexture(tex, source) {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     setTexParams(gl.TEXTURE_2D, gl.LINEAR);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (source && source.kind === 'rgba' && source.pixels instanceof Uint8Array) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, source.width, source.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, source.pixels);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    }
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
 
@@ -1425,7 +1448,7 @@ function createPictureCompositor(canvas) {
     }));
   }
 
-  async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true) {
+  async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null) {
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
     currentFrameProvisional = false;
@@ -2023,8 +2046,14 @@ function createPictureCompositor(canvas) {
 
     // Compose the whole frame offscreen at requested outputDensity, then present it with one synchronous blit.
     // When L1 caching is enabled for this policy, render directly into a fresh cache texture to avoid extra GPU copies.
-    const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
+    const bgRgba = overrideBgRgba ?? (alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background));
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    if (overrideTargetSurf !== null) {
+      clearTarget(overrideTargetSurf.fbo, pixelW, pixelH, bgRgba);
+      await renderIntoTarget(comp.root, overrideTargetSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
+      signal?.throwIfAborted();
+      return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
+    }
     const seg = policy?.writeBackL1 === true ? segmentAt(frame) : null;
     if (seg !== null) {
       if (!cacheWriteFbo) cacheWriteFbo = gl.createFramebuffer();
@@ -2138,8 +2167,47 @@ function createPictureCompositor(canvas) {
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
   }
 
+  let rawReadbackBuffer = null;
+
+  async function renderFrameRgba(frame, signal, transparent) {
+    const comp = state.document.compositor;
+    if (!comp || !comp.root) throw new Error('Picture compositor document is missing.');
+    const canvasW = state.canvas.width;
+    const canvasH = state.canvas.height;
+    const pixelW = Math.max(1, Math.round(canvasW));
+    const pixelH = Math.max(1, Math.round(canvasH));
+    const bgRgba = transparent ? [0, 0, 0, 0] : parseCssColor(state.canvas.background);
+    const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
+    try {
+      await renderFrame(frame, signal, 1, null, false, rootSurf, bgRgba);
+      const byteLength = pixelW * pixelH * 4;
+      if (!rawReadbackBuffer || rawReadbackBuffer.byteLength !== byteLength) {
+        rawReadbackBuffer = new Uint8Array(byteLength);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rootSurf.fbo);
+      gl.readPixels(0, 0, pixelW, pixelH, gl.RGBA, gl.UNSIGNED_BYTE, rawReadbackBuffer);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (transparent) {
+        for (let i = 0; i < byteLength; i += 4) {
+          const a = rawReadbackBuffer[i + 3];
+          if (a > 0 && a < 255) {
+            const inv = 255 / a;
+            rawReadbackBuffer[i] = Math.min(255, Math.round(rawReadbackBuffer[i] * inv));
+            rawReadbackBuffer[i + 1] = Math.min(255, Math.round(rawReadbackBuffer[i + 1] * inv));
+            rawReadbackBuffer[i + 2] = Math.min(255, Math.round(rawReadbackBuffer[i + 2] * inv));
+          }
+        }
+      }
+      return { pixels: rawReadbackBuffer, width: pixelW, height: pixelH };
+    } finally {
+      releaseSurface(rootSurf);
+    }
+  }
+
   return {
-    renderFrame, tryPresentCached, hasExactCached, getCacheKeyMeta, hydrateCachedFrame, getCacheCoverage, clearFrameCache,
+    renderFrame, renderFrameRgba, getGpuInfo, staticSignatureAt,
+    tryPresentCached, hasExactCached, getCacheKeyMeta, hydrateCachedFrame, getCacheCoverage, clearFrameCache,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
   };
 }

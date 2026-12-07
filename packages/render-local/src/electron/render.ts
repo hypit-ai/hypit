@@ -146,6 +146,7 @@ export function electronHtmlBackend(electronPath: string): HtmlCaptureBackend {
         startFrame: range.startFrame,
         endFrameExclusive: range.endFrameExclusive,
         quality: request.quality,
+        sourceFormat: staged.sourceFormat ?? "png",
       }), "utf8");
       const runtime = fileURLToPath(new URL("../../runtime/main.cjs", import.meta.url));
       const launchExecutable = await resolveMacHeadlessElectron(executable);

@@ -6,4 +6,6 @@ export { renderHtmlVisualLocally, captureHtmlFrameLocally, measureHtmlPicturesLo
 export * from "./preview.js";
 export * from "./concurrency.js";
 export * from "./process-tree.js";
+export * from "./hardware.js";
+export * from "./runtime.js";
 export { createHtmlSourceFrameIndexReader, createPreparedSourceFrames } from "./source-frames.js";

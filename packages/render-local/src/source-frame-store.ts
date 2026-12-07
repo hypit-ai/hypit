@@ -16,7 +16,10 @@ export type SourceFrameWindow = {
 
 export type DecodedSourceFrame = {
   readonly frame: number;
-  readonly path: string;
+  readonly path?: string;
+  readonly buffer?: Buffer;
+  readonly width?: number;
+  readonly height?: number;
   readonly bytes: number;
 };
 
@@ -78,6 +81,10 @@ export class SourceFrameStore {
     return this.#resident.get(source)?.get(frame)?.path;
   }
 
+  entry(source: string, frame: number): DecodedSourceFrame | undefined {
+    return this.#resident.get(source)?.get(frame);
+  }
+
   acquire(requiredWindows: readonly SourceFrameWindow[], preferredWindows: readonly SourceFrameWindow[] = [],
     signal?: AbortSignal): Promise<SourceFrameLease> {
     this.#throwIfStopped();
@@ -123,7 +130,7 @@ export class SourceFrameStore {
     this.#inFlight.clear();
     this.#activePreferred.clear();
     for (const frame of frames) frame.capacity.release();
-    await Promise.all(frames.map((frame) => this.#remove(frame.path)));
+    await Promise.all(frames.map((frame) => frame.path === undefined ? Promise.resolve() : this.#remove(frame.path)));
   }
 
   #startPump(): void {
@@ -185,7 +192,7 @@ export class SourceFrameStore {
         if (!retained) break;
         this.#grantReady();
       } finally {
-        if (!retained) await this.#remove(frame.path);
+        if (!retained && frame.path !== undefined) await this.#remove(frame.path);
       }
     }
   }
@@ -309,7 +316,7 @@ export class SourceFrameStore {
       removed.push(candidate.resident);
     }
     if (removed.length > 0) this.#notify();
-    await Promise.all(removed.map((frame) => this.#remove(frame.path)));
+    await Promise.all(removed.map((frame) => frame.path === undefined ? Promise.resolve() : this.#remove(frame.path)));
   }
 
   #changed(): Promise<void> { return new Promise((resolve) => this.#changes.add(resolve)); }

@@ -36,15 +36,15 @@ import {
 import { nleStudioNodeProductAdapter } from "@hypit/nle/session/node";
 import { prepareNodeProjectFile, type BundledNodeHypitPackage } from "@hypit/project/node";
 import {
-  createLocalHtmlVideoExecutor,
-  type LocalHtmlVideoTools,
-} from "@hypit/render-local/video";
+  openLocalRenderRuntime,
+  type LocalRenderRuntime,
+} from "@hypit/render-local";
+import { type LocalHtmlVideoTools } from "@hypit/render-local/video";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
-import { LocalMediaSourcePreviews, generateLocalMediaProxy, inspectMediaFileForAdoption, renderLocalMediaView } from "@hypit/render-local/media";
 
 export * from "@hypit/application/node";
 export {
@@ -66,6 +66,8 @@ export type OpenNodeHypitApplicationOptions = {
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
   readonly localHtmlVideo?: LocalHtmlVideoTools;
+  /** Optional shared host-scoped local render runtime. */
+  readonly renderRuntime?: LocalRenderRuntime;
   readonly products?: readonly ApplicationProductProvider[];
 };
 
@@ -152,7 +154,8 @@ export function openNodeHypitApplication(
     bundledPackages,
     catalogUrl: () => state.settings().registryUrl,
   });
-  const video = createLocalHtmlVideoExecutor(options.localHtmlVideo ?? {});
+  const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime(options.localHtmlVideo ?? {});
+  const video = renderRuntime.video;
   return openApplicationHost({
     state,
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
@@ -160,10 +163,7 @@ export function openNodeHypitApplication(
     projects: createNodeApplicationProjectProvider({
       bundledPackages,
       packageLocator: library.packageLocator(),
-      mediaInspector: (path, mediaType, signal) => inspectMediaFileForAdoption(path, mediaType, {
-        ...(options.localHtmlVideo?.ffprobePath === undefined ? {} : { ffprobePath: options.localHtmlVideo.ffprobePath }),
-        ...(signal === undefined ? {} : { signal }),
-      }),
+      mediaInspector: (path, mediaType, signal) => renderRuntime.inspectMedia(path, mediaType, signal),
       mediaProxyDirectory: root => {
         const id = state.projectByRoot(root)?.id;
         return id === undefined ? undefined : join(cacheRoot, "media-proxies", id);
@@ -173,17 +173,11 @@ export function openNodeHypitApplication(
         return id === undefined ? undefined : join(cacheRoot, "preview", id);
       },
       mediaProxyExecutor: {
-        generate: generation => generateLocalMediaProxy(generation, options.localHtmlVideo),
+        generate: generation => renderRuntime.generateMediaProxy(generation),
         close: async () => {},
       },
-      mediaViewExecutor: directory => {
-      const source = new LocalMediaSourcePreviews(directory, options.localHtmlVideo);
-      return {
-        render: (media, request, signal) => renderLocalMediaView({ media, request, tools: source.tools, signal }),
-        sourcePreview: (media, request, signal) => source.read(media, request, signal),
-        close: () => source.close(),
-      };
-    } }),
+      mediaViewExecutor: directory => renderRuntime.openMediaViewExecutor(directory),
+    }),
     products: [createNleStudioProductProvider({
       deliveryExecutor: video,
       frameExecutor: video,

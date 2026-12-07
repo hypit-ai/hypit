@@ -155,7 +155,8 @@ window.__hypitCaptureCommit=token=>{for(let bit=0;bit<32;bit++){const white=((to
   const programFrame = scene.webContents.mainFrame.framesInSubtree.find(frame => frame.url === documentUrl);
   if (programFrame === undefined) throw new Error("Electron capture shell did not load the HtmlProgram.");
   sceneStage = "while preparing the scene";
-  await programFrame.executeJavaScript("window.__hypitUsePreparedSourceFrames('/__hypit_source')", true);
+  const sourceFormat = config.sourceFormat === "rgba" ? "rgba" : "png";
+  await programFrame.executeJavaScript(`window.__hypitUsePreparedSourceFrames('/__hypit_source', ${JSON.stringify(sourceFormat)})`, true);
   const selection = [{ startFrame: config.startFrame, endFrameExclusive: config.endFrameExclusive }];
   await programFrame.executeJavaScript(`window.__hypitFrameProgram.prepare(${JSON.stringify(selection)})`, true);
 

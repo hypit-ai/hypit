@@ -1,10 +1,13 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { diffHtmlProgramState, compileHtmlPictureProgram, type HtmlPictureElement, type HtmlVisual, type HtmlFrameRequest, type HtmlRasterRequest, type RenderedVisual } from "@hypit/picture-program";
+import type { HtmlVideoEncoder } from "@hypit/picture-program/video";
 import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
+import { buildLocalH264EncoderArgs, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { OrderedFrameSink } from "./ordered-frame-sink.js";
 import { serveHtmlProgram } from "./server.js";
 import { createPreparedSourceFrames } from "./source-frames.js";
@@ -34,10 +37,12 @@ export async function openStaged(program: HtmlRasterRequest["program"], selectio
   try {
     const files = await stageHtmlProgram(program, directory, selection, lazy ? "reference" : "copy");
     signal.throwIfAborted();
+    const sourceFormat = options.sourceFormat ?? "png";
     const sourceFrames = program.videoSources.length === 0 ? undefined : createPreparedSourceFrames({
       program,
       selection,
       lazy,
+      format: sourceFormat,
       artifactPaths: files.artifactPaths,
       directory: join(directory, "decoded"),
       ffmpegPath: options.ffmpegPath ?? "ffmpeg",
@@ -57,7 +62,7 @@ export async function openStaged(program: HtmlRasterRequest["program"], selectio
       read: sourceCache === undefined ? read : await sourceCache.bind(program, read), close: closeSources!,
     }, files.referencedArtifacts);
     signal.throwIfAborted();
-    return { ...files, url: server.url, close, diagnostic };
+    return { ...files, url: server.url, sourceFormat, awaitRawFrame: server.awaitRawFrame, close, diagnostic };
   } catch (error) {
     await close();
     throw diagnostic(error);
@@ -76,27 +81,64 @@ async function staged<T>(program: HtmlRasterRequest["program"], selection: reado
   }
 }
 
-const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
-
-async function frameBufferVisual(input: {
+async function runFrameBufferEncodeAttempt(input: {
   readonly backend: Extract<HtmlCaptureBackend, { readonly mode: "frame-buffer" }>;
   readonly request: HtmlRasterRequest;
   readonly staged: StagedHtmlProgram;
   readonly destination: string;
   readonly options: LocalHtmlRenderOptions;
+  readonly encoder: HtmlVideoEncoder;
+  readonly hardwareEncoder: boolean;
+  readonly fallbackReason?: string;
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const frameCount = range.endFrameExclusive - range.startFrame;
   if (frameCount <= 0) throw new Error("HTML capture frame range is empty.");
+
+  const controller = new AbortController();
+  const signal = input.options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.options.signal]);
+
+  // Launch the first worker upfront so we inspect real GPU acceleration & raw-rgba capability before spawning FFmpeg.
+  const firstLaunched = performance.now();
+  const firstWorker = await input.backend.createWorker(input.request, input.staged, { ...input.options, signal });
+  let startupMs = performance.now() - firstLaunched;
+  const gpuInfo: GpuRendererInfo | undefined = firstWorker.gpuInfo;
+  if (gpuInfo !== undefined) input.options.onGpuObserved?.(gpuInfo);
+
+  const useRawRgba = firstWorker.captureRaw !== undefined && input.staged.awaitRawFrame !== undefined;
+  const { width, height } = input.request.program.canvas;
+  const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
+  const encoderArgs = buildLocalH264EncoderArgs({
+    encoder: input.encoder,
+    quality: input.request.quality,
+    width,
+    height,
+    fps,
+  });
+
+  const inputArgs = useRawRgba
+    ? [
+        "-f", "rawvideo",
+        "-pix_fmt", "rgba",
+        "-s", `${width}x${height}`,
+        "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
+        "-i", "pipe:0",
+      ]
+    : [
+        "-f", "image2pipe",
+        "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
+        "-i", "pipe:0",
+      ];
+
   const ffmpeg = spawn(input.options.ffmpegPath ?? "ffmpeg", [
-    "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe",
-    "-framerate", `${input.request.program.frameRate.numerator}/${input.request.program.frameRate.denominator}`,
-    "-i", "pipe:0", "-frames:v", String(frameCount), "-an", "-c:v", "libx264",
-    "-preset", "medium", "-crf", String(h264Crf[input.request.quality]),
-    "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
-    "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:fullrange=off",
-    "-movflags", "+faststart", input.destination,
+    "-hide_banner", "-loglevel", "error", "-y",
+    ...encoderArgs.inputArgs,
+    ...inputArgs,
+    "-frames:v", String(frameCount), "-an",
+    ...encoderArgs.outputArgs,
+    input.destination,
   ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+
   let diagnostic = "";
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
   const encoderExit = once(ffmpeg, "exit") as Promise<[number | null]>;
@@ -108,33 +150,64 @@ async function frameBufferVisual(input: {
       close: async () => { ffmpeg.stdin.end(); },
     },
   });
-  const controller = new AbortController();
-  const signal = input.options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.options.signal]);
   const abort = () => ffmpeg.kill("SIGTERM");
   signal.addEventListener("abort", abort, { once: true });
-  const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-  const plan = htmlWorkerPlan(input.options, frameCount, fps);
-  const concurrency = new CaptureConcurrency(plan.limit, plan.automatic);
-  const batches = captureBatches(frameCount, fps, plan.limit);
+
+  // GPU-accelerated capture saturates the hardware encoder with 2-3 workers immediately; software WebGL scales across CPU cores.
+  const basePlan = htmlWorkerPlan(input.options, frameCount, fps);
+  const hardwareGpu = gpuInfo?.hardwareAccelerated === true;
+  const gpuWorkerCap = frameCount >= 60 ? 3 : 2;
+  const effectiveLimit = hardwareGpu && input.options.workers === undefined
+    ? Math.min(basePlan.limit, gpuWorkerCap)
+    : basePlan.limit;
+  const effectiveAutomatic = hardwareGpu && input.options.workers === undefined ? false : basePlan.automatic;
+  const concurrency = new CaptureConcurrency(effectiveLimit, effectiveAutomatic);
+  const batches = captureBatches(frameCount, fps, effectiveLimit);
   let nextBatch = 0;
   let complete = 0;
   let active = 0;
   let initializing = 0;
-  let startupMs = 0;
   let failure: { readonly error: unknown } | undefined;
   const tasks: Promise<void>[] = [];
+  let prewarmedWorker: HtmlFrameCaptureWorker | undefined = firstWorker;
+
+  const captureFromWorker = async (
+    worker: HtmlFrameCaptureWorker,
+    frame: number,
+    transparent: boolean,
+    lastRaw: { bytes: Uint8Array | undefined },
+  ): Promise<Uint8Array> => {
+    if (useRawRgba && worker.captureRaw !== undefined && input.staged.awaitRawFrame !== undefined) {
+      const token = randomUUID();
+      const uploadUrl = new URL(`/__hypit_capture/${token}`, input.staged.url).href;
+      const result = await worker.captureRaw(frame, transparent, uploadUrl, signal);
+      if (result.repeated && lastRaw.bytes !== undefined) {
+        return lastRaw.bytes;
+      }
+      const bytes = await input.staged.awaitRawFrame(token, signal);
+      lastRaw.bytes = bytes;
+      return bytes;
+    }
+    return await worker.capture(frame, transparent, signal);
+  };
+
   const launch = (): void => {
     active += 1;
-    initializing += 1;
-    let stillInitializing = true;
+    const reused = prewarmedWorker;
+    prewarmedWorker = undefined;
+    if (reused === undefined) initializing += 1;
+    let stillInitializing = reused === undefined;
     const task = (async () => {
       const launched = performance.now();
-      let worker: Awaited<ReturnType<typeof input.backend.createWorker>> | undefined;
+      let worker: HtmlFrameCaptureWorker | undefined = reused;
+      const lastRaw: { bytes: Uint8Array | undefined } = { bytes: undefined };
       try {
-        worker = await input.backend.createWorker(input.request, input.staged, { ...input.options, signal });
-        startupMs = Math.max(startupMs, performance.now() - launched);
-        initializing -= 1;
-        stillInitializing = false;
+        if (worker === undefined) {
+          worker = await input.backend.createWorker(input.request, input.staged, { ...input.options, signal });
+          startupMs = Math.max(startupMs, performance.now() - launched);
+          initializing -= 1;
+          stillInitializing = false;
+        }
         if (initializing === 0) concurrency.settled(performance.now());
         while (true) {
           signal.throwIfAborted();
@@ -144,7 +217,8 @@ async function frameBufferVisual(input: {
           for (let ordinal = batch.startFrame; ordinal < batch.endFrameExclusive; ordinal += 1) {
             signal.throwIfAborted();
             const frame = range.startFrame + ordinal;
-            await sink.submit(ordinal, await worker.capture(frame, input.request.picture.alpha === "straight"));
+            const bytes = await captureFromWorker(worker, frame, input.request.picture.alpha === "straight", lastRaw);
+            await sink.submit(ordinal, bytes);
             complete += 1;
             input.options.onProgress?.({ completedFrames: complete, totalFrames: frameCount });
           }
@@ -187,6 +261,16 @@ async function frameBufferVisual(input: {
     await sink.close();
     const [code] = await encoderExit;
     if (code !== 0) throw new Error(`HTML visual encoding failed (${code ?? "signal"}): ${diagnostic.trim()}`);
+    input.options.onExecutionDetail?.({
+      capture: useRawRgba ? "raw-rgba" : "frame-buffer",
+      encoder: input.encoder,
+      hardwareEncoder: input.hardwareEncoder,
+      ...(gpuInfo === undefined ? {} : {
+        gpuRenderer: gpuInfo.renderer,
+        hardwareGpu: gpuInfo.hardwareAccelerated,
+      }),
+      ...(input.fallbackReason === undefined ? {} : { fallbackReason: input.fallbackReason }),
+    });
     const information = await stat(input.destination);
     return {
       resource: { address: input.destination, mediaType: "video/mp4", size: information.size },
@@ -194,8 +278,39 @@ async function frameBufferVisual(input: {
       width: input.request.program.canvas.width, height: input.request.program.canvas.height,
     };
   } finally {
+    if (prewarmedWorker !== undefined) await prewarmedWorker.close().catch(() => undefined);
     signal.removeEventListener("abort", abort);
     if (ffmpeg.exitCode === null && ffmpeg.signalCode === null) ffmpeg.kill("SIGTERM");
+  }
+}
+
+async function frameBufferVisual(input: {
+  readonly backend: Extract<HtmlCaptureBackend, { readonly mode: "frame-buffer" }>;
+  readonly request: HtmlRasterRequest;
+  readonly staged: StagedHtmlProgram;
+  readonly destination: string;
+  readonly options: LocalHtmlRenderOptions;
+}): Promise<RenderedVisual> {
+  const ffmpegPath = input.options.ffmpegPath ?? "ffmpeg";
+  const probed = input.options.videoEncoder !== undefined
+    ? { encoder: input.options.videoEncoder, hardware: input.options.videoEncoder !== "libx264" }
+    : await probeLocalVideoEncoder(ffmpegPath);
+  try {
+    return await runFrameBufferEncodeAttempt({
+      ...input,
+      encoder: probed.encoder,
+      hardwareEncoder: probed.hardware,
+    });
+  } catch (error) {
+    if (!probed.hardware || input.options.signal?.aborted) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    await rm(input.destination, { force: true }).catch(() => undefined);
+    return await runFrameBufferEncodeAttempt({
+      ...input,
+      encoder: "libx264",
+      hardwareEncoder: false,
+      fallbackReason: `${probed.encoder} failed, fell back to libx264: ${reason}`,
+    });
   }
 }
 
@@ -206,12 +321,16 @@ export async function renderHtmlVisualLocally(input: {
   readonly options?: LocalHtmlRenderOptions;
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  return await staged(input.request.program, [range], input.options ?? {}, async (files) => input.backend.mode === "encoded-stream"
+  const effectiveOptions: LocalHtmlRenderOptions = {
+    sourceFormat: "rgba",
+    ...input.options,
+  };
+  return await staged(input.request.program, [range], effectiveOptions, async (files) => input.backend.mode === "encoded-stream"
     ? await input.backend.renderVisual(input.request, files, input.destination, {
-        ffmpegPath: input.options?.ffmpegPath ?? "ffmpeg", ...input.options,
+        ffmpegPath: effectiveOptions.ffmpegPath ?? "ffmpeg", ...effectiveOptions,
       })
     : await frameBufferVisual({ backend: input.backend, request: input.request, staged: files,
-        destination: input.destination, options: input.options ?? {} }));
+        destination: input.destination, options: effectiveOptions }));
 }
 
 export async function captureHtmlFrameLocally(input: {

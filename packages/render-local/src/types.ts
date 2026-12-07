@@ -1,4 +1,6 @@
 import type { HtmlFrameRequest, HtmlRasterRequest, RenderedVisual } from "@hypit/picture-program";
+import type { HtmlVideoCaptureMode, HtmlVideoEncoder } from "@hypit/picture-program/video";
+import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
 
 export type HtmlRenderProgress = {
@@ -10,6 +12,15 @@ export type HtmlSourceFrameIndexReader = (
   input: Parameters<typeof indexLocalVideoFrames>[0], sourceVersion?: string,
 ) => ReturnType<typeof indexLocalVideoFrames>;
 
+export type HtmlVisualExecutionTelemetry = {
+  readonly capture: HtmlVideoCaptureMode;
+  readonly encoder: HtmlVideoEncoder;
+  readonly hardwareEncoder: boolean;
+  readonly gpuRenderer?: string;
+  readonly hardwareGpu?: boolean;
+  readonly fallbackReason?: string;
+};
+
 export type LocalHtmlRenderOptions = {
   readonly ffmpegPath?: string;
   readonly ffprobePath?: string;
@@ -19,9 +30,13 @@ export type LocalHtmlRenderOptions = {
   readonly maxDecodedSourceBytes?: number;
   readonly maxPreviewFrameBytes?: number;
   readonly previewOperationTimeoutMs?: number;
+  readonly sourceFormat?: "png" | "rgba";
+  readonly videoEncoder?: HtmlVideoEncoder;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;
+  readonly onGpuObserved?: (info: GpuRendererInfo) => void;
+  readonly onExecutionDetail?: (detail: HtmlVisualExecutionTelemetry) => void;
 };
 
 export type StagedHtmlFiles = {
@@ -37,12 +52,23 @@ export type StagedHtmlFiles = {
 
 export type StagedHtmlProgram = StagedHtmlFiles & {
   readonly url: string;
+  readonly sourceFormat?: "png" | "rgba";
+  /** Register an expected raw RGBA frame upload over local loopback HTTP and resolve its binary payload. */
+  readonly awaitRawFrame?: (token: string, signal?: AbortSignal) => Promise<Buffer>;
 };
 
 export type HtmlFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
   readonly update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => Promise<void>;
   readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
+  /** Zero-PNG fast path: render into WebGL2 FBO and upload raw RGBA binary directly over local HTTP. */
+  readonly captureRaw?: (
+    frame: number,
+    transparent: boolean,
+    uploadUrl: string,
+    signal?: AbortSignal,
+  ) => Promise<{ readonly repeated: boolean }>;
+  readonly gpuInfo?: GpuRendererInfo;
   readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;
 };

@@ -1,0 +1,252 @@
+import { execFile } from "node:child_process";
+import { constants, existsSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import type { HtmlRasterRequest } from "@hypit/picture-program";
+import type { HtmlVideoEncoder } from "@hypit/picture-program/video";
+
+const execFileAsync = promisify(execFile);
+
+export type GpuRendererInfo = {
+  readonly vendor: string;
+  readonly renderer: string;
+  readonly hardwareAccelerated: boolean;
+};
+
+export type ProbedVideoEncoder = {
+  readonly encoder: HtmlVideoEncoder;
+  readonly hardware: boolean;
+};
+
+const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
+const hardwareCq: Record<HtmlRasterRequest["quality"], number> = { draft: 26, standard: 21, high: 17 };
+const hardwareBitrate1080p30: Record<HtmlRasterRequest["quality"], number> = {
+  draft: 6_000_000,
+  standard: 14_000_000,
+  high: 26_000_000,
+};
+
+async function isExecutableFile(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false;
+    await access(path, process.platform === "win32" ? constants.F_OK : constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function candidateChromiumPaths(): readonly string[] {
+  if (process.platform === "darwin") {
+    return [
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ];
+  }
+  if (process.platform === "win32") {
+    const programFiles = process.env.ProgramFiles ?? "C:\\Program Files";
+    const programFilesX86 = process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)";
+    const localAppData = process.env.LOCALAPPDATA ?? "";
+    return [
+      join(programFiles, "Google", "Chrome", "Application", "chrome.exe"),
+      join(programFilesX86, "Google", "Chrome", "Application", "chrome.exe"),
+      ...(localAppData ? [join(localAppData, "Google", "Chrome", "Application", "chrome.exe")] : []),
+      join(programFilesX86, "Microsoft", "Edge", "Application", "msedge.exe"),
+      join(programFiles, "Microsoft", "Edge", "Application", "msedge.exe"),
+      join(programFiles, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+    ];
+  }
+  return [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/microsoft-edge",
+    "/snap/bin/chromium",
+  ];
+}
+
+let cachedDefaultChromium: Promise<string> | undefined;
+
+/** Discover a usable Chromium-family browser across macOS, Windows (Chrome/Edge), and Linux. */
+export async function resolveDefaultChromiumPath(explicitPath?: string): Promise<string> {
+  if (explicitPath !== undefined && explicitPath.trim().length > 0) return explicitPath.trim();
+  cachedDefaultChromium ??= (async () => {
+    const candidates = candidateChromiumPaths();
+    for (const candidate of candidates) {
+      if (await isExecutableFile(candidate)) return candidate;
+    }
+    return candidates[0]!;
+  })();
+  return await cachedDefaultChromium;
+}
+
+/** Platform-tuned GPU acceleration flags for headless Chromium rendering. */
+export function chromiumGpuLaunchArgs(): readonly string[] {
+  const base = ["--disable-gpu-vsync", "--disable-frame-rate-limit"];
+  if (process.platform === "darwin") {
+    return ["--use-gl=angle", "--use-angle=metal", ...base];
+  }
+  if (process.platform === "win32") {
+    return ["--use-gl=angle", "--use-angle=d3d11", ...base];
+  }
+  return base;
+}
+
+function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {
+  if (process.platform === "darwin") {
+    return ["h264_videotoolbox", "libx264"];
+  }
+  if (process.platform === "win32") {
+    return ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "libx264"];
+  }
+  return ["h264_nvenc", "h264_vaapi", "libx264"];
+}
+
+async function testEncoder(ffmpegPath: string, encoder: HtmlVideoEncoder): Promise<boolean> {
+  if (encoder === "h264_vaapi" && !existsSync("/dev/dri/renderD128")) return false;
+  const args = encoder === "h264_vaapi"
+    ? [
+        "-hide_banner", "-loglevel", "error",
+        "-vaapi_device", "/dev/dri/renderD128",
+        "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04:r=25",
+        "-vf", "format=nv12,hwupload",
+        "-frames:v", "1", "-c:v", "h264_vaapi", "-f", "null", "-",
+      ]
+    : [
+        "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=black:s=64x64:d=0.04:r=25",
+        "-frames:v", "1", "-pix_fmt", "yuv420p",
+        "-c:v", encoder,
+        ...(encoder === "h264_videotoolbox" ? ["-allow_sw", "0"] : []),
+        "-f", "null", "-",
+      ];
+  try {
+    await execFileAsync(ffmpegPath, args, { timeout: 5_000, windowsHide: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const probedEncoders = new Map<string, Promise<ProbedVideoEncoder>>();
+
+/** Run a fast cached 64x64 1-frame live probe to find the best real H.264 encoder on this host. */
+export function probeLocalVideoEncoder(ffmpegPath: string): Promise<ProbedVideoEncoder> {
+  const existing = probedEncoders.get(ffmpegPath);
+  if (existing !== undefined) return existing;
+  const probe = (async (): Promise<ProbedVideoEncoder> => {
+    for (const candidate of candidateEncodersForPlatform()) {
+      if (candidate === "libx264") return { encoder: "libx264", hardware: false };
+      if (await testEncoder(ffmpegPath, candidate)) {
+        return { encoder: candidate, hardware: true };
+      }
+    }
+    return { encoder: "libx264", hardware: false };
+  })();
+  probedEncoders.set(ffmpegPath, probe);
+  return probe;
+}
+
+export type BuiltH264EncoderArgs = {
+  readonly inputArgs: readonly string[];
+  readonly outputArgs: readonly string[];
+};
+
+/** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
+export function buildLocalH264EncoderArgs(input: {
+  readonly encoder: HtmlVideoEncoder;
+  readonly quality: HtmlRasterRequest["quality"];
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+}): BuiltH264EncoderArgs {
+  const scaleFactor = Math.max(0.25, (input.width * input.height) / (1920 * 1080) * (Math.max(1, input.fps) / 30));
+  const bitrate = Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[input.quality] * scaleFactor)));
+  const colorTags = [
+    "-colorspace", "bt709",
+    "-color_primaries", "bt709",
+    "-color_trc", "iec61966-2-1",
+    "-color_range", "tv",
+    "-movflags", "+faststart",
+  ];
+  const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709";
+
+  switch (input.encoder) {
+    case "h264_videotoolbox":
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "h264_videotoolbox", "-profile:v", "high",
+          "-b:v", String(bitrate),
+          "-maxrate", String(Math.round(bitrate * 1.5)),
+          "-bufsize", String(bitrate * 2),
+          "-allow_sw", "0", "-realtime", "0",
+          ...colorTags,
+        ],
+      };
+    case "h264_nvenc":
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "hq",
+          "-rc", "vbr", "-cq", String(hardwareCq[input.quality]), "-b:v", "0",
+          "-profile:v", "high",
+          ...colorTags,
+        ],
+      };
+    case "h264_amf":
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "h264_amf", "-quality", "balanced",
+          "-rc", "cqp", "-qp_i", String(hardwareCq[input.quality]), "-qp_p", String(hardwareCq[input.quality]),
+          ...colorTags,
+        ],
+      };
+    case "h264_qsv":
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "h264_qsv", "-preset", "medium",
+          "-global_quality", String(hardwareCq[input.quality]),
+          ...colorTags,
+        ],
+      };
+    case "h264_mf":
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "h264_mf", "-b:v", String(bitrate),
+          ...colorTags,
+        ],
+      };
+    case "h264_vaapi":
+      return {
+        inputArgs: ["-vaapi_device", "/dev/dri/renderD128"],
+        outputArgs: [
+          "-vf", `${colorFilter},format=nv12,hwupload`,
+          "-c:v", "h264_vaapi", "-qp", String(hardwareCq[input.quality]),
+          ...colorTags,
+        ],
+      };
+    default:
+      return {
+        inputArgs: [],
+        outputArgs: [
+          "-vf", colorFilter, "-pix_fmt", "yuv420p",
+          "-c:v", "libx264", "-preset", "fast", "-crf", String(h264Crf[input.quality]),
+          "-x264-params", "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:fullrange=off",
+          ...colorTags,
+        ],
+      };
+  }
+}

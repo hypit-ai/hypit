@@ -16,6 +16,20 @@ const qualities = [
   { value: "high", zh: "高", en: "High" },
 ] as const;
 const rendererLabels = { chromium: "Chromium", electron: "Electron" } as const;
+const encoderLabels: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
+  webcodecs: { zh: "WebCodecs 硬件编码", en: "WebCodecs hardware" },
+  h264_videotoolbox: { zh: "VideoToolbox 硬件编码", en: "VideoToolbox hardware" },
+  h264_nvenc: { zh: "NVENC 硬件编码", en: "NVENC hardware" },
+  h264_amf: { zh: "AMF 硬件编码", en: "AMF hardware" },
+  h264_qsv: { zh: "QuickSync 硬件编码", en: "QuickSync hardware" },
+  h264_vaapi: { zh: "VAAPI 硬件编码", en: "VAAPI hardware" },
+  h264_mf: { zh: "MediaFoundation 硬件编码", en: "MediaFoundation hardware" },
+  libx264: { zh: "libx264 软件编码", en: "libx264 software" },
+};
+function formatEncoderLabel(encoder: string): string {
+  const entry = encoderLabels[encoder];
+  return entry ? localize(entry.zh, entry.en) : encoder;
+}
 
 function deliveryAction(action: NleStudioActionObservation): NleStudioDeliveryActionObservation {
   if (action.kind !== "delivery") throw new Error(localize("Studio 返回了意外的操作类型。", "Studio returned an unexpected action type."));
@@ -128,8 +142,27 @@ export function ExportVideo({
     : progress?.phase === "mux" ? localize("正在封装 MP4", "Muxing MP4") : localize("正在准备导出", "Preparing export");
   const error = failure || (action?.state === "failed" && action.diagnostic);
   const execution = action?.state === "complete" ? action.result.execution : undefined;
-  const executionLabel = execution === undefined ? undefined
-    : `${rendererLabels[execution.renderer]} · ${execution.encoder === "webcodecs" ? "WebCodecs" : "FFmpeg"} ${localize("编码", "encoding")}`;
+  const hardwareSummary = delivery.hardware === undefined ? undefined : [
+    formatEncoderLabel(delivery.hardware.videoEncoder),
+    delivery.hardware.gpuRenderer
+      ? (delivery.hardware.hardwareGpu === false
+          ? localize(`⚠️ 软件渲染 (${delivery.hardware.gpuRenderer})`, `⚠️ Software GPU (${delivery.hardware.gpuRenderer})`)
+          : delivery.hardware.gpuRenderer)
+      : undefined,
+  ].filter(Boolean).join(" · ");
+  const executionLabel = execution === undefined ? undefined : [
+    rendererLabels[execution.renderer],
+    execution.capture === "shared-texture"
+      ? localize("GPU 共享纹理", "Shared GPU texture")
+      : execution.capture === "raw-rgba"
+        ? localize("原始帧直传", "Raw RGBA stream")
+        : localize("截图帧缓冲", "Frame buffer"),
+    formatEncoderLabel(execution.encoder),
+    execution.hardwareGpu === false
+      ? localize("⚠️ 软件渲染", "⚠️ Software GPU")
+      : execution.gpuRenderer,
+    execution.throughputFps !== undefined ? `${execution.throughputFps.toFixed(1)} fps` : undefined,
+  ].filter(Boolean).join(" · ");
   const progressLabel = visual === undefined ? undefined
     : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
   return <Dialog.Root>
@@ -161,6 +194,7 @@ export function ExportVideo({
             const selected = delivery.renderers.find(option => option.renderer === value && option.state === "available");
             if (selected !== undefined) setRenderer(selected.renderer);
           }}/></Row>
+        {hardwareSummary && !executionLabel && <p className="nle-export-hardware" role="note">{localize("硬件加速：", "Acceleration: ")}{hardwareSummary}</p>}
         {(validation || error) && <p role="alert">{validation || error}</p>}
         {(starting || pending) && <div className="nle-export-progress">
           <div className="nle-export-progress-label">

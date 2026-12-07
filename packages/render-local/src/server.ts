@@ -17,19 +17,97 @@ function stagedPath(root: string, pathname: string): string | undefined {
   return path === root || path.startsWith(boundary) ? path : undefined;
 }
 
-/** Serve one request-local Programme and its explicitly selected resources with byte ranges. */
+/** Serve one request-local Programme, prepared source frames (PNG or raw RGBA), and receive raw frame uploads. */
 export async function serveHtmlProgram(root: string, sourceFrames?: {
   readonly read: (source: string, outputFrame: number, signal?: AbortSignal) => Promise<{
     readonly stream: Readable;
     readonly size: number;
+    readonly contentType?: string;
+    readonly width?: number;
+    readonly height?: number;
     readonly release: () => Promise<void>;
   }>;
   readonly close: () => Promise<void>;
-}, referencedArtifacts?: ReadonlyMap<string, string>): Promise<{ readonly url: string; close(): Promise<void> }> {
+}, referencedArtifacts?: ReadonlyMap<string, string>): Promise<{
+  readonly url: string;
+  readonly awaitRawFrame: (token: string, signal?: AbortSignal) => Promise<Buffer>;
+  close(): Promise<void>;
+}> {
+  const pendingUploads = new Map<string, {
+    readonly resolve: (bytes: Buffer) => void;
+    readonly reject: (error: unknown) => void;
+  }>();
+  const receivedUploads = new Map<string, Buffer>();
+
+  const awaitRawFrame = (token: string, signal?: AbortSignal): Promise<Buffer> => {
+    const arrived = receivedUploads.get(token);
+    if (arrived !== undefined) {
+      receivedUploads.delete(token);
+      return Promise.resolve(arrived);
+    }
+    signal?.throwIfAborted();
+    return new Promise<Buffer>((resolve, reject) => {
+      const abort = () => {
+        pendingUploads.delete(token);
+        reject(signal?.reason ?? new Error("Raw frame capture aborted."));
+      };
+      const entry = {
+        resolve: (bytes: Buffer) => {
+          signal?.removeEventListener("abort", abort);
+          resolve(bytes);
+        },
+        reject: (error: unknown) => {
+          signal?.removeEventListener("abort", abort);
+          reject(error);
+        },
+      };
+      pendingUploads.set(token, entry);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  };
+
   const server = createServer(async (request, response) => {
     try {
       const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
-      const preparedSource = /^\/__hypit_source\/([^/]+)\/([0-9]+)\.png$/u.exec(pathname);
+      if (request.method === "POST") {
+        const uploadMatch = /^\/__hypit_capture\/([^/]+)$/u.exec(pathname);
+        if (uploadMatch === null) { response.writeHead(404).end(); return; }
+        const token = uploadMatch[1]!;
+        const expectedLength = Number(request.headers["content-length"]);
+        let bytes: Buffer;
+        if (Number.isSafeInteger(expectedLength) && expectedLength > 0 && expectedLength <= 128 * 1024 * 1024) {
+          const out = Buffer.allocUnsafe(expectedLength);
+          let offset = 0;
+          for await (const chunk of request) {
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            if (offset + buf.length > expectedLength) {
+              const overflow = Buffer.concat([out.subarray(0, offset), buf]);
+              offset = overflow.length;
+              bytes = overflow;
+              break;
+            }
+            buf.copy(out, offset);
+            offset += buf.length;
+          }
+          bytes ??= offset === expectedLength ? out : out.subarray(0, offset);
+        } else {
+          const chunks: Buffer[] = [];
+          for await (const chunk of request) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+        }
+        const waiter = pendingUploads.get(token);
+        if (waiter !== undefined) {
+          pendingUploads.delete(token);
+          waiter.resolve(bytes);
+        } else {
+          receivedUploads.set(token, bytes);
+        }
+        response.writeHead(204).end();
+        return;
+      }
+      const preparedSource = /^\/__hypit_source\/([^/]+)\/([0-9]+)\.(png|rgba)$/u.exec(pathname);
       if (preparedSource !== null) {
         if (sourceFrames === undefined) { response.writeHead(404).end(); return; }
         const controller = new AbortController();
@@ -48,7 +126,14 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
           await frame.release();
           return;
         }
-        response.writeHead(200, { "Content-Type": "image/png", "Content-Length": frame.size, "Cache-Control": "no-store" });
+        const headers: Record<string, string | number> = {
+          "Content-Type": frame.contentType ?? (preparedSource[3] === "rgba" ? "application/octet-stream" : "image/png"),
+          "Content-Length": frame.size,
+          "Cache-Control": "no-store",
+        };
+        if (frame.width !== undefined) headers["X-Hypit-Width"] = frame.width;
+        if (frame.height !== undefined) headers["X-Hypit-Height"] = frame.height;
+        response.writeHead(200, headers);
         let complete = false;
         response.once("finish", () => { complete = true; void frame.release(); });
         response.once("close", () => {
@@ -97,7 +182,12 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
   if (address === null || typeof address === "string") throw new Error("HTML Programme server did not bind a TCP port.");
   return {
     url: `http://127.0.0.1:${address.port}/`,
+    awaitRawFrame,
     close: async () => {
+      const closedError = new Error("HTML Programme server closed.");
+      for (const waiter of pendingUploads.values()) waiter.reject(closedError);
+      pendingUploads.clear();
+      receivedUploads.clear();
       await new Promise<void>((resolveClose, reject) => {
         server.close((error) => error ? reject(error) : resolveClose());
         server.closeAllConnections();

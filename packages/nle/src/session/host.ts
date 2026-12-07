@@ -133,6 +133,17 @@ const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<
   motion: { ".webm": "video/webm", ".mp4": "video/mp4" },
 };
 
+const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
+
+/** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
+function projectDeliveryService(project: ProjectHost, executor: HtmlVideoExecutor): NleDeliveryService {
+  const existing = sharedDeliveryServices.get(project);
+  if (existing !== undefined) return existing;
+  const service = openNleDeliveryService({ host: project, executor });
+  sharedDeliveryServices.set(project, service);
+  return service;
+}
+
 export type OpenNleStudioProductSessionOptions = {
   readonly project: ProjectHost;
   readonly document: string;
@@ -143,6 +154,8 @@ export type OpenNleStudioProductSessionOptions = {
   readonly mediaImport?: NleStudioMediaImportPort;
   readonly assertMediaUnused?: AssertMediaUnused;
   readonly delivery?: NleDeliveryService;
+  /** True only when the session exclusively owns the delivery service lifetime (default false for shared project delivery). */
+  readonly ownsDelivery?: boolean;
 };
 
 export type NleStudioProductInput = {
@@ -205,6 +218,7 @@ export class NleStudioProductSession {
   readonly #mediaImport: NleStudioMediaImportPort | undefined;
   readonly #assertMediaUnused: AssertMediaUnused | undefined;
   readonly #delivery: NleDeliveryService | undefined;
+  readonly #ownsDelivery: boolean;
   readonly #mediaResources = new Map<string, Promise<ProjectHostResource>>();
   readonly #mediaTokens = new Set<string>();
   readonly #catalogResources = new Map<string, string>();
@@ -241,6 +255,7 @@ export class NleStudioProductSession {
     mediaImport: NleStudioMediaImportPort | undefined;
     assertMediaUnused: AssertMediaUnused | undefined;
     delivery: NleDeliveryService | undefined;
+    ownsDelivery: boolean;
   }) {
     this.#project = value.project;
     this.#context = value.context;
@@ -278,6 +293,7 @@ export class NleStudioProductSession {
     this.#mediaImport = value.mediaImport;
     this.#assertMediaUnused = value.assertMediaUnused;
     this.#delivery = value.delivery;
+    this.#ownsDelivery = value.ownsDelivery;
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
       if (change.kind !== "savepoint") {
         this.#updateEditingContext(this.#projectLease.service.snapshot().project);
@@ -374,6 +390,7 @@ export class NleStudioProductSession {
         mediaImport: options.mediaImport,
         assertMediaUnused: options.assertMediaUnused,
         delivery: options.delivery,
+        ownsDelivery: options.ownsDelivery === true,
       });
     } catch (error) {
       projectLease.close();
@@ -1825,7 +1842,7 @@ export class NleStudioProductSession {
     this.#deliveryHandles.clear();
     this.#listeners.clear();
     this.#surface.close();
-    this.#delivery?.close();
+    if (this.#ownsDelivery) this.#delivery?.close();
     try {
       await Promise.all([this.#preview?.close(), this.#renderedPreviews?.close(), this.#renderedAudio?.close(),
         this.programme?.close(), this.#mediaViews?.close()]);
@@ -1900,25 +1917,17 @@ export function createNleStudioProductProvider(
           return { reference: result.reference };
         },
       };
-      const delivery = options.deliveryExecutor === undefined ? undefined : openNleDeliveryService({
-        host: project,
-        executor: options.deliveryExecutor,
+      const delivery = options.deliveryExecutor === undefined ? undefined : projectDeliveryService(project, options.deliveryExecutor);
+      return await openNleStudioProductSession({
+        project,
+        document: selected.document,
+        ...(options.frameExecutor === undefined ? {} : { frameExecutor: options.frameExecutor }),
+        ...(options.deliveryExecutor === undefined ? {} : { playbackExecutor: options.deliveryExecutor }),
+        mediaTools: options.mediaTools ?? {},
+        ...(mediaImport === undefined ? {} : { mediaImport }),
+        ...(options.assertMediaUnused === undefined ? {} : { assertMediaUnused: options.assertMediaUnused }),
+        ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
       });
-      try {
-        return await openNleStudioProductSession({
-          project,
-          document: selected.document,
-          ...(options.frameExecutor === undefined ? {} : { frameExecutor: options.frameExecutor }),
-          ...(options.deliveryExecutor === undefined ? {} : { playbackExecutor: options.deliveryExecutor }),
-          mediaTools: options.mediaTools ?? {},
-          ...(mediaImport === undefined ? {} : { mediaImport }),
-          ...(options.assertMediaUnused === undefined ? {} : { assertMediaUnused: options.assertMediaUnused }),
-          ...(delivery === undefined ? {} : { delivery }),
-        });
-      } catch (error) {
-        delivery?.close();
-        throw error;
-      }
     },
   };
 }

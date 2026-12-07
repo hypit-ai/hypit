@@ -76,6 +76,26 @@ export interface HtmlSourceFrames {
 
 export type HtmlVideoRenderer = "chromium" | "electron";
 
+export type HtmlVideoCaptureMode = "shared-texture" | "raw-rgba" | "frame-buffer";
+
+export type HtmlVideoEncoder =
+  | "webcodecs"
+  | "h264_videotoolbox"
+  | "h264_nvenc"
+  | "h264_amf"
+  | "h264_qsv"
+  | "h264_vaapi"
+  | "h264_mf"
+  | "libx264";
+
+export type HtmlVideoHardwareProfile = {
+  readonly platform: string;
+  readonly videoEncoder: HtmlVideoEncoder;
+  readonly hardwareEncoder: boolean;
+  readonly gpuRenderer?: string;
+  readonly hardwareGpu?: boolean;
+};
+
 export type HtmlVideoRendererAvailability = { readonly renderer: HtmlVideoRenderer } & (
   | { readonly state: "available" }
   | { readonly state: "unavailable"; readonly diagnostic: string }
@@ -84,12 +104,19 @@ export type HtmlVideoRendererAvailability = { readonly renderer: HtmlVideoRender
 export type HtmlVideoCapabilities = {
   readonly renderers: readonly HtmlVideoRendererAvailability[];
   readonly defaultRenderer?: HtmlVideoRenderer;
+  readonly hardware?: HtmlVideoHardwareProfile;
 };
 
-export type HtmlVideoExecutionReport =
-  | { readonly renderer: "chromium"; readonly capture: "frame-buffer"; readonly encoder: "libx264" }
-  | { readonly renderer: "electron"; readonly capture: "shared-texture"; readonly encoder: "webcodecs" }
-  | { readonly renderer: "electron"; readonly capture: "frame-buffer"; readonly encoder: "libx264"; readonly fallbackReason: string };
+export type HtmlVideoExecutionReport = {
+  readonly renderer: HtmlVideoRenderer;
+  readonly capture: HtmlVideoCaptureMode;
+  readonly encoder: HtmlVideoEncoder;
+  readonly hardwareEncoder?: boolean;
+  readonly gpuRenderer?: string;
+  readonly hardwareGpu?: boolean;
+  readonly throughputFps?: number;
+  readonly fallbackReason?: string;
+};
 
 export type HtmlVideoExecutionResult = {
   readonly resource: MediaResource;

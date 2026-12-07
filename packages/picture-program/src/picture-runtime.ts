@@ -20,7 +20,8 @@ ${pictureSpaceRuntime}
 ${pictureCompositorRuntime}
 const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
-Object.defineProperty(window,'__hypitUsePreparedSourceFrames',{configurable:false,writable:false,value:base=>{if(typeof base!=='string'||base.length===0)throw new Error('Prepared Source Frame base is invalid.');preparedSourceFrameBase=base.replace(/\\\/$/u,'');}});
+let preparedSourceFrameFormat='png';
+Object.defineProperty(window,'__hypitUsePreparedSourceFrames',{configurable:false,writable:false,value:(base,format)=>{if(typeof base!=='string'||base.length===0)throw new Error('Prepared Source Frame base is invalid.');preparedSourceFrameBase=base.replace(/\\\/$/u,'');preparedSourceFrameFormat=format==='rgba'?'rgba':'png';}});
 const spans=element=>(element&&state.document.spans[element.id]||[]).map(span=>({start:span.startFrame,end:span.endFrameExclusive}));
 let contributions=[...document.querySelectorAll('[data-hypit-element-id]')].map(element=>({element,spans:spans(element)}));
 // Page-owned interval lookup; preserve declaration order for component callbacks.
@@ -141,6 +142,27 @@ async function drawSourceFrame(entry,frame,signal){
   if(preparedSourceFrameBase===undefined){
     if(entry.element.hasAttribute('src'))await seekVideo(entry.element,seconds(sample.position),signal);
     entry.currentFrameSource=entry.element;
+    return;
+  }
+  if(preparedSourceFrameFormat==='rgba'){
+    const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.rgba';
+    if(entry.preparedUrl===url&&entry.currentFrameSource&&entry.currentFrameSource.kind==='rgba'){
+      return;
+    }
+    const response=await fetch(url,{signal});
+    if(!response.ok)throw new Error('Cannot prepare source frame '+entry.id+' at '+frame+'.');
+    const width=Number(response.headers.get('x-hypit-width'));
+    const height=Number(response.headers.get('x-hypit-height'));
+    if(!Number.isSafeInteger(width)||width<=0||!Number.isSafeInteger(height)||height<=0){
+      throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' is missing dimensions.');
+    }
+    const pixels=new Uint8Array(await response.arrayBuffer());
+    signal.throwIfAborted();
+    if(pixels.byteLength!==width*height*4){
+      throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' byte length mismatch.');
+    }
+    entry.preparedUrl=url;
+    entry.currentFrameSource={kind:'rgba',width,height,pixels};
     return;
   }
   const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';
@@ -647,6 +669,8 @@ function installStyles(){
 installStyles();
 installTransforms();
 function applyProgramUpdate(update){
+  lastCapturedStaticKey=null;
+  lastCapturedTransparent=null;
   if(update.baseRevision!==installedRevision||!Number.isSafeInteger(update.revision)||update.revision<=installedRevision)
     throw new Error('HTML Program update base does not match installed revision '+installedRevision+'.');
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
@@ -762,9 +786,33 @@ function applyProgramUpdate(update){
   return {revision:installedRevision};
 }
 let captureController;
+let lastCapturedStaticKey=null;
+let lastCapturedTransparent=null;
+async function prepareFrameForCapture(frame,signal){
+  showFrame(frame);
+  signal.throwIfAborted();
+  await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
+  signal.throwIfAborted();
+  const activeEntries=activeRenders(frame);
+  const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
+  if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
+  signal.throwIfAborted();
+  for(const entry of activeEntries)renderEntry(entry,frame);
+  const results=await Promise.allSettled([
+    ...frameEvents(frame,signal).map(value=>waitForFrame(value,signal)),
+    ...videos.map(entry=>drawSourceFrame(entry,frame,signal))
+  ]);
+  signal.throwIfAborted();
+  const failed=results.find(result=>result.status==='rejected');
+  if(failed)throw failed.reason;
+  await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
+  signal.throwIfAborted();
+  checkVisual();
+}
 window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
+  getGpuInfo(){return getCompositor().getGpuInfo();},
   pausePlayback(){for(const entry of videos)pauseVideo(entry);},
   seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false,true);},
   playFrame(frame,options,signal){return presentFrame(frame,options,signal,true,true);},
@@ -778,26 +826,37 @@ window.__hypitFrameProgram={
     captureController=controller;
     const signal=controller.signal;
     try{
-      showFrame(frame);
-      signal.throwIfAborted();
-      await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
-      signal.throwIfAborted();
-      const activeEntries=activeRenders(frame);
-      const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
-      if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
-      signal.throwIfAborted();
-      for(const entry of activeEntries)renderEntry(entry,frame);
-      const results=await Promise.allSettled([
-        ...frameEvents(frame,signal).map(value=>waitForFrame(value,signal)),
-        ...videos.map(entry=>drawSourceFrame(entry,frame,signal))
-      ]);
-      signal.throwIfAborted();
-      const failed=results.find(result=>result.status==='rejected');
-      if(failed)throw failed.reason;
-      await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
-      signal.throwIfAborted();
-      checkVisual();
+      await prepareFrameForCapture(frame,signal);
       await getCompositor().renderFrame(frame,signal,options?.density??1);
+    }finally{
+      if(captureController===controller)captureController=undefined;
+    }
+  },
+  async captureFrameTo(frame,uploadUrl,transparent){
+    assertFrame(frame);
+    const controller=new AbortController();
+    captureController=controller;
+    const signal=controller.signal;
+    try{
+      const comp=getCompositor();
+      const staticKey=comp.staticSignatureAt(frame);
+      if(staticKey!==null&&staticKey===lastCapturedStaticKey&&lastCapturedTransparent===Boolean(transparent)
+        &&activeRenders(frame).length===0&&!videos.some(entry=>entry.frames[frame]!=null)){
+        return {repeated:true,width:state.canvas.width,height:state.canvas.height};
+      }
+      await prepareFrameForCapture(frame,signal);
+      const {pixels,width,height}=await comp.renderFrameRgba(frame,signal,Boolean(transparent));
+      signal.throwIfAborted();
+      const response=await fetch(uploadUrl,{
+        method:'POST',
+        headers:{'content-type':'application/octet-stream'},
+        body:pixels,
+        signal,
+      });
+      if(!response.ok)throw new Error('Failed to upload captured frame '+frame+' ('+response.status+').');
+      lastCapturedStaticKey=staticKey;
+      lastCapturedTransparent=Boolean(transparent);
+      return {repeated:false,width,height};
     }finally{
       if(captureController===controller)captureController=undefined;
     }
