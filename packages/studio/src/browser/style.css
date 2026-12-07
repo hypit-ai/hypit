@@ -401,13 +401,18 @@ body {
   width: 100%;
   max-width: 1320px;
   margin: 0 auto;
-  padding: 28px 24px 64px;
+  padding: 24px clamp(16px, 2.5vw, 24px) 56px;
   display: flex;
   flex-direction: column;
-  gap: 44px;
+  gap: 36px;
 }
 
-.home-section { display: flex; flex-direction: column; gap: 16px; }
+.home-section {
+  container: home-grid / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .home-section-head {
   display: flex;
   align-items: center;
@@ -427,16 +432,25 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.home-projects-grid {
+.home-projects-grid,
+.home-curation-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 184px), 1fr));
+  gap: 12px;
+}
+
+@container home-grid (280px <= inline-size < 380px) {
+  .home-projects-grid,
+  .home-curation-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
 }
 
 .home-project-card {
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   border: 1px solid var(--studio-border);
   background: var(--studio-surface);
@@ -473,7 +487,7 @@ body {
     var(--studio-surface-2);
 }
 .home-project-monogram span {
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 650;
   letter-spacing: 0.04em;
   color: var(--studio-text-3);
@@ -481,9 +495,9 @@ body {
 
 .home-live-pill {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  padding: 2px 7px;
+  top: 7px;
+  left: 7px;
+  padding: 2px 6px;
   border-radius: 999px;
   font-size: 10px;
   font-weight: 600;
@@ -496,8 +510,8 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 10px 10px 12px;
+  gap: 6px;
+  padding: 8px 8px 8px 10px;
 }
 .home-project-name {
   flex: 1;
@@ -510,7 +524,7 @@ body {
 .home-project-name strong {
   display: block;
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -525,6 +539,7 @@ body {
   white-space: nowrap;
 }
 .home-project-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.home-project-actions .studio-chrome-btn { width: 24px; height: 24px; }
 .home-project-card .hover-only { opacity: 0; transition: opacity 0.12s ease; }
 .home-project-card:hover .hover-only,
 .home-project-card:focus-within .hover-only { opacity: 1; }
@@ -559,12 +574,7 @@ body {
   font-weight: 550;
 }
 
-.home-curation-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 20px;
-}
-.home-curation-card { display: flex; flex-direction: column; gap: 8px; }
+.home-curation-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .home-curation-poster {
   position: relative;
   display: block;
@@ -572,7 +582,7 @@ body {
   aspect-ratio: 16 / 9;
   padding: 0;
   border: 1px solid var(--studio-border);
-  border-radius: 10px;
+  border-radius: 8px;
   overflow: hidden;
   background: #121318;
 }
@@ -580,9 +590,9 @@ body {
 .home-curation-poster:hover .curation-svg { transform: scale(1.03); }
 .home-curation-spec {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  padding: 2px 7px;
+  top: 7px;
+  right: 7px;
+  padding: 2px 6px;
   border-radius: 5px;
   font-size: 10px;
   font-weight: 550;
@@ -592,9 +602,9 @@ body {
 }
 .home-curation-cta {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  padding: 5px 10px;
+  right: 7px;
+  bottom: 7px;
+  padding: 4px 8px;
   border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
@@ -615,9 +625,17 @@ body {
   justify-content: space-between;
   gap: 8px;
   padding: 0 2px;
+  min-width: 0;
 }
-.home-curation-caption strong { font-size: 13px; font-weight: 550; }
-.home-curation-caption span { font-size: 11px; color: var(--studio-text-3); }
+.home-curation-caption strong {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-curation-caption span { flex: none; font-size: 11px; color: var(--studio-text-3); white-space: nowrap; }
 
 /* ── Settings ───────────────────────────────────────────────────────────── */
 .settings-breadcrumb { font-size: 13px; font-weight: 550; color: var(--studio-text-2); }
