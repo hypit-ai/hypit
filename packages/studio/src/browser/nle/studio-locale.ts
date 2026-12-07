@@ -13,7 +13,8 @@ function readStoredLocale(): string | undefined {
   catch { return undefined; }
 }
 
-const defaultLocale = document.documentElement.lang || "zh-CN";
+const defaultLocale = document.documentElement.lang
+  || (typeof navigator !== "undefined" && /^zh\b/i.test(navigator.language) ? "zh-CN" : "en");
 let locale = normalize(launchLocale) ?? readStoredLocale() ?? defaultLocale;
 
 function updateLocale(value: string): void {

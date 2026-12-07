@@ -9,6 +9,12 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { HomePage } from "./HomePage.js";
+import {
+  normalizeStudioLocaleSetting,
+  readBrowserLanguages,
+  resolveStudioLocale,
+  type StudioLocaleSetting,
+} from "./locale.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 
@@ -40,6 +46,7 @@ export function App() {
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
   const [prefersDark, setPrefersDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
+  const [browserLanguages, setBrowserLanguages] = useState<readonly string[]>(() => readBrowserLanguages());
 
   const route = useMemo(() => parseRoute(pathname), [pathname]);
 
@@ -72,8 +79,15 @@ export function App() {
     return () => media.removeEventListener("change", listener);
   }, []);
 
+  useEffect(() => {
+    const onLanguageChange = () => setBrowserLanguages(readBrowserLanguages());
+    window.addEventListener("languagechange", onLanguageChange);
+    return () => window.removeEventListener("languagechange", onLanguageChange);
+  }, []);
+
   const themeSetting: ApplicationTheme = app?.settings.theme ?? "system";
-  const locale = app?.settings.locale ?? "zh-CN";
+  const localeSetting: StudioLocaleSetting = normalizeStudioLocaleSetting(app?.settings.locale);
+  const locale = resolveStudioLocale(localeSetting, browserLanguages);
   const resolvedTheme = resolveTheme(themeSetting, prefersDark);
 
   useEffect(() => {
@@ -101,7 +115,7 @@ export function App() {
     void updateSettings({ theme: nextTheme }).catch(() => reload());
   }, [reload]);
 
-  const setLocale = useCallback((nextLocale: string) => {
+  const setLocale = useCallback((nextLocale: StudioLocaleSetting) => {
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, locale: nextLocale } } : prev);
     void updateSettings({ locale: nextLocale }).catch(() => reload());
   }, [reload]);
@@ -126,6 +140,8 @@ export function App() {
       <SettingsPage
         app={app}
         locale={locale}
+        localeSetting={localeSetting}
+        browserLanguages={browserLanguages}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
@@ -141,6 +157,8 @@ export function App() {
         projectId={route.projectId}
         mode={route.mode}
         locale={locale}
+        localeSetting={localeSetting}
+        browserLanguages={browserLanguages}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
@@ -153,6 +171,8 @@ export function App() {
     <HomePage
       app={app}
       locale={locale}
+      localeSetting={localeSetting}
+      browserLanguages={browserLanguages}
       onNavigate={navigate}
       onRefresh={reload}
       onSetTheme={setTheme}

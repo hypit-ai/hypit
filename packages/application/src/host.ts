@@ -137,7 +137,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     defaultProjectsDir: "",
     preferredPort: defaultApplicationPort,
     theme: "system",
-    locale: "zh-CN",
+    locale: "system",
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();

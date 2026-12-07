@@ -136,7 +136,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     defaultProjectsDir: resolve(options.defaultProjectsDir),
     preferredPort: options.preferredPort ?? defaultApplicationPort,
     theme: "system",
-    locale: "zh-CN",
+    locale: "system",
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);
