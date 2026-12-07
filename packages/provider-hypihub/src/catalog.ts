@@ -120,7 +120,7 @@ export class HypiHubModels {
     signal.throwIfAborted();
     const current = this.#read;
     if (current !== undefined && Date.now() - current.at < this.#ttl) return await waitFor(current.cards, signal);
-    const cards = this.#client.optionalJson("/models", AbortSignal.timeout(15_000)).then(catalogue => {
+    const cards = this.#client.json("/models", AbortSignal.timeout(15_000)).then(catalogue => {
       if (!Array.isArray(catalogue.data)) throw new HypiHubServiceError("hypihub-catalogue-invalid", "HypiHub returned an invalid model catalogue.");
       return catalogue.data.flatMap(item => readCard(item) ?? []);
     });

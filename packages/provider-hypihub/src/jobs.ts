@@ -4,6 +4,7 @@ import { bindProviderEndpoint, type ProviderReceipt } from "@hypit/execution/pro
 import { operationPath, verifyOffering, type HypiHubCard, type Operation, type Selection } from "./catalog.js";
 import { failed, record, rejectedSubmission, transient, type HypiHubInputs } from "./client.js";
 import { HypiHubHttpError, HypiHubServiceError, hypiHubJobFailure } from "./errors.js";
+import { HypiHubOAuthError } from "./oauth.js";
 import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
 import type { HypiHubProviderContext } from "./provider.js";
 
@@ -41,8 +42,15 @@ export function bindHypiHubJob<Request extends JsonValue>(provider: HypiHubProvi
     support: signal => provider.support(route.capability,
       { operation: route.output === "video" ? "videos" : "images", ...(route.tool === undefined ? {} : { tool: route.tool }) }, signal),
     async quote(request, inputs, signal) {
-      const card = await models.require(route.capability.id, route.operation(request), signal);
-      return quoteHypiHub(card, route.usage(request, inputs));
+      try {
+        const card = await models.require(route.capability.id, route.operation(request), signal);
+        return quoteHypiHub(card, route.usage(request, inputs));
+      } catch (error) {
+        if (error instanceof HypiHubOAuthError) {
+          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
+        }
+        throw error;
+      }
     },
     async submit(context) {
       let selection: Selection;

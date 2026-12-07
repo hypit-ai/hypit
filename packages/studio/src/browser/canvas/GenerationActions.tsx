@@ -113,6 +113,7 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   const byokOverride = matchingByokOverride(byok, node.recipe.model);
   const signedIn = account === undefined || account.status === "signed-in" || account.status === "needs-refresh";
   const signInRequired = !signedIn && byokOverride === undefined;
+  const showHypitPricing = signedIn && byokOverride === undefined;
   const environments = catalog.environments.filter(item =>
     item.capabilities.some(capability => capability.capability === node.recipe.model));
   const listing = (environment?: string) => catalog.environments.find(item => item.id === environment)?.capabilities
@@ -164,12 +165,12 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
     finally { setWorking(false); refresh(); }
   }
 
-  const priced = receipt ? priceDisplay(receipt) : undefined;
-  const pricingHint = receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
+  const priced = showHypitPricing && receipt ? priceDisplay(receipt) : undefined;
+  const pricingHint = showHypitPricing && receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
   const readinessHint = receipt !== undefined && receipt.needs.length > 0 ? readinessSummary(receipt, model) : undefined;
   const statusText = environments.length === 0 ? t("No target", "无执行目标")
     : busy ? t("Saving…", "保存中…")
-    : receipt === undefined ? t("Quoting…", "报价中…") : undefined;
+    : showHypitPricing && receipt === undefined ? t("Quoting…", "报价中…") : undefined;
   const submitLabel = working ? t("Submitting…", "提交中…") : t("Generate", "生成");
   useEffect(() => {
     onNeeds?.(receipt?.needs.flatMap(item => item.input === undefined ? [] : [item.input]) ?? []);

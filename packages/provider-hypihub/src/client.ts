@@ -230,30 +230,6 @@ export class HypiHubClient {
     throw new HypiHubHttpError(response.status, response, body, { method: init.method ?? "GET", url: target });
   }
 
-  async optionalJson(path: string, signal: AbortSignal): Promise<Record<string, unknown>> {
-    const access = await this.#credential.inspectAccess?.().catch(() => undefined);
-    const signedIn = access === undefined || access.status === "connected" || access.status === "needs-refresh";
-    if (signedIn) {
-      try {
-        return await this.json(path, signal);
-      } catch (error) {
-        if (!(error instanceof HypiHubOAuthError)) throw error;
-      }
-    }
-    const target = `${this.base}${path}`;
-    const response = await transport(this.#fetch(target, {
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(this.#requestTimeout)]),
-    }));
-    if (response.ok) return record(await transport(response.json()), "response");
-    if (response.status === 401) {
-      await response.body?.cancel().catch(() => undefined);
-      throw new HypiHubOAuthError("hypihub-authorization-required", "Sign in to your Hypit account to continue.");
-    }
-    const body = await transport(response.text()).catch(() => "");
-    throw new HypiHubHttpError(response.status, response, body, { method: "GET", url: target });
-  }
-
   async profile(signal: AbortSignal): Promise<HypiHubAccountProfile> {
     return parseHypiHubProfile(await this.json("/profile", signal));
   }

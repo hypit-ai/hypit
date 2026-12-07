@@ -22,7 +22,7 @@ export function hypiHubProviderContext(id: string, client: HypiHubClient, models
       catch (error) {
         signal.throwIfAborted();
         if (error instanceof HypiHubOAuthError) {
-          return { status: "unknown", reason: "Connect the HypiHub account to check which models it offers." };
+          return { status: "unknown", reason: "Sign in to your Hypit account to check model availability and pricing." };
         }
         return { status: "unknown", reason: `Could not read the HypiHub catalogue: ${error instanceof Error ? error.message : String(error)}` };
       }

@@ -5,6 +5,7 @@ import { encodeTimedTranscript } from "@hypit/script/transcript";
 import { failed, record, rejectedSubmission, transient, type HypiHubClient, type HypiHubInputs } from "./client.js";
 import { verifyOffering, type HypiHubCard } from "./catalog.js";
 import { HypiHubHttpError } from "./errors.js";
+import { HypiHubOAuthError } from "./oauth.js";
 import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
 import type { HypiHubProviderContext } from "./provider.js";
 import { toolParameters, toolVariant } from "./support.js";
@@ -89,8 +90,15 @@ function bindSpeech(provider: HypiHubProviderContext, capability: Capability<Spe
     kind: "direct", id: provider.id, title: provider.title, capability,
     support: signal => provider.support(capability, { operation: "audio_speech", tool: { format: "response_format" } }, signal),
     async quote(request, _inputs, signal) {
-      const card = await models.require(capability.id, "audio_speech", signal);
-      return quoteHypiHub(card, speechUsage(request));
+      try {
+        const card = await models.require(capability.id, "audio_speech", signal);
+        return quoteHypiHub(card, speechUsage(request));
+      } catch (error) {
+        if (error instanceof HypiHubOAuthError) {
+          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
+        }
+        throw error;
+      }
     },
     async run(context) {
       let card: HypiHubCard;
@@ -138,8 +146,15 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
     kind: "direct", id: provider.id, title: provider.title, capability,
     support: signal => provider.support(capability, { operation: "transcriptions" }, signal),
     async quote(request, inputs, signal) {
-      const card = await models.require(capability.id, "transcriptions", signal);
-      return quoteHypiHub(card, { selectors: {}, audioSeconds: inputs[request.audio.resource]?.durationSeconds, depends: ["audio"] });
+      try {
+        const card = await models.require(capability.id, "transcriptions", signal);
+        return quoteHypiHub(card, { selectors: {}, audioSeconds: inputs[request.audio.resource]?.durationSeconds, depends: ["audio"] });
+      } catch (error) {
+        if (error instanceof HypiHubOAuthError) {
+          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
+        }
+        throw error;
+      }
     },
     async run(context) {
       const { request, signal } = context;
