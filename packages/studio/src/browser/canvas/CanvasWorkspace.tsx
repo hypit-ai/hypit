@@ -8,10 +8,8 @@ import { Notice } from "./ui.js";
 import "./style.css";
 
 export type CanvasWorkspaceProps = {
-  /** Base URL for the Canvas session API (e.g. `/api/projects/<id>/canvas/`). */
+  /** Base URL for the attached Canvas Product Session (e.g. `/sessions/<handle>/`). */
   readonly apiBase: string;
-  /** Tab-scoped surface identifier forwarded to the Engine for per-Surface isolation. */
-  readonly surfaceId?: string;
   /** Active application locale synchronized from the Host (`zh-CN` or `en`). */
   readonly locale?: string;
   /** Whether this view owns `document.title` (false when embedded inside Unified Studio App). */
@@ -20,7 +18,6 @@ export type CanvasWorkspaceProps = {
 
 export function CanvasWorkspace({
   apiBase,
-  surfaceId,
   locale,
   manageDocumentTitle = false,
 }: CanvasWorkspaceProps) {
@@ -31,12 +28,11 @@ export function CanvasWorkspace({
     if (locale !== undefined) setCanvasLocale(locale);
     configureCanvasSession({
       apiBase,
-      ...(surfaceId === undefined ? {} : { surfaceId }),
       manageDocumentTitle,
     });
     appliedLocale.current = locale;
     return startSession();
-  }, [apiBase, surfaceId, manageDocumentTitle]);
+  }, [apiBase, manageDocumentTitle]);
 
   useEffect(() => {
     if (locale === undefined || locale === appliedLocale.current) return;

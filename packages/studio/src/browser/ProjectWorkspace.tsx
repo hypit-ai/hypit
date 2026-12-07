@@ -24,7 +24,7 @@ export type ProjectWorkspaceProps = {
   readonly onSetLocale: (locale: string) => void;
 };
 
-function NativeTimelineSurface({
+function AttachedProductSurface({
   projectId,
   surfaceId,
   mode,
@@ -33,22 +33,24 @@ function NativeTimelineSurface({
 }: {
   readonly projectId: string;
   readonly surfaceId: string;
-  readonly mode: "timeline" | "comments";
+  readonly mode: WorkspaceMode;
   readonly locale: string;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
-  const [sessionHandle, setSessionHandle] = useState<string>();
+  const product: "canvas" | "nle" = mode === "canvas" ? "canvas" : "nle";
+  const document = mode === "canvas" ? "canvas.json" : "timeline.svml";
+  const [attached, setAttached] = useState<{ readonly handle: string; readonly product: "canvas" | "nle" }>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     let active = true;
     setError(undefined);
-    setSessionHandle(undefined);
-    void attachProductSession({ projectId, product: "nle", document: "timeline.svml" })
-      .then((attached) => {
+    setAttached(undefined);
+    void attachProductSession({ projectId, product, document })
+      .then((session) => {
         if (!active) return;
-        setSessionHandle(attached.handle);
-        void focusProductSession(attached.handle).catch(() => undefined);
+        setAttached({ handle: session.handle, product });
+        void focusProductSession(session.handle).catch(() => undefined);
       })
       .catch((cause) => {
         if (!active) return;
@@ -57,7 +59,7 @@ function NativeTimelineSurface({
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, product, document]);
 
   if (error) {
     return (
@@ -66,13 +68,14 @@ function NativeTimelineSurface({
       </div>
     );
   }
-  if (!sessionHandle) {
+  if (!attached || attached.product !== product) {
     return (
       <div className="workspace-status-center" role="status">
         <LoaderCircle size={20} className="spin" />
       </div>
     );
   }
+  const apiBase = `/sessions/${encodeURIComponent(attached.handle)}/`;
   return (
     <Suspense
       fallback={(
@@ -81,13 +84,21 @@ function NativeTimelineSurface({
         </div>
       )}
     >
-      <LazyNleWorkspace
-        apiBase={`/sessions/${encodeURIComponent(sessionHandle)}/`}
-        surfaceId={surfaceId}
-        mode={mode}
-        onModeChange={onModeChange}
-        locale={locale}
-      />
+      {mode === "canvas" ? (
+        <LazyCanvasWorkspace
+          apiBase={apiBase}
+          locale={locale}
+          manageDocumentTitle={false}
+        />
+      ) : (
+        <LazyNleWorkspace
+          apiBase={apiBase}
+          surfaceId={surfaceId}
+          mode={mode}
+          onModeChange={onModeChange}
+          locale={locale}
+        />
+      )}
     </Suspense>
   );
 }
@@ -166,30 +177,13 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         }}
       />
       <main className="workspace-stage">
-        {props.mode === "canvas" ? (
-          <Suspense
-            fallback={(
-              <div className="workspace-status-center" role="status">
-                <LoaderCircle size={20} className="spin" />
-              </div>
-            )}
-          >
-            <LazyCanvasWorkspace
-              apiBase={`/api/projects/${encodeURIComponent(props.projectId)}/canvas/`}
-              surfaceId={surfaceId}
-              locale={props.locale}
-              manageDocumentTitle={false}
-            />
-          </Suspense>
-        ) : (
-          <NativeTimelineSurface
-            projectId={props.projectId}
-            surfaceId={surfaceId}
-            mode={props.mode}
-            locale={props.locale}
-            onModeChange={handleModeChange}
-          />
-        )}
+        <AttachedProductSurface
+          projectId={props.projectId}
+          surfaceId={surfaceId}
+          mode={props.mode}
+          locale={props.locale}
+          onModeChange={handleModeChange}
+        />
       </main>
     </div>
   );

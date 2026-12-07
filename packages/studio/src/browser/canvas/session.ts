@@ -28,8 +28,7 @@ const listeners = new Set<() => void>();
 let state: LocalSnapshot = { epochs: { all: 0, request: {}, runs: {} }, targets: {}, busy: false, notice: { message: "", problem: false } };
 let queue: Promise<unknown> = Promise.resolve();
 let pending = 0, boardRead = 0, catalogRead = 0;
-let apiBase = "api/";
-let activeSurfaceId: string | undefined;
+let sessionBase = "/";
 let manageDocumentTitle = true;
 
 function normalizeBase(base: string): string {
@@ -38,26 +37,19 @@ function normalizeBase(base: string): string {
 
 export function configureCanvasSession(options: {
   readonly apiBase?: string;
-  readonly surfaceId?: string;
   readonly manageDocumentTitle?: boolean;
 }): void {
-  if (options.apiBase !== undefined) apiBase = normalizeBase(options.apiBase);
-  activeSurfaceId = options.surfaceId;
+  if (options.apiBase !== undefined) sessionBase = normalizeBase(options.apiBase);
   if (options.manageDocumentTitle !== undefined) manageDocumentTitle = options.manageDocumentTitle;
 }
 
-function apiUrl(route: string): string {
-  const clean = route.replace(/^\/+/u, "");
-  if (activeSurfaceId === undefined) return apiBase + clean;
-  const joiner = clean.includes("?") ? "&" : "?";
-  return `${apiBase}${clean}${joiner}surface=${encodeURIComponent(activeSurfaceId)}`;
+export function resolveSessionUrl(route: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/iu.test(route) || route.startsWith("/")) return route;
+  return `${sessionBase}${route.replace(/^\/+/u, "")}`;
 }
 
-function surfaceHeaders(extra?: Record<string, string>): Record<string, string> {
-  return {
-    ...(extra ?? {}),
-    ...(activeSurfaceId === undefined ? {} : { "x-hypit-surface": activeSurfaceId }),
-  };
+function apiUrl(route: string): string {
+  return `${sessionBase}api/${route.replace(/^\/+/u, "")}`;
 }
 
 function resetState(): void {
@@ -88,7 +80,7 @@ export class RequestError extends Error {
 async function request<Result>(route: string, body: unknown, signal?: AbortSignal): Promise<Result> {
   const response = await fetch(apiUrl(route), {
     method: "POST",
-    headers: surfaceHeaders({ "content-type": "application/json" }),
+    headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
     ...(signal ? { signal } : {}),
   });
@@ -255,7 +247,6 @@ export async function importMedia(file: File, folder?: string | null): Promise<M
   if (folder) params.set("folder", folder);
   const response = await fetch(apiUrl("media/import?" + params), {
     method: "POST",
-    headers: surfaceHeaders(),
     body: file,
   });
   const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };

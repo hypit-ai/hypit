@@ -680,33 +680,6 @@ export class ApplicationHost {
   }
 
   /**
-   * Find the live browser Product Session behind a semantic document route without opening anything.
-   * Capability routes use this: their address authorizes reading one session's bytes, never launching one.
-   */
-  semanticProductSession(input: {
-    readonly projectId: ApplicationProjectId;
-    readonly product: string;
-    readonly document: string;
-    readonly surfaceId?: string;
-  }): ApplicationProductSessionLease | undefined {
-    this.#assertOpen();
-    const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
-    const exact = this.#semanticSessions.get(semanticSessionKey(input.projectId, input.product, input.document, normalizedSurfaceId));
-    if (exact !== undefined && this.#sessions.has(exact)) return this.session(exact);
-    // Capability routes (such as sandboxed preview iframes) carry no surfaceId header;
-    // locate any open browser session on the same document so multi-Surface sessions keep serving capability assets.
-    if (normalizedSurfaceId === undefined) {
-      for (const entry of this.#sessions.values()) {
-        if (entry.browser !== undefined && entry.project.id === input.projectId
-          && entry.product === input.product && entry.document === input.document) {
-          return this.session(entry.handle);
-        }
-      }
-    }
-    return undefined;
-  }
-
-  /**
    * Resolve a stable semantic document route to a live browser Product Session.
    * Supplying a `surfaceId` binds an independent per-Surface Product Session over the shared ProjectHost
    * and Owner Service; omitting `surfaceId` reuses the default document-scoped browser session.

@@ -21,8 +21,6 @@ import {
   defaultProjectWorkspaceMode,
   httpStatus,
   hypitError,
-  projectCanvasFile,
-  projectTimelineFile,
   type ErrorCategory,
   type ProjectHost,
   type ProjectWorkspaceMode,
@@ -1053,60 +1051,6 @@ export class NodeApplicationServer {
       } finally {
         await lease.close().catch(() => undefined);
       }
-      return true;
-    }
-
-    if (namespace === "canvas" || namespace === "timeline" || namespace === "comments") {
-      const productSegment = namespace === "canvas" ? "canvas" : "nle";
-      const provider = this.application.productByRouteSegment(productSegment);
-      if (provider === undefined) {
-        fail(response, "not-found", "product-unavailable", `Product ${productSegment} is unavailable.`);
-        return true;
-      }
-      const adapter = this.#products.get(provider.product);
-      if (adapter === undefined) throw new Error(`Product ${provider.product} has no local HTTP adapter.`);
-      const canonicalDoc = namespace === "canvas" ? projectCanvasFile : projectTimelineFile;
-      const subpath = namespace === "comments"
-        ? "/api/feedback"
-        : rest === "" || rest === "/"
-          ? "/"
-          : rest.startsWith("/api/")
-            ? rest
-            : `/api${rest}`;
-      const surfaceHeader = request.headers["x-hypit-surface"];
-      const surfaceId = (typeof surfaceHeader === "string" && surfaceHeader.trim().length > 0 ? surfaceHeader.trim() : undefined)
-        ?? (url.searchParams.get("surface")?.trim() || undefined);
-      const target = {
-        projectId,
-        product: provider.product,
-        document: canonicalDoc,
-        ...(surfaceId === undefined ? {} : { surfaceId }),
-      };
-      let attached;
-      if (adapter.capabilityRoute?.(subpath) === true) {
-        attached = this.application.semanticProductSession(target);
-        if (attached === undefined) {
-          fail(response, "not-found", "session-not-open", "Product Session is not open.");
-          return true;
-        }
-      } else {
-        if (!this.#authorized(request, trustedSocket)) {
-          fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
-          return true;
-        }
-        attached = await this.application.attachSemanticProductSession(target);
-      }
-      response.once("close", this.application.connectProduct(attached.handle));
-      const handled = await adapter.handle({
-        request,
-        response,
-        session: attached.session,
-        sessionHandle: attached.handle,
-        pathname: subpath,
-        url,
-        signal: this.#shutdown.signal,
-      });
-      if (!handled) fail(response, "not-found", "operation-unavailable", "Product operation is unavailable.");
       return true;
     }
 

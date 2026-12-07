@@ -9,7 +9,7 @@ import {
   type CSSProperties, type ReactNode,
 } from "react";
 import { mediaSeconds, sampleTime, type ExactTime, type PresentMediaEntry } from "./libraryMedia.js";
-import { fetchSourcePreview, preview } from "./session.js";
+import { fetchSourcePreview, preview, resolveSessionUrl } from "./session.js";
 
 // ============================================================================
 // Middle-truncating Media Name (keeps last 6 stem graphemes + file extension)
@@ -127,7 +127,7 @@ function pumpQueue(): void {
               ...block,
               start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
               end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
-              ...(resource === undefined ? {} : await decodeBlockResource(resource, waveform, controller.signal)),
+              ...(resource === undefined ? {} : await decodeBlockResource(resolveSessionUrl(resource), waveform, controller.signal)),
             });
           } catch { /* Individual tile failure is tolerated. */ }
         }));
