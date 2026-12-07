@@ -1,6 +1,8 @@
+import { detectBrowserLocale } from "../locale.js";
+
 let activeLocale = typeof document !== "undefined" && document.documentElement.lang
   ? document.documentElement.lang
-  : typeof navigator !== "undefined" ? navigator.language : "zh-CN";
+  : detectBrowserLocale();
 
 export let zh = /^zh\b/i.test(activeLocale);
 
