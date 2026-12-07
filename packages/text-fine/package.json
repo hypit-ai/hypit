@@ -1,7 +1,7 @@
 {
   "name": "@hypit/text-fine",
   "version": "0.1.0",
-  "description": "Rich text components for editable Hypit video projects",
+  "description": "Rich text and timed caption components for editable Hypit video projects",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "exports": {
@@ -9,6 +9,11 @@
       "hypit-source": "./src/hypit.ts",
       "types": "./dist/hypit.d.ts",
       "default": "./dist/hypit.js"
+    },
+    "./authoring": {
+      "hypit-source": "./src/caption/authoring.ts",
+      "types": "./dist/caption/authoring.d.ts",
+      "default": "./dist/caption/authoring.js"
     }
   },
   "files": [
@@ -21,6 +26,7 @@
   },
   "dependencies": {
     "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/picture-program": "workspace:^0.1.0"
+    "@hypit/picture-program": "workspace:^0.1.0",
+    "@hypit/temporal": "workspace:^0.1.0"
   }
 }

@@ -15,6 +15,16 @@ import { editTextFineDocument, plainText } from "./document.js";
 import { assertTextFineParameters, textFineHasMotion } from "./parameters.js";
 import { renderTextFine } from "./render.js";
 import type { TextFineParameters } from "./types.js";
+import {
+  captionCatalogEntry,
+  captionComponent,
+  captionInspector,
+  captionSourceTime,
+  captionStyleGroup,
+  editCaptionParameters,
+  readCaptionText,
+  renderCaption,
+} from "./caption/index.js";
 
 export type * from "./types.js";
 
@@ -197,24 +207,42 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
   return next;
 }
 
-const authoring = createNleAuthoringContribution({ package: packageName, components: [{
-  component, editParameters,
-}] });
-const definition = { kind: nleComponentDefinitionKind, package: packageName, components: [{
-  component, role: "text",
-  sourceTime: parameters => {
-    assertTextFineParameters(parameters);
-    return { kind: textFineHasMotion(parameters) ? "timed" : "constant" };
+const authoring = createNleAuthoringContribution({ package: packageName, components: [
+  { component, editParameters },
+  { component: captionComponent, editParameters: editCaptionParameters },
+] });
+const definition = { kind: nleComponentDefinitionKind, package: packageName, components: [
+  {
+    component, role: "text",
+    sourceTime: parameters => {
+      assertTextFineParameters(parameters);
+      return { kind: textFineHasMotion(parameters) ? "timed" : "constant" };
+    },
+    readText: parameters => {
+      assertTextFineParameters(parameters);
+      return plainText(parameters.children);
+    },
   },
-  readText: parameters => {
-    assertTextFineParameters(parameters);
-    return plainText(parameters.children);
+  {
+    component: captionComponent, role: "subtitle",
+    parameterGroups: [captionStyleGroup],
+    sourceTime: captionSourceTime,
+    readText: readCaptionText,
   },
-}] } satisfies NleComponentDefinitionContribution;
+] } satisfies NleComponentDefinitionContribution;
 const inspectorContribution = createNleInspectorPresentationContribution({
-  package: packageName, components: [{ component, title: "文本", project: inspector }],
+  package: packageName,
+  components: [
+    { component, title: "文本", project: inspector },
+    { component: captionComponent, title: "字幕", project: captionInspector },
+  ],
 });
-const render = { components: [{ symbol: component.symbol, prepare: renderTextFine }] } satisfies NleRenderContribution;
+const render = {
+  components: [
+    { symbol: component.symbol, prepare: renderTextFine },
+    { symbol: captionComponent.symbol, prepare: renderCaption },
+  ],
+} satisfies NleRenderContribution;
 
 const starter: TextFineParameters = {
   typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 64, fontWeight: 700, lineHeight: 1.15,
@@ -230,13 +258,18 @@ export const hypitPackage = {
     ...[authoring, definition, inspectorContribution].map(value => ({ kind: value.kind, value })),
     { kind: "hypit.nle-render", value: render },
   ],
-  catalog: [{ id: "text", kind: "hypit.nle-component", title: "Fine Text", value: {
-    component, parameters: starter,
-    layout: ({ width, height }: NleCanvas) => {
-      const boxWidth = width * 0.8;
-      const boxHeight = Math.min(width, height) * 0.1;
-      return { x: (width - boxWidth) / 2, y: (height - boxHeight) / 2, width: boxWidth, height: boxHeight, fit: "contain" as const };
+  catalog: [
+    {
+      id: "text", kind: "hypit.nle-component", title: "Fine Text", value: {
+        component, parameters: starter,
+        layout: ({ width, height }: NleCanvas) => {
+          const boxWidth = width * 0.8;
+          const boxHeight = Math.min(width, height) * 0.1;
+          return { x: (width - boxWidth) / 2, y: (height - boxHeight) / 2, width: boxWidth, height: boxHeight, fit: "contain" as const };
+        },
+        duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
+      },
     },
-    duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
-  } }],
+    captionCatalogEntry,
+  ],
 };

@@ -5,7 +5,6 @@ import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertColorFineParameters,
-  assertLutFilterParameters,
   colorFineCurves,
   type ColorFineAnimatedProperty,
   type ColorFineCurveName,
@@ -161,10 +160,4 @@ export function renderColorFine(parameters: unknown, duration: ExactTemporalValu
       tracks,
     },
   };
-}
-
-export function renderLutFilter(parameters: unknown): RgbTransferEffect {
-  assertLutFilterParameters(parameters);
-  if (parameters.path === undefined || parameters.amount <= 0) return { rgbTransfer: {} };
-  return { rgbTransfer: { lut: { path: parameters.path, amount: parameters.amount } } };
 }

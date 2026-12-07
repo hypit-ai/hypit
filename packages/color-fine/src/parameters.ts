@@ -63,11 +63,6 @@ export type ColorFineParameters = Readonly<Partial<Record<ColorFineNumber, numbe
   readonly animations?: Readonly<Partial<Record<ColorFineAnimatedProperty, NleAnimatedTrack>>>;
 };
 
-export type LutFilterParameters = {
-  readonly path?: string;
-  readonly amount: number;
-};
-
 const initialHslColors = ["#F04343", "#F58F34", "#EBC623", "#4ABE52", "#39C6C8", "#428CF1", "#905AE4", "#E044B2"] as const;
 
 export function neutralColorFineParameters(): ColorFineParameters {
@@ -175,13 +170,4 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
       assertNleAnimatedTrack(track, `${label}.animations.${property}`, { min: bounds.minimum, max: bounds.maximum });
     }
   }
-}
-
-export function assertLutFilterParameters(value: unknown, label = "LUT Filter"): asserts value is LutFilterParameters {
-  record(value, ["path", "amount"], label);
-  if (value.path !== undefined) {
-    if (typeof value.path !== "string" || !/\.cube$/iu.test(value.path)) fail(`${label}.path requires a .cube path.`);
-    assertProjectRelativePath(value.path, `${label}.path`);
-  }
-  inRange(value.amount, unit, `${label}.amount`);
 }

@@ -267,6 +267,9 @@ importers:
       '@hypit/picture-program':
         specifier: workspace:^0.1.0
         version: link:../picture-program
+      '@hypit/temporal':
+        specifier: workspace:^0.1.0
+        version: link:../temporal
 
 packages:
 

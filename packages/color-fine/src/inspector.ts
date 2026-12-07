@@ -6,7 +6,6 @@ import type {
 } from "@hypit/nle/surface";
 import {
   assertColorFineParameters,
-  assertLutFilterParameters,
   colorFineCurveMaxPoints,
   colorFineCurveMinimumSpacing,
   colorFineCurves,
@@ -21,7 +20,6 @@ import {
   type ColorFineNumber,
   type ColorFineParameters,
   type ColorFineWheelName,
-  type LutFilterParameters,
 } from "./parameters.js";
 
 type Text = (key: string, fallback: string) => string;
@@ -244,39 +242,4 @@ export function projectColorFine(parameters: Readonly<Record<string, unknown>>, 
       },
     },
   ];
-}
-
-export function editLutFilter(operation: unknown, current: Readonly<Record<string, unknown>>): LutFilterParameters {
-  assertLutFilterParameters(current);
-  if (typeof operation !== "object" || operation === null) throw new Error("LUT Filter edit is invalid.");
-  const edit = operation as Readonly<Record<string, unknown>>;
-  if (edit.field === "path" && typeof edit.value === "string") {
-    const trimmed = edit.value.trim();
-    const next: LutFilterParameters = trimmed === "" ? { amount: current.amount } : { path: trimmed, amount: current.amount };
-    assertLutFilterParameters(next);
-    return next;
-  }
-  if (edit.field === "amount") {
-    const next: LutFilterParameters = { ...(current.path === undefined ? {} : { path: current.path }), amount: Number(edit.value) };
-    assertLutFilterParameters(next);
-    return next;
-  }
-  throw new Error("LUT Filter edit is invalid.");
-}
-
-export function projectLutFilter(parameters: Readonly<Record<string, unknown>>, text: Text): NleInspectorFormDraft {
-  assertLutFilterParameters(parameters);
-  return {
-    fields: [
-      {
-        id: "path", label: text("grade.lut.path", "LUT"), control: "asset-input", assetKinds: ["lut"], value: parameters.path ?? "",
-        operation: value => ({ field: "path", value }),
-      },
-      {
-        id: "amount", label: text("grade.lut.amount", "强度"), control: "number", value: parameters.amount * 100,
-        minimum: 0, maximum: 100, step: 1, unit: "%", slider: { origin: 0 },
-        operation: value => ({ field: "amount", value: Number(value) / 100 }),
-      },
-    ],
-  };
 }
