@@ -95,30 +95,6 @@
   font-size: var(--font-size-badge);
 }
 
-/* Global toast notice */
-.canvas-notice {
-  position: fixed;
-  bottom: 16px;
-  left: 0;
-  right: 0;
-  width: fit-content;
-  margin-inline: auto;
-  z-index: 180;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  max-width: min(520px, calc(100% - 32px));
-  padding: 10px 12px;
-  border-radius: var(--radius-lg);
-  color: var(--text);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-md);
-  font-size: var(--font-size-caption);
-}
-.canvas-notice.problem { background: var(--error-soft); color: var(--error); }
-.canvas-notice span { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.45; }
-.canvas-notice .icon-button { margin-top: -4px; flex: none; }
-
 @media (prefers-reduced-motion: reduce) {
   .canvas-loading svg { animation: none; }
 }

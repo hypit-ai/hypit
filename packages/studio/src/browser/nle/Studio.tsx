@@ -65,7 +65,7 @@ import { PictureAlignment } from "./PictureAlignment.js";
 import { enterMotion } from "./motion.js";
 import { editableSelection, resolveGroupSelection, selectionAtFrame } from "./selection.js";
 import { useClipClipboard } from "./useClipClipboard.js";
-import { ErrorNotice } from "./ErrorNotice.js";
+import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { TimelineCaptionList } from "./TimelineCaptionList.js";
 import { useAssetDrag } from "./useAssetDrag.js";
@@ -1303,12 +1303,12 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
             <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{localize("使用文件中的版本", "Use file version")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
-      <ErrorNotice message={showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic}
+      <Notice closeLabel={localize("关闭错误提示", "Dismiss error")} message={showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
         {session.status.persistence.state === "error" && !session.status.persistence.conflict && <button type="button" className="button"
           onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{localize("重试保存", "Retry save")}</button>}
         {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{localize("处理冲突", "Resolve conflict")}</button>}
-      </ErrorNotice>
+      </Notice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
         <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}

@@ -1,5 +1,5 @@
 .region-notices {
-  position: absolute;
+  position: fixed;
   bottom: 16px;
   right: 16px;
   z-index: 240;
@@ -12,28 +12,31 @@
   overflow: auto;
   pointer-events: none;
 }
-.region-notices-viewport { position: fixed; }
 .region-notice {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  width: 100%;
-  box-sizing: border-box;
-  flex: none;
-  padding: 12px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-related);
+  width: fit-content;
+  max-width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-detail) var(--control-compact-inset);
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
-  box-shadow: var(--shadow);
   pointer-events: auto;
   font-size: var(--font-size-body);
-  line-height: 1.5;
+  line-height: var(--line-height-label);
   text-align: left;
 }
 .region-notice-error { background: var(--error-soft); color: var(--error); }
-.region-notice > svg { flex: none; margin-top: 3px; }
-.region-notice-content { flex: 1; min-width: 0; }
 .region-notice-message { white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(180px, 30vh); overflow: auto; user-select: text; }
-.region-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.region-notice .region-notice-close { flex: none; width: 24px; height: 24px; padding: 3px; color: inherit; }
+.region-notice-actions {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-related);
+  padding-block: var(--space-detail);
+}
+.region-notice .region-notice-close { width: 24px; height: 24px; padding: 0; color: inherit; }

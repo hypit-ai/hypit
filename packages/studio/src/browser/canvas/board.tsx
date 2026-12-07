@@ -969,7 +969,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
             onImportFiles={(files, folder) => importFiles(files, undefined, folder)}
             confirmLabel={t("Add to canvas", "添加到画布")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>
         </motion.aside>}
-        {rail && <motion.aside key="models" className="graph-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
+        {rail && <motion.aside key="models" className="graph-library graph-model-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
           <div className="graph-library-heading">
             <strong>{railTitle}</strong>
             <span className="canvas-media-count">{railModels.length}</span>
@@ -1082,7 +1082,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           items: menuItems, empty: t("Nothing to add", "没有可添加的项"), onClose: () => setMenu(undefined),
         } : undefined}/>
 
-        {/* Decoupled side-anchored Node History Strip — coexists cleanly alongside the bottom Composer */}
+        {/* History strip beside the selected node */}
         <AnimatePresence>{!pick && !connecting && historyTarget && "recipe" in historyTarget && selectedIds.length <= 1 && (
           <NodeSidePanel key={`history-${historyTarget.id}`} nodeId={historyTarget.id} suspended={layoutPhase !== undefined}>
             <NodeHistoryStrip node={historyTarget} document={board} entries={(entries[historyTarget.id] ?? emptyHistory).runs}
@@ -1093,7 +1093,7 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           </NodeSidePanel>
         )}</AnimatePresence>
 
-        {/* Consistent bottom Node Composer — never hidden by the side History Strip */}
+        {/* Composer below the selected node */}
         <AnimatePresence>{!pick && !connecting && object && selectedIds.length <= 1 && <Composer key={object.id}
           node={object} catalog={catalog} board={board} revision={revision} refresh={refreshRuns} busy={busy}
           suspended={layoutPhase !== undefined} sidePanelOpen={historyNode === object.id} close={() => setInspecting(undefined)} locate={focus} pick={setPick}/>}</AnimatePresence>

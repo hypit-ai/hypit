@@ -206,59 +206,62 @@ export function Topbar(props: TopbarProps) {
             <Popover.Portal>
               <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
                 <Popover.Popup className="dropdown-content studio-account-popover" aria-label={tr("账号与设置", "Account & Settings")}>
-                  <div className="studio-account-header">
-                    <span className={`studio-avatar-badge${account.connected ? " is-connected" : ""}`} aria-hidden="true">
-                      {account.connected ? account.initial : <User size={14} strokeWidth={1.7} />}
-                    </span>
-                    <div className="studio-account-meta">
-                      <strong>{account.title}</strong>
-                      <small>{en ? account.statusEn : account.statusZh}</small>
+                  <div className="studio-account-identity">
+                    <div className="studio-account-header">
+                      <span className={`studio-avatar-badge${account.connected ? " is-connected" : ""}`} aria-hidden="true">
+                        {account.connected ? account.initial : <User size={14} strokeWidth={1.7} />}
+                      </span>
+                      <div className="studio-account-meta">
+                        <strong>{account.title}</strong>
+                        <small>{en ? account.statusEn : account.statusZh}</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        disabled={refreshingAccount}
+                        aria-label={tr("刷新账号状态", "Refresh account status")}
+                        title={tr("刷新", "Refresh")}
+                        onClick={() => void handleRefreshAccount()}
+                      >
+                        <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      className="studio-chrome-btn"
-                      disabled={refreshingAccount}
-                      aria-label={tr("刷新账号状态", "Refresh account status")}
-                      title={tr("刷新", "Refresh")}
-                      onClick={() => void handleRefreshAccount()}
-                    >
-                      <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
-                    </button>
+                    {!account.connected && (
+                      <p className="studio-account-hint">
+                        {tr("登录命令", "Sign in with")} <code>hypit auth login</code>
+                      </p>
+                    )}
                   </div>
 
-                  {!account.connected && (
-                    <p className="studio-account-hint">
-                      {tr("运行 hypit auth login 登录 HypiHub 账号以启用云端模型。", "Run hypit auth login to sign in to HypiHub for cloud models.")}
-                    </p>
-                  )}
+                  <div className="dropdown-separator" aria-hidden="true"/>
 
-                  <div className="studio-account-divider" />
+                  <div className="studio-account-preferences">
+                    <div className="studio-account-row">
+                      <span>{tr("外观", "Appearance")}</span>
+                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("外观", "Appearance")}>
+                        {(["light", "dark", "system"] as const).map((choice) => (
+                          <button
+                            key={choice}
+                            type="button"
+                            aria-pressed={props.themeSetting === choice}
+                            onClick={() => props.onSetTheme(choice)}
+                          >
+                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                  <div className="studio-account-row">
-                    <span>{tr("外观", "Appearance")}</span>
-                    <div className="studio-mini-seg" role="group" aria-label={tr("外观", "Appearance")}>
-                      {(["light", "dark", "system"] as const).map((choice) => (
-                        <button
-                          key={choice}
-                          type="button"
-                          aria-pressed={props.themeSetting === choice}
-                          onClick={() => props.onSetTheme(choice)}
-                        >
-                          {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
-                        </button>
-                      ))}
+                    <div className="studio-account-row">
+                      <span>{tr("语言", "Language")}</span>
+                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("语言", "Language")}>
+                        <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
+                        <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="studio-account-row">
-                    <span>{tr("语言", "Language")}</span>
-                    <div className="studio-mini-seg" role="group" aria-label={tr("语言", "Language")}>
-                      <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
-                      <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
-                    </div>
-                  </div>
-
-                  <div className="studio-account-divider" />
+                  <div className="dropdown-separator" aria-hidden="true"/>
 
                   <button
                     type="button"

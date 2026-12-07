@@ -87,7 +87,7 @@ export function App() {
 
   useEffect(() => {
     if (route.kind === "home") document.title = "Hypit";
-    else if (route.kind === "settings") document.title = /^en(?:-|$)/i.test(locale) ? "Settings — Hypit" : "设置 — Hypit";
+    else if (route.kind === "settings") document.title = /^en(?:-|$)/i.test(locale) ? "Settings - Hypit" : "设置 - Hypit";
   }, [route.kind, locale]);
 
   const navigate = useCallback((nextRoute: string) => {
