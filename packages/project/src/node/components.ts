@@ -1,9 +1,8 @@
-import { build as esbuild, type Plugin } from "esbuild";
+import { build as esbuild } from "esbuild";
 import { watch, type FSWatcher, existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { basename, dirname, extname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { basename, extname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   createProjectPackageEnvironment,
   defineHypitPackage,
@@ -17,7 +16,13 @@ import {
   type ProjectManifest,
   type ProjectPackageEnvironment,
 } from "../index.js";
-import { loadNodeProjectPackages, type BundledNodeHypitPackage, type NodeProjectPackageLocator } from "./packages.js";
+import {
+  createHypitModuleBridgePlugin,
+  discoverDefaultHypitModuleBridge,
+  loadNodeProjectPackages,
+  type BundledNodeHypitPackage,
+  type NodeProjectPackageLocator,
+} from "./packages.js";
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
@@ -534,52 +539,8 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
   });
 }
 
-function discoverDefaultModuleBridge(): Record<string, string> {
-  const bridge: Record<string, string> = {};
-  const here = dirname(fileURLToPath(import.meta.url));
-  // Monorepo layout: packages/project/dist/node/components.js -> packages/
-  const monorepoPackages = resolve(here, "../../..");
-  const candidates: readonly [string, string][] = [
-    ["@hypit/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
-    ["@hypit/nle/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
-    ["@hypit/nle", join(monorepoPackages, "nle/dist/index.js")],
-    ["@hypit/nle/surface", join(monorepoPackages, "nle/dist/surface/index.js")],
-    ["@hypit/nle/delivery", join(monorepoPackages, "nle/dist/delivery/index.js")],
-    ["@hypit/project", join(monorepoPackages, "project/dist/index.js")],
-    ["@hypit/media", join(monorepoPackages, "media/dist/index.js")],
-    ["@hypit/temporal/algebra", join(monorepoPackages, "temporal/dist/algebra.js")],
-    ["@hypit/picture-program", join(monorepoPackages, "picture-program/dist/index.js")],
-    ["@hypit/picture-program/audio", join(monorepoPackages, "picture-program/dist/audio/index.js")],
-  ];
-  for (const [specifier, filePath] of candidates) {
-    if (existsSync(filePath)) bridge[specifier] = filePath;
-  }
-  // Fallback via cwd package.json resolution when running installed outside monorepo source tree.
-  if (bridge["@hypit/sdk"] === undefined) {
-    try {
-      const req = createRequire(resolve(process.cwd(), "package.json"));
-      const resolved = req.resolve("@hypit/nle/sdk");
-      bridge["@hypit/sdk"] = resolved;
-      bridge["@hypit/nle/sdk"] = resolved;
-    } catch {
-      // Caller can provide explicit moduleBridge when running packaged.
-    }
-  }
-  return bridge;
-}
-
-function createBridgePlugin(bridge: Readonly<Record<string, string>>): Plugin {
-  return {
-    name: "hypit-sdk-bridge",
-    setup(build) {
-      build.onResolve({ filter: /^@hypit\// }, args => {
-        const target = bridge[args.path];
-        if (target === undefined) return undefined;
-        return { path: pathToFileURL(target).href, external: true };
-      });
-    },
-  };
-}
+const discoverDefaultModuleBridge = discoverDefaultHypitModuleBridge;
+const createBridgePlugin = createHypitModuleBridgePlugin;
 
 function extractHypitModule(packageName: string, imported: Readonly<Record<string, unknown>>): HypitPackageModule {
   const candidate = Object.hasOwn(imported, "hypitPackage") ? imported.hypitPackage : imported.default;
@@ -851,6 +812,7 @@ async function scanAndLoadComponents(options: {
     options.root,
     options.manifest,
     options.packageLocator,
+    options.bridge,
   );
   const packageDirectories = new Map<string, string>();
   for (const entry of options.bundled) {

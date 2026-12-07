@@ -13,7 +13,7 @@ Repository work follows [AGENTS.md](AGENTS.md).
 TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioProgram -> video delivery
 ```
 
-## Workspace architecture (15 packages + `@hypit/hypit` CLI)
+## Workspace architecture (17 packages + `@hypit/hypit` CLI)
 
 - `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
 - `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and generalized Project Asset Service (`./asset/service`, indexing `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data).
@@ -27,7 +27,8 @@ TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + A
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
 - `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), unified authoring SDK (`./sdk`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build and shared design tokens.
-- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine` — bundled official standard packages for typography/captions, parametric shapes/overlays, and multi-section color grading & LUT filters.
+- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine` — 4 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes, unified color grading (`grade` + LUT), and spatial styles / clip animations / pure-adjust effects / transitions.
+- `@hypit/ranking-board` — standalone official Global Library component package (`tier-board`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry (preserving `src/` for COW Eject).
 - `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
 
 ## Quick start

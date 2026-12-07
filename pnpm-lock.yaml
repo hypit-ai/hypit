@@ -183,6 +183,15 @@ importers:
         specifier: workspace:^0.1.0
         version: link:../script
 
+  packages/ranking-board:
+    dependencies:
+      '@hypit/nle':
+        specifier: workspace:^0.1.0
+        version: link:../nle
+      '@hypit/picture-program':
+        specifier: workspace:^0.1.0
+        version: link:../picture-program
+
   packages/render-local:
     dependencies:
       '@hypit/media':

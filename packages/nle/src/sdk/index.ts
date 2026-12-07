@@ -16,6 +16,7 @@ export {
   type SdkGroupField,
   type SdkLeafField,
   type SdkListField,
+  type SdkListItemField,
   type SdkMultilineField,
   type SdkNumberField,
   type SdkSchemaShape,

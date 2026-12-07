@@ -1,0 +1,27 @@
+{
+  "name": "@hypit/ranking-board",
+  "version": "0.1.0",
+  "description": "Official S-D tier ranking board component with configurable showcase fly-in motion and variable-length media entries",
+  "license": "SEE LICENSE IN LICENSE",
+  "type": "module",
+  "exports": {
+    "./hypit": {
+      "hypit-source": "./src/hypit.ts",
+      "types": "./dist/hypit.d.ts",
+      "default": "./dist/hypit.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@hypit/nle": "workspace:^0.1.0",
+    "@hypit/picture-program": "workspace:^0.1.0"
+  }
+}

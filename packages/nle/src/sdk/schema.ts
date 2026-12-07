@@ -124,7 +124,9 @@ export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
   readonly fields: Fields;
 };
 
-export type SdkListField<Item extends Record<string, SdkLeafField> = Record<string, SdkLeafField>> = {
+export type SdkListItemField = SdkLeafField | SdkVariantField;
+
+export type SdkListField<Item extends Record<string, SdkListItemField> = Record<string, SdkListItemField>> = {
   readonly kind: "list";
   readonly label: string;
   readonly item: Item;
@@ -171,17 +173,19 @@ export type InferFieldValue<F> =
   F extends SdkAssetField ? string :
   F extends SdkVec2Field ? readonly [number, number] :
   F extends SdkGroupField<infer Fields> ? InferSchema<Fields> :
-  F extends SdkListField<infer Item> ? readonly (InferLeafRecord<Item> & { readonly id: string })[] :
+  F extends SdkListField<infer Item> ? readonly (InferListItemRecord<Item> & { readonly id: string })[] :
   F extends SdkVariantField<infer Branches> ? {
-    [K in Extract<keyof Branches, string>]: { readonly kind: K } & (
-      Branches[K] extends { readonly fields: infer Fields extends Record<string, SdkLeafField> }
-        ? InferLeafRecord<Fields>
-        : Record<string, never>
-    );
+    [K in Extract<keyof Branches, string>]: Branches[K] extends { readonly fields: infer Fields extends Record<string, SdkLeafField> }
+      ? { readonly kind: K } & InferLeafRecord<Fields>
+      : { readonly kind: K };
   }[Extract<keyof Branches, string>] :
   unknown;
 
 type InferLeafRecord<R extends Record<string, SdkLeafField>> = {
+  readonly [K in keyof R]: InferFieldValue<R[K]>;
+};
+
+type InferListItemRecord<R extends Record<string, SdkListItemField>> = {
   readonly [K in keyof R]: InferFieldValue<R[K]>;
 };
 
@@ -314,10 +318,10 @@ export const p = {
       fields: options.fields,
     };
   },
-  list<Item extends Record<string, SdkLeafField>>(options: {
+  list<Item extends Record<string, SdkListItemField>>(options: {
     readonly label: string;
     readonly item: Item;
-    readonly default?: readonly Partial<InferLeafRecord<Item>>[];
+    readonly default?: readonly Partial<InferListItemRecord<Item>>[];
     readonly minItems?: number;
   }): SdkListField<Item> {
     return {
@@ -410,9 +414,33 @@ function readLeafRecord(shape: Record<string, SdkLeafField>, raw: unknown): Reco
   return result;
 }
 
+function readVariantValue(field: SdkVariantField, raw: unknown): Record<string, unknown> {
+  const record = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const activeKind = typeof record.kind === "string" && Object.hasOwn(field.options, record.kind)
+    ? record.kind
+    : field.default;
+  const branch = field.options[activeKind]!;
+  return { kind: activeKind, ...readLeafRecord(branch.fields ?? {}, record) };
+}
+
+function readListItemRecord(shape: Record<string, SdkListItemField>, raw: unknown): Record<string, unknown> {
+  const source = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const result: Record<string, unknown> = {};
+  for (const [key, field] of Object.entries(shape)) {
+    result[key] = field.kind === "variant"
+      ? readVariantValue(field, source[key])
+      : readLeafValue(field, source[key]);
+  }
+  return result;
+}
+
 function defaultListRow(field: SdkListField, index: number, seed?: Record<string, unknown>): Record<string, unknown> {
   const id = typeof seed?.id === "string" && seed.id.trim().length > 0 ? seed.id : `item-${index + 1}`;
-  return { id, ...readLeafRecord(field.item, seed) };
+  return { id, ...readListItemRecord(field.item, seed) };
 }
 
 function nextRowId(existing: readonly Record<string, unknown>[]): string {
@@ -447,14 +475,7 @@ export function readSchemaValues<S extends SdkSchemaShape>(
       while (normalized.length < minItems) normalized.push(defaultListRow(field, normalized.length));
       result[key] = normalized;
     } else if (field.kind === "variant") {
-      const record = value !== null && typeof value === "object" && !Array.isArray(value)
-        ? value as Record<string, unknown>
-        : {};
-      const activeKind = typeof record.kind === "string" && Object.hasOwn(field.options, record.kind)
-        ? record.kind
-        : field.default;
-      const branch = field.options[activeKind]!;
-      result[key] = { kind: activeKind, ...readLeafRecord(branch.fields ?? {}, record) };
+      result[key] = readVariantValue(field, value);
     } else {
       result[key] = readLeafValue(field, value);
     }
@@ -478,14 +499,18 @@ type SdkOp =
   | { readonly kind: "list"; readonly path: readonly string[]; readonly edit: NleInspectorListEdit }
   | { readonly kind: "list-set"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly value: unknown }
   | { readonly kind: "list-text"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly edit: NleInspectorTextEdit }
-  | { readonly kind: "list-vec2"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly index: 0 | 1; readonly value: number };
+  | { readonly kind: "list-vec2"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly index: 0 | 1; readonly value: number }
+  | { readonly kind: "list-variant"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly variant: string }
+  | { readonly kind: "list-variant-set"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly branchField: string; readonly value: unknown }
+  | { readonly kind: "list-variant-text"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly branchField: string; readonly edit: NleInspectorTextEdit }
+  | { readonly kind: "list-variant-vec2"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly branchField: string; readonly index: 0 | 1; readonly value: number };
 
 function projectLeafField(
   id: string,
   field: SdkLeafField,
   value: unknown,
   path: readonly string[],
-  listRow?: { readonly rowId: string; readonly fieldKey: string },
+  listRow?: { readonly rowId: string; readonly fieldKey: string; readonly branchField?: string },
   mediaSlotId?: string,
 ): {
   readonly fields: readonly NleInspectorFieldDraft[];
@@ -493,7 +518,9 @@ function projectLeafField(
 } {
   const setOp = (next: unknown): SdkOp => listRow === undefined
     ? { kind: "set", path, value: next }
-    : { kind: "list-set", path, rowId: listRow.rowId, field: listRow.fieldKey, value: next };
+    : listRow.branchField !== undefined
+      ? { kind: "list-variant-set", path, rowId: listRow.rowId, field: listRow.fieldKey, branchField: listRow.branchField, value: next }
+      : { kind: "list-set", path, rowId: listRow.rowId, field: listRow.fieldKey, value: next };
 
   switch (field.kind) {
     case "text":
@@ -510,7 +537,9 @@ function projectLeafField(
           id, label: field.label, control: "multiline", value: String(value),
           textOperation: edit => listRow === undefined
             ? { kind: "text", path, edit }
-            : { kind: "list-text", path, rowId: listRow.rowId, field: listRow.fieldKey, edit },
+            : listRow.branchField !== undefined
+              ? { kind: "list-variant-text", path, rowId: listRow.rowId, field: listRow.fieldKey, branchField: listRow.branchField, edit }
+              : { kind: "list-text", path, rowId: listRow.rowId, field: listRow.fieldKey, edit },
         }],
       };
     case "number": {
@@ -604,7 +633,9 @@ function projectLeafField(
       const vecOp = (index: 0 | 1) => (next: string | number | boolean): SdkOp =>
         listRow === undefined
           ? { kind: "vec2", path, index, value: Number(next) }
-          : { kind: "list-vec2", path, rowId: listRow.rowId, field: listRow.fieldKey, index, value: Number(next) };
+          : listRow.branchField !== undefined
+            ? { kind: "list-variant-vec2", path, rowId: listRow.rowId, field: listRow.fieldKey, branchField: listRow.branchField, index, value: Number(next) }
+            : { kind: "list-vec2", path, rowId: listRow.rowId, field: listRow.fieldKey, index, value: Number(next) };
       return {
         fields: [
           {
@@ -670,15 +701,47 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
             const rowId = String(row.id);
             const rowFields: NleInspectorFieldDraft[] = [];
             for (const [itemKey, itemField] of Object.entries(field.item)) {
-              const projected = projectLeafField(
-                `${fieldId}.${rowId}.${itemKey}`,
-                itemField,
-                row[itemKey],
-                path,
-                { rowId, fieldKey: itemKey },
-                `${fieldId}.${rowId}.${itemKey}`,
-              );
-              rowFields.push(...projected.fields);
+              if (itemField.kind === "variant") {
+                const record = (row[itemKey] ?? {}) as Record<string, unknown>;
+                const activeKind = String(record.kind ?? itemField.default);
+                rowFields.push({
+                  id: `${fieldId}.${rowId}.${itemKey}.kind`,
+                  label: itemField.label,
+                  control: "select",
+                  value: activeKind,
+                  options: Object.entries(itemField.options).map(([variantKey, branch]) => ({
+                    value: variantKey,
+                    label: branch.label,
+                    ...(branch.icon === undefined ? {} : { icon: branch.icon }),
+                  })),
+                  ...(itemField.display === undefined ? {} : { display: itemField.display }),
+                  operation: next => ({ kind: "list-variant", path, rowId, field: itemKey, variant: String(next) } satisfies SdkOp),
+                });
+                const branch = itemField.options[activeKind];
+                if (branch?.fields !== undefined) {
+                  for (const [branchKey, branchField] of Object.entries(branch.fields)) {
+                    const projected = projectLeafField(
+                      `${fieldId}.${rowId}.${itemKey}.${branchKey}`,
+                      branchField,
+                      record[branchKey],
+                      path,
+                      { rowId, fieldKey: itemKey, branchField: branchKey },
+                      `${fieldId}.${rowId}.${itemKey}.${branchKey}`,
+                    );
+                    rowFields.push(...projected.fields);
+                  }
+                }
+              } else {
+                const projected = projectLeafField(
+                  `${fieldId}.${rowId}.${itemKey}`,
+                  itemField,
+                  row[itemKey],
+                  path,
+                  { rowId, fieldKey: itemKey },
+                  `${fieldId}.${rowId}.${itemKey}`,
+                );
+                rowFields.push(...projected.fields);
+              }
             }
             return { id: rowId, fields: rowFields };
           }),
@@ -822,7 +885,7 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
         const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
         const minItems = Math.max(field.minItems ?? 1, 1);
         if (listEdit.kind === "append") {
-          rows.push({ id: nextRowId(rows), ...readLeafRecord(field.item, {}) });
+          rows.push({ id: nextRowId(rows), ...readListItemRecord(field.item, {}) });
         } else if (listEdit.kind === "remove") {
           if (rows.length <= minItems) return rows;
           const idx = rows.findIndex(row => row.id === listEdit.row);
@@ -848,7 +911,7 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
     case "list-vec2": {
       if (field.kind !== "list") throw new Error(`List row edit requires list field at ${op.path.join(".")}.`);
       const itemField = field.item[op.field];
-      if (itemField === undefined) throw new Error(`Unknown list row field ${op.field}.`);
+      if (itemField === undefined || itemField.kind === "variant") throw new Error(`Unknown list row field ${op.field}.`);
       setAtPath(next, op.path, current => {
         const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
         return rows.map(row => {
@@ -859,12 +922,65 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
           if (op.kind === "list-text") {
             return { ...row, [op.field]: applyTextReplacements(String(row[op.field] ?? ""), op.edit) };
           }
-          if (itemField.kind !== "vec2") throw new Error(`List row vec2 edit requires vec2 field ${op.field}.`);
+          if (itemField.kind !== "vec2") throw new Error(`List row vec2 edit requires vec2 field at ${op.field}.`);
           const tuple = Array.isArray(row[op.field]) && (row[op.field] as unknown[]).length === 2
             ? [...(row[op.field] as number[])]
             : [...itemField.default];
           tuple[op.index] = clampNumber(op.value, itemField);
           return { ...row, [op.field]: tuple };
+        });
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    }
+    case "list-variant": {
+      if (field.kind !== "list") throw new Error(`List variant edit requires list field at ${op.path.join(".")}.`);
+      const itemField = field.item[op.field];
+      if (itemField?.kind !== "variant" || !Object.hasOwn(itemField.options, op.variant)) {
+        throw new Error(`Unknown list row variant ${op.variant} at ${op.field}.`);
+      }
+      const branch = itemField.options[op.variant]!;
+      setAtPath(next, op.path, current => {
+        const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
+        return rows.map(row => {
+          if (row.id !== op.rowId) return row;
+          const prev = row[op.field] !== null && typeof row[op.field] === "object" && !Array.isArray(row[op.field])
+            ? row[op.field] as Record<string, unknown>
+            : {};
+          return { ...row, [op.field]: { kind: op.variant, ...readLeafRecord(branch.fields ?? {}, prev) } };
+        });
+      });
+      return readSchemaValues(schema, next) as Record<string, unknown>;
+    }
+    case "list-variant-set":
+    case "list-variant-text":
+    case "list-variant-vec2": {
+      if (field.kind !== "list") throw new Error(`List variant field edit requires list field at ${op.path.join(".")}.`);
+      const itemField = field.item[op.field];
+      if (itemField?.kind !== "variant") throw new Error(`List variant field edit requires variant field at ${op.field}.`);
+      setAtPath(next, op.path, current => {
+        const rows = Array.isArray(current) ? [...(current as Record<string, unknown>[])] : [];
+        return rows.map(row => {
+          if (row.id !== op.rowId) return row;
+          const prev = row[op.field] !== null && typeof row[op.field] === "object" && !Array.isArray(row[op.field])
+            ? row[op.field] as Record<string, unknown>
+            : { kind: itemField.default };
+          const activeKind = typeof prev.kind === "string" && Object.hasOwn(itemField.options, prev.kind)
+            ? prev.kind
+            : itemField.default;
+          const branchField = itemField.options[activeKind]?.fields?.[op.branchField];
+          if (branchField === undefined) throw new Error(`Unknown variant branch field ${op.branchField}.`);
+          if (op.kind === "list-variant-set") {
+            return { ...row, [op.field]: { ...prev, [op.branchField]: readLeafValue(branchField, op.value) } };
+          }
+          if (op.kind === "list-variant-text") {
+            return { ...row, [op.field]: { ...prev, [op.branchField]: applyTextReplacements(String(prev[op.branchField] ?? ""), op.edit) } };
+          }
+          if (branchField.kind !== "vec2") throw new Error(`List variant vec2 edit requires vec2 field ${op.branchField}.`);
+          const tuple = Array.isArray(prev[op.branchField]) && (prev[op.branchField] as unknown[]).length === 2
+            ? [...(prev[op.branchField] as number[])]
+            : [...branchField.default];
+          tuple[op.index] = clampNumber(op.value, branchField);
+          return { ...row, [op.field]: { ...prev, [op.branchField]: tuple } };
         });
       });
       return readSchemaValues(schema, next) as Record<string, unknown>;
@@ -916,6 +1032,16 @@ export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
           for (const [itemKey, itemField] of Object.entries(field.item)) {
             if (itemField.kind === "asset" && itemField.mediaSlot === true) {
               inputs.push(toMediaInput(`${path.join(".")}.${rowId}.${itemKey}`, itemField));
+            } else if (itemField.kind === "variant") {
+              const record = (row[itemKey] ?? {}) as Record<string, unknown>;
+              const branch = itemField.options[String(record.kind)];
+              if (branch?.fields !== undefined) {
+                for (const [branchKey, branchField] of Object.entries(branch.fields)) {
+                  if (branchField.kind === "asset" && branchField.mediaSlot === true) {
+                    inputs.push(toMediaInput(`${path.join(".")}.${rowId}.${itemKey}.${branchKey}`, branchField));
+                  }
+                }
+              }
             }
           }
         }

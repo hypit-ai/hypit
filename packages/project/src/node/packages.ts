@@ -1,7 +1,9 @@
+import { build as esbuild, type Plugin } from "esbuild";
 import { createRequire } from "node:module";
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   createProjectPackageEnvironment,
   assertNpmPackageName,
@@ -9,6 +11,54 @@ import {
   type ProjectManifest,
   type ProjectPackageEnvironment,
 } from "../index.js";
+
+export function discoverDefaultHypitModuleBridge(): Record<string, string> {
+  const bridge: Record<string, string> = {};
+  const here = dirname(fileURLToPath(import.meta.url));
+  // Monorepo layout: packages/project/dist/node/packages.js -> packages/
+  const monorepoPackages = resolve(here, "../../..");
+  const candidates: readonly [string, string][] = [
+    ["@hypit/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
+    ["@hypit/nle/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
+    ["@hypit/nle", join(monorepoPackages, "nle/dist/index.js")],
+    ["@hypit/nle/surface", join(monorepoPackages, "nle/dist/surface/index.js")],
+    ["@hypit/nle/delivery", join(monorepoPackages, "nle/dist/delivery/index.js")],
+    ["@hypit/nle/authoring", join(monorepoPackages, "nle/dist/authoring.js")],
+    ["@hypit/project", join(monorepoPackages, "project/dist/index.js")],
+    ["@hypit/media", join(monorepoPackages, "media/dist/index.js")],
+    ["@hypit/temporal", join(monorepoPackages, "temporal/dist/index.js")],
+    ["@hypit/temporal/algebra", join(monorepoPackages, "temporal/dist/algebra.js")],
+    ["@hypit/picture-program", join(monorepoPackages, "picture-program/dist/index.js")],
+    ["@hypit/picture-program/audio", join(monorepoPackages, "picture-program/dist/audio/index.js")],
+  ];
+  for (const [specifier, filePath] of candidates) {
+    if (existsSync(filePath)) bridge[specifier] = filePath;
+  }
+  if (bridge["@hypit/sdk"] === undefined) {
+    try {
+      const req = createRequire(resolve(process.cwd(), "package.json"));
+      const resolved = req.resolve("@hypit/nle/sdk");
+      bridge["@hypit/sdk"] = resolved;
+      bridge["@hypit/nle/sdk"] = resolved;
+    } catch {
+      // Caller can provide explicit moduleBridge when running packaged.
+    }
+  }
+  return bridge;
+}
+
+export function createHypitModuleBridgePlugin(bridge: Readonly<Record<string, string>>): Plugin {
+  return {
+    name: "hypit-sdk-bridge",
+    setup(build) {
+      build.onResolve({ filter: /^@hypit\// }, args => {
+        const target = bridge[args.path];
+        if (target === undefined) return undefined;
+        return { path: pathToFileURL(target).href, external: true };
+      });
+    },
+  };
+}
 
 export function declaredNodeProjectPackages(root: string): ReadonlySet<string> {
   const path = resolve(root, "package.json");
@@ -88,6 +138,7 @@ export async function loadNodeProjectPackages(
   root: string,
   manifest: ProjectManifest,
   locator?: NodeProjectPackageLocator,
+  moduleBridge?: Readonly<Record<string, string>>,
 ): Promise<{
   readonly modules: readonly HypitPackageModule[];
   readonly directories: ReadonlyMap<string, string>;
@@ -97,18 +148,38 @@ export async function loadNodeProjectPackages(
   if (manifest.packages.length > 0) {
     let installed: ReturnType<typeof createNodeProjectPackageResolver> | undefined;
     const getInstalled = () => installed ??= createNodeProjectPackageResolver(root);
+    let bridge: Readonly<Record<string, string>> | undefined;
+    const getBridge = () => bridge ??= moduleBridge ?? discoverDefaultHypitModuleBridge();
     for (const selection of manifest.packages) {
       const located = locator?.(selection);
       let modulePath: string;
       let packageDirectory: string;
+      let importUrl: string;
       if (located !== undefined) {
         packageDirectory = realpathSync(located.directory);
         modulePath = realpathSync(located.entryPath);
+        // Zero-node_modules Global Library packages resolve `@hypit/*` against the Host's live modules.
+        const safeId = selection.name.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
+        const cacheDir = join(root, ".hypit", "cache", "library", safeId);
+        await mkdir(cacheDir, { recursive: true });
+        const outFile = join(cacheDir, "entry.mjs");
+        await esbuild({
+          entryPoints: [modulePath],
+          outfile: outFile,
+          bundle: true,
+          platform: "node",
+          format: "esm",
+          target: "node22",
+          logLevel: "silent",
+          plugins: [createHypitModuleBridgePlugin(getBridge())],
+        });
+        importUrl = versionedModuleUrl(packageDirectory, outFile);
       } else {
         modulePath = getInstalled()(selection.name, "hypit", "Project manifest activation");
         packageDirectory = realpathSync(resolve(root, "node_modules", selection.name));
+        importUrl = versionedModuleUrl(packageDirectory, modulePath);
       }
-      const imported = await import(versionedModuleUrl(packageDirectory, modulePath)) as Readonly<Record<string, unknown>>;
+      const imported = await import(importUrl) as Readonly<Record<string, unknown>>;
       if (!Object.hasOwn(imported, "hypitPackage")) {
         throw new Error(`Project package ${selection.name} export ./hypit does not declare hypitPackage.`);
       }
