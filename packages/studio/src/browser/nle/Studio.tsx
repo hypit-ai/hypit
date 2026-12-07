@@ -25,10 +25,14 @@ import type {
 import {
   connectStudioEvents,
   editMediaLibrary,
+  ejectComponentToProject,
+  ensureGlobalLibraryAsset,
+  ensureGlobalLibraryComponent,
   importMedia,
   editMediaAsset,
   NleStudioSaveConflict,
   operate,
+  readGlobalLibrary,
   readInspector,
   readTransitionInspector,
   readMediaDrop,
@@ -38,6 +42,10 @@ import {
   resolveStudioUrl,
   saveSession,
   setPreviewTier as reportPreviewTier,
+  studioProjectId,
+  type StudioGlobalLibraryAsset,
+  type StudioGlobalLibraryComponent,
+  type StudioGlobalLibraryProjection,
 } from "./api.js";
 import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
@@ -288,6 +296,8 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
   const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
+  const [globalLibrary, setGlobalLibrary] = useState<StudioGlobalLibraryProjection>();
+  const [ensuringKey, setEnsuringKey] = useState<string>();
   const [previewExpanded, setPreviewExpanded] = useState(false);
   const reviewing = mode === "comments";
   const review = useReviewComments(reviewing ? session?.timeline.scene.composition : undefined);
@@ -823,16 +833,155 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
   const placeMediaOnNewTracks = (media: readonly string[], at: MediaPlacementAt) => operate({
     kind: "media.place-on-new-tracks", ...at, media,
   });
+  useEffect(() => {
+    let active = true;
+    void readGlobalLibrary().then(result => {
+      if (active && result !== undefined) setGlobalLibrary(result);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const refreshGlobalLibrary = useCallback(async () => {
+    const next = await readGlobalLibrary();
+    if (next !== undefined) setGlobalLibrary(next);
+  }, []);
+
   const acceptMediaPlacement = (receipt: NleStudioOperationReceipt) => {
     showProgramme();
     const item = receipt.result?.item;
     return acceptReceipt(receipt, typeof item === "string" ? item : undefined);
   };
+  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string) => {
+    const targets = targetItem !== undefined ? [targetItem] : processTargets("picture", selection).map(item => item.id);
+    void perform(async () => {
+      const current = sessionRef.current;
+      if (current === undefined) return;
+      const rev = current.status.projectRevision;
+      let targetId: string | undefined;
+      let nextRevision = rev;
+      if (targets.length > 0) {
+        const receipt = await operate({
+          ...operationContext,
+          expectedProjectRevision: rev,
+          kind: "process.materialize",
+          package: "@hypit/color-fine",
+          offering: "lut",
+          items: targets,
+        });
+        nextRevision = receipt.status.projectRevision;
+        targetId = targets[0];
+        await acceptReceipt(receipt, targetId);
+      } else {
+        const receipt = await operate({
+          ...operationContext,
+          expectedProjectRevision: rev,
+          kind: "adjust.materialize",
+          package: "@hypit/color-fine",
+          offering: "lut",
+          at: editTime(frame),
+        });
+        nextRevision = receipt.status.projectRevision;
+        targetId = typeof receipt.result?.item === "string" ? receipt.result.item : undefined;
+        await acceptReceipt(receipt, targetId);
+      }
+      if (targetId === undefined) return;
+      const insp = await readInspector(targetId);
+      const lutSection = targets.length > 0
+        ? [...insp.scene.processes].reverse().flatMap(p => p.sections).find(s => s.fields.some(f => f.id === "path"))
+        : insp.scene.sections.find(s => s.fields.some(f => f.id === "path"));
+      if (lutSection !== undefined) {
+        await acceptReceipt(await sendCommand({
+          kind: "inspector.edit",
+          expectedProjectRevision: nextRevision,
+          item: targetId,
+          section: lutSection.id,
+          field: "path",
+          value: entry.id,
+        }));
+      }
+    });
+  };
+
+  const ensureAndActivateGlobalComponent = (entry: StudioGlobalLibraryComponent) => {
+    const key = `${entry.package}#${entry.id}`;
+    const projectId = studioProjectId();
+    setEnsuringKey(key);
+    void perform(async () => {
+      try {
+        await ensureGlobalLibraryComponent({
+          ...(projectId === undefined ? {} : { projectId }),
+          package: entry.package,
+          version: entry.version,
+          offering: entry.id,
+        });
+        await refreshGlobalLibrary();
+        const current = sessionRef.current;
+        if (current === undefined) return;
+        const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
+        storeSession(refreshed);
+        const activated = refreshed.catalog.entries.find(item => item.package === entry.package && item.offering === entry.id);
+        if (activated !== undefined) activateCatalogEntry(activated);
+      } finally {
+        setEnsuringKey(prev => prev === key ? undefined : prev);
+      }
+    });
+  };
+
+  const ensureAndPlaceGlobalAsset = (asset: StudioGlobalLibraryAsset) => {
+    const key = `asset:${asset.id}`;
+    const projectId = studioProjectId();
+    setEnsuringKey(key);
+    void perform(async () => {
+      try {
+        const ensured = await ensureGlobalLibraryAsset({
+          ...(projectId === undefined ? {} : { projectId }),
+          assetId: asset.id,
+        });
+        await refreshGlobalLibrary();
+        const current = sessionRef.current;
+        if (current === undefined) return;
+        const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["media", "media-library"] });
+        storeSession(refreshed);
+        if (ensured.adoptedPath !== undefined && asset.kind === "audio") {
+          const at: MediaPlacementAt = {
+            composition: refreshed.timeline.scene.composition,
+            expectedProjectRevision: refreshed.status.projectRevision,
+            at: editTime(Math.max(0, frameRef.current)),
+          };
+          await acceptMediaPlacement(await placeMediaOnNewTracks([ensured.adoptedPath], at));
+        }
+      } finally {
+        setEnsuringKey(prev => prev === key ? undefined : prev);
+      }
+    });
+  };
+
+  const ejectOfficialPackage = (packageName: string) => {
+    const projectId = studioProjectId();
+    if (projectId === undefined) return;
+    void perform(async () => {
+      await ejectComponentToProject({ projectId, package: packageName });
+      const current = sessionRef.current;
+      if (current !== undefined) {
+        const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
+        storeSession(refreshed);
+      }
+    });
+  };
+
   const addProjectMedia = (entry: NleStudioMediaEntry) => {
+    if (entry.kind === "lut") {
+      applyLutAsset(entry);
+      return;
+    }
     const at = mediaPlacementAtPlayhead();
     void perform(async () => acceptMediaPlacement(await placeMediaOnNewTracks([entry.id], at)));
   };
   const dropProjectMedia = (entry: NleStudioMediaEntry, drop: MediaDrop) => {
+    if (entry.kind === "lut") {
+      applyLutAsset(entry, drop.item);
+      return;
+    }
     if (drop.target === undefined || drop.position === undefined) return;
     if (timelineBlockedRef.current) { setFailure("当前操作还在提交，请完成后再继续编辑。"); return; }
     const request: NleStudioMediaDrop = { kind: "media.drop", ...operationContext, media: entry.id,
@@ -1302,13 +1451,17 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
       </ErrorNotice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
-        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
+        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
           processSignals={selection.length === 0 ? undefined : {
             audio: selection.length > 0 && processTargets("audio", selection).length === selection.length,
             picture: selection.length > 0 && processTargets("picture", selection).length === selection.length,
           }}
           onImportMedia={importProjectMedia} onEditLibrary={changeMediaLibrary} onEditMedia={changeMediaAsset} onPlaceMedia={addProjectMedia}
+          onApplyLutAsset={applyLutAsset}
           onActivate={activateCatalogEntry}
+          onEnsureGlobalComponent={ensureAndActivateGlobalComponent}
+          onEnsureGlobalAsset={ensureAndPlaceGlobalAsset}
+          onEjectComponent={studioProjectId() !== undefined ? ejectOfficialPackage : undefined}
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
           onBeginMediaDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "media", entry }, onClick)}
           onBeginPresetDrag={(event, entry) => assetDrag.start(event, { kind: "catalog", entry }, () => activateCatalogEntry(entry))}/></motion.div></AnimatePresence></aside>

@@ -35,6 +35,102 @@ export function resolveStudioUrl(path: string): string {
   return `${studioApiBase}${path.replace(/^\/+/u, "")}`;
 }
 
+export function studioProjectId(): string | undefined {
+  const match = /^\/api\/projects\/([^/]+)\//u.exec(studioApiBase);
+  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
+}
+
+export type StudioGlobalLibraryComponent = {
+  readonly id: string;
+  readonly package: string;
+  readonly version: string;
+  readonly title: string;
+  readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly category: string;
+  readonly role?: string;
+  readonly medium?: "picture" | "audio";
+  readonly subcategory?: string;
+  readonly posterUrl?: string;
+  readonly motionUrl?: string;
+  readonly bundled?: boolean;
+  readonly resident: boolean;
+};
+
+export type StudioGlobalLibraryAsset = {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: "video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
+  readonly category: "audio" | "media" | "lut" | "font" | "lottie" | "model-3d" | "data";
+  readonly filename: string;
+  readonly mediaType?: string;
+  readonly subcategory?: string;
+  readonly posterUrl?: string;
+  readonly durationSeconds?: number;
+  readonly resident: boolean;
+};
+
+export type StudioGlobalLibraryProjection = {
+  readonly source: "bundled" | "cache" | "remote";
+  readonly updatedAt?: string;
+  readonly components: readonly StudioGlobalLibraryComponent[];
+  readonly assets: readonly StudioGlobalLibraryAsset[];
+};
+
+export async function readGlobalLibrary(refresh = false): Promise<StudioGlobalLibraryProjection | undefined> {
+  try {
+    const response = await fetch(refresh ? "/api/library/catalog?refresh=1" : "/api/library/catalog");
+    if (!response.ok) return undefined;
+    return await response.json() as StudioGlobalLibraryProjection;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function ensureGlobalLibraryComponent(input: {
+  readonly projectId?: string;
+  readonly package: string;
+  readonly version?: string;
+  readonly offering?: string;
+}): Promise<{ readonly package: string; readonly version: string; readonly downloaded: boolean }> {
+  const response = await fetch("/api/library/ensure", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await response.json() as { readonly package: string; readonly version: string; readonly downloaded: boolean; readonly error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Global Library ensure failed (${response.status}).`);
+  return data;
+}
+
+export async function ensureGlobalLibraryAsset(input: {
+  readonly projectId?: string;
+  readonly assetId: string;
+}): Promise<{ readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean }> {
+  const response = await fetch("/api/library/ensure", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await response.json() as { readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Global Library asset ensure failed (${response.status}).`);
+  return data;
+}
+
+export async function ejectComponentToProject(input: {
+  readonly projectId: string;
+  readonly package: string;
+  readonly slug?: string;
+}): Promise<{ readonly id: string; readonly package: string; readonly directory: string }> {
+  const response = await fetch(`/api/projects/${encodeURIComponent(input.projectId)}/components/eject`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ package: input.package, ...(input.slug === undefined ? {} : { slug: input.slug }) }),
+  });
+  const data = await response.json() as { readonly id: string; readonly package: string; readonly directory: string; readonly error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Component eject failed (${response.status}).`);
+  return data;
+}
+
 function studioHeaders(extra?: Record<string, string>): Record<string, string> {
   return {
     ...(extra ?? {}),

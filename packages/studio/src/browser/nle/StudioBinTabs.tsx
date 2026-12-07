@@ -1,26 +1,33 @@
 import { ChevronsLeft, ChevronsRight } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "./common.js";
 import { studioIcons } from "./studio-icons.js";
 
 const arrowRevealDistance = 24;
 
-const tabs = [
-  { id: "assets", zh: "素材", en: "Media", Icon: studioIcons.assets },
-  { id: "component", zh: "组件", en: "Components", Icon: studioIcons.component },
-  { id: "text", zh: "文本", en: "Text", Icon: studioIcons.text },
-  { id: "subtitle", zh: "字幕", en: "Captions", Icon: studioIcons.subtitle },
-  { id: "sticker", zh: "贴纸", en: "Stickers", Icon: studioIcons.sticker },
-  { id: "shape", zh: "形状", en: "Shapes", Icon: studioIcons.shape },
-  { id: "style", zh: "样式", en: "Styles", Icon: studioIcons.style },
-  { id: "animation", zh: "动画", en: "Animation", Icon: studioIcons.animation },
-  { id: "transition", zh: "转场", en: "Transitions", Icon: studioIcons.transition },
-  { id: "filter", zh: "滤镜", en: "Filters", Icon: studioIcons.filter },
-  { id: "adjustment", zh: "调节", en: "Adjustments", Icon: studioIcons.adjustment },
-  { id: "effect", zh: "特效", en: "Effects", Icon: studioIcons.effect },
+const tabClusters = [
+  [
+    { id: "assets", zh: "素材", en: "Media", Icon: studioIcons.assets },
+    { id: "audio", zh: "音频", en: "Audio", Icon: studioIcons.audio },
+  ],
+  [
+    { id: "text", zh: "文本", en: "Text", Icon: studioIcons.text },
+    { id: "subtitle", zh: "字幕", en: "Captions", Icon: studioIcons.subtitle },
+    { id: "sticker", zh: "贴纸", en: "Stickers", Icon: studioIcons.sticker },
+    { id: "shape", zh: "形状", en: "Shapes", Icon: studioIcons.shape },
+    { id: "component", zh: "组件", en: "Components", Icon: studioIcons.component },
+  ],
+  [
+    { id: "filter", zh: "滤镜", en: "Filters", Icon: studioIcons.filter },
+    { id: "adjustment", zh: "调节", en: "Adjustments", Icon: studioIcons.adjustment },
+    { id: "effect", zh: "特效", en: "Effects", Icon: studioIcons.effect },
+    { id: "style", zh: "样式", en: "Styles", Icon: studioIcons.style },
+    { id: "animation", zh: "动画", en: "Animation", Icon: studioIcons.animation },
+    { id: "transition", zh: "转场", en: "Transitions", Icon: studioIcons.transition },
+  ],
 ] as const;
 
-export type BinTab = typeof tabs[number]["id"];
+export type BinTab = typeof tabClusters[number][number]["id"];
 
 export function StudioBinTabs({ selected, onSelect }: {
   readonly selected: BinTab;
@@ -79,14 +86,17 @@ export function StudioBinTabs({ selected, onSelect }: {
   return <div className="nle-bin-tabbar" ref={toolbar}>
     <div className="nle-bin-tabs" ref={viewport} role="tablist" aria-label={english ? "Library categories" : "素材和编辑栏目"}>
       <div className="nle-bin-tab-strip" ref={strip}>
-        {tabs.map(({ id, zh, en, Icon }) => <button type="button" role="tab" aria-selected={selected === id}
-          key={id} onFocus={event => {
-            const tab = event.currentTarget;
-            if (tab.matches(":focus-visible")) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
-          }}
-          onClick={() => onSelect(id)}>
-          <Icon size={18} strokeWidth={1.6}/><span>{english ? en : zh}</span>
-        </button>)}
+        {tabClusters.map((cluster, clusterIndex) => <Fragment key={clusterIndex}>
+          {clusterIndex > 0 && <span className="nle-bin-tab-divider" aria-hidden="true"/>}
+          {cluster.map(({ id, zh, en, Icon }) => <button type="button" role="tab" aria-selected={selected === id}
+            key={id} onFocus={event => {
+              const tab = event.currentTarget;
+              if (tab.matches(":focus-visible")) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+            }}
+            onClick={() => onSelect(id)}>
+            <Icon size={18} strokeWidth={1.6}/><span>{english ? en : zh}</span>
+          </button>)}
+        </Fragment>)}
       </div>
     </div>
     {hidden.left && <IconButton className="nle-bin-tab-arrow left" tabIndex={-1} label={english ? "Scroll categories left" : "向左查看更多栏目"}

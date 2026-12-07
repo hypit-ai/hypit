@@ -170,6 +170,18 @@
   clip-path: inset(0 var(--nle-bin-tab-right-inset) 0 var(--nle-bin-tab-left-inset));
 }
 .nle-bin-tab-strip { display: flex; align-items: stretch; width: max-content; height: 100%; gap: 4px; padding: 0 8px; }
+.nle-bin-tab-divider { flex: none; width: 1px; margin: 12px 4px; background: var(--border); opacity: .75; }
+.nle-bin-scope-divider { height: 1px; margin: 6px 6px; background: var(--border); opacity: .7; }
+.nle-bin-resident-filter { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 6px; background: var(--nle-field); }
+.nle-bin-resident-filter button { border: 0; border-radius: 4px; padding: 3px 7px; background: transparent; color: var(--muted); font-size: 11px; line-height: 16px; cursor: pointer; }
+.nle-bin-resident-filter button[aria-pressed="true"] { background: var(--nle-pill); color: var(--text); }
+.nle-preset-download { position: absolute; left: 6px; bottom: 6px; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: rgba(10, 10, 12, 0.72); color: var(--text); backdrop-filter: blur(4px); pointer-events: none; }
+.nle-preset-download.is-loading { color: var(--pink); }
+.nle-spin { animation: nle-spin 0.9s linear infinite; }
+@keyframes nle-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.nle-bin-diagnostics { margin-top: 12px; padding: 8px 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--error) 35%, transparent); background: color-mix(in srgb, var(--error) 8%, transparent); color: var(--error); font-size: 11px; line-height: 1.45; }
+.nle-bin-diagnostics p { margin: 0; overflow-wrap: anywhere; }
+.nle-bin-diagnostics p + p { margin-top: 4px; }
 .nle-bin-tabs button { display: flex; flex: none; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-width: 48px; padding: 0 4px; border: 0; background: transparent; color: var(--text); font-size: 11px; line-height: 14px; white-space: nowrap; transition: color .15s; }
 .nle-bin-tabs button:hover { color: var(--nle-strong); }
 .nle-bin-tabs button[aria-selected=true] { color: var(--pink); }
@@ -190,12 +202,12 @@
 .nle-bin-body { --nle-bin-category-width: 84px; --nle-bin-card-width: 136px; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .nle-bin-subpanel { display: grid; grid-template-columns: var(--nle-bin-category-width) minmax(0,1fr); flex: 1; min-height: 0; }
 .nle-bin-categories { min-width: 0; padding: 8px 7px 10px 8px; border-inline-end: 1px solid var(--border); overflow-y: auto; scrollbar-width: none; }
-.nle-bin-categories > :is(button, [aria-current="page"]) {
+.nle-bin-categories :is(button, span[aria-current="page"]) {
   display: block; width: 100%; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text);
   font-size: var(--font-size-caption); line-height: 28px; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.nle-bin-categories > button:hover { background: var(--nle-hover-fill); }
-.nle-bin-categories > [aria-current="page"] { background: var(--nle-pill); color: var(--pink); }
+.nle-bin-categories button:hover { background: var(--nle-hover-fill); }
+.nle-bin-categories [aria-current="page"] { background: var(--nle-pill); color: var(--pink); }
 .nle-bin-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; padding: 0 12px 16px; scrollbar-width: thin; scrollbar-gutter: stable; }
 .nle-bin-toolbar { position: sticky; top: 0; z-index: 2; display: flex; flex: none; align-items: center; gap: 8px; height: 44px; padding: 0; background: var(--surface); }
 .nle-bin-actions { padding: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

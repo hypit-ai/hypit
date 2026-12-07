@@ -2,7 +2,16 @@ import { compareExactTemporalValues } from "@hypit/temporal/algebra";
 import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 
-export const libraryTypeLabels = { image: "图片", video: "视频", audio: "音频" } as const;
+export const libraryTypeLabels = {
+  image: "图片",
+  video: "视频",
+  audio: "音频",
+  lut: "LUT",
+  font: "字体",
+  lottie: "Lottie",
+  "model-3d": "3D 模型",
+  data: "数据",
+} as const;
 export type LibraryMediaType = keyof typeof libraryTypeLabels;
 export type LibraryFilter = "all" | LibraryMediaType;
 export type LibrarySort = {
@@ -16,6 +25,10 @@ export function libraryMediaType(entry: NleStudioMediaEntry): LibraryMediaType |
   if (entry.pictureKind === "constant") return "image";
   if (entry.pictureKind === "signal") return "video";
   if (entry.kind === "audio") return "audio";
+  if (entry.kind === "lut" || entry.kind === "font" || entry.kind === "lottie" || entry.kind === "model-3d" || entry.kind === "data") {
+    return entry.kind;
+  }
+  return undefined;
 }
 
 export function filterLibraryFolders(

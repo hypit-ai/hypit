@@ -19,9 +19,14 @@ const sortDirections = {
 } satisfies Record<LibrarySort["field"], readonly Choice<LibrarySort["direction"]>[]>;
 const filters: readonly Choice<LibraryFilter>[] = [
   { value: "all", label: "全部", english: "All" },
-  { value: "image", label: libraryTypeLabels.image, english: "Images" },
   { value: "video", label: libraryTypeLabels.video, english: "Videos" },
+  { value: "image", label: libraryTypeLabels.image, english: "Images" },
   { value: "audio", label: libraryTypeLabels.audio, english: "Audio" },
+  { value: "lut", label: libraryTypeLabels.lut, english: "LUTs" },
+  { value: "font", label: libraryTypeLabels.font, english: "Fonts" },
+  { value: "lottie", label: libraryTypeLabels.lottie, english: "Lottie" },
+  { value: "model-3d", label: libraryTypeLabels["model-3d"], english: "3D Models" },
+  { value: "data", label: libraryTypeLabels.data, english: "Data" },
 ];
 
 function Choices<T extends string>({ label, value, options, onChange, closeOnClick = true }: {
