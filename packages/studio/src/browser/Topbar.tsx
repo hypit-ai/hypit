@@ -14,6 +14,7 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
+import { systemLocaleLabel, type StudioLocaleSetting } from "./locale.js";
 
 export type TopbarWorkspaceProps = {
   readonly projectId: string;
@@ -28,11 +29,13 @@ export type TopbarProps = {
   readonly variant?: "floating" | "solid";
   readonly themeSetting: ApplicationTheme;
   readonly locale: string;
+  readonly localeSetting: StudioLocaleSetting;
+  readonly browserLanguages: readonly string[];
   readonly capabilities: ApplicationCapabilities;
   readonly execution: readonly ExecutionEnvironmentSummary[];
   readonly onNavigate: (route: string) => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
+  readonly onSetLocale: (locale: StudioLocaleSetting) => void;
   readonly workspace?: TopbarWorkspaceProps;
 };
 
@@ -255,8 +258,16 @@ export function Topbar(props: TopbarProps) {
                     <div className="studio-account-row">
                       <span>{tr("语言", "Language")}</span>
                       <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("语言", "Language")}>
-                        <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
-                        <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
+                        <button type="button" aria-pressed={props.localeSetting === "zh-CN"} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
+                        <button type="button" aria-pressed={props.localeSetting === "en"} onClick={() => props.onSetLocale("en")}>EN</button>
+                        <button
+                          type="button"
+                          aria-pressed={props.localeSetting === "system"}
+                          title={systemLocaleLabel(false, props.browserLanguages)}
+                          onClick={() => props.onSetLocale("system")}
+                        >
+                          {systemLocaleLabel(true, props.browserLanguages)}
+                        </button>
                       </div>
                     </div>
                   </div>

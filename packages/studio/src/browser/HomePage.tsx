@@ -16,14 +16,17 @@ import {
 import { CurationPoster } from "./brand.js";
 import { curationItems, type CurationCategory, type CurationItem } from "./curation.js";
 import { Topbar } from "./Topbar.js";
+import type { StudioLocaleSetting } from "./locale.js";
 
 export type HomePageProps = {
   readonly app: ApplicationProjection;
   readonly locale: string;
+  readonly localeSetting: StudioLocaleSetting;
+  readonly browserLanguages: readonly string[];
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
+  readonly onSetLocale: (locale: StudioLocaleSetting) => void;
 };
 
 function projectMonogram(name: string): string {
@@ -246,6 +249,8 @@ export function HomePage(props: HomePageProps) {
         variant="solid"
         themeSetting={props.app.settings.theme}
         locale={props.locale}
+        localeSetting={props.localeSetting}
+        browserLanguages={props.browserLanguages}
         capabilities={capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}

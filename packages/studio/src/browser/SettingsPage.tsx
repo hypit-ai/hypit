@@ -7,14 +7,17 @@ import {
   type ApplicationTheme,
 } from "./api.js";
 import { Topbar } from "./Topbar.js";
+import { systemLocaleLabel, type StudioLocaleSetting } from "./locale.js";
 
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
   readonly locale: string;
+  readonly localeSetting: StudioLocaleSetting;
+  readonly browserLanguages: readonly string[];
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
+  readonly onSetLocale: (locale: StudioLocaleSetting) => void;
 };
 
 export function SettingsPage(props: SettingsPageProps) {
@@ -47,6 +50,8 @@ export function SettingsPage(props: SettingsPageProps) {
         variant="solid"
         themeSetting={settings.theme}
         locale={props.locale}
+        localeSetting={props.localeSetting}
+        browserLanguages={props.browserLanguages}
         capabilities={capabilities}
         execution={execution}
         onNavigate={props.onNavigate}
@@ -76,8 +81,11 @@ export function SettingsPage(props: SettingsPageProps) {
           <div className="settings-row">
             <strong>{tr("界面语言", "Language")}</strong>
             <div className="studio-segmented">
-              <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>简体中文</button>
-              <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>English</button>
+              <button type="button" aria-pressed={props.localeSetting === "zh-CN"} onClick={() => props.onSetLocale("zh-CN")}>简体中文</button>
+              <button type="button" aria-pressed={props.localeSetting === "en"} onClick={() => props.onSetLocale("en")}>English</button>
+              <button type="button" aria-pressed={props.localeSetting === "system"} onClick={() => props.onSetLocale("system")}>
+                {systemLocaleLabel(false, props.browserLanguages)}
+              </button>
             </div>
           </div>
         </section>
