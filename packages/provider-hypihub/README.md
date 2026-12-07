@@ -27,6 +27,13 @@ admits them into the current Build's working byte area. Image references use Hyp
 `reference_image_urls`, `reference_videos`, and `reference_audios` fields. A single reference video
 remains in `reference_videos`; `ref_video_url` is reserved for a model's source-video port. First/last-frame images use `first_frame` and `last_frame`.
 
+`@hypit/happywan@1#happywan` and `@hypit/happywan@1#happywan-prime` map to `alibaba/happywan` and
+`alibaba/happywan-prime` on `POST /v1/videos`. They support text-to-video, first/last/first+last frame
+image-to-video, omni-modal reference generation (up to 50 images, 10 videos, 10 audio clips; total 70),
+video editing (`reference_task_type="edit"`), and video extension (`reference_task_type="extend"`), with
+`seconds` (`-1` or `2..45`), `resolution` (`480p`/`720p`/`1080p`), `aspect_ratio`, `generate_audio`,
+`return_last_frame`, `output_format` (`mp4`/`mov`), and `watermark`.
+
 `@hypit/bach@1#bach-1.0-pro` maps to `bach/bach-1.0-pro` on `POST /v1/videos`.
 It accepts text prompts, first/last-frame images, and reference images with optional reference audio.
 `duration` maps to `seconds`, `generateAudio` to `generate_audio`, and `seed` is preserved.
