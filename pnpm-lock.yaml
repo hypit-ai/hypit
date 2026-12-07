@@ -23,6 +23,9 @@ importers:
       '@hypit/media':
         specifier: workspace:^0.1.0
         version: link:packages/media
+      '@hypit/motion-fine':
+        specifier: workspace:^0.1.0
+        version: link:packages/motion-fine
       '@hypit/nle':
         specifier: workspace:^0.1.0
         version: link:packages/nle
@@ -107,6 +110,15 @@ importers:
       '@hypit/temporal':
         specifier: workspace:^0.1.0
         version: link:../temporal
+
+  packages/motion-fine:
+    dependencies:
+      '@hypit/nle':
+        specifier: workspace:^0.1.0
+        version: link:../nle
+      '@hypit/project':
+        specifier: workspace:^0.1.0
+        version: link:../project
 
   packages/nle:
     dependencies:

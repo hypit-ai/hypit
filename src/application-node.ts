@@ -3,6 +3,7 @@ import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hypitPackage as colorFinePackage } from "@hypit/color-fine/hypit";
+import { hypitPackage as motionFinePackage } from "@hypit/motion-fine/hypit";
 import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/hypit";
 import { hypitPackage as textFinePackage } from "@hypit/text-fine/hypit";
 import {
@@ -136,6 +137,7 @@ function bundledStandardLibrary(): readonly BundledNodeHypitPackage[] {
     { module: textFinePackage, directory: resolveDir("@hypit/text-fine/hypit") },
     { module: pictureElementsPackage, directory: resolveDir("@hypit/picture-elements/hypit") },
     { module: colorFinePackage, directory: resolveDir("@hypit/color-fine/hypit") },
+    { module: motionFinePackage, directory: resolveDir("@hypit/motion-fine/hypit") },
   ];
 }
 
