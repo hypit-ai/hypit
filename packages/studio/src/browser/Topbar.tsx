@@ -249,7 +249,7 @@ export function Topbar(props: TopbarProps) {
                             aria-pressed={props.themeSetting === choice}
                             onClick={() => props.onSetTheme(choice)}
                           >
-                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
+                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "System")}
                           </button>
                         ))}
                       </div>
