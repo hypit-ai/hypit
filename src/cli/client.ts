@@ -70,11 +70,6 @@ export class LocalHostClient {
       { method: "POST", body: { root }, signal });
   }
 
-  async bootstrapUrl(next: string, signal: AbortSignal) {
-    return await this.request<{ readonly url: string; readonly next: string }>("/api/application/auth/bootstrap",
-      { method: "POST", body: { next }, signal });
-  }
-
   async closeProject(handle: string) {
     await this.request(`/api/application/project-leases/${encodeURIComponent(handle)}`, { method: "DELETE" });
   }

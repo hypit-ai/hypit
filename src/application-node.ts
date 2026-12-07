@@ -18,7 +18,6 @@ import {
 } from "@hypit/application";
 import {
   createNodeApplicationProjectProvider,
-  loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationByokStore,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
@@ -88,7 +87,7 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly idleTimeoutMs?: number;
   readonly onShutdownRequested?: (reason: "handover" | "stop" | "idle") => void;
   readonly token?: string;
-  readonly cookieSecret?: string;
+  readonly requireAuth?: boolean;
 };
 
 function slugifyId(name: string, fallback: string): string {
@@ -215,7 +214,6 @@ export function openNodeHypitApplicationServer(
     catalogUrl: () => state.settings().registryUrl,
   });
   const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state, library });
-  const cookieSecret = options.cookieSecret ?? loadOrCreateNodeBrowserSessionKey(dataRoot);
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
@@ -225,7 +223,6 @@ export function openNodeHypitApplicationServer(
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),
-    cookieSecret,
     ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.allowPortFallback === undefined ? {} : { allowPortFallback: options.allowPortFallback }),
@@ -233,5 +230,6 @@ export function openNodeHypitApplicationServer(
     ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
     ...(options.onShutdownRequested === undefined ? {} : { onShutdownRequested: options.onShutdownRequested }),
     ...(options.token === undefined ? {} : { token: options.token }),
+    ...(options.requireAuth === undefined ? {} : { requireAuth: options.requireAuth }),
   });
 }

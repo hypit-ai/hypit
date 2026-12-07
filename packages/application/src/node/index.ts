@@ -18,7 +18,6 @@ export {
   type MaterializeProjectTemplateResult,
 } from "./templates.js";
 export {
-  loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationStateStore,
   type OpenNodeApplicationStateStoreOptions,
 } from "./state.js";

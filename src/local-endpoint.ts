@@ -24,7 +24,6 @@ export type LocalServiceEndpoint<Service extends LocalService = LocalService> = 
   readonly socket?: string;
   readonly token: string;
   readonly home?: string;
-  readonly bootstrap?: string;
   readonly process: number;
 };
 
@@ -135,8 +134,7 @@ function endpoint<Service extends LocalService>(value: unknown, service: Service
     || (selected.socket !== undefined && typeof selected.socket !== "string")
     || typeof selected.token !== "string"
     || !Number.isSafeInteger(selected.process)
-    || (selected.home !== undefined && typeof selected.home !== "string")
-    || (selected.bootstrap !== undefined && typeof selected.bootstrap !== "string")) return undefined;
+    || (selected.home !== undefined && typeof selected.home !== "string")) return undefined;
   try {
     const origin = new URL(selected.origin);
     if (selected.origin !== origin.origin || origin.protocol !== "http:"
@@ -144,7 +142,6 @@ function endpoint<Service extends LocalService>(value: unknown, service: Service
       return undefined;
     }
     if (selected.home !== undefined && new URL(selected.home).origin !== origin.origin) return undefined;
-    if (selected.bootstrap !== undefined && new URL(selected.bootstrap).origin !== origin.origin) return undefined;
   } catch {
     return undefined;
   }

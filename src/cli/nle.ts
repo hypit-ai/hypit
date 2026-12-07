@@ -33,10 +33,9 @@ export async function nleCommand(host: LocalHostClient, action: string, document
     const registered = await host.registerProject(root, signal);
     const route = `/projects/${encodeURIComponent(registered.id)}/timeline`;
     const semanticUrl = new URL(route, host.endpoint.origin).href;
-    const bootstrap = await host.bootstrapUrl(route, signal);
-    if (!options.noOpen) openBrowser(bootstrap.url);
+    if (!options.noOpen) openBrowser(semanticUrl);
     return {
-      value: { project: registered.id, document: relativeDocument, route, url: semanticUrl, bootstrapUrl: bootstrap.url },
+      value: { project: registered.id, document: relativeDocument, route, url: semanticUrl },
       text: semanticUrl,
     };
   }

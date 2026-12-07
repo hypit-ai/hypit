@@ -1,5 +1,5 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseProjectManifest } from "@hypit/project";
@@ -105,26 +105,6 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     ...(registryUrl === undefined ? {} : { registryUrl }),
     ...(storageOrigin === undefined ? {} : { storageOrigin }),
   };
-}
-
-export function loadOrCreateNodeBrowserSessionKey(dataRoot: string): string {
-  const keyPath = join(dataRoot, "runtime", "session.key");
-  try {
-    const existing = readFileSync(keyPath, "utf8").trim();
-    if (existing.length >= 32) return existing;
-  } catch {
-    // Generate a new per-user session key on first launch.
-  }
-  const secret = randomBytes(32).toString("base64url");
-  mkdirSync(dirname(keyPath), { recursive: true, mode: 0o700 });
-  const temp = `${keyPath}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temp, `${secret}\n`, { mode: 0o600, encoding: "utf8" });
-    renameSync(temp, keyPath);
-  } finally {
-    try { unlinkSync(temp); } catch { /* Already moved. */ }
-  }
-  return secret;
 }
 
 export function openNodeApplicationStateStore(options: OpenNodeApplicationStateStoreOptions): ApplicationStateStore {

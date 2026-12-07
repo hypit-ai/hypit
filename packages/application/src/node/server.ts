@@ -31,8 +31,6 @@ import type { NodeGlobalLibrary } from "./library.js";
 import { materializeProjectTemplate } from "./templates.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
-const sessionCookieName = "hypit_session";
-const bootstrapCodeTtlMs = 5 * 60_000;
 export const applicationProtocolVersion = 1;
 
 export type NodeApplicationProductRequest = {
@@ -107,7 +105,8 @@ export type OpenNodeApplicationServerOptions = {
   /** Optional primary local control socket (Unix Domain Socket on POSIX, Named Pipe on Windows). */
   readonly socketPath?: string;
   readonly token?: string;
-  readonly cookieSecret?: string;
+  /** Require Bearer authorization even on loopback HTTP (automatically enabled for non-loopback bindings). */
+  readonly requireAuth?: boolean;
   /** Hypit distribution release reported by health and the published address. */
   readonly release: string;
   /** Optional idle grace timeout in milliseconds before triggering graceful shutdown. */
@@ -125,12 +124,6 @@ export type NodeApplicationServerAddress = {
   readonly socket?: string;
   readonly token: string;
   readonly home?: string;
-  readonly bootstrap?: string;
-};
-
-type BootstrapEntry = {
-  readonly expiresAt: number;
-  readonly next: string;
 };
 
 function sendJson(response: ServerResponse, status: number, value: unknown): void {
@@ -184,28 +177,6 @@ function pathPart(value: string, subject: string): string {
   const decoded = decodeURIComponent(value);
   if (decoded.length === 0 || decoded.includes("/")) throw new Error(`${subject} is invalid.`);
   return decoded;
-}
-
-function safeRelativeNext(value: string | null | undefined, fallback = "/new-tab"): string {
-  if (value === null || value === undefined) return fallback;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\r") || trimmed.includes("\n")) {
-    return fallback;
-  }
-  return trimmed;
-}
-
-function parseCookies(header: string | undefined): Map<string, string> {
-  const result = new Map<string, string>();
-  if (header === undefined || header.length === 0) return result;
-  for (const part of header.split(";")) {
-    const separator = part.indexOf("=");
-    if (separator <= 0) continue;
-    const key = part.slice(0, separator).trim();
-    const val = part.slice(separator + 1).trim();
-    if (key.length > 0) result.set(key, val);
-  }
-  return result;
 }
 
 function secretsEqual(actual: string, expected: string): boolean {
@@ -275,8 +246,8 @@ export class NodeApplicationServer {
   readonly application: ApplicationHost;
   readonly instance: string;
   readonly token: string;
-  readonly cookieSecret: string;
   readonly #hostname: string;
+  readonly #requireAuth: boolean;
   readonly #release: string;
   readonly #port: number;
   readonly #allowPortFallback: boolean;
@@ -288,7 +259,6 @@ export class NodeApplicationServer {
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
   readonly #library: NodeGlobalLibrary | undefined;
-  readonly #bootstrapCodes = new Map<string, BootstrapEntry>();
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
@@ -309,6 +279,8 @@ export class NodeApplicationServer {
     this.#closeApplication = options.closeApplication === true;
     this.instance = `application_${randomUUID()}`;
     this.#hostname = options.hostname ?? "127.0.0.1";
+    const isLoopbackBind = this.#hostname === "127.0.0.1" || this.#hostname === "localhost" || this.#hostname === "::1";
+    this.#requireAuth = options.requireAuth === true || !isLoopbackBind;
     this.#release = options.release;
     this.#port = options.port ?? 0;
     this.#allowPortFallback = options.allowPortFallback === true;
@@ -318,7 +290,6 @@ export class NodeApplicationServer {
       : undefined;
     this.#onShutdownRequested = options.onShutdownRequested;
     this.token = options.token ?? randomBytes(32).toString("base64url");
-    this.cookieSecret = options.cookieSecret ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
     this.#executionAdapter = options.executionAdapter;
     this.#library = options.library;
@@ -372,7 +343,7 @@ export class NodeApplicationServer {
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
-      if (!this.#authorized(request, trustedSocket)) {
+      if (!this.#authorized(request, trustedSocket, true)) {
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
@@ -444,15 +415,14 @@ export class NodeApplicationServer {
     return secretsEqual(auth.slice("Bearer ".length), this.token);
   }
 
-  #hasCookieAuth(request: IncomingMessage): boolean {
-    const cookies = parseCookies(request.headers.cookie);
-    const value = cookies.get(sessionCookieName);
-    return value !== undefined && secretsEqual(value, this.cookieSecret);
-  }
-
-  #sameOriginValid(request: IncomingMessage): boolean {
-    const method = request.method ?? "GET";
-    if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  /**
+   * Zero-friction local loopback browser guard (OWASP Fetch Metadata + strict Host + Origin).
+   * Blocks DNS Rebinding, cross-site CSRF, and cross-origin WebSockets without requiring local
+   * login tokens or unlock codes on single-user loopback bindings.
+   */
+  #isTrustedLoopbackBrowser(request: IncomingMessage, isWebSocket = false): boolean {
+    if (this.#requireAuth) return false;
+    if (!isLoopbackHost(request.headers.host)) return false;
     const secFetchSite = request.headers["sec-fetch-site"];
     if (typeof secFetchSite === "string" && secFetchSite !== "same-origin" && secFetchSite !== "none") {
       return false;
@@ -461,88 +431,21 @@ export class NodeApplicationServer {
     if (typeof origin === "string" && this.#address !== undefined && origin !== this.#address.origin) {
       return false;
     }
+    if (isWebSocket) {
+      return typeof origin === "string" && this.#address !== undefined && origin === this.#address.origin;
+    }
+    const method = request.method ?? "GET";
+    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+      const sameOriginMeta = secFetchSite === "same-origin";
+      const sameOriginHeader = typeof origin === "string" && this.#address !== undefined && origin === this.#address.origin;
+      return sameOriginMeta || sameOriginHeader;
+    }
     return true;
   }
 
-  #authorized(request: IncomingMessage, trustedSocket = false): boolean {
+  #authorized(request: IncomingMessage, trustedSocket = false, isWebSocket = false): boolean {
     if (this.#hasBearerAuth(request, trustedSocket)) return true;
-    return this.#hasCookieAuth(request) && this.#sameOriginValid(request);
-  }
-
-  mintBootstrapCode(next = "/new-tab"): string {
-    const now = Date.now();
-    for (const [code, entry] of this.#bootstrapCodes) {
-      if (entry.expiresAt <= now) this.#bootstrapCodes.delete(code);
-    }
-    const code = randomBytes(24).toString("base64url");
-    this.#bootstrapCodes.set(code, {
-      expiresAt: now + bootstrapCodeTtlMs,
-      next: safeRelativeNext(next),
-    });
-    return code;
-  }
-
-  bootstrapUrl(next = "/new-tab"): string {
-    if (this.#address === undefined) throw new Error("Application server is not listening.");
-    const safeNext = safeRelativeNext(next);
-    const code = this.mintBootstrapCode(safeNext);
-    return `${this.#address.origin}/auth/bootstrap?code=${encodeURIComponent(code)}&next=${encodeURIComponent(safeNext)}`;
-  }
-
-  #sessionCookieHeader(): string {
-    return `${sessionCookieName}=${this.cookieSecret}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`;
-  }
-
-  async #handleAuthBootstrap(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
-    if (request.method === "POST" && url.pathname === "/api/application/auth/unlock") {
-      if (!this.#sameOriginValid(request)) {
-        fail(response, "unauthorized", "authorization-required", "Same-origin request is required to unlock.");
-        return true;
-      }
-      const raw = await jsonBody(request).catch(() => ({}));
-      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
-        ? raw as { readonly code?: unknown }
-        : {};
-      let code = typeof body.code === "string" ? body.code.trim() : "";
-      if (code.includes("://") || code.includes("code=")) {
-        try {
-          const parsed = new URL(code, "http://127.0.0.1");
-          code = parsed.searchParams.get("code")?.trim() ?? "";
-        } catch { /* fall back to raw token */ }
-      }
-      if (code.length === 0) {
-        fail(response, "invalid-request", "bootstrap-required", "Bootstrap code or URL is required.");
-        return true;
-      }
-      const entry = this.#bootstrapCodes.get(code);
-      if (entry === undefined || entry.expiresAt <= Date.now()) {
-        this.#bootstrapCodes.delete(code);
-        fail(response, "unauthorized", "bootstrap-invalid", "Bootstrap code is invalid or expired. Run hypit open again.");
-        return true;
-      }
-      this.#bootstrapCodes.delete(code);
-      response.setHeader("set-cookie", this.#sessionCookieHeader());
-      sendJson(response, 200, { unlocked: true, next: entry.next });
-      return true;
-    }
-    if (request.method !== "GET" || url.pathname !== "/auth/bootstrap") return false;
-    const code = url.searchParams.get("code");
-    const requestedNext = safeRelativeNext(url.searchParams.get("next"));
-    if (code === null || code.length === 0) {
-      fail(response, "unauthorized", "bootstrap-required", "Bootstrap code is required.");
-      return true;
-    }
-    const entry = this.#bootstrapCodes.get(code);
-    if (entry === undefined || entry.expiresAt <= Date.now()) {
-      this.#bootstrapCodes.delete(code);
-      fail(response, "unauthorized", "bootstrap-invalid", "Bootstrap code is invalid or expired.");
-      return true;
-    }
-    this.#bootstrapCodes.delete(code);
-    sendRedirect(response, requestedNext || entry.next, {
-      "set-cookie": this.#sessionCookieHeader(),
-    });
-    return true;
+    return this.#isTrustedLoopbackBrowser(request, isWebSocket);
   }
 
   async #handleDeepLinkOpen(request: IncomingMessage, response: ServerResponse, url: URL, trustedSocket: boolean): Promise<boolean> {
@@ -613,19 +516,6 @@ export class NodeApplicationServer {
         if (this.#onShutdownRequested !== undefined) this.#onShutdownRequested(reason);
         else void this.close();
       });
-      return true;
-    }
-    if (request.method === "POST" && url.pathname === "/api/application/auth/bootstrap") {
-      if (!this.#hasBearerAuth(request, trustedSocket)) {
-        fail(response, "unauthorized", "authorization-required", "Bearer authorization is required to mint a bootstrap URL.");
-        return true;
-      }
-      const raw = await jsonBody(request).catch(() => ({}));
-      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
-        ? raw as { readonly next?: unknown }
-        : {};
-      const next = typeof body.next === "string" ? safeRelativeNext(body.next) : "/new-tab";
-      sendJson(response, 201, { url: this.bootstrapUrl(next), next });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application") {
@@ -1382,7 +1272,6 @@ export class NodeApplicationServer {
       sendRedirect(response, `${this.#address.origin}${url.pathname}${url.search}`);
       return;
     }
-    if (await this.#handleAuthBootstrap(request, response, url)) return;
     if (await this.#handleDeepLinkOpen(request, response, url, trustedSocket)) return;
     if (await this.#handleExecution(request, response, url, trustedSocket)) return;
     if (await this.#handleLibrary(request, response, url, trustedSocket)) return;
@@ -1474,7 +1363,6 @@ export class NodeApplicationServer {
                 token: this.token,
                 ...(this.#home === undefined ? {} : {
                   home: `${origin}/new-tab`,
-                  bootstrap: `${origin}/api/application/auth/bootstrap`,
                 }),
               };
               this.#scheduleIdleCheck();

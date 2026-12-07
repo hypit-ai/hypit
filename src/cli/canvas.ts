@@ -53,10 +53,9 @@ export async function canvasCommand(
     const registered = await host.registerProject(root, signal);
     const route = `/projects/${encodeURIComponent(registered.id)}/canvas`;
     const semanticUrl = new URL(route, host.endpoint.origin).href;
-    const bootstrap = await host.bootstrapUrl(route, signal);
-    if (!options.noOpen) openBrowser(bootstrap.url);
+    if (!options.noOpen) openBrowser(semanticUrl);
     return {
-      value: { project: registered.id, document: path, route, url: semanticUrl, bootstrapUrl: bootstrap.url },
+      value: { project: registered.id, document: path, route, url: semanticUrl },
       text: semanticUrl,
     };
   }

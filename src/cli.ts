@@ -420,17 +420,8 @@ async function command(args: string[]): Promise<void> {
         route = workspaceRoute(registered.id, (requestedMode as ProjectWorkspaceMode | undefined) ?? inferredMode ?? defaultProjectWorkspaceMode);
       }
       const semanticUrl = new URL(route, host.endpoint.origin).href;
-      const bootstrap = await host.bootstrapUrl(route, signal);
-      if (values["no-open"] === true) {
-        output({ value: { route, url: semanticUrl, bootstrapUrl: bootstrap.url }, text: bootstrap.url });
-        return;
-      }
-      openBrowser(bootstrap.url);
-      const otherBrowser = await host.bootstrapUrl(route, signal);
-      output({
-        value: { route, url: semanticUrl, bootstrapUrl: otherBrowser.url },
-        text: `${semanticUrl}\nOther browser: ${otherBrowser.url}`,
-      });
+      if (values["no-open"] !== true) openBrowser(semanticUrl);
+      output({ value: { route, url: semanticUrl }, text: semanticUrl });
       return;
     }
 
