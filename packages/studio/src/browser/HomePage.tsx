@@ -1,13 +1,16 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import {
   createProject,
+  fetchLibraryTemplates,
   initializeProject,
+  materializeTemplate,
   patchProjectMeta,
   registerProject,
   removeProjectFromRegistry,
   type ApplicationProjection,
   type ApplicationTheme,
+  type HomeLibraryTemplate,
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
@@ -143,12 +146,39 @@ export function HomePage(props: HomePageProps) {
   const [openPathBusy, setOpenPathBusy] = useState(false);
   const [openPathError, setOpenPathError] = useState("");
 
-  const [previewItem, setPreviewItem] = useState<CurationItem>();
+  const [previewItem, setPreviewItem] = useState<(CurationItem & { readonly libraryTemplateId?: string; readonly posterUrl?: string })>();
+  const [libraryTemplates, setLibraryTemplates] = useState<readonly HomeLibraryTemplate[]>([]);
   const [cloneName, setCloneName] = useState("");
   const [cloneBusy, setCloneBusy] = useState(false);
   const [cloneError, setCloneError] = useState("");
 
   const [toast, setToast] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void fetchLibraryTemplates().then(templates => {
+      if (active) setLibraryTemplates(templates);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const allCuration = useMemo(() => {
+    const officialTemplates: (CurationItem & { readonly libraryTemplateId: string; readonly posterUrl?: string })[] = libraryTemplates.map(tpl => ({
+      id: `library-template:${tpl.id}`,
+      libraryTemplateId: tpl.id,
+      category: "template",
+      source: "official",
+      title: tpl.title,
+      titleEn: tpl.title,
+      description: tpl.description ?? "官方项目快照模板，一键解压为独立项目并自动拉取依赖组件。",
+      descriptionEn: tpl.description ?? "Official project snapshot template materialized locally with automatic component paging.",
+      spec: tpl.category ?? "Template · ZIP",
+      poster: "keynote-open",
+      ...(tpl.posterUrl === undefined ? {} : { posterUrl: tpl.posterUrl }),
+      defaultMode: "timeline",
+    }));
+    return [...officialTemplates, ...curationItems];
+  }, [libraryTemplates]);
 
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -158,7 +188,7 @@ export function HomePage(props: HomePageProps) {
 
   const filteredCuration = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return curationItems.filter((item) => {
+    return allCuration.filter((item) => {
       if (category !== "all" && item.category !== category) return false;
       if (!q) return true;
       return item.title.toLowerCase().includes(q)
@@ -166,7 +196,7 @@ export function HomePage(props: HomePageProps) {
         || item.description.toLowerCase().includes(q)
         || item.descriptionEn.toLowerCase().includes(q);
     });
-  }, [category, query]);
+  }, [allCuration, category, query]);
 
   const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "timeline") => {
     props.onNavigate(`/projects/${encodeURIComponent(projectId)}/${mode}`);
@@ -217,11 +247,13 @@ export function HomePage(props: HomePageProps) {
     setCloneBusy(true);
     setCloneError("");
     try {
-      const created = await createProject({ name });
       const targetMode = previewItem.defaultMode;
+      const projectId = previewItem.libraryTemplateId !== undefined
+        ? (await materializeTemplate({ templateId: previewItem.libraryTemplateId, name })).id
+        : (await createProject({ name })).id;
       setPreviewItem(undefined);
       props.onRefresh();
-      openProjectWorkspace(created.id, targetMode);
+      openProjectWorkspace(projectId, targetMode);
     } catch (error) {
       setCloneError(error instanceof Error ? error.message : String(error));
     } finally {

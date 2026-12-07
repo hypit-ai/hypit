@@ -113,6 +113,37 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
+export type HomeLibraryTemplate = {
+  readonly id: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly category?: string;
+  readonly posterUrl?: string;
+  readonly archiveUrl: string;
+  readonly sha256?: string;
+};
+
+export async function fetchLibraryTemplates(): Promise<readonly HomeLibraryTemplate[]> {
+  try {
+    const data = await fetchJson<{ readonly templates?: readonly HomeLibraryTemplate[] }>("/api/library/catalog");
+    return data.templates ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export function materializeTemplate(input: {
+  readonly templateId?: string;
+  readonly archiveUrl?: string;
+  readonly name?: string;
+  readonly parentDir?: string;
+}): Promise<{ readonly id: string; readonly project: RegisteredProject; readonly ensuredPackages: readonly string[] }> {
+  return fetchJson<{ readonly id: string; readonly project: RegisteredProject; readonly ensuredPackages: readonly string[] }>(
+    "/api/application/templates/materialize",
+    { method: "POST", body: JSON.stringify(input) },
+  );
+}
+
 export function registerProject(root: string): Promise<RegisteredProject> {
   return fetchJson<RegisteredProject>("/api/application/projects/register", {
     method: "POST",

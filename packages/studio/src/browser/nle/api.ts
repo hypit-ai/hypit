@@ -36,8 +36,13 @@ export function resolveStudioUrl(path: string): string {
 }
 
 export function studioProjectId(): string | undefined {
-  const match = /^\/api\/projects\/([^/]+)\//u.exec(studioApiBase);
-  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
+  const fromApi = /^\/api\/projects\/([^/]+)\//u.exec(studioApiBase);
+  if (fromApi?.[1] !== undefined) return decodeURIComponent(fromApi[1]);
+  if (typeof window !== "undefined") {
+    const fromRoute = /^\/projects\/([^/]+)/u.exec(window.location.pathname);
+    if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
+  }
+  return undefined;
 }
 
 export type StudioGlobalLibraryComponent = {

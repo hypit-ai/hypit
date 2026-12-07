@@ -30,6 +30,7 @@ import {
 import { readNodeProjectManifest, writeNodeProjectManifest, type NodeProjectHost } from "@hypit/project/node";
 import { serveApplicationEventStream } from "./event-stream.js";
 import type { NodeGlobalLibrary } from "./library.js";
+import { materializeProjectTemplate } from "./templates.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
 const sessionCookieName = "hypit_session";
@@ -802,6 +803,29 @@ export class NodeApplicationServer {
         ...(surfaceId === undefined ? {} : { surfaceId }),
       });
       sendJson(response, 200, { contexts });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/templates/materialize") {
+      const body = record(await jsonBody(request), "Template materialize request");
+      const templateId = typeof body.templateId === "string" && body.templateId.trim().length > 0 ? body.templateId.trim() : undefined;
+      const archiveUrl = typeof body.archiveUrl === "string" && body.archiveUrl.trim().length > 0 ? body.archiveUrl.trim() : undefined;
+      const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
+      const parentDir = typeof body.parentDir === "string" && body.parentDir.trim().length > 0 ? body.parentDir.trim() : undefined;
+      const sha256 = typeof body.sha256 === "string" && body.sha256.trim().length > 0 ? body.sha256.trim() : undefined;
+      const result = await materializeProjectTemplate({
+        application: this.application,
+        ...(this.#library === undefined ? {} : { library: this.#library }),
+        ...(templateId === undefined ? {} : { templateId }),
+        ...(archiveUrl === undefined ? {} : { archiveUrl }),
+        ...(name === undefined ? {} : { name }),
+        ...(parentDir === undefined ? {} : { parentDir }),
+        ...(sha256 === undefined ? {} : { sha256 }),
+      });
+      sendJson(response, 201, {
+        id: result.project.id,
+        project: result.project,
+        ensuredPackages: result.ensuredPackages,
+      });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application/handoffs") {

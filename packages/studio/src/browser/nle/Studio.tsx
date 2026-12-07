@@ -299,6 +299,17 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
   const [globalLibrary, setGlobalLibrary] = useState<StudioGlobalLibraryProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
   const [previewExpanded, setPreviewExpanded] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void readGlobalLibrary().then(result => {
+      if (active && result !== undefined) setGlobalLibrary(result);
+    });
+    return () => { active = false; };
+  }, []);
+  const refreshGlobalLibrary = useCallback(async () => {
+    const next = await readGlobalLibrary();
+    if (next !== undefined) setGlobalLibrary(next);
+  }, []);
   const reviewing = mode === "comments";
   const review = useReviewComments(reviewing ? session?.timeline.scene.composition : undefined);
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
@@ -833,19 +844,6 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
   const placeMediaOnNewTracks = (media: readonly string[], at: MediaPlacementAt) => operate({
     kind: "media.place-on-new-tracks", ...at, media,
   });
-  useEffect(() => {
-    let active = true;
-    void readGlobalLibrary().then(result => {
-      if (active && result !== undefined) setGlobalLibrary(result);
-    });
-    return () => { active = false; };
-  }, []);
-
-  const refreshGlobalLibrary = useCallback(async () => {
-    const next = await readGlobalLibrary();
-    if (next !== undefined) setGlobalLibrary(next);
-  }, []);
-
   const acceptMediaPlacement = (receipt: NleStudioOperationReceipt) => {
     showProgramme();
     const item = receipt.result?.item;

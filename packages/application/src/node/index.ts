@@ -11,6 +11,12 @@ export {
   type OpenNodeGlobalLibraryOptions,
 } from "./library.js";
 export {
+  extractZipSafely,
+  materializeProjectTemplate,
+  type MaterializeProjectTemplateInput,
+  type MaterializeProjectTemplateResult,
+} from "./templates.js";
+export {
   loadOrCreateNodeBrowserSessionKey,
   openNodeApplicationStateStore,
   type OpenNodeApplicationStateStoreOptions,
