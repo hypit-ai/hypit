@@ -59,10 +59,10 @@ export function systemLocaleLabel(
     return compact ? "系統" : "跟隨系統";
   }
   if (primary.startsWith("zh")) return compact ? "系统" : "跟随系统";
-  if (primary.startsWith("ja")) return compact ? "システム" : "システムに従う";
-  if (primary.startsWith("ko")) return compact ? "시스템" : "시스템 설정 따름";
-  if (primary.startsWith("es")) return compact ? "Sistema" : "Seguir al sistema";
-  if (primary.startsWith("fr")) return compact ? "Système" : "Suivre le système";
-  if (primary.startsWith("de")) return compact ? "System" : "Systemsprache";
-  return compact ? "System" : "Follow system";
+  if (primary.startsWith("ja")) return "システム";
+  if (primary.startsWith("ko")) return "시스템";
+  if (primary.startsWith("es")) return "Sistema";
+  if (primary.startsWith("fr")) return "Système";
+  if (primary.startsWith("de")) return "System";
+  return "System";
 }
