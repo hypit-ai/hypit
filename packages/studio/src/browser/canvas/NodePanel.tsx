@@ -101,12 +101,12 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
   const interactive = present && !parked;
   const expandedWidth = Math.max(0, Math.min(920, viewportWidth - 2 * leftRail));
   const placement: PanelPlacement = expanded ? {
-    left: (viewportWidth - expandedWidth) / 2, top: "50%", width: expandedWidth,
-    maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET), transform: "translateY(-50%)", "--node-panel-origin": "50% 50%",
+    left: (viewportWidth - expandedWidth) / 2, top: viewportHeight / 2, width: expandedWidth,
+    maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET), translate: "0 -50%", "--node-panel-origin": "50% 50%",
   } : {
     left, top: anchor, width: panelWidth,
     maxHeight: Math.max(0, Math.min(440, placeBelow ? viewportHeight - anchor - VIEWPORT_INSET : anchor - VIEWPORT_INSET)),
-    ...(placeBelow ? {} : { transform: "translateY(-100%)" }),
+    translate: placeBelow ? "0 0%" : "0 -100%",
     "--node-panel-origin": `${Math.max(0, Math.min(panelWidth, center - left))}px ${placeBelow ? "0%" : "100%"}`,
   };
 

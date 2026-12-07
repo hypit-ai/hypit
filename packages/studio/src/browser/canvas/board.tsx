@@ -251,8 +251,8 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
     const commands: CanvasCommand[] = valid.map(node => ({ kind: "node.remove", node }));
     void commit(commands, revision).then(() => {
       clear();
-      notify(valid.length === 1 ? t("Node deleted · Undo with Ctrl/Cmd+Z", "已删除节点 · 可按 ⌘Z 撤销")
-        : t(`Deleted ${valid.length} nodes · Undo with Ctrl/Cmd+Z`, `已删除 ${valid.length} 个节点 · 可按 ⌘Z 撤销`));
+      notify(valid.length === 1 ? t("Node deleted. Undo with Ctrl/Cmd+Z", "已删除节点，可按 ⌘Z 撤销")
+        : t(`Deleted ${valid.length} nodes. Undo with Ctrl/Cmd+Z`, `已删除 ${valid.length} 个节点，可按 ⌘Z 撤销`));
     }).catch(() => {});
   }
 
@@ -317,9 +317,9 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
       x, y,
       title: `${fieldLabel(targetWire.source.output)} → ${fieldLabel(targetWire.input)}`,
       items: [
-        ...(sourceNode ? [{ key: "source", label: t("Locate upstream", "定位上游") + " · " + nodeTitle(sourceNode, catalog.models), icon: GitBranch,
+        ...(sourceNode ? [{ key: "source", label: t("Locate upstream", "定位上游") + " / " + nodeTitle(sourceNode, catalog.models), icon: GitBranch,
           run: () => { setChoices(undefined); focus(sourceNode.id); } }] : []),
-        ...(targetNode ? [{ key: "target", label: t("Locate downstream", "定位下游") + " · " + nodeTitle(targetNode, catalog.models), icon: GitBranch,
+        ...(targetNode ? [{ key: "target", label: t("Locate downstream", "定位下游") + " / " + nodeTitle(targetNode, catalog.models), icon: GitBranch,
           run: () => { setChoices(undefined); focus(targetNode.id); } }] : []),
         { key: "disconnect", label: t("Disconnect", "断开连线"), shortcut: "⌫", icon: Unlink, danger: true, separatorBefore: true,
           run: () => { setChoices(undefined); disconnectWire(targetWire); } },
@@ -1073,10 +1073,14 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
           <MousePointer2 size={15}/><span>{t("Select a reference on the canvas", "选择画布上的参考素材")}</span>
           <button type="button" className="button" onClick={() => setPick(undefined)}>{t("Cancel", "取消")}</button>
         </motion.div>}</AnimatePresence>
-        <AnimatePresence>{menu && !choices && <AddNodeMenu key="new" x={menu.x} y={menu.y} title={categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("Add node", "添加节点") : t("New node", "新建节点"))}
-          items={menuItems} empty={t("Nothing to add", "没有可添加的项")} onClose={() => setMenu(undefined)}/>}
-          {choices && <AddNodeMenu key="choices" x={choices.x} y={choices.y} title={choices.title} items={choices.items} empty=""
-            onClose={() => { choices.cancelled?.(); setChoices(undefined); }}/>}</AnimatePresence>
+        <AddNodeMenu menu={choices ? {
+          x: choices.x, y: choices.y, title: choices.title, items: choices.items,
+          onClose: () => { choices.cancelled?.(); setChoices(undefined); },
+        } : menu ? {
+          x: menu.x, y: menu.y,
+          title: categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("Add node", "添加节点") : t("New node", "新建节点")),
+          items: menuItems, empty: t("Nothing to add", "没有可添加的项"), onClose: () => setMenu(undefined),
+        } : undefined}/>
 
         {/* Decoupled side-anchored Node History Strip — coexists cleanly alongside the bottom Composer */}
         <AnimatePresence>{!pick && !connecting && historyTarget && "recipe" in historyTarget && selectedIds.length <= 1 && (

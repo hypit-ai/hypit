@@ -5,7 +5,6 @@ import { Studio } from "./Studio.js";
 import { configureStudioApi } from "./api.js";
 import { syncStudioLocale } from "./studio-locale.js";
 import "./base.css";
-import "./overlays.css";
 import "./library.css";
 import "./nle.css";
 import "./studio.css";

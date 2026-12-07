@@ -183,7 +183,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
                 if (file !== undefined) void importFile(file);
               }}/>
               {!view.returnToOrder && <button type="button" className="nle-picker-action" onClick={() => show({ mode: "order" })}>
-                字体顺序 · {sources.length}<ChevronRight size={14}/>
+                字体顺序 ({sources.length})<ChevronRight size={14}/>
               </button>}
             </div>
           </> : <>

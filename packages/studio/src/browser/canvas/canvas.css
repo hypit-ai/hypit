@@ -774,7 +774,6 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  padding: 4px 10px;
 }
 .graph-zoom-shortcut {
   text-align: right;
@@ -1660,6 +1659,10 @@
   display: flex;
   flex-direction: column;
 }
+.graph-node-panel {
+  transition: left .2s var(--ease-soft), top .2s var(--ease-soft), width .2s var(--ease-soft),
+    max-height .2s var(--ease-soft), translate .2s var(--ease-soft);
+}
 .graph-node-side-panel { z-index: 21; }
 .graph-node-panel[aria-hidden="true"],
 .graph-node-side-panel[aria-hidden="true"] { pointer-events: none; }
@@ -1767,6 +1770,7 @@
 .generation-prompt textarea {
   display: block;
   field-sizing: content;
+  transition: min-height .2s var(--ease-soft), max-height .2s var(--ease-soft);
   width: 100%;
   height: auto;
   min-height: 44px;
@@ -2748,83 +2752,13 @@
 /* ============================================================================
    Context & Add-Node Menus
    ============================================================================ */
-.graph-add-menu {
-  position: fixed;
-  z-index: 170;
-  display: flex;
-  flex-direction: column;
-  min-width: 204px;
-  max-width: min(280px, calc(100vw - 16px));
-  max-height: calc(100dvh - 16px);
-  overflow: hidden;
-  padding: 4px;
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-md);
-  transform-origin: 0 0;
-  -webkit-app-region: no-drag;
-}
-.graph-add-menu-title {
-  flex: none;
-  padding: 6px 10px 4px;
-  color: var(--muted);
-  font-size: var(--font-size-badge);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.graph-add-menu-items {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-height: 0;
-  max-height: 520px;
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-.graph-add-menu-separator {
-  flex: none;
-  height: 1px;
-  margin: 4px 8px;
-  background: var(--border-faint);
-}
-.graph-add-menu-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-  height: var(--menu-item-height);
-  padding: 0 10px;
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: var(--font-size-body);
-  cursor: pointer;
-  outline: none;
-  transition: background-color .1s var(--ease-soft), color .1s var(--ease-soft);
-}
-.graph-add-menu-item > svg { flex: none; color: var(--muted); }
-.graph-add-menu-item > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-add-menu { max-width: min(280px, calc(100vw - 16px)); }
 .graph-add-menu-shortcut {
   flex: none;
-  margin-left: 12px;
+  margin-inline-start: var(--space-detail);
   color: var(--muted);
-  font-family: inherit;
-  font-size: var(--font-size-badge);
-}
-.graph-add-menu-item:not([aria-disabled="true"]):hover,
-.graph-add-menu-item:not([aria-disabled="true"]):focus-visible {
-  background: var(--hover);
-  outline: none;
-}
-.graph-add-menu-item:not([aria-disabled="true"]):active { background: var(--pressed); }
-.graph-add-menu-item.danger { color: var(--error); }
-.graph-add-menu-item.danger > svg { color: var(--error); }
-.graph-add-menu-item[aria-disabled="true"] {
-  color: var(--muted);
-  opacity: .45;
-  cursor: not-allowed;
+  font: inherit;
+  font-size: var(--font-size-caption);
 }
 
 @media (prefers-reduced-motion: reduce) {

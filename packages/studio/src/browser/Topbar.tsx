@@ -1,3 +1,6 @@
+import { StudioDialog } from "./shared/StudioDialog.js";
+import { Menu } from "@base-ui/react/menu";
+import { Popover } from "@base-ui/react/popover";
 import { useEffect, useState } from "react";
 import { ChevronDown, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
 import {
@@ -61,7 +64,6 @@ export function Topbar(props: TopbarProps) {
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -138,52 +140,30 @@ export function Topbar(props: TopbarProps) {
           </a>
 
           {props.surface === "workspace" && workspace && (
-            <div className="studio-project-menu-wrap">
-              <button
-                type="button"
-                className="studio-project-title"
-                aria-expanded={projectMenuOpen}
-                aria-haspopup="menu"
-                title={workspace.projectName}
-                onClick={() => setProjectMenuOpen((open) => !open)}
-              >
+            <Menu.Root modal={false}>
+              <Menu.Trigger className="studio-project-title" title={workspace.projectName}>
                 <span className="studio-project-title-text">{workspace.projectName}</span>
                 <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-              {projectMenuOpen && (
-                <>
-                  <div className="studio-popover-backdrop" onClick={() => setProjectMenuOpen(false)} />
-                  <div className="studio-project-popover" role="menu" aria-label={tr("项目操作", "Project actions")}>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="studio-menu-item"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setRenameDraft(workspace.projectName);
-                        setRenameError("");
-                        setRenameOpen(true);
-                      }}
-                    >
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner className="dropdown-positioner" sideOffset={6} align="start">
+                  <Menu.Popup className="dropdown-content dropdown-menu" aria-label={tr("项目操作", "Project actions")}>
+                    <Menu.Item className="dropdown-item" onClick={() => {
+                      setRenameDraft(workspace.projectName);
+                      setRenameError("");
+                      setRenameOpen(true);
+                    }}>
                       <Pencil size={13} strokeWidth={1.65} />
                       <span>{tr("重命名项目", "Rename project")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="studio-menu-item"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setPackagesOpen(true);
-                      }}
-                    >
+                    </Menu.Item>
+                    <Menu.Item className="dropdown-item" onClick={() => setPackagesOpen(true)}>
                       <Package size={13} strokeWidth={1.65} />
                       <span>{tr("项目组件包", "Project packages")}</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
           )}
 
           {props.surface === "settings" && (
@@ -210,27 +190,22 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          <div className="studio-account-wrap">
-            <button
-              type="button"
-              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}${accountOpen ? " is-open" : ""}`}
-              aria-expanded={accountOpen}
-              aria-haspopup="dialog"
+          <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
+            <Popover.Trigger
+              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}`}
               aria-label={tr("账号与设置", "Account & Settings")}
-              title={account.connected ? `${account.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
-              onClick={() => setAccountOpen((open) => !open)}
+              title={account.connected ? `${account.title}, ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
             >
               {account.connected ? (
                 <span className="studio-avatar-initial" aria-hidden="true">{account.initial}</span>
               ) : (
                 <User size={13} strokeWidth={1.75} aria-hidden="true" />
               )}
-            </button>
+            </Popover.Trigger>
 
-            {accountOpen && (
-              <>
-                <div className="studio-popover-backdrop" onClick={() => setAccountOpen(false)} />
-                <div className="studio-account-popover" role="dialog" aria-label={tr("账号与设置", "Account & Settings")}>
+            <Popover.Portal>
+              <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
+                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={tr("账号与设置", "Account & Settings")}>
                   <div className="studio-account-header">
                     <span className={`studio-avatar-badge${account.connected ? " is-connected" : ""}`} aria-hidden="true">
                       {account.connected ? account.initial : <User size={14} strokeWidth={1.7} />}
@@ -287,7 +262,7 @@ export function Topbar(props: TopbarProps) {
 
                   <button
                     type="button"
-                    className="studio-menu-item"
+                    className="dropdown-item"
                     onClick={() => {
                       setAccountOpen(false);
                       props.onNavigate("/settings");
@@ -296,98 +271,92 @@ export function Topbar(props: TopbarProps) {
                     <Settings size={13} strokeWidth={1.65} />
                     <span>{tr("全部设置…", "All settings…")}</span>
                   </button>
-                </div>
-              </>
-            )}
-          </div>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
       </header>
 
-      {renameOpen && workspace && (
-        <div className="studio-modal-backdrop" onClick={() => !renameBusy && setRenameOpen(false)}>
-          <div className="studio-modal" role="dialog" aria-label={tr("重命名项目", "Rename project")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("重命名项目", "Rename project")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setRenameOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            <form onSubmit={(e) => void submitRename(e)}>
-              <label className="studio-field">
-                <span>{tr("项目名称", "Project name")}</span>
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  disabled={renameBusy}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  placeholder={tr("输入项目名称", "Enter project name")}
-                />
-              </label>
-              {renameError && <p className="studio-field-error">{renameError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={renameBusy} onClick={() => setRenameOpen(false)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={renameBusy || renameDraft.trim().length === 0}>
-                  {tr("保存", "Save")}
-                </button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
+      {workspace && <StudioDialog open={renameOpen} title={tr("重命名项目", "Rename project")} className="studio-modal"
+        onOpenChange={open => { if (!renameBusy) setRenameOpen(open); }}>
+        <header className="studio-modal-header">
+          <h3>{tr("重命名项目", "Rename project")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setRenameOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <form onSubmit={(e) => void submitRename(e)}>
+          <label className="studio-field">
+            <span>{tr("项目名称", "Project name")}</span>
+            <input
+              autoFocus
+              value={renameDraft}
+              disabled={renameBusy}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              placeholder={tr("输入项目名称", "Enter project name")}
+            />
+          </label>
+          {renameError && <p className="studio-field-error">{renameError}</p>}
+          <footer className="studio-modal-footer">
+            <button type="button" className="studio-btn-secondary" disabled={renameBusy} onClick={() => setRenameOpen(false)}>
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="studio-btn-primary" disabled={renameBusy || renameDraft.trim().length === 0}>
+              {tr("保存", "Save")}
+            </button>
+          </footer>
+        </form>
+      </StudioDialog>}
 
-      {packagesOpen && workspace && (
-        <div className="studio-drawer-backdrop" onClick={() => setPackagesOpen(false)}>
-          <aside className="studio-drawer" role="dialog" aria-label={tr("项目组件包", "Project packages")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("组件包与项目概况", "Packages & project")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setPackagesOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            {packagesLoading || !packagesDetail ? (
-              <p className="studio-muted">{tr("正在读取项目组件包…", "Loading project packages…")}</p>
-            ) : (
-              <div className="studio-drawer-body">
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("标准库基线", "Standard Library")}</span>
-                  <div className="studio-kv">
-                    <strong>{packagesDetail.standardLibrary === "default" ? tr("Hypit 标准库（已启用）", "Hypit Standard Library (enabled)") : tr("已禁用", "Disabled")}</strong>
-                    <span>{tr(`${packagesDetail.catalog.length} 个可用条目`, `${packagesDetail.catalog.length} catalog offerings`)}</span>
-                  </div>
-                </div>
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("已激活包", "Active packages")}</span>
-                  {packagesDetail.packages.length === 0 ? (
-                    <p className="studio-muted">{tr("当前仅使用内置标准库。", "Using bundled Standard Library only.")}</p>
-                  ) : (
-                    <ul className="studio-package-list">
-                      {packagesDetail.packages.map((pkg) => (
-                        <li key={pkg}><code>{pkg}</code></li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("规范文件", "Canonical files")}</span>
-                  <div className="studio-file-pills">
-                    <span data-present={packagesDetail.canonicalFiles.timeline}>timeline.svml</span>
-                    <span data-present={packagesDetail.canonicalFiles.canvas}>canvas.json</span>
-                    <span data-present={packagesDetail.canonicalFiles.comments}>comments.json</span>
-                  </div>
-                </div>
-                {props.capabilities.localFilesystem && (
-                  <div className="studio-drawer-section">
-                    <span className="studio-eyebrow">{tr("目录路径", "Directory")}</span>
-                    <code className="studio-path-code">{packagesDetail.root}</code>
-                  </div>
-                )}
+      {workspace && <StudioDialog open={packagesOpen} onOpenChange={setPackagesOpen}
+        title={tr("项目组件包", "Project packages")} className="studio-drawer">
+        <header className="studio-modal-header">
+          <h3>{tr("组件包与项目概况", "Packages & project")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setPackagesOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        {packagesLoading || !packagesDetail ? (
+          <p className="studio-muted">{tr("正在读取项目组件包…", "Loading project packages…")}</p>
+        ) : (
+          <div className="studio-drawer-body">
+            <div className="studio-drawer-section">
+              <span className="studio-eyebrow">{tr("标准库基线", "Standard Library")}</span>
+              <div className="studio-kv">
+                <strong>{packagesDetail.standardLibrary === "default" ? tr("Hypit 标准库（已启用）", "Hypit Standard Library (enabled)") : tr("已禁用", "Disabled")}</strong>
+                <span>{tr(`${packagesDetail.catalog.length} 个可用条目`, `${packagesDetail.catalog.length} catalog offerings`)}</span>
+              </div>
+            </div>
+            <div className="studio-drawer-section">
+              <span className="studio-eyebrow">{tr("已激活包", "Active packages")}</span>
+              {packagesDetail.packages.length === 0 ? (
+                <p className="studio-muted">{tr("当前仅使用内置标准库。", "Using bundled Standard Library only.")}</p>
+              ) : (
+                <ul className="studio-package-list">
+                  {packagesDetail.packages.map((pkg) => (
+                    <li key={pkg}><code>{pkg}</code></li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="studio-drawer-section">
+              <span className="studio-eyebrow">{tr("规范文件", "Canonical files")}</span>
+              <div className="studio-file-pills">
+                <span data-present={packagesDetail.canonicalFiles.timeline}>timeline.svml</span>
+                <span data-present={packagesDetail.canonicalFiles.canvas}>canvas.json</span>
+                <span data-present={packagesDetail.canonicalFiles.comments}>comments.json</span>
+              </div>
+            </div>
+            {props.capabilities.localFilesystem && (
+              <div className="studio-drawer-section">
+                <span className="studio-eyebrow">{tr("目录路径", "Directory")}</span>
+                <code className="studio-path-code">{packagesDetail.root}</code>
               </div>
             )}
-          </aside>
-        </div>
-      )}
+          </div>
+        )}
+      </StudioDialog>}
     </>
   );
 }

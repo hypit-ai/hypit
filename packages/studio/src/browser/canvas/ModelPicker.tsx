@@ -15,7 +15,7 @@ export function ModelPicker({ value, options, disabled, onChange }: {
     isItemEqualToValue={(a: ModelOption, b: ModelOption) => a.value === b.value}
     value={selected} onValueChange={item => { if (item && item.value !== value) onChange(item.value); }}
     autoHighlight modal={false} disabled={disabled}>
-    <Combobox.Trigger ref={trigger} className="generation-parameter-trigger" aria-label={t("Model", "模型") + " · " + (selected?.label ?? value)}>
+    <Combobox.Trigger ref={trigger} className="generation-parameter-trigger" aria-label={t("Model", "模型") + " / " + (selected?.label ?? value)}>
       <span>{selected?.label ?? value}</span><ChevronDown size={13} aria-hidden="true"/>
     </Combobox.Trigger>
     <Combobox.Portal><Combobox.Positioner anchor={trigger} className="dropdown-positioner" sideOffset={6} collisionPadding={12}>

@@ -1,21 +1,18 @@
 import { Menu } from "@base-ui/react/menu";
 import { ChevronDown, Copy, House, Layers, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
 import type { NleComposition } from "@hypit/nle";
 import { EditorDialog } from "./EditorDialog.js";
-import { IconButton } from "./common.js";
+import { studioText as localize } from "./studio-locale.js";
 
 export function NewCompositionButton({ canvas, disabled, onCreate }: {
   readonly canvas: NleComposition["canvas"];
   readonly disabled: boolean;
   readonly onCreate: (name: string, canvas: NleComposition["canvas"]) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  return <>
-    <IconButton className="nle-timeline-tab-add" label="新建时间线" disabled={disabled} onClick={() => setOpen(true)}><Plus size={16}/></IconButton>
-    {open && <EditorDialog title="新建时间线" initialName="新时间线" canvas={canvas}
-      onClose={() => setOpen(false)} onSubmit={(name, size) => { if (size) onCreate(name, size); }}/>}
-  </>;
+  const title = localize("新建时间线", "New timeline");
+  return <EditorDialog title={title} initialName={localize("新时间线", "New timeline")} canvas={canvas}
+    trigger={<button className="icon-button nle-timeline-tab-add" aria-label={title} title={title} disabled={disabled}><Plus size={16}/></button>}
+    onSubmit={(name, size) => { if (size) onCreate(name, size); }}/>;
 }
 
 export function CompositionActions({ composition, disabled, root, referenced, canInsert,

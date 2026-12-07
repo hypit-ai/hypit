@@ -46,18 +46,18 @@ function priceDisplay(receipt: CanvasQuoteReceipt) {
 
 function readinessSummary(receipt: CanvasQuoteReceipt, model?: CanvasModel): string {
   const fields = new Map((model?.authoring ?? []).map(field => [field.name, field]));
-  const notes = receipt.needs.map(item => {
+  const notes = receipt.needs.flatMap(item => {
     if (item.code === "upstream-pending") return t("Waiting for upstream result", "等待上游生成完成");
     if (item.code === "missing-selection") return t("Select an upstream result first", "请先在上游节点选用结果");
     if (item.code === "missing-input" && item.input) {
       const field = fields.get(item.input);
       const label = field?.label ?? fieldLabel(item.input);
       const isMedia = field?.kind === "resource" || field?.kind === "resources";
-      return isMedia ? t(`Add ${label}`, `请先添加「${label}」`) : t(`Enter ${label}`, `请先填写「${label}」`);
+      return isMedia ? t(`Add ${label}`, `请先添加「${label}」`) : [];
     }
     return item.message;
   });
-  return [...new Set(notes)].slice(0, 2).join(" · ");
+  return [...new Set(notes)].slice(0, 2).join(t(", ", "、"));
 }
 
 type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string };
@@ -142,7 +142,7 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   }
 
   const priced = receipt ? priceDisplay(receipt) : undefined;
-  const readinessHint = receipt !== undefined && receipt.needs.length > 0 ? readinessSummary(receipt, model) : undefined;
+  const readinessHint = receipt && readinessSummary(receipt, model) || undefined;
   const statusText = environments.length === 0 ? t("No target", "无执行目标")
     : busy ? t("Saving…", "保存中…")
     : receipt === undefined ? t("Quoting…", "报价中…") : undefined;

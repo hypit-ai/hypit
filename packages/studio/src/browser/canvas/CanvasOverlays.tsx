@@ -1,7 +1,5 @@
-import { popupMotion } from './motion.js';
-import { Fragment, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
-import { motion } from 'motion/react';
+import { Fragment, useLayoutEffect, useRef, type RefObject } from 'react';
+import { Menu } from '@base-ui/react/menu';
 import { Background, BackgroundVariant, useStore } from '@xyflow/react';
 import type { LucideIcon } from 'lucide-react';
 import type { SnapGuide } from './snapping.js';
@@ -58,50 +56,36 @@ export type AddNodeItem = {
   run(): void;
 };
 
-/** The add-node menu opens with its corner at the point it was asked for, kept 8px inside the window. */
-export function AddNodeMenu({ x, y, title, items, empty, onClose }: { x: number; y: number; title: string; items: AddNodeItem[]; empty: string; onClose(): void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    const place = () => {
-      element.style.left = `${Math.max(8, Math.min(x, document.documentElement.clientWidth - element.offsetWidth - 8))}px`;
-      element.style.top = `${Math.max(8, Math.min(y, window.innerHeight - element.offsetHeight - 8))}px`;
-    };
-    place();
-    const observer = new ResizeObserver(place);
-    observer.observe(element);
-    window.addEventListener('resize', place);
-    return () => { observer.disconnect(); window.removeEventListener('resize', place); };
-  }, [x, y]);
-  useEffect(() => {
-    const close = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const rows = Array.from(ref.current?.querySelectorAll<HTMLElement>('[role=menuitem]:not([aria-disabled=true])') ?? []);
-      if (!rows.length) return;
-      event.preventDefault(); event.stopPropagation();
-      const index = rows.indexOf(document.activeElement as HTMLElement);
-      const next = index < 0 ? event.key === 'ArrowDown' ? 0 : rows.length - 1
-        : (index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
-      rows[next]?.focus();
-    };
-    window.addEventListener('pointerdown', close, true);
-    window.addEventListener('keydown', key, true);
-    return () => { window.removeEventListener('pointerdown', close, true); window.removeEventListener('keydown', key, true); };
-  }, [onClose]);
-  return createPortal(<motion.div ref={ref} role="menu" aria-label={title} className="graph-add-menu" style={{ left: x, top: y }}
-    {...popupMotion(null)}>
-    <div className="graph-add-menu-title">{title}</div>
-    <div className="graph-add-menu-items">
-      {items.map(item => <Fragment key={item.key}>{item.separatorBefore && <div role="separator" className="graph-add-menu-separator"/>}<div role="menuitem" tabIndex={item.disabled ? -1 : 0} aria-disabled={item.disabled || undefined} title={item.detail ?? item.label}
-        className={`graph-add-menu-item${item.danger ? " danger" : ""}`} onClick={() => { if (!item.disabled) item.run(); }}
-        onKeyDown={event => { if ((event.key === 'Enter' || event.key === ' ') && !item.disabled) { event.preventDefault(); item.run(); } }}>
-        <item.icon size={15}/><span>{item.label}</span>
-        {item.shortcut && <kbd className="graph-add-menu-shortcut">{item.shortcut}</kbd>}
-      </div></Fragment>)}
-      {!items.length && <div role="menuitem" aria-disabled="true" className="graph-add-menu-item"><span>{empty}</span></div>}
-    </div>
-  </motion.div>, document.body);
+type CanvasMenu = {
+  x: number;
+  y: number;
+  title: string;
+  items: AddNodeItem[];
+  empty?: string;
+  onClose(): void;
+};
+
+export function AddNodeMenu({ menu }: { menu: CanvasMenu | undefined }) {
+  // Keep the outgoing rows available until the popup finishes closing.
+  const lastMenu = useRef<CanvasMenu>(undefined);
+  useLayoutEffect(() => { if (menu) lastMenu.current = menu; }, [menu]);
+  const current = menu ?? lastMenu.current;
+  const anchor = current ? { getBoundingClientRect: () => new DOMRect(current.x, current.y, 0, 0) } : undefined;
+
+  return <Menu.Root modal={false} open={menu !== undefined} onOpenChange={open => { if (!open) menu?.onClose(); }}>
+    <Menu.Portal><Menu.Positioner className="dropdown-positioner" anchor={anchor} side="bottom" align="start"
+      positionMethod="fixed" collisionPadding={8}>
+      {current && <Menu.Popup className="dropdown-content dropdown-menu graph-add-menu" aria-label={current.title}>
+        {current.items.map(item => <Fragment key={item.key}>
+          {item.separatorBefore && <Menu.Separator className="dropdown-separator"/>}
+          <Menu.Item className={`dropdown-item${item.danger ? " danger" : ""}`} disabled={item.disabled}
+            title={item.detail ?? item.label} closeOnClick={false} onClick={item.run}>
+            <item.icon size={15}/><span className="dropdown-item-label">{item.label}</span>
+            {item.shortcut && <kbd className="graph-add-menu-shortcut">{item.shortcut}</kbd>}
+          </Menu.Item>
+        </Fragment>)}
+        {!current.items.length && <div className="dropdown-empty">{current.empty}</div>}
+      </Menu.Popup>}
+    </Menu.Positioner></Menu.Portal>
+  </Menu.Root>;
 }

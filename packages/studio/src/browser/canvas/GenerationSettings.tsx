@@ -95,7 +95,7 @@ export function SettingControl({
       const matched = list.find(option => option.value === currentVal)?.label;
       const valueText = matched ?? (currentVal !== "" ? currentVal : t("Default", "默认"));
       const displayValue = showLabel ? `${label} ${valueText}` : (currentVal !== "" ? valueText : label);
-      const ariaLabel = `${label} · ${valueText}`;
+      const ariaLabel = `${label} / ${valueText}`;
       return <Picker
         className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}
         label={ariaLabel} value={currentVal} displayValue={displayValue} options={list} disabled={isDisabled}

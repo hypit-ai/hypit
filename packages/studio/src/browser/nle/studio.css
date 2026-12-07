@@ -30,17 +30,17 @@
 .nle-waveform-playhead { position: absolute; inset-block: 0; width: 1px; background: var(--pink); pointer-events: none; }
 .nle-waveform-seek { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .nle-monitor-waveform:has(.nle-waveform-seek:focus-visible) { outline: 1px solid var(--control-focus); outline-offset: 4px; }
-.nle-clip-placement { position: fixed; pointer-events: none; box-shadow: var(--overlay-shadow); border-radius: 4px; }
+.nle-clip-placement { position: fixed; pointer-events: none; box-shadow: var(--shadow); border-radius: 4px; }
 .nle-clip-placement[data-blocked] { opacity: .6; }
 .nle-file-drop-hint {
   position: absolute; z-index: 8; max-width: 164px; padding: 5px 8px; border-radius: 5px;
-  background: var(--surface); box-shadow: var(--overlay-shadow); color: var(--text);
+  background: var(--surface); box-shadow: var(--shadow); color: var(--text);
   font-size: var(--font-size-caption); white-space: nowrap; pointer-events: none;
 }
 .nle-drag-card {
   position: fixed; display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 160px; height: 42px;
   padding: 6px; border-radius: 7px; background: var(--surface); color: var(--text);
-  box-shadow: var(--overlay-shadow); pointer-events: none;
+  box-shadow: var(--shadow); pointer-events: none;
 }
 .nle-drag-card > :is(.library-thumbnail, .nle-drag-card-icon) {
   flex: 0 0 44px; width: 44px; height: 30px; aspect-ratio: auto; overflow: hidden; border-radius: 4px;
@@ -51,17 +51,14 @@
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll,
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll * { cursor: not-allowed; }
 .studio-asset-floating { position: fixed; z-index: 100; max-width: 220px; overflow: hidden; padding: 12px 16px; border: 1px solid var(--pink); border-radius: 6px; background: var(--surface); color: var(--text); font-size: var(--font-size-caption); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; box-shadow: var(--shadow); }
-.studio-dialog-backdrop { position: fixed; inset: 0; z-index: 200; background: #0008; transition: opacity .2s; }
-.studio-dialog { position: fixed; z-index: 201; top: 50%; left: 50%; translate: -50% -50%; width: min(400px, calc(100vw - 32px)); padding: 24px; background: var(--surface); color: var(--text); transition: opacity .2s, scale .2s; }
-.studio-dialog-backdrop[data-starting-style], .studio-dialog-backdrop[data-ending-style], .studio-dialog[data-starting-style], .studio-dialog[data-ending-style] { opacity: 0; }
-.studio-dialog[data-starting-style], .studio-dialog[data-ending-style] { scale: .96; }
-.studio-dialog h2 { margin: 0 0 20px; font-size: 18px; }
-.studio-dialog form, .studio-dialog label { display: flex; flex-direction: column; gap: 8px; }
-.studio-dialog form { gap: 16px; }
-.studio-dialog :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.nle-editor-dialog { width: min(400px, calc(100vw - 32px)); padding: 24px; }
+.nle-editor-dialog h2 { margin: 0 0 20px; font-size: 18px; }
+.nle-editor-dialog form, .nle-editor-dialog label { display: flex; flex-direction: column; gap: 8px; }
+.nle-editor-dialog form { gap: 16px; }
+.nle-editor-dialog :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
 .studio-dialog-size { display: flex; gap: 16px; }
 .studio-dialog-size label { flex: 1; min-width: 0; }
-.studio-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.nle-editor-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .nle-export-dialog {
   --nle-property-label-size: 76px;
   --nle-short-field-size: 92px;

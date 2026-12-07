@@ -8,3 +8,34 @@
 @keyframes hypit-enter { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: none; } }
 @keyframes hypit-fade { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { :root { --enter: none; --fade-in: none; } }
+
+.studio-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(0, 0, 0, .52);
+  backdrop-filter: blur(6px);
+  transition: opacity .2s var(--ease-soft);
+}
+
+.studio-dialog {
+  position: fixed;
+  z-index: 301;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  transition: opacity .2s var(--ease-soft), scale .2s var(--ease-soft), translate .2s var(--ease-soft);
+}
+
+:is(.studio-dialog, .studio-dialog-backdrop):is([data-starting-style], [data-ending-style]) { opacity: 0; }
+.studio-dialog:is([data-starting-style], [data-ending-style]) { scale: .96; }
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-dialog, .studio-dialog-backdrop { transition: none; }
+}

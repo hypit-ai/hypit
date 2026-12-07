@@ -401,7 +401,7 @@ function Assets({ media, library, usedMedia, disabled, folderDrop, onImport, onE
       }}/>}
     {dialog?.kind === "remove" && <AlertDialog.Root defaultOpen onOpenChangeComplete={open => { if (!open) setDialog(undefined); }}>
       <AlertDialog.Portal><AlertDialog.Backdrop className="studio-dialog-backdrop"/>
-        <AlertDialog.Popup className="studio-dialog modal">
+        <AlertDialog.Popup className="studio-dialog nle-editor-dialog">
           <AlertDialog.Title>删除{dialog.target.kind === "folder" ? "文件夹" : "素材"}</AlertDialog.Title>
           <AlertDialog.Description>
             {dialog.target.kind === "folder"

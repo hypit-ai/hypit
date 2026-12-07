@@ -1,3 +1,4 @@
+import { StudioDialog } from "./shared/StudioDialog.js";
 import { useMemo, useState } from "react";
 import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import {
@@ -96,7 +97,7 @@ function ProjectCard({
           <small>
             {!project.exists
               ? (en ? "Directory missing" : "目录不存在")
-              : `${formatRelativeTime(project.lastOpenedAt, en)}${localFilesystem ? ` · ${project.root.split("/").slice(-2).join("/")}` : ""}`}
+              : `${formatRelativeTime(project.lastOpenedAt, en)}${localFilesystem ? ` / ${project.root.split("/").slice(-2).join("/")}` : ""}`}
           </small>
         </button>
         <div className="home-project-actions">
@@ -144,6 +145,7 @@ export function HomePage(props: HomePageProps) {
   const [openPathError, setOpenPathError] = useState("");
 
   const [previewItem, setPreviewItem] = useState<CurationItem>();
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [cloneName, setCloneName] = useState("");
   const [cloneBusy, setCloneBusy] = useState(false);
   const [cloneError, setCloneError] = useState("");
@@ -219,7 +221,7 @@ export function HomePage(props: HomePageProps) {
     try {
       const created = await createProject({ name });
       const targetMode = previewItem.defaultMode;
-      setPreviewItem(undefined);
+      setPreviewOpen(false);
       props.onRefresh();
       openProjectWorkspace(created.id, targetMode);
     } catch (error) {
@@ -300,7 +302,7 @@ export function HomePage(props: HomePageProps) {
           </div>
           {filteredProjects.length === 0 ? (
             <div className="home-empty-projects">
-              <p>{query ? tr("没有匹配的项目。", "No matching projects.") : tr("还没有项目。新建一个项目，立刻进入工作台。", "No projects yet. Create one to enter the workspace.")}</p>
+              <p>{query ? tr("没有匹配的项目。", "No matching projects.") : tr("还没有项目。", "No projects yet.")}</p>
               {!query && (
                 <button
                   type="button"
@@ -369,6 +371,7 @@ export function HomePage(props: HomePageProps) {
                   className="home-curation-poster"
                   onClick={() => {
                     setPreviewItem(item);
+                    setPreviewOpen(true);
                     setCloneName(en ? item.titleEn : item.title);
                     setCloneError("");
                   }}
@@ -394,128 +397,121 @@ export function HomePage(props: HomePageProps) {
         </div>
       )}
 
-      {createOpen && (
-        <div className="studio-modal-backdrop" onClick={() => !createBusy && setCreateOpen(false)}>
-          <div className="studio-modal" role="dialog" aria-label={tr("新建项目", "New project")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("新建项目", "New project")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setCreateOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
+      <StudioDialog open={createOpen} title={tr("新建项目", "New project")} className="studio-modal"
+        onOpenChange={open => { if (!createBusy) setCreateOpen(open); }}>
+        <header className="studio-modal-header">
+          <h3>{tr("新建项目", "New project")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setCreateOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <form onSubmit={(e) => void handleCreateProject(e)}>
+          <label className="studio-field">
+            <span>{tr("项目名称", "Project name")}</span>
+            <input
+              autoFocus
+              value={createName}
+              disabled={createBusy}
+              onChange={(e) => setCreateName(e.target.value)}
+              placeholder={tr("例如：品牌短片 01", "e.g. Launch Film 01")}
+            />
+          </label>
+          <div className="studio-field">
+            <span>{tr("打开后进入", "Start in")}</span>
+            <div className="studio-segmented">
+              <button type="button" aria-pressed={createMode === "timeline"} onClick={() => setCreateMode("timeline")}>
+                {tr("时间线（默认）", "Timeline (default)")}
               </button>
-            </header>
-            <form onSubmit={(e) => void handleCreateProject(e)}>
-              <label className="studio-field">
-                <span>{tr("项目名称", "Project name")}</span>
-                <input
-                  autoFocus
-                  value={createName}
-                  disabled={createBusy}
-                  onChange={(e) => setCreateName(e.target.value)}
-                  placeholder={tr("例如：品牌短片 01", "e.g. Launch Film 01")}
-                />
-              </label>
-              <div className="studio-field">
-                <span>{tr("打开后进入", "Start in")}</span>
-                <div className="studio-segmented">
-                  <button type="button" aria-pressed={createMode === "timeline"} onClick={() => setCreateMode("timeline")}>
-                    {tr("时间线（默认）", "Timeline (default)")}
-                  </button>
-                  <button type="button" aria-pressed={createMode === "canvas"} onClick={() => setCreateMode("canvas")}>
-                    {tr("画布", "Canvas")}
-                  </button>
-                </div>
-              </div>
-              {createError && <p className="studio-field-error">{createError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={createBusy} onClick={() => setCreateOpen(false)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={createBusy || createName.trim().length === 0}>
-                  {tr("创建并打开", "Create & open")}
-                </button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {openPathModal && capabilities.localFilesystem && (
-        <div className="studio-modal-backdrop" onClick={() => !openPathBusy && setOpenPathModal(false)}>
-          <div className="studio-modal" role="dialog" aria-label={tr("打开本地路径", "Open local path")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("打开本地项目目录", "Open local project folder")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setOpenPathModal(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
+              <button type="button" aria-pressed={createMode === "canvas"} onClick={() => setCreateMode("canvas")}>
+                {tr("画布", "Canvas")}
               </button>
-            </header>
-            <form onSubmit={(e) => void handleOpenFolder(e)}>
-              <label className="studio-field">
-                <span>{tr("绝对目录路径", "Absolute directory path")}</span>
-                <input
-                  autoFocus
-                  value={folderPath}
-                  disabled={openPathBusy}
-                  onChange={(e) => setFolderPath(e.target.value)}
-                  placeholder="/Users/.../my-project"
-                />
-              </label>
-              <label className="studio-checkbox">
-                <input
-                  type="checkbox"
-                  checked={initIfMissing}
-                  onChange={(e) => setInitIfMissing(e.target.checked)}
-                />
-                <span>{tr("如果尚无 hypit.project.json，自动初始化为新项目", "Initialize directory if hypit.project.json is missing")}</span>
-              </label>
-              {openPathError && <p className="studio-field-error">{openPathError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={openPathBusy} onClick={() => setOpenPathModal(false)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={openPathBusy || folderPath.trim().length === 0}>
-                  {tr("打开项目", "Open project")}
-                </button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {previewItem && (
-        <div className="studio-modal-backdrop" onClick={() => !cloneBusy && setPreviewItem(undefined)}>
-          <div className="studio-modal studio-modal--wide" role="dialog" aria-label={en ? previewItem.titleEn : previewItem.title} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{en ? previewItem.titleEn : previewItem.title}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setPreviewItem(undefined)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            <div className="home-preview-stage">
-              <CurationPoster poster={previewItem.poster} />
             </div>
-            <p className="home-preview-desc">{en ? previewItem.descriptionEn : previewItem.description}</p>
-            <form onSubmit={(e) => void handleCloneCuration(e)}>
-              <label className="studio-field">
-                <span>{tr("新项目名称", "New project name")}</span>
-                <input
-                  value={cloneName}
-                  disabled={cloneBusy}
-                  onChange={(e) => setCloneName(e.target.value)}
-                />
-              </label>
-              {cloneError && <p className="studio-field-error">{cloneError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={cloneBusy} onClick={() => setPreviewItem(undefined)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={cloneBusy}>
-                  {tr("新建项目并打开", "Create project & open")}
-                </button>
-              </footer>
-            </form>
           </div>
+          {createError && <p className="studio-field-error">{createError}</p>}
+          <footer className="studio-modal-footer">
+            <button type="button" className="studio-btn-secondary" disabled={createBusy} onClick={() => setCreateOpen(false)}>
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="studio-btn-primary" disabled={createBusy || createName.trim().length === 0}>
+              {tr("创建并打开", "Create & open")}
+            </button>
+          </footer>
+        </form>
+      </StudioDialog>
+
+      {capabilities.localFilesystem && <StudioDialog open={openPathModal} title={tr("打开本地路径", "Open local path")} className="studio-modal"
+        onOpenChange={open => { if (!openPathBusy) setOpenPathModal(open); }}>
+        <header className="studio-modal-header">
+          <h3>{tr("打开本地项目目录", "Open local project folder")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setOpenPathModal(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <form onSubmit={(e) => void handleOpenFolder(e)}>
+          <label className="studio-field">
+            <span>{tr("绝对目录路径", "Absolute directory path")}</span>
+            <input
+              autoFocus
+              value={folderPath}
+              disabled={openPathBusy}
+              onChange={(e) => setFolderPath(e.target.value)}
+              placeholder="/Users/.../my-project"
+            />
+          </label>
+          <label className="studio-checkbox">
+            <input
+              type="checkbox"
+              checked={initIfMissing}
+              onChange={(e) => setInitIfMissing(e.target.checked)}
+            />
+            <span>{tr("如果尚无 hypit.project.json，自动初始化为新项目", "Initialize directory if hypit.project.json is missing")}</span>
+          </label>
+          {openPathError && <p className="studio-field-error">{openPathError}</p>}
+          <footer className="studio-modal-footer">
+            <button type="button" className="studio-btn-secondary" disabled={openPathBusy} onClick={() => setOpenPathModal(false)}>
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="studio-btn-primary" disabled={openPathBusy || folderPath.trim().length === 0}>
+              {tr("打开项目", "Open project")}
+            </button>
+          </footer>
+        </form>
+      </StudioDialog>}
+
+      <StudioDialog open={previewOpen} title={previewItem ? (en ? previewItem.titleEn : previewItem.title) : ""}
+        className="studio-modal studio-modal--wide" onOpenChange={open => { if (!cloneBusy) setPreviewOpen(open); }}>
+        {previewItem && <>
+        <header className="studio-modal-header">
+              <h3>{en ? previewItem.titleEn : previewItem.title}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setPreviewOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <div className="home-preview-stage">
+              <CurationPoster poster={previewItem.poster} />
         </div>
-      )}
+            <p className="home-preview-desc">{en ? previewItem.descriptionEn : previewItem.description}</p>
+        <form onSubmit={(e) => void handleCloneCuration(e)}>
+          <label className="studio-field">
+            <span>{tr("新项目名称", "New project name")}</span>
+            <input
+              value={cloneName}
+              disabled={cloneBusy}
+              onChange={(e) => setCloneName(e.target.value)}
+            />
+          </label>
+          {cloneError && <p className="studio-field-error">{cloneError}</p>}
+          <footer className="studio-modal-footer">
+            <button type="button" className="studio-btn-secondary" disabled={cloneBusy} onClick={() => setPreviewOpen(false)}>
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="studio-btn-primary" disabled={cloneBusy}>
+              {tr("新建项目并打开", "Create project & open")}
+            </button>
+          </footer>
+        </form>
+        </>}
+      </StudioDialog>
     </div>
   );
 }
