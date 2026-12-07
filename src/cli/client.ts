@@ -5,7 +5,14 @@ import {
   findNodeHypitApplicationEndpoint, waitForLocalApplication,
   type NodeHypitApplicationEndpoint, type NodeHypitApplicationEndpointOptions,
 } from "../application-endpoint.js";
-import { endpointIsLive, localHttpCall } from "../local-endpoint.js";
+import {
+  cleanupStaleLocalServiceEndpoint,
+  endpointIsLive,
+  isProcessAlive,
+  localHttpCall,
+  readLocalServiceEndpoint,
+  terminateProcessGracefully,
+} from "../local-endpoint.js";
 import { errorCategory, type ErrorCategory } from "@hypit/project";
 import { hypitRelease } from "../release.js";
 
@@ -86,42 +93,75 @@ async function waitForShutdown(endpoint: NodeHypitApplicationEndpoint, signal?: 
 /** Requests graceful release handover when a running Host is from a different release. */
 async function ensureCompatibleRelease(
   found: NodeHypitApplicationEndpoint,
+  options: NodeHypitApplicationEndpointOptions,
   signal: AbortSignal,
 ): Promise<NodeHypitApplicationEndpoint | undefined> {
   if (found.release === hypitRelease) return found;
   const client = new LocalHostClient(found);
   try {
     await client.handover({ reason: "upgrade" }, signal);
+    await waitForShutdown(found, signal);
+    return undefined;
   } catch (error) {
     if (error instanceof LocalHostError && error.code === "handover-blocked") {
       throw new Error(`Running Hypit Host (release ${found.release}, process ${found.process}) cannot hand over to ${hypitRelease}: ${error.message}`);
     }
+    if (error instanceof LocalHostError && (error.status === 404 || error.status === 405 || error.code === "operation-unavailable")) {
+      // Older Host releases lacked /api/application/handover; fall back to clean SIGTERM handover.
+      const stopped = await terminateProcessGracefully(found.process, 5_000);
+      if (stopped) {
+        await cleanupStaleLocalServiceEndpoint("application", options);
+        return undefined;
+      }
+    }
     throw new Error(`The running Hypit Host (process ${found.process}) is release ${found.release}; this hypit command `
-      + `is release ${hypitRelease}. Stop that Host (hypit host stop) or run release ${found.release}.`);
+      + `is release ${hypitRelease}. Stop that Host (hypit host stop --force) or run release ${found.release}.`);
   }
-  await waitForShutdown(found, signal);
-  return undefined;
 }
 
-/** Stops a running Host cleanly (returns false when no Host is running). */
+/** Stops a running Host cleanly (returns undefined when no Host is running). */
 export async function stopLocalHost(
   options: NodeHypitApplicationEndpointOptions & { readonly force?: boolean },
   signal: AbortSignal,
 ): Promise<NodeHypitApplicationEndpoint | undefined> {
   const found = await findNodeHypitApplicationEndpoint(options);
-  if (found === undefined) return undefined;
+  if (found === undefined) {
+    const stale = await readLocalServiceEndpoint("application", options);
+    if (stale === undefined) return undefined;
+    if (options.force === true && isProcessAlive(stale.process)) {
+      const stopped = await terminateProcessGracefully(stale.process, 5_000);
+      if (!stopped) throw new Error(`Could not stop unresponsive Hypit Host (process ${stale.process}).`);
+    }
+    await cleanupStaleLocalServiceEndpoint("application", { ...options, terminateUnresponsive: options.force === true });
+    return stale;
+  }
   const client = new LocalHostClient(found);
-  await client.handover({ reason: "stop", ...(options.force === true ? { force: true } : {}) }, signal);
-  await waitForShutdown(found, signal);
-  return found;
+  try {
+    await client.handover({ reason: "stop", ...(options.force === true ? { force: true } : {}) }, signal);
+    await waitForShutdown(found, signal);
+    return found;
+  } catch (error) {
+    const unsupported = error instanceof LocalHostError
+      && (error.status === 404 || error.status === 405 || error.code === "operation-unavailable");
+    if (unsupported || options.force === true) {
+      const stopped = await terminateProcessGracefully(found.process, 5_000);
+      if (stopped) {
+        await cleanupStaleLocalServiceEndpoint("application", options);
+        return found;
+      }
+    }
+    throw error;
+  }
 }
 
 /** Attaches to the user's Host, triggering graceful release handover or starting it detached when needed. */
 export async function connectLocalHost(options: NodeHypitApplicationEndpointOptions, signal: AbortSignal): Promise<LocalHostClient> {
   const found = await findNodeHypitApplicationEndpoint(options);
   if (found !== undefined) {
-    const compatible = await ensureCompatibleRelease(found, signal);
+    const compatible = await ensureCompatibleRelease(found, options, signal);
     if (compatible !== undefined) return new LocalHostClient(compatible);
+  } else {
+    await cleanupStaleLocalServiceEndpoint("application", options);
   }
   const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
   const child = spawn(process.execPath, [entry, "host", "start", ...(options.path === undefined ? [] : ["--endpoint-file", options.path])],

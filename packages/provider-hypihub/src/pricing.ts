@@ -138,6 +138,7 @@ type Card = {
   readonly mode: string;
   readonly free: boolean;
   readonly media: Table | undefined;
+  readonly estimate: Table | undefined;
   readonly ratios: { readonly size: Readonly<Record<string, number>>; readonly quality: Readonly<Record<string, number>>;
     readonly resolution: Readonly<Record<string, number>>; readonly flag: Readonly<Record<string, number>> };
   readonly characterUnit: string;
@@ -186,8 +187,9 @@ function cost(card: Card, rates: Rates, units: Units, dims: Dims): number | unde
 
 function readCard(pricing: Table): Card {
   const media = pricing.media === undefined ? undefined : table(pricing.media);
+  const estimate = pricing.estimate === undefined ? undefined : table(pricing.estimate);
   return {
-    mode: str(pricing.mode), free: pricing.free === true, media,
+    mode: str(pricing.mode), free: pricing.free === true, media, estimate,
     ratios: { size: ratios(pricing.size_ratio), quality: ratios(pricing.quality_ratio),
       resolution: ratios(pricing.resolution_ratio), flag: ratios(pricing.flag_ratio) },
     characterUnit: str(pricing.character_unit).toLowerCase(),
@@ -265,13 +267,29 @@ function unitRates(card: Card, prices: Table, units: Units, dims: Dims): PriceRa
   return rates;
 }
 
-function allowanceNote(card: Card): string[] {
+function allowanceInfo(card: Card): { readonly wholeOrderFree: boolean; readonly notes: string[] } {
   const allowance = card.allowance;
-  if (allowance === undefined) return [];
+  if (allowance === undefined) return { wholeOrderFree: false, notes: [] };
   const remaining = num(allowance.remaining);
+  const dailyLimit = num(allowance.daily_limit);
   const restriction = table(allowance.restriction);
-  if (str(restriction.message) !== "") return [`Free allowance unavailable: ${str(restriction.message)}`];
-  return remaining > 0 ? [`${remaining} free ${str(allowance.unit) || "uses"} left today; HypiHub applies them at submission.`] : [];
+  if (str(restriction.message) !== "") {
+    return { wholeOrderFree: false, notes: [`Free allowance unavailable: ${str(restriction.message)}`] };
+  }
+  if (remaining <= 0) return { wholeOrderFree: false, notes: [] };
+  const unit = str(allowance.unit) || "uses";
+  const deduction = str(allowance.deduction || allowance.mode || allowance.scope).toLowerCase();
+  const wholeOrderFree = deduction === "per_request" || deduction === "whole_order" || deduction === "order"
+    || unit === "request" || unit === "requests" || unit === "run" || unit === "runs" || unit === "uses";
+  const quota = dailyLimit > 0 ? `${remaining}/${dailyLimit}` : `${remaining}`;
+  return {
+    wholeOrderFree,
+    notes: [
+      wholeOrderFree
+        ? `Free allowance: ${quota} free ${unit} left today (covers this request at submission).`
+        : `Free allowance: ${quota} free ${unit} left today (deducted at submission).`,
+    ],
+  };
 }
 
 /** Quote one HypiHub request from its card's published retail rates. */
@@ -281,7 +299,8 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
     return { kind: "unavailable", reason: `HypiHub publishes no price for ${card.id}.` };
   }
   const pricing = readCard(prices);
-  const notes = allowanceNote(pricing);
+  const allowance = allowanceInfo(pricing);
+  const notes = [...allowance.notes];
   const missing: string[] = [];
   const videos = usage.referenceVideos ?? [];
   const flags = new Set<string>(videos.length > 0 ? ["reference_video"] : []);
@@ -289,9 +308,14 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   if (typeof selected === "string") return { kind: "unavailable", reason: selected };
   const dims = selected;
   const media = pricing.media ?? {};
+  const sourceVideoEstimate = table(pricing.estimate?.source_video);
+  const outputMatchesSource = media.output_matches_input === true
+    || sourceVideoEstimate.output_seconds_from_source === true
+    || usage.sourceSeconds !== undefined
+    || Object.hasOwn(usage, "sourceSeconds");
   let seconds = usage.seconds ?? 0;
   if (pricing.mode === "per_second") {
-    if (media.output_matches_input === true || usage.sourceSeconds !== undefined || Object.hasOwn(usage, "sourceSeconds")) {
+    if (outputMatchesSource) {
       if (usage.sourceSeconds === undefined) missing.push("source duration");
       else seconds = usage.sourceSeconds;
     } else if (seconds === -1) {
@@ -303,6 +327,11 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
     } else if (seconds <= 0) {
       seconds = num(media.seconds);
       if (seconds <= 0) missing.push("output duration");
+    }
+    const minSeconds = num(media.min_seconds);
+    if (minSeconds > 0 && seconds > 0 && seconds < minSeconds) {
+      seconds = minSeconds;
+      notes.push(`Minimum billed duration is ${minSeconds} seconds.`);
     }
     if (media.round_output_seconds === true && seconds > 0) seconds = Math.ceil(seconds);
   }
@@ -330,8 +359,8 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   }
   const rates = unitRates(pricing, prices, units, dims);
   if (missing.length > 0) return { kind: "rates", rates, depends: missing, notes };
-  const usd = cost(pricing, usdRates, units, dims);
-  const credits = cost(pricing, readRates(prices, "credits"), units, dims);
+  const usd = allowance.wholeOrderFree ? 0 : cost(pricing, usdRates, units, dims);
+  const credits = allowance.wholeOrderFree ? 0 : cost(pricing, readRates(prices, "credits"), units, dims);
   if (usd === undefined || credits === undefined || !(usd >= 0) || !(credits >= 0)) {
     return { kind: "rates", rates, depends: ["metering units for this pricing mode"], notes };
   }

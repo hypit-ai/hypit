@@ -16,6 +16,8 @@ export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyo
   readonly capabilities?: readonly string[];
   /** Optional narrower in-flight limits, by model id. */
   readonly modelConcurrency?: Readonly<Record<string, number>>;
+  /** Receives a callback that invalidates cached HypiHub model cards whenever account auth changes. */
+  readonly onProviderReady?: (hooks: { readonly invalidateModels: () => void }) => void;
 };
 
 /** Catalog directories in precedence order: the bundled descriptors, then the user's own under the Hypit data root. */
@@ -25,7 +27,7 @@ export function nodeCapabilityCatalogDirectories(): readonly string[] {
 
 /** Select the HypiHub account and Catalog subset for this environment deployment. */
 export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<ExecutionEnvironment> {
-  const { dataRoot, accountConcurrency = 1, modelConcurrency = {}, capabilities, ...provider } = options;
+  const { dataRoot, accountConcurrency = 1, modelConcurrency = {}, capabilities, onProviderReady, ...provider } = options;
   const loaded = await loadCapabilityCatalog(nodeCapabilityCatalogDirectories());
   const catalog = capabilities === undefined ? loaded.descriptors : capabilities.map(capability => {
     const descriptor = loaded.descriptors.find(item => item.id === capability);
@@ -37,6 +39,7 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     if (!configured.has(capability)) throw new Error(`HypiHub model limit refers to unselected Capability ${capability}.`);
   }
   const hypihub = createHypiHubProvider({ ...provider, id: "hypihub", catalog });
+  onProviderReady?.({ invalidateModels: hypihub.invalidateModels });
   const limits = Object.entries(modelConcurrency).sort(([a], [b]) => a.localeCompare(b));
   const claims = new Map(limits.map(([capability, limit]) => [capability, { id: capability.replaceAll("/", "."), limit }]));
   const environment = await openLocalExecutionEnvironment({

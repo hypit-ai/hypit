@@ -15,6 +15,17 @@ type Demand = {
 };
 
 const superseded = () => new DOMException("HTML preview demand was superseded.", "AbortError");
+const defaultPreviewIdleTimeoutMs = 150_000;
+
+function resolvePreviewIdleTimeoutMs(explicit?: number): number | undefined {
+  if (explicit !== undefined) return explicit > 0 ? explicit : undefined;
+  const raw = process.env.HYPIT_RENDERER_IDLE_TIMEOUT_MS?.trim();
+  if (raw !== undefined && raw.length > 0) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed > 0 ? parsed : undefined;
+  }
+  return defaultPreviewIdleTimeoutMs;
+}
 
 /** One renderer, one executing demand and one replaceable pending demand per interactive monitor. */
 export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: LocalHtmlRenderOptions = {}): HtmlPreviewSession {
@@ -23,6 +34,7 @@ export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: Loc
   const controller = new AbortController();
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
   const sourceCache = new PreviewSourceCache(options.maxDecodedSourceBytes ?? 64 * 1024 * 1024);
+  const idleTimeoutMs = resolvePreviewIdleTimeoutMs(options.previewIdleTimeoutMs);
   let content: HtmlPreviewContent | undefined;
   let installed: HtmlPreviewContent | undefined;
   let installedState: HtmlProgramState | undefined;
@@ -34,9 +46,30 @@ export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: Loc
   let active: Demand | undefined;
   let pumping: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let sequence = -1;
   const frames = new Map<number, Uint8Array>();
   let frameBytes = 0;
+
+  const clearIdleTimer = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+  const scheduleIdleRelease = () => {
+    clearIdleTimer();
+    if (idleTimeoutMs === undefined || signal.aborted || closing !== undefined || worker === undefined) return;
+    if (pumping !== undefined || pending !== undefined || active !== undefined) return;
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (signal.aborted || closing !== undefined || pumping !== undefined || pending !== undefined || active !== undefined || worker === undefined) {
+        return;
+      }
+      // Tier-1 idle sleep: release the heavy headless Chromium/WebGL worker while keeping the session warm.
+      void reset().catch(() => undefined);
+    }, idleTimeoutMs).unref();
+  };
 
   const finish = (demand: Demand | undefined, error: unknown, result?: HtmlPreviewFrame) => {
     if (demand === undefined || demand.settled) return;
@@ -119,6 +152,7 @@ export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: Loc
     }
   };
   const pump = () => {
+    clearIdleTimer();
     if (pumping !== undefined) return;
     pumping = (async () => {
       while (pending !== undefined && !signal.aborted) {
@@ -140,9 +174,11 @@ export function openHtmlPreviewLocally(backend: HtmlCaptureBackend, options: Loc
       pumping = undefined;
       // A fulfilled caller can submit its next demand before this finalizer runs.
       if (pending !== undefined && !signal.aborted) pump();
+      else scheduleIdleRelease();
     });
   };
   const close = (): Promise<void> => closing ??= Promise.resolve().then(async () => {
+    clearIdleTimer();
     controller.abort(new DOMException("HTML preview session is closed.", "AbortError"));
     finish(pending, signal.reason); pending = undefined;
     finish(active, signal.reason);

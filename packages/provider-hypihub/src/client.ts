@@ -78,6 +78,80 @@ async function readBytes(input: ExecutionResourceSource, max: number, signal: Ab
   return Buffer.concat(chunks, size);
 }
 
+export type HypiHubAccountProfile = {
+  readonly id?: string;
+  readonly name: string;
+  readonly email?: string;
+  readonly avatarUrl?: string;
+};
+
+export type HypiHubAccountBalance = {
+  readonly credits?: number;
+  readonly usd?: number;
+  readonly updatedAt: string;
+};
+
+function firstString(...values: readonly unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  }
+  return undefined;
+}
+
+function firstNumber(...values: readonly unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim().length > 0) {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return undefined;
+}
+
+export function parseHypiHubProfile(raw: unknown): HypiHubAccountProfile {
+  const root = record(raw, "account profile");
+  const nested = root.user !== null && typeof root.user === "object" && !Array.isArray(root.user)
+    ? root.user as Record<string, unknown>
+    : root.data !== null && typeof root.data === "object" && !Array.isArray(root.data)
+      ? root.data as Record<string, unknown>
+      : root;
+  const email = firstString(nested.email, root.email);
+  const name = firstString(nested.display_name, nested.displayName, nested.name, nested.username, nested.nickname, email) ?? "Hypit User";
+  const id = firstString(nested.id, nested.sub, nested.user_id, root.id);
+  const avatarUrl = firstString(nested.avatar_url, nested.avatarUrl, nested.picture, root.avatar_url);
+  return {
+    ...(id === undefined ? {} : { id }),
+    name,
+    ...(email === undefined ? {} : { email }),
+    ...(avatarUrl === undefined ? {} : { avatarUrl }),
+  };
+}
+
+export function parseHypiHubBalance(raw: unknown): HypiHubAccountBalance {
+  const root = record(raw, "account balance");
+  const nested = root.balance !== null && typeof root.balance === "object" && !Array.isArray(root.balance)
+    ? root.balance as Record<string, unknown>
+    : root.data !== null && typeof root.data === "object" && !Array.isArray(root.data)
+      ? root.data as Record<string, unknown>
+      : root;
+  const credits = firstNumber(
+    nested.credits,
+    nested.balance_credits,
+    nested.available_credits,
+    nested.remaining_credits,
+    root.credits,
+    root.balance_credits,
+    typeof root.balance === "number" ? root.balance : undefined,
+  );
+  const usd = firstNumber(nested.usd, nested.balance_usd, nested.available_usd, root.usd, root.balance_usd);
+  return {
+    ...(credits === undefined ? {} : { credits }),
+    ...(usd === undefined ? {} : { usd }),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export class HypiHubClient {
   readonly base: string;
   readonly interval: number;
@@ -154,6 +228,38 @@ export class HypiHubClient {
     if (response.ok) return response;
     const body = await transport(response.text()).catch(() => "");
     throw new HypiHubHttpError(response.status, response, body, { method: init.method ?? "GET", url: target });
+  }
+
+  async optionalJson(path: string, signal: AbortSignal): Promise<Record<string, unknown>> {
+    const access = await this.#credential.inspectAccess?.().catch(() => undefined);
+    const signedIn = access === undefined || access.status === "connected" || access.status === "needs-refresh";
+    if (signedIn) {
+      try {
+        return await this.json(path, signal);
+      } catch (error) {
+        if (!(error instanceof HypiHubOAuthError)) throw error;
+      }
+    }
+    const target = `${this.base}${path}`;
+    const response = await transport(this.#fetch(target, {
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(this.#requestTimeout)]),
+    }));
+    if (response.ok) return record(await transport(response.json()), "response");
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new HypiHubOAuthError("hypihub-authorization-required", "Sign in to your Hypit account to continue.");
+    }
+    const body = await transport(response.text()).catch(() => "");
+    throw new HypiHubHttpError(response.status, response, body, { method: "GET", url: target });
+  }
+
+  async profile(signal: AbortSignal): Promise<HypiHubAccountProfile> {
+    return parseHypiHubProfile(await this.json("/profile", signal));
+  }
+
+  async balance(signal: AbortSignal): Promise<HypiHubAccountBalance> {
+    return parseHypiHubBalance(await this.json("/balance", signal));
   }
 
   async json(path: string, signal: AbortSignal, init?: RequestInit, onResponse?: (response: Response) => Promise<void>) {

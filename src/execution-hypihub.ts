@@ -62,7 +62,17 @@ export async function openLocalHypiHubDeployment({
   ...options
 }: { readonly credential?: HypiHubOAuthConnection; readonly dataRoot?: string;
   readonly fetch?: typeof globalThis.fetch; readonly capabilities?: readonly string[];
-  readonly onAuthorizationChanged?: () => void } = {}): Promise<NodeExecutionDeployment> {
-  const environment = await openNodeHypiHubEnvironment({ ...options, credential, baseUrl: credential.origin });
-  return { environment, authorization: authorization(credential, onAuthorizationChanged) };
+  readonly onAuthorizationChanged?: () => void } = {}): Promise<NodeExecutionDeployment & { readonly invalidateModels: () => void }> {
+  let invalidateModels = () => {};
+  const environment = await openNodeHypiHubEnvironment({
+    ...options,
+    credential,
+    baseUrl: credential.origin,
+    onProviderReady: (hooks) => { invalidateModels = hooks.invalidateModels; },
+  });
+  const handleAuthChange = () => {
+    invalidateModels();
+    onAuthorizationChanged?.();
+  };
+  return { environment, authorization: authorization(credential, handleAuthChange), invalidateModels: () => invalidateModels() };
 }

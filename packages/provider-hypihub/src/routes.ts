@@ -58,10 +58,11 @@ function videoSelection(model: string, request: VideoGenerationRequest): Selecti
 }
 
 /**
- * HypiHub's upload service asks for Seedance visual references to be marked as possible person references.
- * Its catalogue does not publish this upload policy, so the HypiHub adapter keeps it with its other upload rules.
+ * Mark visual references as possible person references when the model card declares `uploads.person_reference: true`,
+ * falling back to the Seedance family prefix until every card publishes the upload policy.
  */
 function personReferences(card: HypiHubCard): true | undefined {
+  if (card.uploads?.person_reference === true) return true;
   return [...card.names].some(name => name.startsWith("bytedance/seedance-")) ? true : undefined;
 }
 

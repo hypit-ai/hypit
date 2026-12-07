@@ -7,8 +7,10 @@ import { hypiHubJobs } from "./routes.js";
 import { diagnoseHypiHub } from "./diagnostics.js";
 import { hypiHubProviderContext } from "./provider.js";
 
-export type { HypiHubOptions } from "./client.js";
+export type { HypiHubAccountBalance, HypiHubAccountProfile, HypiHubOptions } from "./client.js";
+export { HypiHubClient, parseHypiHubBalance, parseHypiHubProfile } from "./client.js";
 export type { HypiHubAuthentication, HypiHubCredentialSource } from "./authentication.js";
+export { fetchWithHypiHubCredential, hypiHubBaseUrl } from "./authentication.js";
 export * from "./oauth.js";
 
 export type HypiHubProviderOptions = HypiHubOptions & {
@@ -28,6 +30,7 @@ export function createHypiHubProvider(options: HypiHubProviderOptions) {
   const endpoints = [...hypiHubJobs(provider, capabilities), ...hypiHubDirect(provider, capabilities)];
   return {
     endpoints,
+    invalidateModels: () => models.invalidate(),
     doctor: (selected: readonly string[], signal: AbortSignal) => diagnoseHypiHub(client, endpoints, selected, signal),
   };
 }

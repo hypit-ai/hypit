@@ -1,3 +1,4 @@
+export { openNodeApplicationByokStore } from "./byok.js";
 export { createNodeApplicationProjectProvider } from "./project-provider.js";
 export { serveApplicationEventStream } from "./event-stream.js";
 export {

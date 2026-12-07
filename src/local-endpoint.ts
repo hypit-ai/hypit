@@ -175,6 +175,56 @@ export async function endpointIsLive(value: LocalServiceEndpoint, service: Local
   }
 }
 
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return pid === process.pid;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return typeof error === "object" && error !== null && "code" in error && error.code === "EPERM";
+  }
+}
+
+export async function terminateProcessGracefully(pid: number, timeoutMs = 4_000): Promise<boolean> {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  if (!isProcessAlive(pid)) return true;
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    return !isProcessAlive(pid);
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isProcessAlive(pid)) return true;
+    await delay(100);
+  }
+  return !isProcessAlive(pid);
+}
+
+/**
+ * Remove stale endpoint and Unix control socket artifacts left behind by a dead or crashed Host
+ * so a new single-instance Host can cleanly reclaim its fixed preferred port (41730).
+ */
+export async function cleanupStaleLocalServiceEndpoint(
+  service: LocalService,
+  options: LocalServiceEndpointOptions & { readonly terminateUnresponsive?: boolean } = {},
+): Promise<boolean> {
+  const path = localServiceEndpointPath(service, options);
+  const found = await readEndpointFile(path, service);
+  if (found === undefined) return false;
+  if (await endpointIsLive(found, service)) return false;
+  if (isProcessAlive(found.process)) {
+    if (options.terminateUnresponsive !== true) return false;
+    const exited = await terminateProcessGracefully(found.process);
+    if (!exited) return false;
+  }
+  await unlink(path).catch(() => undefined);
+  if (found.socket !== undefined && process.platform !== "win32") {
+    await unlink(found.socket).catch(() => undefined);
+  }
+  return true;
+}
+
 export async function findLocalServiceEndpoint<Service extends LocalService>(
   service: Service, options: LocalServiceEndpointOptions = {},
 ): Promise<LocalServiceEndpoint<Service> | undefined> {

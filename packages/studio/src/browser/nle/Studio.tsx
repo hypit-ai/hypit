@@ -162,9 +162,12 @@ function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasD
 export type StudioProps = {
   readonly mode?: "timeline" | "comments";
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
+  readonly active?: boolean;
 };
 
-export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
+export function Studio({ mode = "timeline", onModeChange, active = true }: StudioProps = {}) {
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const locale = useSyncExternalStore(subscribeStudioLocale, getStudioLocale);
   const observedLocale = useRef(locale);
   const reduced = useReducedMotion();
@@ -751,7 +754,17 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
 
   const keyboard = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {
-    const key = (event: KeyboardEvent) => keyboard.current(event);
+    if (!active && playing) {
+      setPlaying(false);
+      setPlaybackProgress(undefined);
+    }
+  }, [active, playing]);
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (!activeRef.current) return;
+      keyboard.current(event);
+    };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
@@ -1545,7 +1558,6 @@ export function Studio({ mode = "timeline", onModeChange }: StudioProps = {}) {
         onTrackLocked={(track, locked) => place({ ...operationContext, kind: "track-lock.set", track, locked })}
         onTrackLayoutLinked={(track, linked) => place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
         canvasDragging={canvasDragging}
-        cacheCoverage={programme.cacheCoverage}
         onCompositionCreate={(name, canvas) => void perform(async () => {
           const id = `composition-${crypto.randomUUID()}`;
           const result = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,

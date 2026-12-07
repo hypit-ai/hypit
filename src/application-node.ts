@@ -8,6 +8,8 @@ import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/
 import { hypitPackage as textFinePackage } from "@hypit/text-fine/hypit";
 import {
   openApplicationHost,
+  type ApplicationAccountController,
+  type ApplicationByokStore,
   type ApplicationCapabilities,
   type ApplicationExecutionDirectory,
   type ApplicationHost,
@@ -17,6 +19,7 @@ import {
 import {
   createNodeApplicationProjectProvider,
   loadOrCreateNodeBrowserSessionKey,
+  openNodeApplicationByokStore,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
   openNodeGlobalLibrary,
@@ -62,6 +65,8 @@ export type OpenNodeHypitApplicationOptions = {
   readonly cacheRoot?: string;
   readonly capabilities?: ApplicationCapabilities;
   readonly state?: ApplicationStateStore;
+  readonly account?: ApplicationAccountController;
+  readonly byok?: ApplicationByokStore;
   readonly library?: NodeGlobalLibrary;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
@@ -150,6 +155,7 @@ export function openNodeHypitApplication(
     dataRoot,
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
+  const byok = options.byok ?? openNodeApplicationByokStore({ dataRoot });
   const bundledPackages = bundledStandardLibrary();
   const library = options.library ?? openNodeGlobalLibrary({
     dataRoot,
@@ -160,6 +166,8 @@ export function openNodeHypitApplication(
   const video = renderRuntime.video;
   return openApplicationHost({
     state,
+    byok,
+    ...(options.account === undefined ? {} : { account: options.account }),
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
     projects: createNodeApplicationProjectProvider({

@@ -8,6 +8,7 @@ import {
   patchProjectMeta,
   registerProject,
   removeProjectFromRegistry,
+  shouldInterceptLinkClick,
   type ApplicationProjection,
   type ApplicationTheme,
   type HomeLibraryTemplate,
@@ -64,6 +65,16 @@ function ProjectCard({
   readonly onRemove: () => void;
 }) {
   const [coverFailed, setCoverFailed] = useState(false);
+  const projectHref = `/projects/${encodeURIComponent(project.id)}/timeline`;
+  const handleLinkClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!project.exists) {
+      event.preventDefault();
+      return;
+    }
+    if (!shouldInterceptLinkClick(event)) return;
+    event.preventDefault();
+    onOpen();
+  };
 
   return (
     <article
@@ -71,11 +82,11 @@ function ProjectCard({
       data-pinned={project.pinned || undefined}
       data-missing={!project.exists || undefined}
     >
-      <button
-        type="button"
+      <a
+        href={project.exists ? projectHref : undefined}
         className="home-project-cover"
-        disabled={!project.exists}
-        onClick={onOpen}
+        aria-disabled={!project.exists || undefined}
+        onClick={handleLinkClick}
         aria-label={project.name}
       >
         {project.exists && !coverFailed ? (
@@ -91,17 +102,22 @@ function ProjectCard({
           </div>
         )}
         {project.open && <span className="home-live-pill">{en ? "Live" : "运行中"}</span>}
-      </button>
+      </a>
 
       <div className="home-project-meta">
-        <button type="button" className="home-project-name" disabled={!project.exists} onClick={onOpen}>
+        <a
+          href={project.exists ? projectHref : undefined}
+          className="home-project-name"
+          aria-disabled={!project.exists || undefined}
+          onClick={handleLinkClick}
+        >
           <strong>{project.name}</strong>
           <small>
             {!project.exists
               ? (en ? "Directory missing" : "目录不存在")
               : `${formatRelativeTime(project.lastOpenedAt, en)}${localFilesystem ? ` · ${project.root.split("/").slice(-2).join("/")}` : ""}`}
           </small>
-        </button>
+        </a>
         <div className="home-project-actions">
           <button
             type="button"
@@ -276,8 +292,9 @@ export function HomePage(props: HomePageProps) {
         themeSetting={props.app.settings.theme}
         locale={props.locale}
         capabilities={capabilities}
-        execution={props.app.execution}
+        account={props.app.account}
         onNavigate={props.onNavigate}
+        onRefresh={props.onRefresh}
         onSetTheme={props.onSetTheme}
         onSetLocale={props.onSetLocale}
       />

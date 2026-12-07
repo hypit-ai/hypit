@@ -13,6 +13,12 @@ import type {
   AgentHandoffEntry,
   AgentHandoffInput,
   AgentHandoffStatus,
+  ApplicationAccountController,
+  ApplicationAccountPendingLogin,
+  ApplicationAccountProjection,
+  ApplicationByokOverride,
+  ApplicationByokStore,
+  ApplicationByokUpsertInput,
   ApplicationCapabilities,
   ApplicationEvent,
   ApplicationEventListener,
@@ -78,6 +84,8 @@ export type OpenApplicationHostOptions = {
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   readonly state?: ApplicationStateStore;
+  readonly account?: ApplicationAccountController;
+  readonly byok?: ApplicationByokStore;
   readonly capabilities?: ApplicationCapabilities;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
@@ -255,11 +263,66 @@ function semanticSessionKey(
     : `surface:${surfaceId}\u0000${projectId}\u0000${product}\u0000${document}`;
 }
 
+function createMemoryByokStore(): ApplicationByokStore {
+  const rules = new Map<string, ApplicationByokOverride>();
+  return {
+    list: () => [...rules.values()],
+    async upsert(input) {
+      const label = input.label.trim();
+      if (label.length === 0) throw new Error("BYOK rule label must be non-empty.");
+      const id = input.id?.trim() || `byok-${randomUUID().slice(0, 8)}`;
+      const prev = rules.get(id);
+      const hasApiKey = input.clearApiKey === true
+        ? false
+        : typeof input.apiKey === "string" && input.apiKey.trim().length > 0
+          ? true
+          : (prev?.hasApiKey ?? false);
+      const entry: ApplicationByokOverride = {
+        id,
+        label,
+        provider: input.provider,
+        baseUrl: input.baseUrl.trim(),
+        enabled: input.enabled ?? prev?.enabled ?? true,
+        models: input.models ?? prev?.models ?? [],
+        hasApiKey,
+        updatedAt: new Date().toISOString(),
+      };
+      rules.set(id, entry);
+      return entry;
+    },
+    async remove(id) {
+      rules.delete(id);
+    },
+  };
+}
+
+function createSignedOutAccountController(): ApplicationAccountController {
+  const projection: ApplicationAccountProjection = {
+    status: "signed-out",
+    origin: "https://hypit.ai",
+  };
+  return {
+    observe: () => projection,
+    subscribe: () => () => {},
+    refresh: async () => projection,
+    beginLogin: async () => {
+      throw new Error("Hypit account sign-in is unavailable on this ApplicationHost.");
+    },
+    completeLogin: async () => {
+      throw new Error("Hypit account sign-in is unavailable on this ApplicationHost.");
+    },
+    cancelLogin: () => {},
+    logout: async () => projection,
+  };
+}
+
 export class ApplicationHost {
   readonly execution: ApplicationExecutionDirectory;
   readonly #closeExecution: boolean;
   readonly #projectProvider: ApplicationProjectProvider;
   readonly #state: ApplicationStateStore;
+  readonly #account: ApplicationAccountController;
+  readonly #byok: ApplicationByokStore;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
@@ -276,6 +339,7 @@ export class ApplicationHost {
   readonly #handoffs = new Map<string, AgentHandoffEntry>();
   readonly #listeners = new Set<ApplicationEventListener>();
   readonly #unsubscribeExecution: () => void;
+  readonly #unsubscribeAccount: () => void;
   #generation = 0;
   #closed = false;
   #closePromise: Promise<void> | undefined;
@@ -283,12 +347,16 @@ export class ApplicationHost {
   constructor(options: OpenApplicationHostOptions) {
     this.#projectProvider = options.projects;
     this.#state = options.state ?? createMemoryStateStore();
+    this.#account = options.account ?? createSignedOutAccountController();
+    this.#byok = options.byok ?? createMemoryByokStore();
     this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#ensureDocument = options.ensureDocument;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.#unsubscribeExecution = this.execution.subscribe(() =>
       this.#emit({ kind: "execution.changed", invalidated: ["application"] }));
+    this.#unsubscribeAccount = this.#account.subscribe(() =>
+      this.#emit({ kind: "account.changed", invalidated: ["application"] }));
     for (const provider of options.products ?? []) {
       productIdentity(provider.product);
       if (this.#products.has(provider.product)) {
@@ -983,6 +1051,8 @@ export class ApplicationHost {
     return {
       capabilities: this.#capabilities,
       settings: this.#state.settings(),
+      account: this.#account.observe(),
+      byok: this.#byok.list(),
       products: [...this.#products.values()].map((provider) => ({
         product: provider.product,
         routeSegment: productRouteSegment(provider),
@@ -1003,6 +1073,53 @@ export class ApplicationHost {
     };
   }
 
+  account(): ApplicationAccountProjection {
+    return this.#account.observe();
+  }
+
+  async refreshAccount(signal?: AbortSignal): Promise<ApplicationAccountProjection> {
+    this.#assertOpen();
+    return await this.#account.refresh(signal);
+  }
+
+  async beginAccountLogin(options?: { readonly manual?: boolean }): Promise<ApplicationAccountPendingLogin> {
+    this.#assertOpen();
+    return await this.#account.beginLogin(options);
+  }
+
+  async completeAccountLogin(id: string, codeWithState: string): Promise<ApplicationAccountProjection> {
+    this.#assertOpen();
+    return await this.#account.completeLogin(id, codeWithState);
+  }
+
+  cancelAccountLogin(id?: string): ApplicationAccountProjection {
+    this.#assertOpen();
+    this.#account.cancelLogin(id);
+    return this.#account.observe();
+  }
+
+  async logoutAccount(): Promise<ApplicationAccountProjection> {
+    this.#assertOpen();
+    return await this.#account.logout();
+  }
+
+  listByokOverrides(): readonly ApplicationByokOverride[] {
+    return this.#byok.list();
+  }
+
+  async upsertByokOverride(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride> {
+    this.#assertOpen();
+    const updated = await this.#byok.upsert(input);
+    this.#emit({ kind: "byok.changed", invalidated: ["application"] });
+    return updated;
+  }
+
+  async removeByokOverride(id: string): Promise<void> {
+    this.#assertOpen();
+    await this.#byok.remove(id);
+    this.#emit({ kind: "byok.changed", invalidated: ["application"] });
+  }
+
   async refreshExecution(signal?: AbortSignal) {
     this.#assertOpen();
     return await this.execution.refresh(signal);
@@ -1018,7 +1135,9 @@ export class ApplicationHost {
       if (this.#closed) return;
       this.#closed = true;
       this.#unsubscribeExecution();
+      this.#unsubscribeAccount();
       this.#listeners.clear();
+      await this.#account.close?.();
       await Promise.allSettled(this.#openingProjects.values());
       const failures: unknown[] = [];
       const sessionResults = await Promise.allSettled([...this.#sessions.keys()].reverse()

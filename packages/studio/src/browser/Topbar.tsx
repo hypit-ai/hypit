@@ -1,12 +1,17 @@
 import { useEffect, useState } from "react";
-import { ChevronDown, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
+import { ChevronDown, Coins, ExternalLink, LogIn, LogOut, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
 import {
+  beginAccountLogin,
+  cancelAccountLogin,
+  completeAccountLogin,
   fetchProjectPackages,
-  refreshExecution,
+  logoutAccount,
+  refreshAccount,
   renameProjectManifest,
+  shouldInterceptLinkClick,
+  type ApplicationAccountProjection,
   type ApplicationCapabilities,
   type ApplicationTheme,
-  type ExecutionEnvironmentSummary,
   type ProjectPackagesDetail,
   type WorkspaceMode,
 } from "./api.js";
@@ -26,41 +31,60 @@ export type TopbarProps = {
   readonly themeSetting: ApplicationTheme;
   readonly locale: string;
   readonly capabilities: ApplicationCapabilities;
-  readonly execution: readonly ExecutionEnvironmentSummary[];
+  readonly account: ApplicationAccountProjection;
   readonly onNavigate: (route: string) => void;
+  readonly onRefresh?: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetLocale: (locale: string) => void;
   readonly workspace?: TopbarWorkspaceProps;
 };
 
-function deriveAccount(execution: readonly ExecutionEnvironmentSummary[]): {
-  readonly connected: boolean;
+function formatCredits(value: number | undefined, locale: string): string | undefined {
+  if (value === undefined || !Number.isFinite(value)) return undefined;
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
+}
+
+function accountSummary(account: ApplicationAccountProjection): {
+  readonly signedIn: boolean;
   readonly initial: string;
   readonly title: string;
-  readonly statusZh: string;
-  readonly statusEn: string;
+  readonly subtitleZh: string;
+  readonly subtitleEn: string;
 } {
-  const primary = execution[0];
-  const title = primary?.title?.trim() || "HypiHub";
+  const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
+  const title = signedIn ? (account.profile?.name?.trim() || "Hypit 账号") : "Hypit";
   const initial = (title.match(/[A-Za-z0-9\u4e00-\u9fff]/u)?.[0] ?? "H").toUpperCase();
-  if (primary?.authStatus === "connected" && primary.online !== false) {
-    return { connected: true, initial, title, statusZh: "已连接", statusEn: "Connected" };
+  if (signedIn) {
+    const email = account.profile?.email;
+    return {
+      signedIn: true,
+      initial,
+      title,
+      subtitleZh: email ?? "已登录 Hypit 账号",
+      subtitleEn: email ?? "Signed in to Hypit",
+    };
   }
-  if (primary?.authStatus === "disconnected" || primary?.authStatus === "needs-refresh" || primary?.authStatus === "reconnect") {
-    return { connected: false, initial, title, statusZh: "未登录", statusEn: "Not signed in" };
+  if (account.status === "reconnect") {
+    return { signedIn: false, initial: "H", title: "Hypit", subtitleZh: "登录已过期，请重新登录", subtitleEn: "Session expired" };
   }
-  return { connected: false, initial, title, statusZh: "本地模式", statusEn: "Local mode" };
+  return { signedIn: false, initial: "H", title: "Hypit", subtitleZh: "未登录（可自由编辑本地项目）", subtitleEn: "Not signed in (local editing ready)" };
 }
 
 export function Topbar(props: TopbarProps) {
   const en = /^en(?:-|$)/i.test(props.locale);
   const tr = (zh: string, enText: string) => (en ? enText : zh);
-  const account = deriveAccount(props.execution);
+  const summary = accountSummary(props.account);
+  const creditsLabel = formatCredits(props.account.balance?.credits, props.locale);
+  const pendingLogin = props.account.pendingLogin;
   const variant = props.variant ?? "solid";
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [manualCode, setManualCode] = useState("");
+  const [showManual, setShowManual] = useState(false);
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
@@ -106,11 +130,76 @@ export function Topbar(props: TopbarProps) {
   const handleRefreshAccount = async () => {
     if (refreshingAccount) return;
     setRefreshingAccount(true);
+    setAuthError("");
     try {
-      await refreshExecution();
-    } catch { /* ignore */ }
-    finally {
+      await refreshAccount();
+      props.onRefresh?.();
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
       setRefreshingAccount(false);
+    }
+  };
+
+  const handleStartLogin = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const { attempt } = await beginAccountLogin();
+      window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+      props.onRefresh?.();
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSubmitManualCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!pendingLogin || !manualCode.trim() || authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      await completeAccountLogin(pendingLogin.id, manualCode.trim());
+      setManualCode("");
+      setShowManual(false);
+      props.onRefresh?.();
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCancelLogin = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      await cancelAccountLogin(pendingLogin?.id);
+      setManualCode("");
+      setShowManual(false);
+      props.onRefresh?.();
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      await logoutAccount();
+      props.onRefresh?.();
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -130,6 +219,7 @@ export function Topbar(props: TopbarProps) {
             aria-label={tr("返回首页", "Back to Home")}
             title={tr("返回首页", "Back to Home")}
             onClick={(event) => {
+              if (!shouldInterceptLinkClick(event)) return;
               event.preventDefault();
               props.onNavigate("/new-tab");
             }}
@@ -194,17 +284,24 @@ export function Topbar(props: TopbarProps) {
         <div className="studio-topbar-center">
           {props.surface === "workspace" && workspace && (
             <nav className="studio-mode-tabs" aria-label={tr("工作空间模式", "Workspace modes")}>
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className="studio-mode-tab"
-                  aria-current={workspace.activeMode === tab.id ? "page" : undefined}
-                  onClick={() => workspace.onModeChange(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              {tabs.map((tab) => {
+                const href = `/projects/${encodeURIComponent(workspace.projectId)}/${tab.id}`;
+                return (
+                  <a
+                    key={tab.id}
+                    href={href}
+                    className="studio-mode-tab"
+                    aria-current={workspace.activeMode === tab.id ? "page" : undefined}
+                    onClick={(event) => {
+                      if (!shouldInterceptLinkClick(event)) return;
+                      event.preventDefault();
+                      workspace.onModeChange(tab.id);
+                    }}
+                  >
+                    {tab.label}
+                  </a>
+                );
+              })}
             </nav>
           )}
         </div>
@@ -213,15 +310,15 @@ export function Topbar(props: TopbarProps) {
           <div className="studio-account-wrap">
             <button
               type="button"
-              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}${accountOpen ? " is-open" : ""}`}
+              className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}${accountOpen ? " is-open" : ""}`}
               aria-expanded={accountOpen}
               aria-haspopup="dialog"
               aria-label={tr("账号与设置", "Account & Settings")}
-              title={account.connected ? `${account.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+              title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
               onClick={() => setAccountOpen((open) => !open)}
             >
-              {account.connected ? (
-                <span className="studio-avatar-initial" aria-hidden="true">{account.initial}</span>
+              {summary.signedIn ? (
+                <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
               ) : (
                 <User size={13} strokeWidth={1.75} aria-hidden="true" />
               )}
@@ -232,12 +329,12 @@ export function Topbar(props: TopbarProps) {
                 <div className="studio-popover-backdrop" onClick={() => setAccountOpen(false)} />
                 <div className="studio-account-popover" role="dialog" aria-label={tr("账号与设置", "Account & Settings")}>
                   <div className="studio-account-header">
-                    <span className={`studio-avatar-badge${account.connected ? " is-connected" : ""}`} aria-hidden="true">
-                      {account.connected ? account.initial : <User size={14} strokeWidth={1.7} />}
+                    <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
+                      {summary.signedIn ? summary.initial : <User size={14} strokeWidth={1.7} />}
                     </span>
                     <div className="studio-account-meta">
-                      <strong>{account.title}</strong>
-                      <small>{en ? account.statusEn : account.statusZh}</small>
+                      <strong>{summary.title}</strong>
+                      <small>{en ? summary.subtitleEn : summary.subtitleZh}</small>
                     </div>
                     <button
                       type="button"
@@ -251,11 +348,82 @@ export function Topbar(props: TopbarProps) {
                     </button>
                   </div>
 
-                  {!account.connected && (
-                    <p className="studio-account-hint">
-                      {tr("运行 hypit auth login 登录 HypiHub 账号以启用云端模型。", "Run hypit auth login to sign in to HypiHub for cloud models.")}
-                    </p>
+                  {summary.signedIn && creditsLabel !== undefined && (
+                    <div className="studio-account-balance">
+                      <Coins size={13} aria-hidden="true" />
+                      <span>{tr("积分余额", "Credits")}</span>
+                      <strong>{creditsLabel}</strong>
+                    </div>
                   )}
+
+                  {!summary.signedIn && !pendingLogin && (
+                    <div className="studio-account-auth-box">
+                      <p className="studio-account-hint">
+                        {tr("登录 Hypit 账号以启用 AI 生成与云端积分抵扣；本地剪辑无需登录。", "Sign in to Hypit for AI generation and credit billing; local editing works offline.")}
+                      </p>
+                      <button
+                        type="button"
+                        className="studio-btn-primary studio-account-cta"
+                        disabled={authBusy}
+                        onClick={() => void handleStartLogin()}
+                      >
+                        <LogIn size={13} strokeWidth={1.8} />
+                        <span>{authBusy ? tr("正在打开登录页…", "Opening sign-in…") : tr("登录 Hypit 账号", "Sign in to Hypit")}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {pendingLogin && (
+                    <div className="studio-account-auth-box">
+                      <p className="studio-account-hint">
+                        {tr("请在浏览器新标签页中完成 Hypit 授权，授权后将自动同步。", "Complete authorization in the opened browser tab; status updates automatically.")}
+                      </p>
+                      <div className="studio-account-pending-actions">
+                        <a
+                          className="studio-btn-secondary"
+                          href={pendingLogin.authorizationUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          <ExternalLink size={12} />
+                          <span>{tr("重新打开授权页", "Open auth page")}</span>
+                        </a>
+                        <button type="button" className="studio-btn-secondary" disabled={authBusy} onClick={() => void handleCancelLogin()}>
+                          {tr("取消", "Cancel")}
+                        </button>
+                      </div>
+                      <button type="button" className="studio-text-link" onClick={() => setShowManual((v) => !v)}>
+                        {showManual ? tr("隐藏手动授权码", "Hide manual code") : tr("无法自动回调？手动粘贴 code#state", "Paste code#state manually")}
+                      </button>
+                      {showManual && (
+                        <form className="studio-account-manual" onSubmit={(e) => void handleSubmitManualCode(e)}>
+                          <input
+                            value={manualCode}
+                            onChange={(e) => setManualCode(e.target.value)}
+                            placeholder="code#state"
+                            disabled={authBusy}
+                          />
+                          <button type="submit" className="studio-btn-primary" disabled={authBusy || !manualCode.trim()}>
+                            {tr("提交", "Submit")}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {summary.signedIn && (
+                    <button
+                      type="button"
+                      className="studio-menu-item"
+                      disabled={authBusy}
+                      onClick={() => void handleLogout()}
+                    >
+                      <LogOut size={13} strokeWidth={1.65} />
+                      <span>{tr("退出 Hypit 账号", "Sign out")}</span>
+                    </button>
+                  )}
+
+                  {authError && <p className="studio-field-error">{authError}</p>}
 
                   <div className="studio-account-divider" />
 
@@ -285,17 +453,19 @@ export function Topbar(props: TopbarProps) {
 
                   <div className="studio-account-divider" />
 
-                  <button
-                    type="button"
+                  <a
+                    href="/settings"
                     className="studio-menu-item"
-                    onClick={() => {
+                    onClick={(event) => {
+                      if (!shouldInterceptLinkClick(event)) return;
+                      event.preventDefault();
                       setAccountOpen(false);
                       props.onNavigate("/settings");
                     }}
                   >
                     <Settings size={13} strokeWidth={1.65} />
                     <span>{tr("全部设置…", "All settings…")}</span>
-                  </button>
+                  </a>
                 </div>
               </>
             )}

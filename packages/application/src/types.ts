@@ -12,6 +12,79 @@ export type ApplicationProductSessionHandle = string;
 
 export type ApplicationTheme = "light" | "dark" | "system";
 
+export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
+
+export type ApplicationAccountProfile = {
+  readonly id?: string;
+  readonly name: string;
+  readonly email?: string;
+  readonly avatarUrl?: string;
+};
+
+export type ApplicationAccountBalance = {
+  readonly credits?: number;
+  readonly usd?: number;
+  readonly updatedAt: string;
+};
+
+export type ApplicationAccountPendingLogin = {
+  readonly id: string;
+  readonly authorizationUrl: string;
+  readonly expiresAt: number;
+};
+
+export type ApplicationAccountProjection = {
+  readonly status: ApplicationAccountStatus;
+  readonly origin: string;
+  readonly profile?: ApplicationAccountProfile;
+  readonly balance?: ApplicationAccountBalance;
+  readonly expiresAt?: number;
+  readonly pendingLogin?: ApplicationAccountPendingLogin;
+};
+
+export type ApplicationAccountController = {
+  observe(): ApplicationAccountProjection;
+  subscribe(listener: () => void): () => void;
+  refresh(signal?: AbortSignal): Promise<ApplicationAccountProjection>;
+  beginLogin(options?: { readonly manual?: boolean }): Promise<ApplicationAccountPendingLogin>;
+  completeLogin(id: string, codeWithState: string): Promise<ApplicationAccountProjection>;
+  cancelLogin(id?: string): void;
+  logout(): Promise<ApplicationAccountProjection>;
+  close?(): void | Promise<void>;
+};
+
+export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
+
+export type ApplicationByokOverride = {
+  readonly id: string;
+  readonly label: string;
+  readonly provider: ApplicationByokProvider;
+  readonly baseUrl: string;
+  readonly enabled: boolean;
+  readonly models: readonly string[];
+  readonly hasApiKey: boolean;
+  readonly keyHint?: string;
+  readonly updatedAt: string;
+};
+
+export type ApplicationByokUpsertInput = {
+  readonly id?: string;
+  readonly label: string;
+  readonly provider: ApplicationByokProvider;
+  readonly baseUrl: string;
+  readonly enabled?: boolean;
+  readonly models?: readonly string[];
+  readonly apiKey?: string;
+  readonly clearApiKey?: boolean;
+};
+
+export type ApplicationByokStore = {
+  list(): readonly ApplicationByokOverride[];
+  upsert(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride>;
+  remove(id: string): Promise<void>;
+  readApiKey?(id: string): string | undefined;
+};
+
 export type ApplicationCapabilities = {
   readonly deployment: "local" | "remote";
   readonly localFilesystem: boolean;
@@ -129,6 +202,8 @@ export type ApplicationEvent = (
   | { readonly kind: "product.opened" | "product.closed"; readonly project: ApplicationProjectId; readonly session: ApplicationProductSessionHandle }
   | { readonly kind: "projects.changed"; readonly project?: ApplicationProjectId }
   | { readonly kind: "settings.changed" }
+  | { readonly kind: "account.changed" }
+  | { readonly kind: "byok.changed" }
   | { readonly kind: "execution.changed" }
   | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project: ApplicationProjectId }
   | { readonly kind: "handoff.created" | "handoff.updated"; readonly handoff: string; readonly project?: ApplicationProjectId }
@@ -212,6 +287,8 @@ export type ApplicationProductSessionLease<Session extends ApplicationProductSes
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
   readonly settings: ApplicationSettings;
+  readonly account: ApplicationAccountProjection;
+  readonly byok: readonly ApplicationByokOverride[];
   readonly products: readonly {
     readonly product: string;
     readonly routeSegment: string;

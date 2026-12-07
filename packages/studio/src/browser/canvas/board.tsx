@@ -42,6 +42,7 @@ type BoardProps = {
   revision: string;
   catalog: Catalog;
   busy: boolean;
+  active?: boolean;
 };
 
 const nodeTypes = { object: ObjectNode };
@@ -113,8 +114,10 @@ export function CanvasBoard(props: BoardProps) {
   return <ReactFlowProvider><Canvas {...props}/></ReactFlowProvider>;
 }
 
-function Canvas({ board, catalog, revision, busy }: BoardProps) {
+function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const reduced = useReducedMotion();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const [initial] = useState(() => readView(board.id));
   const [trace, setTrace] = useState<string>();
   const [snap, setSnap] = useState(initial.snap ?? true);
@@ -909,13 +912,20 @@ function Canvas({ board, catalog, revision, busy }: BoardProps) {
   };
 
   useEffect(() => {
-    const keydown = (event: KeyboardEvent) => keyHandler.current(event);
+    const keydown = (event: KeyboardEvent) => {
+      if (!activeRef.current) return;
+      keyHandler.current(event);
+    };
     const keyup = (event: KeyboardEvent) => {
+      if (!activeRef.current) return;
       bypassSnap.current = event.altKey;
       if (event.code === "Space") setSpacePan(false);
     };
     const blur = () => { bypassSnap.current = false; setSpacePan(false); };
-    const onPaste = (event: ClipboardEvent) => pasteHandler.current(event);
+    const onPaste = (event: ClipboardEvent) => {
+      if (!activeRef.current) return;
+      pasteHandler.current(event);
+    };
     window.addEventListener("keydown", keydown);
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", blur);

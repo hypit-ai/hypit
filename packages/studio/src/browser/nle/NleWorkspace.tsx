@@ -21,6 +21,8 @@ export type NleWorkspaceProps = {
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
   /** Active application locale synchronized from the Host (`zh-CN` or `en`). */
   readonly locale?: string;
+  /** Whether this keep-alive workspace pane is currently active/visible. */
+  readonly active?: boolean;
 };
 
 export function NleWorkspace({
@@ -29,6 +31,7 @@ export function NleWorkspace({
   mode,
   onModeChange,
   locale,
+  active = true,
 }: NleWorkspaceProps) {
   // Configure before child effects connect to SSE or fetch open projections.
   configureStudioApi({
@@ -47,6 +50,7 @@ export function NleWorkspace({
           <Studio
             key={`${apiBase}:${surfaceId ?? ""}`}
             mode={mode}
+            active={active}
             {...(onModeChange === undefined ? {} : { onModeChange })}
           />
         </NotificationScope>

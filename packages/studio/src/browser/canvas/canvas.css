@@ -2121,6 +2121,33 @@
 .generation-cost.is-credits { color: var(--text-secondary); }
 .generation-cost svg { color: var(--muted); }
 
+.generation-byok-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.generation-composer .generation-signin-submit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* Readiness is its own line of text: what still prevents submission, never a price. */
 .generation-needs {
   display: block;

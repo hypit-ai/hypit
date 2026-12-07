@@ -263,6 +263,7 @@ button:disabled { cursor: default; opacity: 0.45; }
   background: transparent;
   font-size: 12px;
   font-weight: 520;
+  text-decoration: none;
   transition: color 0.12s ease;
 }
 .studio-mode-tab:hover { color: var(--studio-text-2); }
@@ -949,5 +950,197 @@ button:disabled { cursor: default; opacity: 0.45; }
   background: var(--studio-surface);
   box-shadow: var(--studio-shadow);
   font-size: 12px;
+}
+
+/* ── Keep-Alive Workspace Panes ─────────────────────────────────────────── */
+.workspace-pane {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+}
+.workspace-pane[data-active="false"] {
+  display: none;
+}
+
+/* ── Semantic Anchor Links ──────────────────────────────────────────────── */
+a.studio-menu-item,
+a.home-project-cover,
+a.home-project-name {
+  text-decoration: none;
+  color: inherit;
+}
+a.home-project-cover[aria-disabled="true"],
+a.home-project-name[aria-disabled="true"] {
+  pointer-events: none;
+  opacity: 0.52;
+}
+
+/* ── Account Popover & Settings Additions ───────────────────────────────── */
+.studio-account-balance {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-bg);
+  font-size: 12px;
+  color: var(--studio-text-2);
+}
+.studio-account-balance strong {
+  margin-left: auto;
+  color: var(--studio-text);
+  font-variant-numeric: tabular-nums;
+}
+.studio-account-auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.studio-account-cta {
+  width: 100%;
+  justify-content: center;
+}
+.studio-account-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.studio-account-pending-actions a {
+  text-decoration: none;
+}
+.studio-text-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--studio-text-2);
+  font-size: 11px;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.studio-text-link:hover { color: var(--studio-text); }
+.studio-account-manual {
+  display: flex;
+  gap: 6px;
+}
+.studio-account-manual input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 6px;
+  background: var(--studio-bg);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.settings-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.settings-credit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-2);
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.settings-key-hint {
+  font-weight: 450;
+  font-size: 11px;
+  color: var(--studio-text-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.studio-field select {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 7px;
+  background: var(--studio-bg);
+  color: var(--studio-text);
+  font-size: 12px;
+}
+
+/* ── Branded 401 Local Host Unlock View ─────────────────────────────────── */
+.unlock-shell {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--studio-bg);
+}
+.unlock-card {
+  width: min(440px, 100%);
+  padding: 26px 24px 22px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 14px;
+  background: var(--studio-surface);
+  box-shadow: var(--studio-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.unlock-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.unlock-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-surface-2);
+  font-size: 11px;
+  color: var(--studio-text-2);
+}
+.unlock-card h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.unlock-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--studio-text-2);
+}
+.unlock-command-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px 8px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--studio-border);
+  background: var(--studio-bg);
+}
+.unlock-command-box code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  color: var(--studio-text);
+}
+.unlock-actions {
+  display: flex;
+  justify-content: flex-end;
 }
 .studio-toast button { border: 0; background: transparent; font-size: 15px; color: var(--studio-text-2); }

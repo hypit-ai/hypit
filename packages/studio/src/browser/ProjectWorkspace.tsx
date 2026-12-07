@@ -2,8 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   attachProductSession,
+  beginAccountLogin,
   focusProductSession,
   getTabSurfaceId,
+  type ApplicationAccountProjection,
+  type ApplicationByokOverride,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -24,82 +27,180 @@ export type ProjectWorkspaceProps = {
   readonly onSetLocale: (locale: string) => void;
 };
 
-function AttachedProductSurface({
+type SessionSlot = {
+  readonly projectId: string;
+  readonly handle?: string;
+  readonly error?: string;
+};
+
+function KeepAliveWorkspaceStage({
   projectId,
   surfaceId,
   mode,
   locale,
+  account,
+  byok,
+  onSignIn,
   onModeChange,
 }: {
   readonly projectId: string;
   readonly surfaceId: string;
   readonly mode: WorkspaceMode;
   readonly locale: string;
+  readonly account: ApplicationAccountProjection;
+  readonly byok: readonly ApplicationByokOverride[];
+  readonly onSignIn: () => void;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
-  const product: "canvas" | "nle" = mode === "canvas" ? "canvas" : "nle";
-  const document = mode === "canvas" ? "canvas.json" : "timeline.svml";
-  const [attached, setAttached] = useState<{ readonly handle: string; readonly product: "canvas" | "nle" }>();
-  const [error, setError] = useState<string>();
+  const activeProduct: "canvas" | "nle" = mode === "canvas" ? "canvas" : "nle";
+  const [visited, setVisited] = useState<{ readonly projectId: string; readonly canvas: boolean; readonly nle: boolean }>(() => ({
+    projectId,
+    canvas: activeProduct === "canvas",
+    nle: activeProduct === "nle",
+  }));
+  const [canvasSlot, setCanvasSlot] = useState<SessionSlot>({ projectId });
+  const [nleSlot, setNleSlot] = useState<SessionSlot>({ projectId });
+  const [nleSubMode, setNleSubMode] = useState<"timeline" | "comments">(mode === "comments" ? "comments" : "timeline");
 
   useEffect(() => {
-    let active = true;
-    setError(undefined);
-    setAttached(undefined);
-    void attachProductSession({ projectId, product, document })
+    if (mode === "timeline" || mode === "comments") setNleSubMode(mode);
+  }, [mode]);
+
+  useEffect(() => {
+    setVisited((prev) => {
+      if (prev.projectId !== projectId) {
+        return { projectId, canvas: activeProduct === "canvas", nle: activeProduct === "nle" };
+      }
+      if (activeProduct === "canvas" && !prev.canvas) return { ...prev, canvas: true };
+      if (activeProduct === "nle" && !prev.nle) return { ...prev, nle: true };
+      return prev;
+    });
+  }, [projectId, activeProduct]);
+
+  const canvasMounted = visited.projectId === projectId && visited.canvas;
+  const nleMounted = visited.projectId === projectId && visited.nle;
+
+  useEffect(() => {
+    if (!canvasMounted) return;
+    let alive = true;
+    setCanvasSlot({ projectId });
+    void attachProductSession({ projectId, product: "canvas", document: "canvas.json" })
       .then((session) => {
-        if (!active) return;
-        setAttached({ handle: session.handle, product });
-        void focusProductSession(session.handle).catch(() => undefined);
+        if (!alive) return;
+        setCanvasSlot({ projectId, handle: session.handle });
       })
       .catch((cause) => {
-        if (!active) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
+        if (!alive) return;
+        setCanvasSlot({ projectId, error: cause instanceof Error ? cause.message : String(cause) });
       });
-    return () => {
-      active = false;
-    };
-  }, [projectId, product, document]);
+    return () => { alive = false; };
+  }, [projectId, canvasMounted]);
 
-  if (error) {
-    return (
-      <div className="workspace-status-center">
-        <p className="studio-field-error">{error}</p>
-      </div>
-    );
-  }
-  if (!attached || attached.product !== product) {
-    return (
-      <div className="workspace-status-center" role="status">
-        <LoaderCircle size={20} className="spin" />
-      </div>
-    );
-  }
-  const apiBase = `/sessions/${encodeURIComponent(attached.handle)}/`;
-  return (
-    <Suspense
-      fallback={(
+  useEffect(() => {
+    if (!nleMounted) return;
+    let alive = true;
+    setNleSlot({ projectId });
+    void attachProductSession({ projectId, product: "nle", document: "timeline.svml" })
+      .then((session) => {
+        if (!alive) return;
+        setNleSlot({ projectId, handle: session.handle });
+      })
+      .catch((cause) => {
+        if (!alive) return;
+        setNleSlot({ projectId, error: cause instanceof Error ? cause.message : String(cause) });
+      });
+    return () => { alive = false; };
+  }, [projectId, nleMounted]);
+
+  const activeHandle = activeProduct === "canvas"
+    ? (canvasSlot.projectId === projectId ? canvasSlot.handle : undefined)
+    : (nleSlot.projectId === projectId ? nleSlot.handle : undefined);
+
+  useEffect(() => {
+    if (activeHandle === undefined) return;
+    void focusProductSession(activeHandle).catch(() => undefined);
+  }, [activeHandle, activeProduct]);
+
+  const renderSlot = (product: "canvas" | "nle", slot: SessionSlot, isActive: boolean) => {
+    if (slot.projectId !== projectId) {
+      return isActive ? (
         <div className="workspace-status-center" role="status">
           <LoaderCircle size={20} className="spin" />
         </div>
+      ) : null;
+    }
+    if (slot.error) {
+      return (
+        <div className="workspace-status-center">
+          <p className="studio-field-error">{slot.error}</p>
+        </div>
+      );
+    }
+    if (!slot.handle) {
+      return (
+        <div className="workspace-status-center" role="status">
+          <LoaderCircle size={20} className="spin" />
+        </div>
+      );
+    }
+    const apiBase = `/sessions/${encodeURIComponent(slot.handle)}/`;
+    return (
+      <Suspense
+        fallback={(
+          <div className="workspace-status-center" role="status">
+            <LoaderCircle size={20} className="spin" />
+          </div>
+        )}
+      >
+        {product === "canvas" ? (
+          <LazyCanvasWorkspace
+            key={`canvas:${projectId}:${slot.handle}`}
+            apiBase={apiBase}
+            locale={locale}
+            manageDocumentTitle={false}
+            active={isActive}
+            account={account}
+            byok={byok}
+            onSignIn={onSignIn}
+          />
+        ) : (
+          <LazyNleWorkspace
+            key={`nle:${projectId}:${slot.handle}`}
+            apiBase={apiBase}
+            surfaceId={surfaceId}
+            mode={nleSubMode}
+            onModeChange={onModeChange}
+            locale={locale}
+            active={isActive}
+          />
+        )}
+      </Suspense>
+    );
+  };
+
+  return (
+    <>
+      {canvasMounted && (
+        <div
+          className="workspace-pane"
+          data-product="canvas"
+          data-active={activeProduct === "canvas" ? "true" : "false"}
+          aria-hidden={activeProduct !== "canvas"}
+        >
+          {renderSlot("canvas", canvasSlot, activeProduct === "canvas")}
+        </div>
       )}
-    >
-      {mode === "canvas" ? (
-        <LazyCanvasWorkspace
-          apiBase={apiBase}
-          locale={locale}
-          manageDocumentTitle={false}
-        />
-      ) : (
-        <LazyNleWorkspace
-          apiBase={apiBase}
-          surfaceId={surfaceId}
-          mode={mode}
-          onModeChange={onModeChange}
-          locale={locale}
-        />
+      {nleMounted && (
+        <div
+          className="workspace-pane"
+          data-product="nle"
+          data-active={activeProduct === "nle" ? "true" : "false"}
+          aria-hidden={activeProduct !== "nle"}
+        >
+          {renderSlot("nle", nleSlot, activeProduct === "nle")}
+        </div>
       )}
-    </Suspense>
+    </>
   );
 }
 
@@ -122,6 +223,17 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     props.onNavigate(`/projects/${encodeURIComponent(props.projectId)}/${nextMode}`);
   }, [props.mode, props.projectId, props.onNavigate]);
 
+  const handleSignIn = useCallback(() => {
+    void beginAccountLogin()
+      .then(({ attempt }) => {
+        window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+        props.onRefresh();
+      })
+      .catch(() => {
+        props.onNavigate("/settings");
+      });
+  }, [props.onRefresh, props.onNavigate]);
+
   if (!project) {
     return (
       <div className="workspace-shell">
@@ -131,8 +243,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           themeSetting={props.app.settings.theme}
           locale={props.locale}
           capabilities={props.app.capabilities}
-          execution={props.app.execution}
+          account={props.app.account}
           onNavigate={props.onNavigate}
+          onRefresh={props.onRefresh}
           onSetTheme={props.onSetTheme}
           onSetLocale={props.onSetLocale}
           workspace={{
@@ -161,8 +274,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         themeSetting={props.app.settings.theme}
         locale={props.locale}
         capabilities={props.app.capabilities}
-        execution={props.app.execution}
+        account={props.app.account}
         onNavigate={props.onNavigate}
+        onRefresh={props.onRefresh}
         onSetTheme={props.onSetTheme}
         onSetLocale={props.onSetLocale}
         workspace={{
@@ -177,11 +291,14 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         }}
       />
       <main className="workspace-stage">
-        <AttachedProductSurface
+        <KeepAliveWorkspaceStage
           projectId={props.projectId}
           surfaceId={surfaceId}
           mode={props.mode}
           locale={props.locale}
+          account={props.app.account}
+          byok={props.app.byok}
+          onSignIn={handleSignIn}
           onModeChange={handleModeChange}
         />
       </main>

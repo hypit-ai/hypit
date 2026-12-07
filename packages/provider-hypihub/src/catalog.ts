@@ -68,6 +68,8 @@ export type HypiHubCard = {
   readonly specification: Readonly<Record<string, unknown>> | undefined;
   /** The card's published retail rates, in USD and in HypiHub credits. */
   readonly pricing: Readonly<Record<string, unknown>> | undefined;
+  /** Optional upload policies declared by the card (e.g. `{ person_reference: true }`). */
+  readonly uploads: Readonly<Record<string, unknown>> | undefined;
 };
 
 function readCard(value: unknown): HypiHubCard | undefined {
@@ -80,7 +82,9 @@ function readCard(value: unknown): HypiHubCard | undefined {
     ? card.specification as Record<string, unknown> : undefined;
   const pricing = card.pricing !== null && typeof card.pricing === "object" && !Array.isArray(card.pricing)
     ? card.pricing as Record<string, unknown> : undefined;
-  return { id: card.id, names: new Set(names), specification, pricing,
+  const uploads = card.uploads !== null && typeof card.uploads === "object" && !Array.isArray(card.uploads)
+    ? card.uploads as Record<string, unknown> : undefined;
+  return { id: card.id, names: new Set(names), specification, pricing, uploads,
     operations: new Set(Array.isArray(card.endpoints) ? card.endpoints.filter(item => typeof item === "string") : []) };
 }
 
@@ -106,18 +110,23 @@ export class HypiHubModels {
     this.#ttl = ttlMs;
   }
 
+  /** Drop cached model cards (e.g. when the Hypit account signs in or out so allowance updates immediately). */
+  invalidate(): void {
+    this.#read = undefined;
+  }
+
   /** One shared read serves every caller, so it runs on its own timeout; each caller stops waiting on its own signal. */
   async cards(signal: AbortSignal): Promise<readonly HypiHubCard[]> {
     signal.throwIfAborted();
     const current = this.#read;
     if (current !== undefined && Date.now() - current.at < this.#ttl) return await waitFor(current.cards, signal);
-    const cards = this.#client.json("/models", AbortSignal.timeout(15_000)).then(catalogue => {
+    const cards = this.#client.optionalJson("/models", AbortSignal.timeout(15_000)).then(catalogue => {
       if (!Array.isArray(catalogue.data)) throw new HypiHubServiceError("hypihub-catalogue-invalid", "HypiHub returned an invalid model catalogue.");
       return catalogue.data.flatMap(item => readCard(item) ?? []);
     });
     const read = { at: Date.now(), cards };
     this.#read = read;
-    cards.catch(() => { if (this.#read === read) this.#read = { at: Date.now() - this.#ttl + 30_000, cards }; });
+    cards.catch(() => { if (this.#read === read) this.#read = { at: Date.now() - this.#ttl + 15_000, cards }; });
     return await waitFor(cards, signal);
   }
 

@@ -35,12 +35,91 @@ export type ExecutionEnvironmentSummary = {
   readonly authStatus?: "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
 };
 
+export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
+
+export type ApplicationAccountProfile = {
+  readonly id?: string;
+  readonly name: string;
+  readonly email?: string;
+  readonly avatarUrl?: string;
+};
+
+export type ApplicationAccountBalance = {
+  readonly credits?: number;
+  readonly usd?: number;
+  readonly updatedAt: string;
+};
+
+export type ApplicationAccountPendingLogin = {
+  readonly id: string;
+  readonly authorizationUrl: string;
+  readonly expiresAt: number;
+};
+
+export type ApplicationAccountProjection = {
+  readonly status: ApplicationAccountStatus;
+  readonly origin: string;
+  readonly profile?: ApplicationAccountProfile;
+  readonly balance?: ApplicationAccountBalance;
+  readonly expiresAt?: number;
+  readonly pendingLogin?: ApplicationAccountPendingLogin;
+};
+
+export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
+
+export type ApplicationByokOverride = {
+  readonly id: string;
+  readonly label: string;
+  readonly provider: ApplicationByokProvider;
+  readonly baseUrl: string;
+  readonly enabled: boolean;
+  readonly models: readonly string[];
+  readonly hasApiKey: boolean;
+  readonly keyHint?: string;
+  readonly updatedAt: string;
+};
+
+export type ApplicationByokUpsertInput = {
+  readonly id?: string;
+  readonly label: string;
+  readonly provider: ApplicationByokProvider;
+  readonly baseUrl: string;
+  readonly enabled?: boolean;
+  readonly models?: readonly string[];
+  readonly apiKey?: string;
+  readonly clearApiKey?: boolean;
+};
+
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
   readonly settings: ApplicationSettings;
+  readonly account: ApplicationAccountProjection;
+  readonly byok: readonly ApplicationByokOverride[];
   readonly projects: readonly RegisteredProject[];
   readonly execution: readonly ExecutionEnvironmentSummary[];
 };
+
+export class ApplicationApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = "ApplicationApiError";
+  }
+}
+
+export function shouldInterceptLinkClick(event: {
+  readonly defaultPrevented: boolean;
+  readonly button: number;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+}): boolean {
+  return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
 
 export type ProjectPackagesDetail = {
   readonly id: string;
@@ -88,9 +167,13 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string } : undefined;
+  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string } : undefined;
   if (!response.ok) {
-    throw new Error(data?.error ?? data?.message ?? `Request failed (${response.status})`);
+    throw new ApplicationApiError(
+      data?.error ?? data?.message ?? `Request failed (${response.status})`,
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+    );
   }
   return data as T;
 }
@@ -207,9 +290,68 @@ export function refreshExecution(): Promise<unknown> {
   });
 }
 
+export function refreshAccount(): Promise<{ readonly account: ApplicationAccountProjection }> {
+  return fetchJson<{ readonly account: ApplicationAccountProjection }>("/api/application/account/refresh", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function beginAccountLogin(options?: { readonly manual?: boolean }): Promise<{
+  readonly attempt: ApplicationAccountPendingLogin;
+  readonly account: ApplicationAccountProjection;
+}> {
+  return fetchJson("/api/application/account/login", {
+    method: "POST",
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
+export function completeAccountLogin(id: string, code: string): Promise<{ readonly account: ApplicationAccountProjection }> {
+  return fetchJson("/api/application/account/login/complete", {
+    method: "POST",
+    body: JSON.stringify({ id, code }),
+  });
+}
+
+export function cancelAccountLogin(id?: string): Promise<{ readonly account: ApplicationAccountProjection }> {
+  return fetchJson("/api/application/account/login/cancel", {
+    method: "POST",
+    body: JSON.stringify(id === undefined ? {} : { id }),
+  });
+}
+
+export function logoutAccount(): Promise<{ readonly account: ApplicationAccountProjection }> {
+  return fetchJson("/api/application/account/logout", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export function upsertByokOverride(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride> {
+  if (input.id !== undefined) {
+    return fetchJson<ApplicationByokOverride>(`/api/application/byok/${encodeURIComponent(input.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  }
+  return fetchJson<ApplicationByokOverride>("/api/application/byok", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function removeByokOverride(id: string): Promise<void> {
+  return fetchJson<void>(`/api/application/byok/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
 const refreshKinds = new Set([
   "projects.changed",
   "settings.changed",
+  "account.changed",
+  "byok.changed",
   "execution.changed",
   "product.opened",
   "product.closed",

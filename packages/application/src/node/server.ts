@@ -264,7 +264,7 @@ function parseWorkspaceMode(raw: string | null | undefined): ProjectWorkspaceMod
 }
 
 function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (hostHeader === undefined) return true;
+  if (hostHeader === undefined) return false;
   const lower = hostHeader.trim().toLowerCase();
   return /^127\.0\.0\.1(?::\d+)?$/u.test(lower)
     || /^localhost(?::\d+)?$/u.test(lower)
@@ -600,10 +600,125 @@ export class NodeApplicationServer {
     if (request.method === "GET" && url.pathname === "/api/application") {
       await Promise.all([
         this.application.refreshDiscoveredProjects().catch(() => undefined),
+        this.application.refreshAccount(AbortSignal.timeout(1_200)).catch(() => undefined),
         this.application.refreshExecution(AbortSignal.timeout(1_200)).catch(() => undefined),
       ]);
       sendJson(response, 200, this.application.observe());
       return true;
+    }
+    if (request.method === "GET" && url.pathname === "/api/application/account") {
+      const account = await this.application.refreshAccount(AbortSignal.timeout(3_000)).catch(() => this.application.account());
+      sendJson(response, 200, account);
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/account/refresh") {
+      const account = await this.application.refreshAccount(AbortSignal.timeout(5_000));
+      await this.application.refreshExecution(AbortSignal.timeout(2_000)).catch(() => undefined);
+      sendJson(response, 200, { account });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/account/login") {
+      const raw = await jsonBody(request).catch(() => ({}));
+      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as { readonly manual?: unknown }
+        : {};
+      const attempt = await this.application.beginAccountLogin({
+        ...(body.manual === true ? { manual: true } : {}),
+      });
+      sendJson(response, 201, { attempt, account: this.application.account() });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/account/login/complete") {
+      const raw = await jsonBody(request);
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        fail(response, "invalid-request", "invalid-request", "Expected a JSON object with id and code.");
+        return true;
+      }
+      const body = raw as { readonly id?: unknown; readonly code?: unknown };
+      if (typeof body.id !== "string" || typeof body.code !== "string" || body.code.trim().length === 0) {
+        fail(response, "invalid-request", "invalid-request", "Authorization id and code#state are required.");
+        return true;
+      }
+      const account = await this.application.completeAccountLogin(body.id, body.code);
+      sendJson(response, 200, { account });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/account/login/cancel") {
+      const raw = await jsonBody(request).catch(() => ({}));
+      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as { readonly id?: unknown }
+        : {};
+      const account = this.application.cancelAccountLogin(typeof body.id === "string" ? body.id : undefined);
+      sendJson(response, 200, { account });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/account/logout") {
+      const account = await this.application.logoutAccount();
+      sendJson(response, 200, { account });
+      return true;
+    }
+    if (request.method === "GET" && url.pathname === "/api/application/byok") {
+      sendJson(response, 200, { rules: this.application.listByokOverrides() });
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/application/byok") {
+      const raw = await jsonBody(request);
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        fail(response, "invalid-request", "invalid-request", "Expected a JSON object for BYOK rule.");
+        return true;
+      }
+      const body = raw as Record<string, unknown>;
+      if (typeof body.label !== "string" || typeof body.provider !== "string" || typeof body.baseUrl !== "string") {
+        fail(response, "invalid-request", "invalid-request", "label, provider, and baseUrl are required.");
+        return true;
+      }
+      const rule = await this.application.upsertByokOverride({
+        ...(typeof body.id === "string" ? { id: body.id } : {}),
+        label: body.label,
+        provider: body.provider as "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom",
+        baseUrl: body.baseUrl,
+        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+        ...(Array.isArray(body.models) ? { models: body.models.filter((item): item is string => typeof item === "string") } : {}),
+        ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+        ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+      });
+      sendJson(response, 201, rule);
+      return true;
+    }
+    const byokMatch = /^\/api\/application\/byok\/([^/]+)$/u.exec(url.pathname);
+    if (byokMatch !== null) {
+      const id = pathPart(byokMatch[1]!, "BYOK rule id");
+      if (request.method === "DELETE") {
+        await this.application.removeByokOverride(id);
+        response.statusCode = 204;
+        response.end();
+        return true;
+      }
+      if (request.method === "PATCH") {
+        const existing = this.application.listByokOverrides().find((item) => item.id === id);
+        if (existing === undefined) {
+          fail(response, "not-found", "byok-not-found", `BYOK rule ${id} does not exist.`);
+          return true;
+        }
+        const raw = await jsonBody(request);
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          fail(response, "invalid-request", "invalid-request", "Expected a JSON object for BYOK rule patch.");
+          return true;
+        }
+        const body = raw as Record<string, unknown>;
+        const updated = await this.application.upsertByokOverride({
+          id,
+          label: typeof body.label === "string" ? body.label : existing.label,
+          provider: (typeof body.provider === "string" ? body.provider : existing.provider) as "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom",
+          baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : existing.baseUrl,
+          enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
+          models: Array.isArray(body.models) ? body.models.filter((item): item is string => typeof item === "string") : existing.models,
+          ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
+          ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+        });
+        sendJson(response, 200, updated);
+        return true;
+      }
     }
     if (request.method === "POST" && url.pathname === "/api/application/execution/refresh") {
       const execution = await this.application.refreshExecution(AbortSignal.timeout(3_000));

@@ -30,6 +30,8 @@ export type LocalHtmlRenderOptions = {
   readonly maxDecodedSourceBytes?: number;
   readonly maxPreviewFrameBytes?: number;
   readonly previewOperationTimeoutMs?: number;
+  /** Release the heavy Chromium/WebGL preview worker after this many ms of inactivity (0 disables). */
+  readonly previewIdleTimeoutMs?: number;
   readonly sourceFormat?: "png" | "rgba";
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;

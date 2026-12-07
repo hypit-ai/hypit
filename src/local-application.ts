@@ -20,6 +20,7 @@ import {
 } from "./application-endpoint.js";
 import type { OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
 import {
+  cleanupStaleLocalServiceEndpoint,
   findLocalServiceEndpoint,
   localControlSocketPath,
   localServiceEndpointPath,
@@ -129,6 +130,7 @@ export async function startLocalApplication(
   do {
     const existing = await findNodeHypitApplicationEndpoint(options);
     if (existing !== undefined) return { endpoint: existing };
+    await cleanupStaleLocalServiceEndpoint("application", options);
     reservation = await reserveNodeHypitApplicationEndpoint(options);
     if (reservation !== undefined) break;
     // Concurrent SQLite writers can both lose the first lock attempt on a new file.
@@ -140,25 +142,43 @@ export async function startLocalApplication(
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   let execution: ReturnType<typeof openApplicationExecutionDirectory> | undefined;
   let executionRouter: NodeExecutionRouter | undefined;
+  let account: ReturnType<typeof import("./hypit-account-node.js").createNodeHypitAccountController> | undefined;
   const lifetime = new AbortController();
   try {
+    // System-level Hypit Account owned by ApplicationHost and reused by the default HypiHub Execution Environment.
+    const { openNodeHypiHubOAuthConnection } = await import("./hypihub-auth-node.js");
+    const { createNodeHypitAccountController } = await import("./hypit-account-node.js");
+    const systemCredential = openNodeHypiHubOAuthConnection(options.oauth);
+    let invalidateHypiHubModels = () => {};
+    const notifyIdentityChanged = () => {
+      invalidateHypiHubModels();
+      if (!lifetime.signal.aborted) {
+        void application?.refreshExecution(lifetime.signal).catch(() => undefined);
+      }
+    };
+    account = createNodeHypitAccountController(systemCredential, {
+      onChanged: notifyIdentityChanged,
+    });
+
     if (options.executionEndpointFile === undefined) {
-      // Unified local Engine: embed the default local Execution Environment directly in ApplicationHost.
+      // Unified local Engine: embed the default local Execution Environment directly in ApplicationHost,
+      // reusing the system Hypit Account credential rather than owning a separate login.
       const { openLocalHypiHubDeployment } = await import("./execution-hypihub.js");
-      const credential = options.oauth === undefined ? undefined
-        : (await import("./hypihub-auth-node.js")).openNodeHypiHubOAuthConnection(options.oauth);
-      const notifyAuthChanged = () => {
+      const notifyExecutionAuthChanged = () => {
+        invalidateHypiHubModels();
         if (!lifetime.signal.aborted) {
+          void application?.refreshAccount(lifetime.signal).catch(() => undefined);
           void application?.refreshExecution(lifetime.signal).catch(() => undefined);
         }
       };
       const embedded = await openLocalHypiHubDeployment({
-        ...(credential === undefined ? {} : { credential }),
-        onAuthorizationChanged: notifyAuthChanged,
+        credential: systemCredential,
+        onAuthorizationChanged: notifyExecutionAuthChanged,
       });
+      invalidateHypiHubModels = embedded.invalidateModels;
       executionRouter = createNodeExecutionRouter({
         environments: [embedded],
-        onAuthorizationChanged: notifyAuthChanged,
+        onAuthorizationChanged: notifyExecutionAuthChanged,
       });
       const observer = createEmbeddedExecutionObserver([embedded]);
       execution = openApplicationExecutionDirectory(
@@ -179,7 +199,7 @@ export async function startLocalApplication(
       ...(process.env.HYPIT_CHROME_PATH?.trim() ? { chromePath: process.env.HYPIT_CHROME_PATH.trim() } : {}),
       ...(process.env.HYPIT_ELECTRON_PATH?.trim() ? { electronPath: process.env.HYPIT_ELECTRON_PATH.trim() } : {}),
     };
-    application = openNodeHypitApplication({ localHtmlVideo, execution, closeExecution: true });
+    application = openNodeHypitApplication({ localHtmlVideo, account, execution, closeExecution: true });
     const explicitPort = options.port !== undefined;
     const port = options.port ?? application.settings().preferredPort;
     const endpointFile = localServiceEndpointPath("application", options);
@@ -213,7 +233,10 @@ export async function startLocalApplication(
         await reservation.close();
       }
     };
-    await selectedApplication.refreshExecution(lifetime.signal).catch(() => undefined);
+    await Promise.all([
+      selectedApplication.refreshAccount(lifetime.signal).catch(() => undefined),
+      selectedApplication.refreshExecution(lifetime.signal).catch(() => undefined),
+    ]);
     const publication = await reservation.publish(await selectedServer.listen());
 
     return {
@@ -225,7 +248,10 @@ export async function startLocalApplication(
     try {
       if (server !== undefined) await server.close();
       if (application !== undefined) await application.close();
-      else await execution?.close();
+      else {
+        await account?.close?.();
+        await execution?.close();
+      }
       if (executionRouter !== undefined) await executionRouter.closeDeployments();
     } finally {
       await reservation.close();

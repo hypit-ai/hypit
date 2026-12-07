@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, Coins, LoaderCircle } from "lucide-react";
+import { ArrowUp, Coins, LoaderCircle, LogIn } from "lucide-react";
 import type { Money, PriceRate } from "@hypit/execution";
 import type { CanvasModel, CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
+import { matchingByokOverride, useCanvasAppContext } from "./appContext.js";
 import { fieldLabel } from "./presentation.js";
 import { invoke, notify, quote, refreshCatalog, report, requestEpoch, requestedTarget, setTarget, useCanvasSession, type Recipe } from "./session.js";
 import { IconButton, Picker, t } from "./ui.js";
@@ -79,6 +80,24 @@ function referencedMedia(node: Recipe): readonly string[] {
   return [...paths].sort();
 }
 
+/** Detailed tooltip explaining unit rates, allowance notes, and current credit balance. */
+function priceTooltip(receipt: CanvasQuoteReceipt, balanceCredits?: number): string | undefined {
+  const { quote } = receipt;
+  if (quote === undefined || quote.kind === "unavailable") return undefined;
+  const parts: string[] = [];
+  if (quote.kind === "estimate") {
+    if (quote.rates.length > 0) parts.push(`${t("Rate", "单价")}: ${rateDisplay(quote.rates[0]!).value}`);
+    if (quote.cost.length > 1) parts.push(`≈ ${moneyDisplay(quote.cost[1]!).value}`);
+  } else if (quote.kind === "rates" && quote.depends.length > 0) {
+    parts.push(`${t("Depends on", "计费依据")}: ${quote.depends.join(", ")}`);
+  }
+  for (const note of quote.notes) parts.push(note);
+  if (balanceCredits !== undefined && Number.isFinite(balanceCredits)) {
+    parts.push(`${t("Balance", "当前余额")}: ${formatNumber(balanceCredits)}`);
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
 export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   node: Recipe;
   catalog: Catalog;
@@ -87,9 +106,13 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   onNeeds?: (fields: readonly string[]) => void;
 }) {
   const { targets, epochs } = useCanvasSession();
+  const { account, byok, onSignIn } = useCanvasAppContext();
   const [quoted, setQuoted] = useState<Quote>();
   const [working, setWorking] = useState(false);
   const model = catalog.models.find(item => item.id === node.recipe.model);
+  const byokOverride = matchingByokOverride(byok, node.recipe.model);
+  const signedIn = account === undefined || account.status === "signed-in" || account.status === "needs-refresh";
+  const signInRequired = !signedIn && byokOverride === undefined;
   const environments = catalog.environments.filter(item =>
     item.capabilities.some(capability => capability.capability === node.recipe.model));
   const listing = (environment?: string) => catalog.environments.find(item => item.id === environment)?.capabilities
@@ -102,7 +125,7 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   const reachable = environments.map(item => [item.id, listing(item.id).map(endpoint => [endpoint.id, endpoint.support.status])]);
   const availability = new Map(catalog.media.entries.map(entry => [entry.reference.path, entry.state]));
   const media = referencedMedia(node).map(path => [path, availability.get(path) ?? "absent"]);
-  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint, media]);
+  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint, media, account?.status]);
   const charge = quoted?.key === quoteKey ? quoted : undefined;
   const receipt = charge && "receipt" in charge ? charge.receipt : undefined;
   const submittable = receipt !== undefined && receipt.needs.length === 0 && receipt.target !== undefined;
@@ -142,6 +165,7 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
   }
 
   const priced = receipt ? priceDisplay(receipt) : undefined;
+  const pricingHint = receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
   const readinessHint = receipt !== undefined && receipt.needs.length > 0 ? readinessSummary(receipt, model) : undefined;
   const statusText = environments.length === 0 ? t("No target", "无执行目标")
     : busy ? t("Saving…", "保存中…")
@@ -159,16 +183,32 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
       {endpoints.length > 1 && target && <Picker label={t("Endpoint", "执行端点")} value={target.endpoint} disabled={busy || working}
         options={endpoints.map(item => ({ value: item.id, label: item.title }))}
         onChange={id => choose(target.environment, id)}/>}
-      {priced !== undefined && <span className={`generation-cost${priced.coin ? " is-credits" : ""}`} role="status">
+      {byokOverride && (
+        <span className="generation-byok-pill" title={`${byokOverride.label} (${byokOverride.provider})`}>BYOK</span>
+      )}
+      {priced !== undefined && <span className={`generation-cost${priced.coin ? " is-credits" : ""}`} role="status" title={pricingHint}>
         {priced.coin && <Coins size={13} aria-hidden="true"/>}
         <span>{priced.free ? t("Free", "免费") : priced.value}</span>
       </span>}
       {(readinessHint !== undefined || statusText !== undefined)
         && <span className="generation-needs" title={readinessHint}>{readinessHint ?? statusText}</span>}
-      <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !submittable}
-        onClick={() => { if (submittable) void submit(receipt!); }}>
-        {working ? <LoaderCircle size={15} className="spinning"/> : <ArrowUp size={16}/>}
-      </IconButton>
+      {signInRequired && onSignIn ? (
+        <button
+          type="button"
+          className="button primary generation-signin-submit"
+          disabled={busy || working}
+          onClick={onSignIn}
+          title={t("Sign in to Hypit to run AI generation", "登录 Hypit 账号以开始 AI 生成")}
+        >
+          <LogIn size={13} aria-hidden="true" />
+          <span>{t("Sign in to generate", "登录并生成")}</span>
+        </button>
+      ) : (
+        <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !submittable}
+          onClick={() => { if (submittable) void submit(receipt!); }}>
+          {working ? <LoaderCircle size={15} className="spinning"/> : <ArrowUp size={16}/>}
+        </IconButton>
+      )}
     </div>
   </>;
 }
