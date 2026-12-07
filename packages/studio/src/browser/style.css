@@ -1139,6 +1139,21 @@ a.home-project-name[aria-disabled="true"] {
   font-size: 13px;
   color: var(--studio-text);
 }
+.unlock-paste-form {
+  display: flex;
+  gap: 8px;
+}
+.unlock-paste-form input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--studio-border-strong);
+  border-radius: 7px;
+  background: var(--studio-bg);
+  color: var(--studio-text);
+  font-size: 12px;
+}
 .unlock-actions {
   display: flex;
   justify-content: flex-end;

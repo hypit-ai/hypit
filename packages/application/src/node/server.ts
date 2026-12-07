@@ -490,10 +490,41 @@ export class NodeApplicationServer {
   }
 
   #sessionCookieHeader(): string {
-    return `${sessionCookieName}=${this.cookieSecret}; HttpOnly; SameSite=Strict; Path=/`;
+    return `${sessionCookieName}=${this.cookieSecret}; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`;
   }
 
   async #handleAuthBootstrap(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean> {
+    if (request.method === "POST" && url.pathname === "/api/application/auth/unlock") {
+      if (!this.#sameOriginValid(request)) {
+        fail(response, "unauthorized", "authorization-required", "Same-origin request is required to unlock.");
+        return true;
+      }
+      const raw = await jsonBody(request).catch(() => ({}));
+      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+        ? raw as { readonly code?: unknown }
+        : {};
+      let code = typeof body.code === "string" ? body.code.trim() : "";
+      if (code.includes("://") || code.includes("code=")) {
+        try {
+          const parsed = new URL(code, "http://127.0.0.1");
+          code = parsed.searchParams.get("code")?.trim() ?? "";
+        } catch { /* fall back to raw token */ }
+      }
+      if (code.length === 0) {
+        fail(response, "invalid-request", "bootstrap-required", "Bootstrap code or URL is required.");
+        return true;
+      }
+      const entry = this.#bootstrapCodes.get(code);
+      if (entry === undefined || entry.expiresAt <= Date.now()) {
+        this.#bootstrapCodes.delete(code);
+        fail(response, "unauthorized", "bootstrap-invalid", "Bootstrap code is invalid or expired. Run hypit open again.");
+        return true;
+      }
+      this.#bootstrapCodes.delete(code);
+      response.setHeader("set-cookie", this.#sessionCookieHeader());
+      sendJson(response, 200, { unlocked: true, next: entry.next });
+      return true;
+    }
     if (request.method !== "GET" || url.pathname !== "/auth/bootstrap") return false;
     const code = url.searchParams.get("code");
     const requestedNext = safeRelativeNext(url.searchParams.get("next"));
@@ -1344,6 +1375,11 @@ export class NodeApplicationServer {
     }
     if (this.#draining) {
       fail(response, "unavailable", "host-draining", "Hypit Host is shutting down for handover.");
+      return;
+    }
+    if (!trustedSocket && request.method === "GET" && url.hostname === "localhost"
+      && !url.pathname.startsWith("/api/") && this.#address !== undefined && this.#hostname === "127.0.0.1") {
+      sendRedirect(response, `${this.#address.origin}${url.pathname}${url.search}`);
       return;
     }
     if (await this.#handleAuthBootstrap(request, response, url)) return;

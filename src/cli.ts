@@ -421,8 +421,16 @@ async function command(args: string[]): Promise<void> {
       }
       const semanticUrl = new URL(route, host.endpoint.origin).href;
       const bootstrap = await host.bootstrapUrl(route, signal);
-      if (values["no-open"] !== true) openBrowser(bootstrap.url);
-      output({ value: { route, url: semanticUrl, bootstrapUrl: bootstrap.url }, text: semanticUrl });
+      if (values["no-open"] === true) {
+        output({ value: { route, url: semanticUrl, bootstrapUrl: bootstrap.url }, text: bootstrap.url });
+        return;
+      }
+      openBrowser(bootstrap.url);
+      const otherBrowser = await host.bootstrapUrl(route, signal);
+      output({
+        value: { route, url: semanticUrl, bootstrapUrl: otherBrowser.url },
+        text: `${semanticUrl}\nOther browser: ${otherBrowser.url}`,
+      });
       return;
     }
 
