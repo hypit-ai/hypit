@@ -1,6 +1,6 @@
 {
   "name": "@hypit/hypit",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "homepage": "https://hypit.ai",
   "repository": {
     "type": "git",
@@ -259,6 +259,7 @@
     "@hypit/gpt-image": "workspace:*",
     "@hypit/gpt-image-kits": "workspace:*",
     "@hypit/grok-imagine": "workspace:*",
+    "@hypit/happywan": "workspace:*",
     "@hypit/html-document": "workspace:*",
     "@hypit/html-program": "workspace:*",
     "@hypit/image-operations": "workspace:*",
@@ -333,7 +334,7 @@
     "@hypit/speech-estimate": "workspace:^0.1.1",
     "@hypit/media-local": "workspace:^0.2.1",
     "@hypit/runtime-local": "workspace:^0.1.1",
-    "@hypit/video": "workspace:^0.2.6",
+    "@hypit/video": "workspace:^0.2.7",
     "@hypit/studio": "workspace:^0.2.1",
     "@hypit/whisperx": "workspace:^0.2.0",
     "@hypit/yt-dlp": "workspace:^0.2.0",

@@ -10,6 +10,7 @@ const MINIMAX: ModuleRef = { name: "@hypit/minimax-h3", version: "1" };
 const GROK: ModuleRef = { name: "@hypit/grok-imagine", version: "1" };
 const PIXVERSE: ModuleRef = { name: "@hypit/pixverse", version: "1" };
 const BACH: ModuleRef = { name: "@hypit/bach", version: "1" };
+const HAPPYWAN: ModuleRef = { name: "@hypit/happywan", version: "1" };
 const MIMO_SPEECH: ModuleRef = { name: "@hypit/mimo-speech", version: "1" };
 const FISHAUDIO_SPEECH: ModuleRef = { name: "@hypit/fishaudio-speech", version: "1" };
 const ELEVENLABS_SPEECH: ModuleRef = { name: "@hypit/elevenlabs-speech", version: "1" };
@@ -56,7 +57,31 @@ const pixverse = (name: string, model: string): GenerationWireMapping => ({
   },
 });
 
+const happywan = (name: string): GenerationWireMapping => ({
+  capability: { module: HAPPYWAN, name },
+  result: "video",
+  routes: [{ model: `alibaba/${name}` }],
+  fields: {
+    prompt: { as: "value", field: "prompt" },
+    firstFrame: { as: "url", field: "first_frame" },
+    lastFrame: { as: "url", field: "last_frame" },
+    referenceImage: { as: "urlArray", field: "reference_image_urls" },
+    referenceVideo: { as: "urlArray", field: "reference_videos" },
+    referenceAudio: { as: "urlArray", field: "reference_audios" },
+    referenceTaskType: { as: "value", field: "reference_task_type" },
+    resolution: { as: "value", field: "resolution" },
+    aspectRatio: { as: "value", field: "aspect_ratio" },
+    duration: { as: "value", field: "seconds" },
+    generateAudio: { as: "value", field: "generate_audio" },
+    returnLastFrame: { as: "value", field: "return_last_frame" },
+    outputFormat: { as: "value", field: "output_format" },
+    watermark: { as: "value", field: "watermark" },
+  },
+});
+
 export const hypiHubMappings: readonly GenerationWireMapping[] = [
+  happywan("happywan"),
+  happywan("happywan-prime"),
   {
     capability: { module: BACH, name: "bach-1.0-pro" }, result: "video", routes: [{ model: "bach/bach-1.0-pro" }],
     fields: {
