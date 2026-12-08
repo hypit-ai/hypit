@@ -1,4 +1,5 @@
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
+export type DisplaySurfaceMode = "interactive" | "headless";
 
 export type DisplaySurfaceEvent = {
   readonly state: DisplaySurfaceState;
@@ -41,9 +42,11 @@ export type DisplaySurface = {
   readonly getEpoch: () => number;
   readonly getState: () => DisplaySurfaceState;
   readonly getError: () => string | null;
+  readonly setMode: (mode: DisplaySurfaceMode) => void;
   readonly getEffectiveDensity: (requestedDensity: number) => number;
   readonly getCurrentCompositor: () => PictureCompositorHandle | undefined;
   readonly ensureCompositor: () => PictureCompositorHandle;
+  readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositorHandle>;
   readonly hideFallback2d: () => void;
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
@@ -61,6 +64,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let fallback2dCtx: CanvasRenderingContext2D | null = null;
   let compositor: PictureCompositorHandle | undefined;
   let epoch = 0;
+  let mode: DisplaySurfaceMode = "interactive";
   let deviceState: DisplaySurfaceState = "idle";
   let lastError: string | null = null;
   let recoveryTimer = 0;
@@ -69,6 +73,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let degradedScale = 1;
   let triedDegradedRescue = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
+  const restoredWaiters = new Set<() => void>();
 
   const maxAutoRecoveries = 2;
   const recoveryWindowMs = 30_000;
@@ -138,6 +143,9 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   }
 
   function onContextRestored(): void {
+    for (const wake of [...restoredWaiters]) {
+      try { wake(); } catch { /* ignore */ }
+    }
     if (deviceState === "recovering" || deviceState === "failed") {
       tryRebuild(false, true);
     }
@@ -197,6 +205,13 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       if (!replaceCanvas) {
         return tryRebuild(true, recovered);
       }
+      if (mode === "headless") {
+        // Headless export/capture must preserve full resolution and never lock into a UI reload state;
+        // keep state recovering so `ensureReady()` can cleanly rebuild once the GPU process settles.
+        deviceState = "recovering";
+        lastError = null;
+        return null;
+      }
       if (!triedDegradedRescue) {
         triedDegradedRescue = true;
         degradedScale = 0.5;
@@ -213,6 +228,12 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   function markLost(reason: string): void {
     if (deviceState === "recovering" || deviceState === "failed") return;
     invalidateEpoch();
+    if (mode === "headless") {
+      deviceState = "recovering";
+      lastError = null;
+      clearTimers();
+      return;
+    }
     const now = Date.now();
     recoveryTimestamps = recoveryTimestamps.filter(ts => now - ts < recoveryWindowMs);
     if (recoveryTimestamps.length >= maxAutoRecoveries) {
@@ -271,7 +292,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       return compositor;
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
-      if (err?.code === "WEBGL_CONTEXT_LOST") {
+      if (mode === "headless" || err?.code === "WEBGL_CONTEXT_LOST") {
         markLost("init-lost");
         throw error;
       }
@@ -279,6 +300,58 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       lastError = "预览画面暂时不可用，请点击重新加载预览。";
       notify({ state: "failed", silent: false, gpuBusy: true, epoch, message: lastError });
       throw error;
+    }
+  }
+
+  function setMode(nextMode: DisplaySurfaceMode): void {
+    mode = nextMode;
+    if (nextMode === "headless") {
+      clearTimers();
+      degradedScale = 1;
+      triedDegradedRescue = false;
+      if (deviceState === "failed") {
+        deviceState = "recovering";
+        lastError = null;
+      }
+    }
+  }
+
+  async function ensureReady(signal?: AbortSignal, timeoutMs = 4_000): Promise<PictureCompositorHandle> {
+    signal?.throwIfAborted();
+    if (compositor && compositor.isAlive()) return compositor;
+    const deadline = Date.now() + Math.max(200, timeoutMs);
+    let replaceCanvas = false;
+    while (true) {
+      signal?.throwIfAborted();
+      const rebuilt = tryRebuild(replaceCanvas, replaceCanvas);
+      if (rebuilt && rebuilt.isAlive()) return rebuilt;
+      replaceCanvas = true;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`WebGL2 GPU context could not be initialized within ${timeoutMs}ms.`);
+      }
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const finish = (err?: unknown) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          restoredWaiters.delete(onRestored);
+          signal?.removeEventListener("abort", onAbort);
+          if (err !== undefined) reject(err);
+          else resolve();
+        };
+        const onRestored = () => finish();
+        const onAbort = () => finish(signal?.reason);
+        restoredWaiters.add(onRestored);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        // Wake on either native `webglcontextrestored` or a bounded tick when Chromium replaces the GPU process.
+        const timer = window.setTimeout(() => finish(), Math.min(remaining, 80));
+      });
     }
   }
 
@@ -318,9 +391,11 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     getEpoch: () => epoch,
     getState: () => deviceState,
     getError: () => lastError,
+    setMode,
     getEffectiveDensity: (requestedDensity: number) => Math.max(0.25, requestedDensity * degradedScale),
     getCurrentCompositor: () => compositor,
     ensureCompositor,
+    ensureReady,
     hideFallback2d,
     presentExternalFrame,
     markLost,

@@ -138,7 +138,11 @@ export class ChromiumHtmlPage {
       stage = "preparing the HTML program";
       await page.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', 'rgba')`, true);
       await page.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(input.selection)})`, true);
-      const rawGpuInfo = await page.#evaluate("window.__hypitFrameProgram.getGpuInfo?.()", true).catch(() => undefined);
+      stage = "initializing GPU context";
+      const rawGpuInfo = await page.#evaluate(
+        "window.__hypitFrameProgram.ensureGpuReady ? window.__hypitFrameProgram.ensureGpuReady() : window.__hypitFrameProgram.getGpuInfo?.()",
+        true,
+      ).catch(() => undefined);
       const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
         && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
         ? {

@@ -10,18 +10,35 @@ export type WebCodecsExportRequest = {
   readonly progressUrl?: string;
 };
 
+export type WebCodecsExportTimings = {
+  readonly decodeMs: number;
+  readonly renderMs: number;
+  readonly encodeMs: number;
+  readonly tierCFrames: number;
+  readonly staticReuseFrames: number;
+};
+
 export type WebCodecsExportResult = {
   readonly encodedFrames: number;
   readonly codec: string;
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
+  readonly timings: WebCodecsExportTimings;
+  readonly encoderFallback?: string;
+};
+
+export type WebCodecsFrameRenderResult = {
+  readonly canvas: HTMLCanvasElement;
+  readonly decodeMs: number;
+  readonly renderMs: number;
+  readonly tierCUsed: boolean;
 };
 
 export type WebCodecsExportDeps = {
   readonly renderFrameToCanvas: (
     frame: number,
     signal: AbortSignal,
-  ) => Promise<HTMLCanvasElement>;
+  ) => Promise<WebCodecsFrameRenderResult>;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly hasDynamicVisualAt: (frame: number) => boolean;
 };
@@ -29,8 +46,9 @@ export type WebCodecsExportDeps = {
 /**
  * Self-contained browser zero-copy WebCodecs H.264 Annex-B export driver.
  * Pulls frames directly from the unified WebGL2 presentation canvas (`new VideoFrame(canvas)`),
- * encodes on hardware (macOS VideoToolbox, Windows NVENC/AMF/QSV/MF, Linux VAAPI) with graceful
- * software WebCodecs fallback, and streams compressed Annex-B chunks over local HTTP.
+ * tries hardware encoding first (VideoToolbox / NVENC / AMF / QSV / MF / VAAPI) with automatic
+ * runtime retry across profiles and graceful zero-copy software WebCodecs (`prefer-software`) fallback,
+ * streaming compressed Annex-B chunks over local HTTP.
  * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
  */
 export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
@@ -39,28 +57,33 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
   const CHUNK_BATCH_BYTES = 512 * 1024;
   const CHUNK_BATCH_FRAMES = 16;
 
-  async function selectEncoderConfig(input: WebCodecsExportRequest): Promise<{
+  type EncoderCandidate = {
     readonly config: VideoEncoderConfig;
     readonly hardware: boolean;
-  } | null> {
-    if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return null;
+    readonly label: string;
+  };
+
+  async function collectEncoderCandidates(input: WebCodecsExportRequest): Promise<EncoderCandidate[]> {
+    if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return [];
     // H.264 4:2:0 requires even dimensions.
     if (input.width < 2 || input.height < 2 || (input.width & 1) !== 0 || (input.height & 1) !== 0) {
-      return null;
+      return [];
     }
     const pixels = input.width * input.height;
+    // Main profile first for broader Windows MediaFoundation / Intel QSV / AMD AMF reliability,
+    // followed by High and Constrained Baseline profiles.
     const codecCandidates = pixels <= 1920 * 1080
       ? (input.fps <= 30.5
-        ? ["avc1.640028", "avc1.64002a", "avc1.640032", "avc1.640034", "avc1.4d4028", "avc1.42e028"]
-        : ["avc1.64002a", "avc1.640032", "avc1.640034", "avc1.4d402a", "avc1.42e02a"])
-      : ["avc1.640033", "avc1.640034", "avc1.640032", "avc1.4d4033", "avc1.42e033"];
+        ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
+        : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
+      : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
 
-    // Try hardware acceleration first with realtime latency (avoids B-frame reordering in Annex-B),
-    // then allow browser-selected software/hybrid WebCodecs (still zero-copy from canvas).
-    const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean }[] = [
-      { accel: "prefer-hardware", hardware: true },
-      { accel: "no-preference", hardware: false },
+    const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] = [
+      { accel: "prefer-hardware", hardware: true, tag: "hw" },
+      { accel: "prefer-software", hardware: false, tag: "sw" },
+      { accel: "no-preference", hardware: false, tag: "auto" },
     ];
+    const supported: EncoderCandidate[] = [];
     for (const tier of accelOrder) {
       for (const codec of codecCandidates) {
         const candidate: VideoEncoderConfig = {
@@ -76,14 +99,233 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         try {
           const check = await VideoEncoder.isConfigSupported(candidate);
           if (check.supported) {
-            return { config: candidate, hardware: tier.hardware };
+            supported.push({ config: candidate, hardware: tier.hardware, label: `${tier.tag}:${codec}` });
+            // Keep at most 2 hardware codecs + 1 software + 1 auto to bound retry time.
+            if (!tier.hardware) break;
+            if (supported.filter(item => item.hardware).length >= 2) break;
           }
         } catch {
           // Try next codec candidate.
         }
       }
     }
-    return null;
+    return supported;
+  }
+
+  async function runAttempt(
+    input: WebCodecsExportRequest,
+    selected: EncoderCandidate,
+    resetStream: boolean,
+    signal: AbortSignal,
+  ): Promise<WebCodecsExportResult> {
+    const totalFrames = input.endFrameExclusive - input.startFrame;
+    const timestampAt = (ordinal: number): number => Math.round((ordinal * 1e6) / input.fps);
+    const gop = Math.max(1, Math.round(input.gopFrames));
+
+    if (resetStream) {
+      const sep = input.uploadChunkUrl.includes("?") ? "&" : "?";
+      const resetRes = await fetch(`${input.uploadChunkUrl}${sep}reset=1`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(0),
+        signal,
+      });
+      if (!resetRes.ok) throw new Error(`Export chunk stream reset failed (${resetRes.status}).`);
+    }
+
+    let failure: unknown = null;
+    let encodedCount = 0;
+    let lastChunkTimestamp: number | null = null;
+    let bytesWritten = 0;
+    let inFlightUploadBytes = 0;
+    let uploadChain: Promise<void> = Promise.resolve();
+    const waiters = new Set<() => void>();
+    const notify = (): void => {
+      for (const wake of waiters) wake();
+      waiters.clear();
+    };
+
+    let pendingParts: Uint8Array[] = [];
+    let pendingBytes = 0;
+    let pendingFrames = 0;
+
+    const scheduleUpload = (force = false): void => {
+      if (pendingParts.length === 0) return;
+      if (!force && pendingBytes < CHUNK_BATCH_BYTES && pendingFrames < CHUNK_BATCH_FRAMES) return;
+      const parts = pendingParts;
+      const batchBytes = pendingBytes;
+      pendingParts = [];
+      pendingBytes = 0;
+      pendingFrames = 0;
+      inFlightUploadBytes += batchBytes;
+      const merged = parts.length === 1 ? parts[0]! : (() => {
+        const out = new Uint8Array(batchBytes);
+        let off = 0;
+        for (const part of parts) {
+          out.set(part, off);
+          off += part.byteLength;
+        }
+        return out;
+      })();
+      uploadChain = uploadChain.then(async () => {
+        if (failure !== null) return;
+        signal.throwIfAborted();
+        const res = await fetch(input.uploadChunkUrl, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: merged as unknown as BodyInit,
+          signal,
+        });
+        if (!res.ok) throw new Error(`Export chunk upload failed (${res.status}).`);
+        bytesWritten += batchBytes;
+      }).catch((err: unknown) => {
+        if (failure === null) failure = err;
+      }).finally(() => {
+        inFlightUploadBytes = Math.max(0, inFlightUploadBytes - batchBytes);
+        notify();
+      });
+    };
+
+    const encoder = new VideoEncoder({
+      output(chunk) {
+        if (failure !== null) return;
+        // Guard against true B-frame reordering (non-monotonic timestamps), while tolerating
+        // Windows MediaFoundation 100ns timestamp rounding (~few microseconds).
+        if (lastChunkTimestamp !== null && chunk.timestamp <= lastChunkTimestamp) {
+          const err = new Error(
+            `WebCodecs encoder emitted out-of-order H.264 frame (prev ${lastChunkTimestamp}us, got ${chunk.timestamp}us).`,
+          );
+          err.name = "WebCodecsUnavailableError";
+          failure = err;
+          notify();
+          return;
+        }
+        lastChunkTimestamp = chunk.timestamp;
+        encodedCount += 1;
+        const buf = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(buf);
+        pendingParts.push(buf);
+        pendingBytes += buf.byteLength;
+        pendingFrames += 1;
+        scheduleUpload(false);
+        notify();
+      },
+      error(err) {
+        if (failure === null) failure = err;
+        notify();
+      },
+    });
+    encoder.addEventListener("dequeue", notify);
+    encoder.configure(selected.config);
+
+    const abortListener = () => {
+      if (failure === null) failure = signal.reason ?? new DOMException("Export aborted.", "AbortError");
+      notify();
+    };
+    signal.addEventListener("abort", abortListener, { once: true });
+
+    const waitBackpressure = async (): Promise<void> => {
+      while (failure === null && !signal.aborted
+        && (encoder.encodeQueueSize >= MAX_ENCODE_QUEUE || inFlightUploadBytes >= MAX_INFLIGHT_UPLOAD_BYTES)) {
+        await new Promise<void>((resolve) => waiters.add(resolve));
+      }
+      if (failure !== null) throw failure;
+      signal.throwIfAborted();
+    };
+
+    let lastProgressAt = 0;
+    const reportProgress = (completedFrames: number, force = false): void => {
+      if (!input.progressUrl) return;
+      const now = performance.now();
+      if (!force && now - lastProgressAt < 120) return;
+      lastProgressAt = now;
+      void fetch(input.progressUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ completedFrames, totalFrames }),
+      }).catch(() => undefined);
+    };
+
+    let lastStaticKey: string | null = null;
+    let lastCanvas: HTMLCanvasElement | null = null;
+    let totalDecodeMs = 0;
+    let totalRenderMs = 0;
+    let totalEncodeMs = 0;
+    let tierCFrames = 0;
+    let staticReuseFrames = 0;
+
+    try {
+      for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
+        const encWaitStart = performance.now();
+        await waitBackpressure();
+        const encWaitMs = performance.now() - encWaitStart;
+
+        const frame = input.startFrame + ordinal;
+        const staticKey = deps.getStaticSignature(frame);
+        const dynamic = deps.hasDynamicVisualAt(frame);
+        let canvas: HTMLCanvasElement;
+        if (staticKey !== null && !dynamic && staticKey === lastStaticKey && lastCanvas !== null) {
+          canvas = lastCanvas;
+          staticReuseFrames += 1;
+        } else {
+          const rendered = await deps.renderFrameToCanvas(frame, signal);
+          canvas = rendered.canvas;
+          totalDecodeMs += rendered.decodeMs;
+          totalRenderMs += rendered.renderMs;
+          if (rendered.tierCUsed) tierCFrames += 1;
+          lastStaticKey = !dynamic ? staticKey : null;
+          lastCanvas = canvas;
+        }
+        if (failure !== null) throw failure;
+        signal.throwIfAborted();
+
+        const encSubmitStart = performance.now();
+        const timestamp = timestampAt(ordinal);
+        const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
+        const vf = new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
+        try {
+          encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
+        } finally {
+          vf.close();
+        }
+        totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
+        reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
+      }
+
+      const flushStart = performance.now();
+      await encoder.flush();
+      totalEncodeMs += performance.now() - flushStart;
+      scheduleUpload(true);
+      await uploadChain;
+      if (failure !== null) throw failure;
+      signal.throwIfAborted();
+
+      if (encodedCount !== totalFrames) {
+        throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
+      }
+      return {
+        encodedFrames: encodedCount,
+        codec: selected.config.codec,
+        hardwareEncoder: selected.hardware,
+        bytesWritten,
+        timings: {
+          decodeMs: Number((totalDecodeMs / totalFrames).toFixed(2)),
+          renderMs: Number((totalRenderMs / totalFrames).toFixed(2)),
+          encodeMs: Number((totalEncodeMs / totalFrames).toFixed(2)),
+          tierCFrames,
+          staticReuseFrames,
+        },
+      };
+    } finally {
+      signal.removeEventListener("abort", abortListener);
+      encoder.removeEventListener("dequeue", notify);
+      try {
+        if (encoder.state !== "closed") encoder.close();
+      } catch {
+        // Ignore close errors after abort/failure.
+      }
+      await uploadChain.catch(() => undefined);
+    }
   }
 
   return {
@@ -95,180 +337,32 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       const totalFrames = input.endFrameExclusive - input.startFrame;
       if (totalFrames <= 0) throw new Error("WebCodecs export frame range is empty.");
 
-      const selected = await selectEncoderConfig(input);
-      if (selected === null) {
+      const candidates = await collectEncoderCandidates(input);
+      if (candidates.length === 0) {
         const err = new Error("WebCodecs H.264 encoder is unavailable for the requested configuration.");
         err.name = "WebCodecsUnavailableError";
         throw err;
       }
 
-      const timestampAt = (ordinal: number): number => Math.round((ordinal * 1e6) / input.fps);
-      const gop = Math.max(1, Math.round(input.gopFrames));
-
-      let failure: unknown = null;
-      let encodedCount = 0;
-      let bytesWritten = 0;
-      let inFlightUploadBytes = 0;
-      let uploadChain: Promise<void> = Promise.resolve();
-      const waiters = new Set<() => void>();
-      const notify = (): void => {
-        for (const wake of waiters) wake();
-        waiters.clear();
-      };
-
-      let pendingParts: Uint8Array[] = [];
-      let pendingBytes = 0;
-      let pendingFrames = 0;
-
-      const scheduleUpload = (force = false): void => {
-        if (pendingParts.length === 0) return;
-        if (!force && pendingBytes < CHUNK_BATCH_BYTES && pendingFrames < CHUNK_BATCH_FRAMES) return;
-        const parts = pendingParts;
-        const batchBytes = pendingBytes;
-        pendingParts = [];
-        pendingBytes = 0;
-        pendingFrames = 0;
-        inFlightUploadBytes += batchBytes;
-        const merged = parts.length === 1 ? parts[0]! : (() => {
-          const out = new Uint8Array(batchBytes);
-          let off = 0;
-          for (const part of parts) {
-            out.set(part, off);
-            off += part.byteLength;
-          }
-          return out;
-        })();
-        uploadChain = uploadChain.then(async () => {
-          if (failure !== null) return;
-          signal.throwIfAborted();
-          const res = await fetch(input.uploadChunkUrl, {
-            method: "POST",
-            headers: { "content-type": "application/octet-stream" },
-            body: merged as unknown as BodyInit,
-            signal,
-          });
-          if (!res.ok) throw new Error(`Export chunk upload failed (${res.status}).`);
-          bytesWritten += batchBytes;
-        }).catch((err: unknown) => {
-          if (failure === null) failure = err;
-        }).finally(() => {
-          inFlightUploadBytes = Math.max(0, inFlightUploadBytes - batchBytes);
-          notify();
-        });
-      };
-
-      const encoder = new VideoEncoder({
-        output(chunk) {
-          if (failure !== null) return;
-          const expectedTs = timestampAt(encodedCount);
-          if (Math.abs(chunk.timestamp - expectedTs) > 2) {
-            const err = new Error(
-              `WebCodecs encoder emitted out-of-order H.264 frame (expected ${expectedTs}us, got ${chunk.timestamp}us).`,
-            );
-            err.name = "WebCodecsUnavailableError";
-            failure = err;
-            notify();
-            return;
-          }
-          encodedCount += 1;
-          const buf = new Uint8Array(chunk.byteLength);
-          chunk.copyTo(buf);
-          pendingParts.push(buf);
-          pendingBytes += buf.byteLength;
-          pendingFrames += 1;
-          scheduleUpload(false);
-          notify();
-        },
-        error(err) {
-          if (failure === null) failure = err;
-          notify();
-        },
-      });
-      encoder.addEventListener("dequeue", notify);
-      encoder.configure(selected.config);
-
-      const abortListener = () => {
-        if (failure === null) failure = signal.reason ?? new DOMException("Export aborted.", "AbortError");
-        notify();
-      };
-      signal.addEventListener("abort", abortListener, { once: true });
-
-      const waitBackpressure = async (): Promise<void> => {
-        while (failure === null && !signal.aborted
-          && (encoder.encodeQueueSize >= MAX_ENCODE_QUEUE || inFlightUploadBytes >= MAX_INFLIGHT_UPLOAD_BYTES)) {
-          await new Promise<void>((resolve) => waiters.add(resolve));
-        }
-        if (failure !== null) throw failure;
+      const priorFailures: string[] = [];
+      let lastError: unknown;
+      for (let index = 0; index < candidates.length; index++) {
         signal.throwIfAborted();
-      };
-
-      let lastProgressAt = 0;
-      const reportProgress = (completedFrames: number, force = false): void => {
-        if (!input.progressUrl) return;
-        const now = performance.now();
-        if (!force && now - lastProgressAt < 120) return;
-        lastProgressAt = now;
-        void fetch(input.progressUrl, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ completedFrames, totalFrames }),
-        }).catch(() => undefined);
-      };
-
-      let lastStaticKey: string | null = null;
-      let lastCanvas: HTMLCanvasElement | null = null;
-
-      try {
-        for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
-          await waitBackpressure();
-          const frame = input.startFrame + ordinal;
-          const staticKey = deps.getStaticSignature(frame);
-          const dynamic = deps.hasDynamicVisualAt(frame);
-          let canvas: HTMLCanvasElement;
-          if (staticKey !== null && !dynamic && staticKey === lastStaticKey && lastCanvas !== null) {
-            canvas = lastCanvas;
-          } else {
-            canvas = await deps.renderFrameToCanvas(frame, signal);
-            lastStaticKey = !dynamic ? staticKey : null;
-            lastCanvas = canvas;
-          }
-          if (failure !== null) throw failure;
-          signal.throwIfAborted();
-
-          const timestamp = timestampAt(ordinal);
-          const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
-          const vf = new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
-          try {
-            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
-          } finally {
-            vf.close();
-          }
-          reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
-        }
-
-        await encoder.flush();
-        scheduleUpload(true);
-        await uploadChain;
-        if (failure !== null) throw failure;
-        signal.throwIfAborted();
-
-        if (encodedCount !== totalFrames) {
-          throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
-        }
-        return {
-          encodedFrames: encodedCount,
-          codec: selected.config.codec,
-          hardwareEncoder: selected.hardware,
-          bytesWritten,
-        };
-      } finally {
-        signal.removeEventListener("abort", abortListener);
+        const candidate = candidates[index]!;
         try {
-          if (encoder.state !== "closed") encoder.close();
-        } catch {
-          // Ignore close errors.
+          const result = await runAttempt(input, candidate, index > 0, signal);
+          if (priorFailures.length > 0) {
+            return { ...result, encoderFallback: priorFailures.join("; ") };
+          }
+          return result;
+        } catch (error) {
+          if (signal.aborted) throw error;
+          lastError = error;
+          const message = error instanceof Error ? error.message : String(error);
+          priorFailures.push(`${candidate.label}: ${message}`);
         }
       }
+      throw lastError ?? new Error("All WebCodecs H.264 encoder candidates failed.");
     },
   };
 }

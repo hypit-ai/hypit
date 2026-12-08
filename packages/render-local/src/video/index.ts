@@ -334,12 +334,23 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         renderer,
         capture: detail?.capture ?? "webcodecs",
         encoder: detail?.encoder ?? "webcodecs",
+        ...(detail?.codec === undefined ? {} : { codec: detail.codec }),
         hardwareEncoder: detail?.hardwareEncoder ?? false,
         ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
         ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
         throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
+        ...(detail?.timings === undefined ? {} : { timings: detail.timings }),
         ...(detail?.fallbackReason === undefined ? {} : { fallbackReason: detail.fallbackReason }),
       };
+      const timingSummary = execution.timings === undefined
+        ? ""
+        : ` · decode=${execution.timings.decodeMs}ms render=${execution.timings.renderMs}ms encode=${execution.timings.encodeMs}ms tierC=${execution.timings.tierCFrames}`;
+      const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
+      const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
+      const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";
+      process.stderr.write(
+        `[hypit:export] ${totalFrames}f in ${elapsedSec.toFixed(1)}s (${execution.throughputFps} fps) · ${execution.capture} ${encSummary}${gpuSummary}${timingSummary}${fallbackSummary}\n`,
+      );
       return { visual, execution };
     };
     try {

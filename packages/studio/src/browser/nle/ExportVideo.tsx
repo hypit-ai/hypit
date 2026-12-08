@@ -297,12 +297,15 @@ export function ExportVideo({
     ? t("export.softwareGpuWarning")
     : undefined;
 
-  const diagnosticTooltip = execution === undefined ? undefined : [
-    execution.capture === "webcodecs" ? "WebCodecs zero-copy" : "Frame buffer fallback",
-    execution.encoder,
+  const diagnosticSummary = execution === undefined ? undefined : [
+    execution.capture === "webcodecs"
+      ? `WebCodecs (${execution.hardwareEncoder ? "HW" : "SW"}${execution.codec ? ` ${execution.codec}` : ""})`
+      : `Fallback (${execution.encoder}${execution.hardwareEncoder ? " HW" : " SW"})`,
     execution.gpuRenderer,
-    execution.throughputFps !== undefined ? `${execution.throughputFps.toFixed(1)} fps` : undefined,
-    "fallbackReason" in execution ? execution.fallbackReason : undefined,
+    execution.timings
+      ? `decode ${execution.timings.decodeMs}ms · render ${execution.timings.renderMs}ms · encode ${execution.timings.encodeMs}ms${execution.timings.tierCFrames > 0 ? ` · tierC ${execution.timings.tierCFrames}f` : ""}`
+      : undefined,
+    execution.fallbackReason,
   ].filter(Boolean).join(" · ");
 
   return <Dialog.Root>
@@ -361,11 +364,14 @@ export function ExportVideo({
               value={visual.completedFrames} max={visual.totalFrames}/>}
           </div>}
           {action?.state === "cancelled" && <p role="status">{t("export.cancelled")}</p>}
-          {action?.state === "complete" && <p className="nle-export-complete" role="status" title={diagnosticTooltip}>
-            {t("export.savedTo")}<code>{submittedPath}</code>
-            {elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""}
-            {execution?.throughputFps !== undefined ? ` · ${execution.throughputFps.toFixed(0)} fps` : ""}
-          </p>}
+          {action?.state === "complete" && <div className="nle-export-complete" role="status">
+            <p>
+              {t("export.savedTo")}<code>{submittedPath}</code>
+              {elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""}
+              {execution?.throughputFps !== undefined ? ` · ${execution.throughputFps.toFixed(0)} fps` : ""}
+            </p>
+            {diagnosticSummary && <p className="nle-export-note" title={diagnosticSummary}>{diagnosticSummary}</p>}
+          </div>}
           <footer className="nle-export-footer">
             <span className="nle-export-footer-meta">
               {durationSec > 0 ? t("export.estimatedSize", { size: formatBytes(estimatedBytes) }) : ""}

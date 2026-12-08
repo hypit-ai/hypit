@@ -44,7 +44,7 @@ async function pixelFormats(
   let pending = pixelFormatsByExecutable.get(executable);
   if (pending === undefined) {
     pending = jsonProbe(executable, [
-      "-v", "error", "-f", "lavfi", "-i", "color=s=1x1:d=0.001",
+      "-v", "error", "-f", "lavfi", "-i", "color=s=2x2:d=0.001",
       "-print_format", "json", "-show_pixel_formats", "-show_entries",
       "pixel_format=name:pixel_format_flags=alpha,rgb:component=bit_depth",
     ], options).then((value) => Array.isArray(value.pixel_formats) ? value.pixel_formats : []);

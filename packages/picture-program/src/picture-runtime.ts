@@ -193,8 +193,10 @@ async function drawSourceFrame(entry,frame,signal){
   }
   entry.preparedUrl=url;
   entry.currentFrameSource={kind:'rgba',width,height,pixels};
+  lastCaptureTierCUsed=true;
   return undefined;
 }
+let lastCaptureTierCUsed=false;
 async function prepare(selection){
   const firstFrame=selection?.[0]?.startFrame??0;
   showFrame(firstFrame);
@@ -821,18 +823,40 @@ async function prepareFrameForCapture(frame,signal){
     throw error;
   }
 }
+async function renderCompositorFrameForCapture(frame,signal,density,presentToScreen){
+  gpuDevice.setMode('headless');
+  for(let attempt=0;attempt<2;attempt+=1){
+    const comp=await gpuDevice.ensureReady(signal);
+    try{
+      await comp.renderFrame(frame,signal,density,null,presentToScreen);
+      return;
+    }catch(error){
+      if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0){
+        gpuDevice.markLost(error.message||'capture-render');
+        continue;
+      }
+      throw error;
+    }
+  }
+}
 const webcodecsExporter=(${createWebCodecsExporter.toString()})({
   async renderFrameToCanvas(frame,signal){
+    lastCaptureTierCUsed=false;
+    const decodeStart=performance.now();
     const release=await prepareFrameForCapture(frame,signal);
+    const decodeMs=performance.now()-decodeStart;
+    const tierCUsed=lastCaptureTierCUsed;
     try{
-      await getCompositor().renderFrame(frame,signal,1,null,true);
-      return document.getElementById('hypit-presentation');
+      const renderStart=performance.now();
+      await renderCompositorFrameForCapture(frame,signal,1,true);
+      const renderMs=performance.now()-renderStart;
+      return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed};
     }finally{
       release();
     }
   },
   getStaticSignature(frame){
-    return getCompositor().staticSignatureAt(frame);
+    try{return getCompositor().staticSignatureAt(frame);}catch{return null;}
   },
   hasDynamicVisualAt(frame){
     return activeRenders(frame).length>0||videos.some(entry=>entry.frames[frame]!=null);
@@ -842,6 +866,11 @@ window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
   getGpuInfo(){return getCompositor().getGpuInfo();},
+  async ensureGpuReady(){
+    gpuDevice.setMode('headless');
+    const comp=await gpuDevice.ensureReady();
+    return comp.getGpuInfo();
+  },
   getDeviceState(){return gpuDevice.getState();},
   getDeviceError(){return gpuDevice.getError();},
   onDeviceState(listener){return gpuDevice.subscribe(listener);},
@@ -866,7 +895,7 @@ window.__hypitFrameProgram={
     let release;
     try{
       release=await prepareFrameForCapture(frame,signal);
-      await getCompositor().renderFrame(frame,signal,options?.density??1);
+      await renderCompositorFrameForCapture(frame,signal,options?.density??1,undefined);
     }catch(error){
       if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'applyFrame');
       throw error;

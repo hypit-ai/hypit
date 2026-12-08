@@ -27,7 +27,8 @@ export type ExportStreamHandle = {
 };
 
 type ActiveExportStream = {
-  readonly file: WriteStream;
+  readonly destinationFile: string;
+  file: WriteStream;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;
   closed: boolean;
   error: unknown;
@@ -57,13 +58,24 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
 
   const server = createServer(async (request, response) => {
     try {
-      const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname);
+      const parsedUrl = new URL(request.url ?? "/", "http://127.0.0.1");
+      const pathname = decodeURIComponent(parsedUrl.pathname);
       if (request.method === "POST") {
         const chunkMatch = /^\/__hypit_export\/chunk\/([^/]+)$/u.exec(pathname);
         if (chunkMatch !== null) {
           const entry = exportStreams.get(chunkMatch[1]!);
           if (entry === undefined || entry.closed) { response.writeHead(404).end(); return; }
           if (entry.error !== undefined) { response.writeHead(500).end(); return; }
+          if (parsedUrl.searchParams.get("reset") === "1") {
+            const previous = entry.file;
+            previous.destroy();
+            const nextFile = createWriteStream(entry.destinationFile);
+            nextFile.on("error", (err) => { entry.error = err; });
+            entry.file = nextFile;
+            for await (const _chunk of request) { /* drain empty reset body */ }
+            response.writeHead(204).end();
+            return;
+          }
           for await (const chunk of request) {
             if (entry.closed || entry.error !== undefined) { response.writeHead(499).end(); return; }
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
@@ -182,6 +194,7 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
   ): ExportStreamHandle => {
     const file = createWriteStream(destinationFile);
     const entry: ActiveExportStream = {
+      destinationFile,
       file,
       ...(onProgress === undefined ? {} : { onProgress }),
       closed: false,

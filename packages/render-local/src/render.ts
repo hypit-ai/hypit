@@ -225,7 +225,10 @@ async function tryZeroCopyWebCodecsExport(input: {
     input.options.onExecutionDetail?.({
       capture: "webcodecs",
       encoder: "webcodecs",
+      codec: summary.codec,
       hardwareEncoder: summary.hardwareEncoder,
+      ...(summary.timings === undefined ? {} : { timings: summary.timings }),
+      ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
       ...(gpuInfo === undefined ? {} : {
         gpuRenderer: gpuInfo.renderer,
         hardwareGpu: gpuInfo.hardwareAccelerated,

@@ -82,14 +82,24 @@ export type HtmlVideoCapabilities = {
   readonly hardware?: HtmlVideoHardwareProfile;
 };
 
+export type HtmlVideoExecutionTimings = {
+  readonly decodeMs: number;
+  readonly renderMs: number;
+  readonly encodeMs: number;
+  readonly tierCFrames: number;
+  readonly staticReuseFrames: number;
+};
+
 export type HtmlVideoExecutionReport = {
   readonly renderer: HtmlVideoRenderer;
   readonly capture: HtmlVideoCaptureMode;
   readonly encoder: HtmlVideoEncoder;
+  readonly codec?: string;
   readonly hardwareEncoder?: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
   readonly throughputFps?: number;
+  readonly timings?: HtmlVideoExecutionTimings;
   readonly fallbackReason?: string;
 };
 

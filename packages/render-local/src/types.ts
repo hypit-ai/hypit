@@ -1,5 +1,5 @@
 import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/picture-program";
-import type { HtmlVideoCaptureMode, HtmlVideoEncoder } from "@hypit/picture-program/video";
+import type { HtmlVideoCaptureMode, HtmlVideoEncoder, HtmlVideoExecutionTimings } from "@hypit/picture-program/video";
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
 import type { ExportStreamHandle } from "./server.js";
@@ -16,9 +16,11 @@ export type HtmlSourceFrameIndexReader = (
 export type HtmlVisualExecutionTelemetry = {
   readonly capture: HtmlVideoCaptureMode;
   readonly encoder: HtmlVideoEncoder;
+  readonly codec?: string;
   readonly hardwareEncoder: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
+  readonly timings?: HtmlVideoExecutionTimings;
   readonly fallbackReason?: string;
 };
 
@@ -39,6 +41,8 @@ export type WebCodecsWorkerExportResult = {
   readonly codec: string;
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
+  readonly timings?: HtmlVideoExecutionTimings;
+  readonly encoderFallback?: string;
 };
 
 export type LocalHtmlRenderOptions = {

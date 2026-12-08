@@ -13,8 +13,8 @@ export type WebCodecsParsedTrack = {
   readonly url: string;
   readonly fileSize: number;
   readonly fullBuffer: Uint8Array | null;
-  readonly config: VideoDecoderConfig;
-  readonly hardwareAcceleration: HardwareAcceleration;
+  config: VideoDecoderConfig;
+  hardwareAcceleration: HardwareAcceleration;
   readonly samples: readonly WebCodecsVideoSample[];
   /** Sample indices sorted by presentation timestamp (`ptsUs`) ascending. */
   readonly presentOrder: readonly number[];
@@ -61,6 +61,7 @@ type SourceHandle = {
   serial: Promise<void>;
   readonly ring: Map<number, DecodedRingEntry>;
   readonly waiters: Set<FrameWaiter>;
+  readonly progressListeners: Set<() => void>;
 };
 
 export type WebCodecsVideoPoolDeps = {
@@ -108,7 +109,9 @@ export type WebCodecsVideoPool = {
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
   const MAX_ACTIVE_DECODERS = 6;
-  const MAX_RING_FRAMES = 48;
+  const MAX_RING_FRAMES = 64;
+  const DECODER_QUEUE_HIGH_WATER = 8;
+  const MAX_AHEAD_PACKETS = MAX_RING_FRAMES - DECODER_QUEUE_HIGH_WATER;
   const MAX_RANGE_CACHE_BYTES = 8 * 1024 * 1024;
   const INITIAL_PROBE_BYTES = 65536;
   const GOP_READ_BYTES = 1024 * 1024;
@@ -592,7 +595,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     } = candidate;
 
     let selectedAccel: HardwareAcceleration | null = null;
-    for (const accel of ["prefer-hardware", "no-preference"] as const) {
+    for (const accel of ["prefer-hardware", "prefer-software", "no-preference"] as const) {
       try {
         const check = await VideoDecoder.isConfigSupported({ ...chosen.config, hardwareAcceleration: accel });
         if (check.supported) {
@@ -668,6 +671,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   function closeDecoderOnly(handle: SourceHandle): void {
     activeDecoders.delete(handle);
     if (handle.decoder) {
+      handle.decoder.ondequeue = null;
       try { handle.decoder.close(); } catch { /* ignore */ }
       handle.decoder = null;
     }
@@ -675,11 +679,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       waiter.reject(new DOMException("Decoder closed.", "AbortError"));
     }
     handle.waiters.clear();
+    handle.progressListeners.clear();
     clearRing(handle);
     handle.streamStartIndex = -1;
     handle.lastFedDecodeIndex = -1;
     handle.needsKey = true;
     handle.decoderError = null;
+  }
+
+  function notifyProgress(handle: SourceHandle): void {
+    for (const listener of [...handle.progressListeners]) {
+      try { listener(); } catch { /* ignore */ }
+    }
   }
 
   function evictIdleDecoders(keep: SourceHandle): void {
@@ -707,13 +718,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             waiter.resolve(frame);
           }
         }
+        notifyProgress(handle);
       },
       error(err) {
         handle.decoderError = err;
         for (const waiter of handle.waiters) waiter.reject(err);
         handle.waiters.clear();
+        notifyProgress(handle);
       },
     });
+    dec.ondequeue = () => {
+      notifyProgress(handle);
+    };
     dec.configure(track.config);
     handle.decoder = dec;
     handle.streamStartIndex = -1;
@@ -827,27 +843,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (cached) return cached;
 
     const dec = ensureDecoder(handle, track);
-    // Keep a cross-platform lookahead window ahead of the requested frame so hardware decoders
-    // (VideoToolbox, DXVA2/NVDEC/QuickSync/AMF) emit frames continuously without stalling or flushing.
-    const pipelineLookahead = track.hasBFrames ? 12 : 6;
     const canContinue = !handle.needsKey
       && handle.streamStartIndex >= 0
       && targetDecodeIndex >= handle.streamStartIndex
       && targetDecodeIndex <= handle.lastFedDecodeIndex + 96
-      && (handle.lastFedDecodeIndex < targetDecodeIndex || (handle.lastFedDecodeIndex - targetDecodeIndex) <= 32);
+      && (handle.lastFedDecodeIndex - targetDecodeIndex) < MAX_RING_FRAMES;
 
-    let feedStart: number;
-    let feedEnd: number;
-    if (canContinue) {
-      feedStart = handle.lastFedDecodeIndex + 1;
-      const desiredEnd = targetDecodeIndex + pipelineLookahead;
-      feedEnd = Math.min(
-        track.samples.length - 1,
-        handle.lastFedDecodeIndex >= desiredEnd ? handle.lastFedDecodeIndex + 4 : desiredEnd,
-      );
-    } else {
-      feedStart = target.keyIndex;
-      feedEnd = Math.min(track.samples.length - 1, targetDecodeIndex + pipelineLookahead);
+    if (!canContinue) {
       if (handle.lastFedDecodeIndex >= 0 || handle.needsKey) {
         try {
           dec.reset();
@@ -859,18 +861,31 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         clearRing(handle);
       }
       handle.streamStartIndex = target.keyIndex;
+      handle.lastFedDecodeIndex = target.keyIndex - 1;
       handle.needsKey = false;
     }
 
     const activeDec = ensureDecoder(handle, track);
-    const payloads = feedStart <= feedEnd
-      ? await readSampleBytes(handle, track, feedStart, feedEnd, signal)
-      : [];
-    signal?.throwIfAborted();
 
     let waiter: FrameWaiter | undefined;
+    let done = false;
+    let flushed = false;
+    let pumping = false;
+    let pumpRequested = false;
+
     const framePromise = new Promise<VideoFrame>((resolve, reject) => {
-      waiter = { targetPtsUs: target.ptsUs, toleranceUs, resolve, reject };
+      waiter = {
+        targetPtsUs: target.ptsUs,
+        toleranceUs,
+        resolve(frame) {
+          done = true;
+          resolve(frame);
+        },
+        reject(reason) {
+          done = true;
+          reject(reason);
+        },
+      };
       handle.waiters.add(waiter);
     });
 
@@ -890,70 +905,81 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
     };
 
-    feedRange(feedStart, feedEnd, payloads);
-
-    // Check if synchronous output already populated the ring or resolved waiter.
-    const immediate = findInRing(handle, target.ptsUs, toleranceUs);
-    if (immediate) {
-      if (waiter) handle.waiters.delete(waiter);
-      return immediate;
-    }
-
-    // Pump additional packets before ever flushing, so deeper hardware reorder queues stay streaming
-    // instead of paying a flush + keyframe reset penalty on the next frame.
-    let done = false;
-    let pumpTimer: ReturnType<typeof setTimeout> | undefined;
-    let flushTimer: ReturnType<typeof setTimeout> | undefined;
-    const scheduleFlush = (delayMs: number) => {
-      if (flushTimer !== undefined) return;
-      flushTimer = setTimeout(() => {
-        if (!done && waiter && handle.waiters.has(waiter) && activeDec.state === "configured") {
-          handle.needsKey = true;
-          void activeDec.flush().catch(() => undefined);
-        }
-      }, delayMs);
-    };
-
-    const mustFlushNow = handle.lastFedDecodeIndex >= track.samples.length - 1;
-    if (mustFlushNow) {
+    const requestFlush = () => {
+      if (flushed || done || activeDec.state !== "configured") return;
+      flushed = true;
       handle.needsKey = true;
       void activeDec.flush().catch(() => undefined);
-    } else {
-      let pumpsRemaining = 4;
-      const schedulePump = () => {
-        pumpTimer = setTimeout(() => {
-          void (async () => {
-            if (done || signal?.aborted || !waiter || !handle.waiters.has(waiter) || activeDec.state !== "configured") return;
-            if (handle.lastFedDecodeIndex >= track.samples.length - 1) {
-              handle.needsKey = true;
-              void activeDec.flush().catch(() => undefined);
-              return;
-            }
-            if (pumpsRemaining <= 0) {
-              scheduleFlush(60);
-              return;
-            }
-            pumpsRemaining -= 1;
-            const nextStart = handle.lastFedDecodeIndex + 1;
-            const nextEnd = Math.min(track.samples.length - 1, nextStart + 3);
-            try {
-              const extra = await readSampleBytes(handle, track, nextStart, nextEnd, signal);
-              if (done || signal?.aborted || !waiter || !handle.waiters.has(waiter) || activeDec.state !== "configured") return;
-              feedRange(nextStart, nextEnd, extra);
-              if (handle.lastFedDecodeIndex >= track.samples.length - 1) {
-                handle.needsKey = true;
-                void activeDec.flush().catch(() => undefined);
-              } else {
-                schedulePump();
+    };
+
+    // Pure backpressure/event-driven feeder: feeds packets whenever `decodeQueueSize` has room
+    // and wakes immediately on `ondequeue` / `output`, adapting automatically to any hardware
+    // reorder queue or many-core software decoder thread buffer without magic lookahead numbers or timers.
+    const pump = async () => {
+      if (pumping) {
+        pumpRequested = true;
+        return;
+      }
+      pumping = true;
+      try {
+        do {
+          pumpRequested = false;
+          while (!done && !flushed && !signal?.aborted && activeDec.state === "configured") {
+            const found = findInRing(handle, target.ptsUs, toleranceUs);
+            if (found) {
+              if (waiter && handle.waiters.has(waiter)) {
+                handle.waiters.delete(waiter);
+                waiter.resolve(found);
               }
-            } catch {
-              // Ignore pump abort/read errors; outer waitForFrame handles cancellation.
+              return;
             }
-          })();
-        }, 24);
-      };
-      schedulePump();
-    }
+            if (handle.lastFedDecodeIndex >= track.samples.length - 1) {
+              requestFlush();
+              return;
+            }
+            if (handle.lastFedDecodeIndex - targetDecodeIndex >= MAX_AHEAD_PACKETS) {
+              requestFlush();
+              return;
+            }
+            const queueRoom = DECODER_QUEUE_HIGH_WATER - activeDec.decodeQueueSize;
+            if (queueRoom <= 0) {
+              // Decoder queue is full; native `ondequeue` / `output` will wake `pump` immediately.
+              break;
+            }
+            const nextStart = handle.lastFedDecodeIndex + 1;
+            const batchSize = handle.lastFedDecodeIndex < targetDecodeIndex
+              ? Math.min(targetDecodeIndex - handle.lastFedDecodeIndex, Math.max(queueRoom, 8))
+              : Math.min(queueRoom, MAX_AHEAD_PACKETS - (handle.lastFedDecodeIndex - targetDecodeIndex));
+            const nextEnd = Math.min(track.samples.length - 1, nextStart + Math.max(1, batchSize) - 1);
+            const chunks = await readSampleBytes(handle, track, nextStart, nextEnd, signal);
+            if (done || flushed || signal?.aborted || activeDec.state !== "configured") return;
+            feedRange(nextStart, nextEnd, chunks);
+            if (handle.lastFedDecodeIndex >= track.samples.length - 1) {
+              requestFlush();
+              return;
+            }
+            if (activeDec.decodeQueueSize >= DECODER_QUEUE_HIGH_WATER) {
+              break;
+            }
+          }
+        } while (pumpRequested && !done && !flushed && !signal?.aborted && activeDec.state === "configured");
+      } catch (error) {
+        if (!done && waiter && handle.waiters.has(waiter)) {
+          handle.waiters.delete(waiter);
+          waiter.reject(error);
+        }
+      } finally {
+        pumping = false;
+      }
+    };
+
+    const onProgress = () => {
+      if (!done && !flushed && !signal?.aborted) {
+        void pump();
+      }
+    };
+    handle.progressListeners.add(onProgress);
+    void pump();
 
     try {
       const frame = await deps.waitForFrame(framePromise, signal);
@@ -964,8 +990,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       throw error;
     } finally {
       done = true;
-      if (pumpTimer !== undefined) clearTimeout(pumpTimer);
-      if (flushTimer !== undefined) clearTimeout(flushTimer);
+      handle.progressListeners.delete(onProgress);
     }
   }
 
@@ -1008,6 +1033,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       serial: Promise.resolve(),
       ring: new Map(),
       waiters: new Set(),
+      progressListeners: new Set(),
     };
     sources.set(key, created);
     return created;
@@ -1027,7 +1053,26 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (!track) return null;
     const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
     const op = handle.serial.then(async () => {
-      const ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, signal);
+      let ringFrame: VideoFrame;
+      try {
+        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, signal);
+      } catch (error) {
+        if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw error;
+        // Runtime hardware VideoDecoder failure (common on Windows MediaFoundation/D3D11):
+        // cleanly downgrade this track to software WebCodecs instead of falling off WebCodecs.
+        const swConfig: VideoDecoderConfig = { ...track.config, hardwareAcceleration: "prefer-software" };
+        let swSupported = false;
+        try {
+          swSupported = (await VideoDecoder.isConfigSupported(swConfig)).supported === true;
+        } catch {
+          swSupported = false;
+        }
+        if (!swSupported) throw error;
+        track.config = swConfig;
+        track.hardwareAcceleration = "prefer-software";
+        closeDecoderOnly(handle);
+        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, signal);
+      }
       // Clone for caller ownership so ring eviction never invalidates an in-flight WebGL upload.
       const cloned = ringFrame.clone();
       return cloned;
