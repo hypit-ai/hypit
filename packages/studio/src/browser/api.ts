@@ -121,17 +121,6 @@ export function shouldInterceptLinkClick(event: {
   return !event.defaultPrevented && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
-export type ProjectPackagesDetail = {
-  readonly id: string;
-  readonly name: string;
-  readonly root: string;
-  readonly standardLibrary: "default" | "none";
-  readonly manifestPackages: readonly { readonly name: string; readonly catalog: readonly string[] }[];
-  readonly packages: readonly string[];
-  readonly catalog: readonly { readonly package: string; readonly id: string; readonly kind: string; readonly title: string }[];
-  readonly canonicalFiles: { readonly timeline: boolean; readonly canvas: boolean; readonly comments: boolean };
-};
-
 export type AttachedSession = {
   readonly handle: string;
   readonly surfaceId: string;
@@ -259,10 +248,6 @@ export function renameProjectManifest(projectId: string, name: string): Promise<
     `/api/projects/${encodeURIComponent(projectId)}/manifest`,
     { method: "PATCH", body: JSON.stringify({ name }) },
   );
-}
-
-export function fetchProjectPackages(projectId: string): Promise<ProjectPackagesDetail> {
-  return fetchJson<ProjectPackagesDetail>(`/api/projects/${encodeURIComponent(projectId)}/packages`);
 }
 
 export function attachProductSession(input: {

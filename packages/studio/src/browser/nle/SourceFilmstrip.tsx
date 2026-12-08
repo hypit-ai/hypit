@@ -77,7 +77,7 @@ function nearestPicture(pictures: readonly TimedPictureSample[], seconds: number
 }
 
 export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
-  active = true, firstPicture, timed = false, onPictureAspect, className, placeholder }: {
+  active = true, firstPicture, timed = false, fit = "cover", backdrop: backdropMode = "checker", onPictureAspect, className, placeholder }: {
   readonly source: PreviewSource;
   readonly sourceAt: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
   readonly tileRatio: number;
@@ -85,6 +85,8 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
   readonly active?: boolean;
   readonly firstPicture?: "visible" | "nearby";
   readonly timed?: boolean;
+  readonly fit?: "cover" | "contain";
+  readonly backdrop?: "checker" | "none";
   readonly onPictureAspect?: (aspect: number) => void;
   readonly className: string;
   readonly placeholder?: ReactNode;
@@ -167,7 +169,7 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
     context.clearRect(0, 0, pixelWidth, pixelHeight);
     context.imageSmoothingQuality = "high";
     const pixelScale = pixelWidth / spanWidth;
-    const backdrop = transparencyPattern(context, element, pixelScale, pixelHeight / spanHeight);
+    const backdrop = backdropMode === "checker" ? transparencyPattern(context, element, pixelScale, pixelHeight / spanHeight) : null;
     if (backdrop !== null) context.fillStyle = backdrop;
     const aspect = width / spanHeight;
     const previous = retained.current?.identity === sourceIdentity ? retained.current.samples : [];
@@ -193,12 +195,32 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
       const columns = atlas?.columns ?? 1;
       const sourceWidth = atlas?.tileWidth ?? image.naturalWidth;
       const sourceHeight = atlas?.tileHeight ?? image.naturalHeight;
-      const cropWidth = Math.min(sourceWidth, sourceHeight * aspect);
-      const cropHeight = Math.min(sourceHeight, sourceWidth / aspect);
       if (backdrop !== null) context.fillRect(left, 0, right - left, pixelHeight);
-      context.drawImage(image, (tile % columns) * sourceWidth + (sourceWidth - cropWidth) / 2,
-        Math.floor(tile / columns) * sourceHeight + (sourceHeight - cropHeight) / 2, cropWidth, cropHeight,
-        left, 0, right - left, pixelHeight);
+      if (fit === "contain") {
+        const pad = Math.round(2 * pixelScale);
+        const boxW = Math.max(1, right - left - pad * 2);
+        const boxH = Math.max(1, pixelHeight - pad * 2);
+        const scale = Math.min(boxW / sourceWidth, boxH / sourceHeight);
+        const drawW = sourceWidth * scale;
+        const drawH = sourceHeight * scale;
+        context.drawImage(
+          image,
+          (tile % columns) * sourceWidth,
+          Math.floor(tile / columns) * sourceHeight,
+          sourceWidth,
+          sourceHeight,
+          left + pad + (boxW - drawW) / 2,
+          pad + (boxH - drawH) / 2,
+          drawW,
+          drawH,
+        );
+      } else {
+        const cropWidth = Math.min(sourceWidth, sourceHeight * aspect);
+        const cropHeight = Math.min(sourceHeight, sourceWidth / aspect);
+        context.drawImage(image, (tile % columns) * sourceWidth + (sourceWidth - cropWidth) / 2,
+          Math.floor(tile / columns) * sourceHeight + (sourceHeight - cropHeight) / 2, cropWidth, cropHeight,
+          left, 0, right - left, pixelHeight);
+      }
     }
     if (element.width !== pixelWidth) element.width = pixelWidth;
     if (element.height !== pixelHeight) element.height = pixelHeight;
@@ -207,7 +229,7 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
     if (used.size > 0) retained.current = { identity: sourceIdentity,
       samples: [...used].sort(([left], [right]) => right - left).map(([density, blocks]) => ({ density, blocks: [...blocks] })) };
     if (hasPlaceholder) setPresented(painted);
-  }, [active, coarse, density, fine, hasPlaceholder, positions, sourceIdentity, spanWidth, spanHeight, width]);
+  }, [active, backdropMode, coarse, density, fine, fit, hasPlaceholder, positions, sourceIdentity, spanWidth, spanHeight, width]);
 
   return <><canvas ref={canvas} className={className} aria-hidden="true"/>{!presented && placeholder}</>;
 }

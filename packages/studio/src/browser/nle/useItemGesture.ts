@@ -73,6 +73,10 @@ function snapNeighbor(moving: readonly NleTimelineSceneItem[], stationary: reado
   return nearest;
 }
 
+const emptyPendingItems = new Map<string, FloatingItem>();
+const emptyMoving = new Set<string>();
+const emptyFloating: readonly FloatingItem[] = [];
+
 /** Session-local pointer feedback. The operation resolves destinations after release. */
 export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
   readonly scene: NleTimelineScene;
@@ -94,6 +98,22 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
   const scale = useRef(pixels);
   useLayoutEffect(() => { scale.current = pixels; }, [pixels]);
   useLayoutEffect(() => () => cancel.current(), [scene.composition, busy, editVersion]);
+
+  const viewport = scroller.current;
+  const pendingItems = submitted.length === 0 || viewport === null
+    ? emptyPendingItems
+    : (() => {
+      const map = new Map<string, FloatingItem>();
+      const bounds = viewport.getBoundingClientRect();
+      const authoredItems = new Set(scene.tracks.flatMap(track => track.items.map(item => item.id)));
+      for (const move of submitted) for (const item of move.floating) {
+        if (!authoredItems.has(item.id)) continue;
+        map.set(item.id, { ...item, pending: true,
+          left: bounds.left + timelineOrigin + item.startFrame * pixels - viewport.scrollLeft,
+          top: item.top + move.scrollTop - viewport.scrollTop, width: Math.max(8, item.width * pixels / move.pixels) });
+      }
+      return map;
+    })();
 
   const start = (event: PointerEvent<HTMLElement>, item: NleTimelineSceneItem, track: NleTimelineSceneTrack) => {
     const viewport = scroller.current;
@@ -171,7 +191,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
         || lane?.kind === track.kind && lane.role === track.role && !lane.locked);
       const frameWidth = scale.current;
       const pointerDelta = timelineFrameAt(viewport, location.bounds, pointer.x, frameWidth) - pointerStart;
-      const raw = Math.max(minimum, studioGridPosition(pointerDelta, scene.editRate, frameGrid));
+      const raw = Math.max(minimum, studioGridPosition(pointerDelta, scene.editRate, frameGrid && !pointer.alt));
       const destination = snap && !pointer.alt && valid && (raw !== 0 || target.kind !== "gap")
         ? (target.kind === "track" ? `track:${target.track}` : `gap:${target.before ?? ""}`) : undefined;
       if (destination !== snapDestination) {
@@ -260,17 +280,9 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
     animation = requestAnimationFrame(scroll);
   };
 
-  const pendingItems = new Map<string, FloatingItem>();
-  const viewport = scroller.current;
-  if (submitted.length > 0 && viewport !== null) {
-    const bounds = viewport.getBoundingClientRect();
-    const authoredItems = new Set(scene.tracks.flatMap(track => track.items.map(item => item.id)));
-    for (const move of submitted) for (const item of move.floating) {
-      if (!authoredItems.has(item.id)) continue;
-      pendingItems.set(item.id, { ...item, pending: true,
-        left: bounds.left + timelineOrigin + item.startFrame * pixels - viewport.scrollLeft,
-        top: item.top + move.scrollTop - viewport.scrollTop, width: Math.max(8, item.width * pixels / move.pixels) });
-    }
+  if (submitted.length === 0 && gesture === undefined) {
+    return { gesture, floating: emptyFloating, pendingItems,
+      moving: emptyMoving, start, cancel: () => cancel.current() };
   }
   const floating = new Map(pendingItems);
   for (const item of gesture?.floating ?? []) floating.set(item.id, item);

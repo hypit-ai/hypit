@@ -1,11 +1,9 @@
 import { useEffect } from "react";
 import { MotionConfig } from "motion/react";
-import { NotificationScope } from "./ErrorNotice.js";
 import { Studio } from "./Studio.js";
 import { configureStudioApi } from "./api.js";
 import { syncStudioLocale } from "./studio-locale.js";
 import "./base.css";
-import "./overlays.css";
 import "./library.css";
 import "./nle.css";
 import "./studio.css";
@@ -46,14 +44,12 @@ export function NleWorkspace({
   return (
     <div className="nle-workspace-host" data-locale={locale}>
       <MotionConfig reducedMotion="user">
-        <NotificationScope>
-          <Studio
-            key={`${apiBase}:${surfaceId ?? ""}`}
-            mode={mode}
-            active={active}
-            {...(onModeChange === undefined ? {} : { onModeChange })}
-          />
-        </NotificationScope>
+        <Studio
+          key={`${apiBase}:${surfaceId ?? ""}`}
+          mode={mode}
+          active={active}
+          {...(onModeChange === undefined ? {} : { onModeChange })}
+        />
       </MotionConfig>
     </div>
   );

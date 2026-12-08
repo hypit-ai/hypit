@@ -3,8 +3,8 @@ import { studioGridPosition, studioFramePosition, studioPointerTimeBase } from "
 import { studioText as localize } from "./studio-locale.js";
 
 const trackRoleLabels = {
-  picture: ["画面轨道", "Picture track"], audio: ["音频轨道", "Audio track"], text: ["文字轨道", "Text track"],
-  subtitle: ["字幕轨道", "Caption track"], sticker: ["贴纸轨道", "Sticker track"], shape: ["形状轨道", "Shape track"],
+  picture: ["画面轨道", "Picture track"], audio: ["音频轨道", "Audio track"], component: ["组件轨道", "Component track"],
+  text: ["文字轨道", "Text track"], subtitle: ["字幕轨道", "Caption track"], sticker: ["贴纸轨道", "Sticker track"], shape: ["形状轨道", "Shape track"],
   filter: ["滤镜轨道", "Filter track"], effect: ["特效轨道", "Effects track"],
 } as const;
 const trackRoleLabel = (role: keyof typeof trackRoleLabels) => {
@@ -15,18 +15,19 @@ import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, AudioLines, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet, Grid2X2,
+  ArrowLeft, AudioLines, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlink2, Unlock,
   Ungroup, Volume2, X,
 } from "lucide-react";
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, NleStudioRelationSourcesProjection, NleStudioRelationSourceSelection,
-  NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
+  NleStudioRenderSegmentsProjection, NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
-import { studioIcons, timelineBadgeIcons, trackLayoutLinkIcons, unavailableTrackIcons } from "./studio-icons.js";
-import { labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
-  timelineOrigin, timelineSnapBoundaries, timelineStartPadding, type TimelineSnap } from "./timelineGeometry.js";
+import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackLayoutLinkIcons, unavailableTrackIcons } from "./studio-icons.js";
+import { isVisualCardTrackRole, labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
+  timelineOrigin, timelineSnapBoundaries, timelineStartPadding, timelineTrackPresentation, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek } from "./useTimelineSeek.js";
 import { useTrackReorder } from "./useTrackReorder.js";
@@ -43,7 +44,6 @@ import { CompositionTabs } from "./CompositionTabs.js";
 import { TrackMenu } from "./TrackMenu.js";
 import { ClipMenu, type ClipMenuAction } from "./ClipMenu.js";
 import { directionalSelection, editableSelection, resolveGroupSelection, selectionAtFrame } from "./selection.js";
-import type { ProgrammeCacheCoverage } from "@hypit/nle/session/shared";
 import { fadeMotion, softEase } from "./motion.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
@@ -134,7 +134,58 @@ function FloatingFilmstrip({ picture }: { readonly picture: HTMLCanvasElement })
   return <span ref={host} aria-hidden="true"/>;
 }
 
-export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, cacheCoverage, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+function TimelineGuides({ playheadClock, viewport, pixels, guide, seekSnapped, seekActive, fileDrop, onSeekStart }: {
+  readonly playheadClock: PlayheadClock;
+  readonly viewport: { readonly left: number; readonly top: number; readonly width: number; readonly height: number };
+  readonly pixels: number;
+  readonly guide: number | undefined;
+  readonly seekSnapped: boolean;
+  readonly seekActive: boolean;
+  readonly fileDrop: { readonly frame: number; readonly pending: boolean } | undefined;
+  readonly onSeekStart: (event: React.PointerEvent<HTMLButtonElement>, frame: number) => void;
+}) {
+  const frame = usePlayheadFrame(playheadClock);
+  const playheadPosition = timelineStartPadding + frame * pixels;
+  const playheadVisible = playheadPosition >= viewport.left && playheadPosition < viewport.left + viewport.width;
+  const playheadSnap = guide === frame || seekSnapped ? " adsorbed" : "";
+  return <div className="nle-timeline-guides" style={{ "--nle-playhead-x": `${labelWidth + playheadPosition}px` } as React.CSSProperties}>
+    {fileDrop !== undefined && <span className="nle-file-drop-hint" role="status" style={{
+      left: Math.max(labelWidth + viewport.left + 8, Math.min(
+        timelineOrigin + fileDrop.frame * pixels + 10, labelWidth + viewport.left + viewport.width - 172,
+      )),
+      top: viewport.top + rulerHeight + 8,
+    }}>{fileDrop.pending ? localize("正在导入并添加到播放头…", "Importing and adding at the playhead…") : localize("导入并添加到播放头", "Import and add at the playhead")}</span>}
+    {guide !== undefined && guide !== frame && <div className="nle-snap-line" style={{ left: Math.round(timelineOrigin + guide * pixels - viewport.left) + viewport.left }}/>}
+    <div className={`nle-playhead${playheadSnap}`}/>
+    <div className={`nle-playhead-control${playheadSnap}`} style={{ visibility: playheadVisible ? undefined : "hidden" }}>
+      <button className={seekActive ? "active" : ""} aria-label={localize("播放头", "Playhead")} onPointerDown={event => onSeekStart(event, frame)}/>
+    </div>
+  </div>;
+}
+
+function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, busy, onSplit, onTrim }: {
+  readonly playheadClock: PlayheadClock;
+  readonly scene: NleTimelineScene;
+  readonly selection: readonly string[];
+  readonly clipTransitions: ReadonlyMap<string, ClipTransitions>;
+  readonly busy: boolean;
+  readonly onSplit: (items: readonly string[], frame: number) => void;
+  readonly onTrim: (items: readonly string[], edge: TrimEdge, frame: number) => void;
+}) {
+  const frame = usePlayheadFrame(playheadClock);
+  const targets = selectionAtFrame(scene, selection, frame);
+  const items = targets.map(item => item.id);
+  const split = targets.length > 0 && targets.every(item => canSplitAt(item, frame, clipTransitions.get(item.id)));
+  const trimStart = targets.length > 0 && targets.every(item => item.affordances.trimStart);
+  const trimEnd = targets.length > 0 && targets.every(item => item.affordances.trimEnd);
+  return <>
+    <IconButton label={localize("分割", "Split")} disabled={busy || !split} onClick={() => onSplit(items, frame)}><Scissors size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={localize("向左裁剪", "Trim start")} disabled={busy || !trimStart} onClick={() => onTrim(items, "start", frame)}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={localize("向右裁剪", "Trim end")} disabled={busy || !trimEnd} onClick={() => onTrim(items, "end", frame)}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+  </>;
+}
+
+export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, renderSegments, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
   onItemEnabled, onTrackSignal, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
@@ -162,17 +213,18 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
   readonly onCloseGap: (track: string, positions: readonly number[]) => void;
   readonly onCompoundUnique: (item: string) => void;
   readonly onCompoundExplode: (item: string) => void;
+  readonly playheadClock: PlayheadClock;
   readonly playheadTime: import("@hypit/temporal/algebra").ExactTemporalValue;
   readonly frameGrid: boolean;
   readonly onFrameGridChange: (value: boolean) => void;
   readonly frame: number;
   readonly playing: boolean;
   readonly reveal: { readonly frame: number } | undefined;
+  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly selection: readonly string[];
   readonly busy: boolean;
   readonly gestureBlocked: boolean;
   readonly canvasDragging: boolean;
-  readonly cacheCoverage?: ProgrammeCacheCoverage | undefined;
   readonly onSeek: (frame: number) => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
@@ -215,11 +267,9 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
   const { viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom, contentWidth: width } = useTimelineViewport(
     scroller, labelWidth, JSON.stringify([session.project.name, session.project.document, scene.composition]),
     scene.editEndFrame,
-    fps, { frame, playing, reveal });
+    fps, { playheadClock, playing, reveal });
   const pixels = zoom / fps;
-  const playheadPosition = timelineStartPadding + frame * pixels;
-  const playheadVisible = playheadPosition >= viewport.left && playheadPosition < viewport.left + viewport.width;
-  const timeViewport = { ...viewport, left: viewport.left - timelineStartPadding };
+  const timeViewport = useMemo(() => ({ ...viewport, left: viewport.left - timelineStartPadding }), [viewport]);
   const endFrame = Math.floor((width - timelineEndPadding) / pixels);
   const [snap, setSnap] = useState(true), [tool, setTool] = useState<TimelineTool>("select");
   const [draft, setDraft] = useState<BoundaryDraft>();
@@ -286,16 +336,15 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
   const newCut = transitionDrop?.transition === undefined ? transitionDrop : undefined;
   const highlightedTrack = (placementTarget !== undefined && "track" in placementTarget ? placementTarget.track : undefined)
     ?? newCut?.track ?? (itemTarget !== undefined && "track" in itemTarget ? itemTarget.track : undefined);
-  const rows = Array.from(scroller.current?.querySelectorAll<HTMLElement>(".nle-track[data-track-id]") ?? [])
-    .filter(row => visibleTracks.some(track => track.id === row.dataset.trackId));
   const resolvedGap = placementGap ?? (itemTarget && "gap" in itemTarget ? itemTarget : undefined);
+  const rows = resolvedGap === undefined ? [] : Array.from(scroller.current?.querySelectorAll<HTMLElement>(".nle-track[data-track-id]") ?? [])
+    .filter(row => visibleTracks.some(track => track.id === row.dataset.trackId));
   const after = rows.at(-1);
   const trackPadding = Math.max(rowHeight, (viewport.height - rulerHeight - visibleTracks.reduce((height, track) => height + rowSize(track), 0)) / 2);
   const insertion = reorder.position?.top ?? (resolvedGap === undefined ? undefined
     : resolvedGap.before === undefined ? (after === undefined ? rulerHeight + trackPadding : after.offsetTop + after.offsetHeight)
       : rows.find(row => row.dataset.trackId === resolvedGap.before)?.offsetTop);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
-  const playheadSnap = guide === frame || seek.snapped ? " adsorbed" : "";
   const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding);
   const { previewTrims, durationEdits } = useMemo(() => {
     const edits = new Map<string, PendingTrim[]>();
@@ -360,9 +409,9 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
     return { trackTransitions, clipTransitions };
   }, [sceneItems, scene.transitions, shift, shiftedByMedia, previewTrims, durationEdits]);
   const selected = scene.tracks.flatMap(track => track.items).find(item => selection.includes(item.id));
-  const trimRanges = Object.fromEntries(Object.entries(session.timeline.trimRanges).map(([id, range]) => [id, {
+  const trimRanges = useMemo(() => Object.fromEntries(Object.entries(session.timeline.trimRanges).map(([id, range]) => [id, {
     ...(range.start ? { start: timeRange(range.start) } : {}), ...(range.end ? { end: timeRange(range.end) } : {}),
-  }]));
+  }])), [session.timeline.trimRanges, scene.editRate]);
   const cutIntent = playing || selection.length === 0 ? undefined : JSON.stringify({
     composition: scene.composition, expectedProjectRevision: session.status.projectRevision,
     items: selection, at: editTime(frame),
@@ -380,16 +429,10 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
     }, 40);
     return () => { active = false; window.clearTimeout(timer); };
   }, [cutIntent, scene]);
-  const playbackTargets = playing ? selectionAtFrame(scene, selection, frame) : [];
-  const cuts: NleStudioTimelineCutsProjection | undefined = playbackTargets.length > 0 ? {
-    items: playbackTargets.map(item => item.id),
-    split: playbackTargets.every(item => canSplitAt(item, frame, clipTransitions.get(item.id))),
-    trimStart: playbackTargets.every(item => item.affordances.trimStart),
-    trimEnd: playbackTargets.every(item => item.affordances.trimEnd),
-  } : resolvedCuts?.key === cutIntent && resolvedCuts?.scene === scene ? resolvedCuts.value : undefined;
-  const splitAtPlayhead = () => { if (cuts?.split) onSplit(cuts.items, frame); };
+  const cuts: NleStudioTimelineCutsProjection | undefined = !playing && resolvedCuts?.key === cutIntent && resolvedCuts?.scene === scene ? resolvedCuts.value : undefined;
+  const splitAtPlayhead = () => { if (cuts?.split) onSplit(cuts.items, playheadClock.read()); };
   const trimAtPlayhead = (edge: TrimEdge) => {
-    if (cuts?.[edge === "start" ? "trimStart" : "trimEnd"]) onTrim(cuts.items, edge, frame);
+    if (cuts?.[edge === "start" ? "trimStart" : "trimEnd"]) onTrim(cuts.items, edge, playheadClock.read());
   };
   const compositionIntent = selection.length === 0 ? undefined : JSON.stringify({
     composition: scene.composition, expectedProjectRevision: session.status.projectRevision, items: selection,
@@ -666,9 +709,14 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
       <IconButton label={localize("撤销", "Undo")} disabled={busy || !canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={localize("重做", "Redo")} disabled={busy || !canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
       <span className="nle-toolbar-separator" aria-hidden="true"/>
-      <IconButton label={localize("分割", "Split")} disabled={busy || !cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={localize("向左裁剪", "Trim start")} disabled={busy || !cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={localize("向右裁剪", "Trim end")} disabled={busy || !cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+      {playing && selection.length > 0
+        ? <PlaybackCutButtons playheadClock={playheadClock} scene={scene} selection={selection}
+            clipTransitions={clipTransitions} busy={busy} onSplit={onSplit} onTrim={onTrim}/>
+        : <>
+          <IconButton label={localize("分割", "Split")} disabled={busy || !cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
+          <IconButton label={localize("向左裁剪", "Trim start")} disabled={busy || !cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+          <IconButton label={localize("向右裁剪", "Trim end")} disabled={busy || !cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+        </>}
       <IconButton label={localize("删除", "Delete")} disabled={busy || (selected === undefined && selectedTransition === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
       <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={localize("返回父时间线", "Back to parent timeline")} disabled={busy}
         onClick={onReturnComposition}><ArrowLeft size={18} strokeWidth={1.6}/></IconButton></motion.span>}</AnimatePresence>
@@ -679,21 +727,18 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
           onClick={() => setSourceInteraction(undefined)}><X size={14}/></IconButton>
       </div>}
       <IconButton label={localize("吸附", "Snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={localize("帧网格", "Frame grid")} aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><Grid2X2 size={18} strokeWidth={1.6}/></IconButton>
+      <IconButton label={frameGrid ? localize("按帧步进（点击切换自由拖动）", "Frame snap (click for free sub-frame)") : localize("自由拖动（点击切换按帧步进）", "Free sub-frame (click for frame snap)")} className="nle-snap-toggle" aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><timelineToolbarIcons.frameSnap size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={localize("适合时间线", "Fit timeline")} onClick={fit}><Scan size={18} strokeWidth={1.6}/></IconButton>
       <div className="nle-zoom">
-        <IconButton label={localize("缩小", "Zoom out")} disabled={zoom <= minZoom} onClick={() => stepZoom(-1, frame)}><CircleMinus size={18} strokeWidth={1.6}/></IconButton>
+        <IconButton label={localize("缩小", "Zoom out")} disabled={zoom <= minZoom} onClick={() => stepZoom(-1, playheadClock.read())}><CircleMinus size={18} strokeWidth={1.6}/></IconButton>
         <div className="nle-zoom-slider">
           <span className="nle-zoom-rail" aria-hidden="true" style={{ "--fill": `${zoomPosition * 100}%` } as React.CSSProperties}/>
           <input type="range" aria-label={localize("时间线缩放", "Timeline zoom")} min="0" max="100" step="any" value={zoomPosition * 100}
-            onChange={event => changeZoomPosition(Number(event.target.value) / 100, frame)}/>
+            onChange={event => changeZoomPosition(Number(event.target.value) / 100, playheadClock.read())}/>
         </div>
-        <IconButton label={localize("放大", "Zoom in")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, frame)}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
+        <IconButton label={localize("放大", "Zoom in")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, playheadClock.read())}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
       </div>
-      {exportControl !== undefined && <>
-        <span className="nle-toolbar-separator" aria-hidden="true"/>
-        {exportControl}
-      </>}
+      {exportControl}
     </div>
     <motion.div layoutScroll data-frame-pixels={pixels} data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
       tabIndex={-1} role="region" aria-label={localize("时间线编辑区", "Timeline editor")} data-source-pick={sourcePick !== undefined ? "" : undefined}
@@ -720,7 +765,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
       <div className="nle-tracks" style={{ width: timelineOrigin + width, minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
         "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
         <TimelineRuler width={width} viewportLeft={timeViewport.left} viewportWidth={timeViewport.width} endFrame={endFrame}
-          pixels={pixels} fps={fps} frame={frame} cacheCoverage={cacheCoverage} onSeek={seek.start}/>
+          pixels={pixels} fps={fps} playheadClock={playheadClock} renderSegments={renderSegments} onSeek={seek.start}/>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
         <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
           const TrackIcon = studioIcons[track.role];
@@ -820,7 +865,8 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
                 onRemove={onRemove} onRippleRemove={() => onRippleRemove(rippleItems)}
                 >
                 <motion.div {...fadeMotion(reduced)} {...timelineObject(item.id)}
-                  data-clip-id={item.id} data-source={item.source} data-item-enabled={item.enabled}
+                  data-clip-id={item.id} data-source={item.source} data-clip-presentation={timelineTrackPresentation(track.role)}
+                  data-item-enabled={item.enabled}
                   data-drop-target={drop?.item === item.id ? "" : undefined}
                   data-transition-endpoint={transitions === undefined ? undefined : ""}
                   data-pending-move={itemGesture.pendingItems.has(item.id) ? "" : undefined}
@@ -848,6 +894,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
                   }} onPointerLeave={() => setCutCursor(undefined)}>
                 <div className="nle-clip-content">
                   {previewSource !== undefined && (previewActive || previewViewport.retained.has(item.id)) && <TimelineSourcePreview source={previewSource} pictureItem={item.signals.picture}
+                    stamp={timelineTrackPresentation(track.role) === "stamp-bar"}
                     generation={session.media.generation} authored={item} window={current} trims={edits}
                     frameWidth={pixels} editRate={scene.editRate} viewport={previewViewport} active={previewActive}
                     visible={edits !== undefined || previewViewport.visible.has(item.id)}/>}
@@ -866,7 +913,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
               const transitionWidth = (end - start) * pixels;
               const title = session.timeline.transitionTitles[id] ?? localize("转场", "Transition");
               const duration = timecode(end - start, fps);
-              const label = `${title} · ${duration}`;
+              const label = `${title} / ${duration}`;
               const selected = selectedTransition === id;
               const exactRollRange = session.timeline.rollRanges[id];
               const rollRange = exactRollRange === undefined ? undefined : timeRange(exactRollRange);
@@ -956,19 +1003,8 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
         {marqueeBox && <div className="nle-marquee" style={marqueeBox} aria-hidden="true"/>}
         <AnimatePresence initial={false}>{insertion !== undefined && <motion.div {...fadeMotion(reduced)}
           className="nle-track-insertion" style={{ top: insertion }} />}</AnimatePresence>
-        <div className="nle-timeline-guides" style={{ "--nle-playhead-x": `${labelWidth + playheadPosition}px` } as React.CSSProperties}>
-          {fileDrop !== undefined && <span className="nle-file-drop-hint" role="status" style={{
-            left: Math.max(labelWidth + viewport.left + 8, Math.min(
-              timelineOrigin + fileDrop.frame * pixels + 10, labelWidth + viewport.left + viewport.width - 172,
-            )),
-            top: viewport.top + rulerHeight + 8,
-          }}>{fileDrop.pending ? localize("正在导入并添加到播放头…", "Importing and adding at the playhead…") : localize("导入并添加到播放头", "Import and add at the playhead")}</span>}
-          {guide !== undefined && guide !== frame && <div className="nle-snap-line" style={{ left: Math.round(timelineOrigin + guide * pixels - viewport.left) + viewport.left }}/>}
-          <div className={`nle-playhead${playheadSnap}`}/>
-          <div className={`nle-playhead-control${playheadSnap}`} style={{ visibility: playheadVisible ? undefined : "hidden" }}>
-            <button className={seek.active ? "active" : ""} aria-label={localize("播放头", "Playhead")} onPointerDown={event => seek.start(event, frame)}/>
-          </div>
-        </div>
+        <TimelineGuides playheadClock={playheadClock} viewport={viewport} pixels={pixels} guide={guide}
+          seekSnapped={seek.snapped} seekActive={seek.active} fileDrop={fileDrop} onSeekStart={seek.start}/>
       </div>
     </motion.div>
     {placement !== undefined && <TimelinePlacementPreview draft={placement} editRate={scene.editRate} generation={session.media.generation}/>}
@@ -986,7 +1022,7 @@ export function Timeline({ playheadTime, frameGrid, onFrameGridChange, session, 
         onPointerDown={canDrag ? event => itemGesture.start(event, entry, track) : undefined}
         style={{ position: "fixed", left: item.left, top: item.top, width: item.width, height: item.height,
           clipPath, pointerEvents: canDrag ? "auto" : "none", cursor: canDrag ? "grab" : undefined }}>
-        <div className={`nle-clip nle-clip-ghost ${item.role}`} style={{ inset: 0, height: item.height }}>
+        <div className={`nle-clip nle-clip-ghost ${item.role}`} data-clip-presentation={timelineTrackPresentation(item.role)} style={{ inset: 0, height: item.height }}>
           {item.picture !== undefined && <FloatingFilmstrip picture={item.picture}/>}
           <ClipLabel title={item.title} duration={timecode(item.durationFrames, fps)}
             {...(authored === undefined ? {} : { badges: clipBadges(authored) })}/>
@@ -1005,9 +1041,11 @@ function TimelinePlacementPreview({ draft, editRate, generation }: {
   const origin = frame * pixels - left;
   return <div className="nle-floating-preview nle-clip-placement" data-blocked={draft.blocked || undefined}
     aria-hidden="true" style={{ left, top, height: rowSize(draft) - 6, width: Math.max(8, durationFrames * pixels) }}>
-    <div className={`nle-clip ${draft.role}`} style={{ inset: 0 }}>
+    <div className={`nle-clip ${draft.role}`} data-clip-presentation={timelineTrackPresentation(draft.role)} style={{ inset: 0 }}>
       <div className="nle-clip-content">
-        {draft.preview !== undefined && <TimelineSourcePreview source={draft.preview} pictureItem={draft.role === "picture"}
+        {draft.preview !== undefined && <TimelineSourcePreview source={draft.preview}
+          pictureItem={isVisualCardTrackRole(draft.role)}
+          stamp={timelineTrackPresentation(draft.role) === "stamp-bar"}
           generation={generation} authored={{ startFrame: frame, durationFrames }} window={{ start: frame, duration: durationFrames }}
           frameWidth={pixels} editRate={editRate} viewport={{ left: origin, right: origin + window.innerWidth }} active/>}
       </div>

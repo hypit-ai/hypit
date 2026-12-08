@@ -6,9 +6,9 @@ import { dirname, join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { chromiumHtmlBackend, inspectChromiumExecutable } from "../chromium/index.js";
-import { ElectronAccelerationError, electronHtmlBackend, electronHtmlFrameBackend, inspectElectronExecutable } from "../electron/index.js";
+import { ElectronAccelerationError, electronHtmlBackend, inspectElectronExecutable } from "../electron/index.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
-import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally, openHtmlPreviewLocally,
+import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
 import type {
   HtmlVideoCapabilities,
@@ -22,7 +22,6 @@ import type {
   HtmlVideoRendererAvailability,
   HtmlFrameExecutor,
   HtmlFrameCapture,
-  HtmlPreviewSession,
   HtmlSourceFrames,
   MeasureHtmlPictures,
   HtmlPictureMeasurements,
@@ -52,37 +51,81 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
   #observedGpu: GpuRendererInfo | undefined;
   readonly #chromium: HtmlCaptureBackend | undefined;
   readonly #electron: HtmlCaptureBackend | undefined;
-  readonly #electronFrame: HtmlCaptureBackend | undefined;
   readonly #indexVideoFrames = createHtmlSourceFrameIndexReader();
   readonly #pictureMeasurements = new Map<string, { readonly width: number; readonly height: number }>();
+  #sharedMeasurement: ReturnType<typeof openHtmlPictureMeasurementsLocally> | undefined;
+  #measurementIdleTimer: ReturnType<typeof setTimeout> | undefined;
+  #measurementInFlight = 0;
+  #closed = false;
 
   constructor(tools: LocalHtmlVideoTools) {
     this.#tools = { ...tools };
     this.#media = resolveLocalMediaToolchain(tools);
     this.#chromium = tools.chromePath === undefined ? undefined : chromiumHtmlBackend(tools.chromePath);
     this.#electron = tools.electronPath === undefined ? undefined : electronHtmlBackend(tools.electronPath);
-    this.#electronFrame = tools.electronPath === undefined ? undefined : electronHtmlFrameBackend(tools.electronPath);
   }
 
   #frameBackend(): HtmlCaptureBackend {
-    return this.#chromium ?? this.#electronFrame ?? chromiumHtmlBackend();
+    return this.#chromium ?? chromiumHtmlBackend();
+  }
+
+  #ensureSharedMeasurement(): ReturnType<typeof openHtmlPictureMeasurementsLocally> {
+    if (this.#measurementIdleTimer !== undefined) {
+      clearTimeout(this.#measurementIdleTimer);
+      this.#measurementIdleTimer = undefined;
+    }
+    this.#sharedMeasurement ??= openHtmlPictureMeasurementsLocally(this.#frameBackend());
+    return this.#sharedMeasurement;
+  }
+
+  #scheduleMeasurementIdleRelease(): void {
+    if (this.#measurementIdleTimer !== undefined) {
+      clearTimeout(this.#measurementIdleTimer);
+      this.#measurementIdleTimer = undefined;
+    }
+    if (this.#closed || this.#measurementInFlight > 0 || this.#sharedMeasurement === undefined) return;
+    this.#measurementIdleTimer = setTimeout(() => {
+      this.#measurementIdleTimer = undefined;
+      if (this.#measurementInFlight > 0 || this.#sharedMeasurement === undefined) return;
+      const old = this.#sharedMeasurement;
+      this.#sharedMeasurement = undefined;
+      void old.close().catch(() => undefined);
+    }, 45_000).unref();
   }
 
   measurePictures: MeasureHtmlPictures = async (pictures, signal) => {
-    const session = await this.openMeasurements();
-    try { return await session.measure(pictures, signal); } finally { await session.close(); }
+    if (this.#closed) throw new Error("Local HTML video executor is closed.");
+    this.#measurementInFlight += 1;
+    try {
+      const session = this.#ensureSharedMeasurement();
+      return await this.#measure(this.#frameBackend(), pictures, signal, session);
+    } finally {
+      this.#measurementInFlight = Math.max(0, this.#measurementInFlight - 1);
+      this.#scheduleMeasurementIdleRelease();
+    }
   };
 
+  /** Share the single host-scoped lazy measurement Chromium across all sessions and exports. */
   async openMeasurements(): Promise<HtmlPictureMeasurements> {
-    const backend = this.#frameBackend(), session = openHtmlPictureMeasurementsLocally(backend);
     let closed = false;
     return {
       measure: (pictures, signal) => {
         if (closed) return Promise.reject(new Error("HTML picture measurement session is closed."));
-        return this.#measure(backend, pictures, signal, session);
+        return this.measurePictures(pictures, signal);
       },
-      async close() { closed = true; await session.close(); },
+      async close() { closed = true; },
     };
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#measurementIdleTimer !== undefined) {
+      clearTimeout(this.#measurementIdleTimer);
+      this.#measurementIdleTimer = undefined;
+    }
+    const old = this.#sharedMeasurement;
+    this.#sharedMeasurement = undefined;
+    await old?.close().catch(() => undefined);
   }
 
   async #measure(backend: HtmlCaptureBackend, pictures: Parameters<MeasureHtmlPictures>[0],
@@ -181,14 +224,10 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     if (option?.state !== "available") {
       throw new Error(`Video renderer ${selected} is unavailable${option === undefined ? "." : `: ${option.diagnostic}`}`);
     }
-    const backend = selected === "electron" ? this.#electronFrame! : this.#chromium ?? chromiumHtmlBackend();
+    const backend = this.#frameBackend();
     return {
       renderer: selected,
-      measurePictures: async (pictures, measureSignal) => {
-        const session = openHtmlPictureMeasurementsLocally(backend);
-        try { return await this.#measure(backend, pictures, measureSignal, session); }
-        finally { await session.close(); }
-      },
+      measurePictures: (pictures, measureSignal) => this.measurePictures(pictures, measureSignal),
       execute: (plan, options) => this.#execute(selected, backend, plan, options),
     };
   }
@@ -225,14 +264,6 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath, indexVideoFrames: this.#indexVideoFrames,
       maxDecodedSourceBytes: 64 * 1024 * 1024, ...(signal === undefined ? {} : { signal }),
     } });
-  }
-
-  async openPreview(signal?: AbortSignal): Promise<HtmlPreviewSession> {
-    signal?.throwIfAborted();
-    return openHtmlPreviewLocally(this.#frameBackend(), {
-      ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath, indexVideoFrames: this.#indexVideoFrames,
-      maxDecodedSourceBytes: 64 * 1024 * 1024, ...(signal === undefined ? {} : { signal }),
-    });
   }
 
   async openSourceFrames(program: Parameters<NonNullable<HtmlFrameExecutor["openSourceFrames"]>>[0],
@@ -392,6 +423,10 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
   }
 }
 
-export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): HtmlVideoExecutor & HtmlFrameExecutor {
+export type LocalHtmlVideoExecutorHandle = HtmlVideoExecutor & HtmlFrameExecutor & {
+  close(): Promise<void>;
+};
+
+export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): LocalHtmlVideoExecutorHandle {
   return new LocalHtmlVideoExecutor(tools);
 }

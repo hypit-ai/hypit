@@ -359,7 +359,7 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: {
   readonly start: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
   readonly adjust?: boolean;
-  /** A Media or Composition Present, which a sticker Track also carries. */
+  /** A Media or Composition Present on a picture Track. */
   readonly media?: boolean;
 }) {
   const { project, composition, lockedTracks } = context;

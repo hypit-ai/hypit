@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
-  InvocationIdentityConflict, InvocationRejected, type CapabilityDescriptor, type CapabilityStatus, type ExecutionClient,
+  InvocationIdentityConflict, InvocationRejected, type CapabilityConstraints, type CapabilityDescriptor, type CapabilityStatus, type ExecutionClient,
   type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
 } from "@hypit/execution";
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
@@ -50,6 +50,7 @@ export type CanvasModel = {
   readonly status: CapabilityStatus;
   readonly media: CanvasMedia;
   readonly authoring: readonly CanvasField[];
+  readonly constraints?: CapabilityConstraints;
   /** Limits the Endpoint a request uses by default states about these fields; empty until an Environment is consulted. */
   readonly restrictions: readonly FieldRestriction[];
 };
@@ -83,7 +84,11 @@ function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefi
   if (outputs.length !== 1 || media === undefined) return undefined;
   return {
     model, messages: descriptor.messages, publicationOutput: outputs[0]![0],
-    description: { id: model.id, title: model.title, protocol: descriptor.protocol, status: descriptor.status, media, authoring: model.authoring, restrictions: [] },
+    description: {
+      id: model.id, title: model.title, protocol: descriptor.protocol, status: descriptor.status, media, authoring: model.authoring,
+      ...(descriptor.constraints === undefined ? {} : { constraints: descriptor.constraints }),
+      restrictions: [],
+    },
   };
 }
 
@@ -133,8 +138,93 @@ function literalInputs(inputs: Readonly<Record<string, CanvasBinding>>): Readonl
   return values;
 }
 
+function reconcileScalar(field: ModelField, value: JsonValue): JsonValue | undefined {
+  if (field.kind === "choice") {
+    if (typeof value === "string" && field.choices?.includes(value)) return value;
+    if (typeof field.default === "string" && field.choices?.includes(field.default)) return field.default;
+    return field.choices?.[0];
+  }
+  if (field.kind === "number") {
+    if (field.numberChoices !== undefined) {
+      if (typeof value === "number" && Number.isFinite(value) && field.numberChoices.includes(value)) return value;
+      if (typeof field.default === "number" && field.numberChoices.includes(field.default)) return field.default;
+      return field.numberChoices[0];
+    }
+    if (field.range !== undefined) {
+      const [min, max] = field.range;
+      const whole = field.step === undefined || Number.isInteger(field.step);
+      if (typeof value === "number" && Number.isFinite(value) && value >= min && value <= max && (!whole || Number.isInteger(value))) {
+        return value;
+      }
+      if (typeof field.default === "number" && Number.isFinite(field.default) && field.default >= min && field.default <= max) {
+        return field.default;
+      }
+      if (typeof value === "number" && Number.isFinite(value)) {
+        const clamped = Math.min(max, Math.max(min, value));
+        return whole ? Math.round(clamped) : clamped;
+      }
+      return undefined;
+    }
+    return typeof value === "number" && Number.isFinite(value) ? value : field.default;
+  }
+  if (field.kind === "boolean") return typeof value === "boolean" ? value : field.default;
+  return value;
+}
+
 function activeModelFields(model: Capability, node: CanvasRecipeNode, restrictions: readonly FieldRestriction[] = []) {
-  return evaluateModelFields(model.authoring, literalInputs(node.recipe.inputs), restrictions);
+  const raw = literalInputs(node.recipe.inputs);
+  if (restrictions.length === 0) return evaluateModelFields(model.authoring, raw, restrictions);
+  const controls = controllingFields(model);
+  if (controls.size === 0) return evaluateModelFields(model.authoring, raw, restrictions);
+  const baseline = evaluateModelFields(model.authoring, {}, restrictions);
+  const normalized: Record<string, JsonValue | undefined> = { ...raw };
+  for (const name of controls) {
+    if (!Object.hasOwn(normalized, name) || normalized[name] === undefined) continue;
+    const restricted = baseline.find(field => field.name === name);
+    if (restricted !== undefined) normalized[name] = reconcileScalar(restricted, normalized[name]!);
+  }
+  return evaluateModelFields(model.authoring, normalized, restrictions);
+}
+
+function isSuppressedByConstraint(
+  constraints: CapabilityConstraints | undefined,
+  fieldName: string,
+  node: CanvasRecipeNode,
+): boolean {
+  return (constraints?.requiredUnlessPresent ?? []).some(rule => {
+    if (rule.field !== fieldName || !rule.forbidWhenPresent) return false;
+    const other = get(node.recipe.inputs, rule.unlessPresent);
+    return other !== undefined && bindingValues(other).length > 0;
+  });
+}
+
+function clampMaxSumEntries(
+  constraints: CapabilityConstraints | undefined,
+  fields: readonly ModelField[],
+  entries: Map<string, JsonValue>,
+): void {
+  for (const rule of constraints?.maxSum ?? []) {
+    let total = 0;
+    let adjustable: { readonly field: ModelField; readonly value: number } | undefined;
+    for (const name of rule.fields) {
+      const value = entries.get(name);
+      const field = fields.find(item => item.name === name);
+      if (Array.isArray(value)) {
+        total += value.length;
+      } else if (typeof value === "number" && Number.isFinite(value)) {
+        total += value;
+        if (field?.kind === "number") adjustable = { field, value };
+      } else if (value !== undefined) {
+        total += 1;
+      } else if (typeof field?.default === "number") {
+        total += field.default;
+      }
+    }
+    if (total <= rule.limit || adjustable === undefined) continue;
+    const min = adjustable.field.range?.[0] ?? 1;
+    const clamped = Math.max(min, adjustable.value - (total - rule.limit));
+    entries.set(adjustable.field.name, clamped);
+  }
 }
 
 function isMediaField(field: ModelField | undefined): boolean {
@@ -480,7 +570,10 @@ export class CanvasOperations {
     }
   }
 
-  #adaptRecipe(document: CanvasDocument, node: CanvasRecipeNode, previous: CanvasRecipeNode, explicit: ReadonlySet<string>) {
+  #adaptRecipe(
+    document: CanvasDocument, node: CanvasRecipeNode, previous: CanvasRecipeNode,
+    explicit: ReadonlySet<string>, restrictions: readonly FieldRestriction[] = [],
+  ) {
     const targetReg = this.#model(node);
     const { model } = targetReg;
     const priorReg = this.#models.get(previous.recipe.model);
@@ -505,7 +598,7 @@ export class CanvasOperations {
 
     const evaluateWith = (candidateInputs: Map<string, CanvasBinding>) => {
       const candidate = { ...node, recipe: { ...node.recipe, inputs: Object.fromEntries(candidateInputs) } };
-      const fields = activeModelFields(model, candidate);
+      const fields = activeModelFields(model, candidate, restrictions);
       const targetByName = new Map(fields.map(field => [field.name, field]));
       const next = new Map<string, CanvasBinding>();
       const dropped = new Set<string>(droppedControls);
@@ -723,8 +816,21 @@ export class CanvasOperations {
     }
     const nodes = after.nodes.map(node => {
       const previous = previousNodes.get(node.id);
-      if (!("recipe" in node) || !previous || !("recipe" in previous) || !edited.has(node.id) || !this.#models.has(node.recipe.model)) return node;
-      return { ...node, recipe: this.#adaptRecipe(after, node, previous, explicit.get(node.id) ?? new Set()).recipe };
+      if (!("recipe" in node) || !previous || !("recipe" in previous) || !this.#models.has(node.recipe.model)) return node;
+      const nodeExplicit = explicit.get(node.id) ?? new Set<string>();
+      const restrictions = restrictionsOf(this.#firstRunnable(node.recipe.model)?.endpoint);
+      let needsAdapt = edited.has(node.id);
+      if (!needsAdapt && changed.some(item => item.id === node.id)) {
+        const { model } = this.#model(node);
+        const fields = activeModelFields(model, node, restrictions);
+        needsAdapt = Object.entries(node.recipe.inputs).some(([name, binding]) => {
+          if (nodeExplicit.has(name) || isMediaBinding(binding)) return false;
+          const field = fields.find(item => item.name === name);
+          return field === undefined || this.#bindingIssue(after, field, binding) !== undefined;
+        });
+      }
+      if (!needsAdapt) return node;
+      return { ...node, recipe: this.#adaptRecipe(after, node, previous, nodeExplicit, restrictions).recipe };
     });
     after = { ...after, nodes };
     for (const node of nodes) {
@@ -783,24 +889,24 @@ export class CanvasOperations {
       return { resource: key };
     }
     const fields = activeModelFields(model, node, restrictionsOf(endpoint));
-    for (const name of Object.keys(node.recipe.inputs)) {
-      if (!fields.some(field => field.name === name)) throw new CanvasError("invalid-input", `Model has no active input ${name}.`, { node: node.id, input: name });
-    }
-    const entries: [string, JsonValue][] = [];
+    const entries = new Map<string, JsonValue>();
     for (const field of fields) {
-      if (field.disabled) continue;
+      if (field.disabled || isSuppressedByConstraint(model.descriptor.constraints, field.name, node)) continue;
       const name = field.name;
       const binding = get(node.recipe.inputs, name);
       if (binding === undefined) {
-        if (field.default !== undefined) entries.push([name, field.default]);
+        if (field.default !== undefined) entries.set(name, field.default);
+        else if (field.kind === "choice" && field.choices?.[0] !== undefined) entries.set(name, field.choices[0]);
         continue;
       }
       const values: JsonValue[] = [];
       for (const [index, value] of bindingValues(binding).entries()) {
         const source = { input: name, index, binding: value };
         try {
-          if ("value" in value) values.push(value.value);
-          else if ("media" in value) values.push(stage(await this.openMedia(value.media), field));
+          if ("value" in value) {
+            const resolved = reconcileScalar(field, value.value);
+            if (resolved !== undefined) values.push(resolved);
+          } else if ("media" in value) values.push(stage(await this.openMedia(value.media), field));
           else {
             const upstream = snapshot.document.nodes.find(candidate => candidate.id === value.from.node)!;
             if (!("recipe" in upstream)) values.push(stage(await this.openMedia(upstream.media), field));
@@ -822,8 +928,10 @@ export class CanvasOperations {
           throw inputFailure(error, node.id, name);
         }
       }
-      entries.push([name, "items" in binding ? values : values[0]!]);
+      if ("items" in binding) entries.set(name, values);
+      else if (values.length > 0) entries.set(name, values[0]!);
     }
+    clampMaxSumEntries(model.descriptor.constraints, fields, entries);
     const metadata: QuoteInputs = Object.fromEntries([...inputs].map(([key, { mediaType, size, durationSeconds }]) =>
       [key, { mediaType, ...(size === undefined ? {} : { size }), ...(durationSeconds === undefined ? {} : { durationSeconds }) }]));
     let input: JsonValue;
@@ -870,9 +978,6 @@ export class CanvasOperations {
     };
 
     const fields = activeModelFields(model, node, restrictionsOf(endpoint));
-    for (const name of Object.keys(node.recipe.inputs)) {
-      if (!fields.some(field => field.name === name)) return undefined;
-    }
 
     const entries = new Map<string, JsonValue>();
     const missingFieldNames = new Set<string>();
@@ -883,19 +988,20 @@ export class CanvasOperations {
     };
 
     for (const field of fields) {
-      if (field.disabled) continue;
+      if (field.disabled || isSuppressedByConstraint(model.descriptor.constraints, field.name, node)) continue;
       const name = field.name;
       const binding = get(node.recipe.inputs, name);
       if (binding === undefined) {
         if (field.default !== undefined) {
           entries.set(name, field.default);
+        } else if (field.kind === "choice" && field.choices?.[0] !== undefined) {
+          entries.set(name, field.choices[0]);
         } else if (field.required) {
           recordMissing({ code: "missing-input", message: `${name} is required.`, input: name });
           synthesized.add(name);
           if (field.kind === "text") entries.set(name, "x");
           else if (field.kind === "resource") entries.set(name, stageDraft(field.media));
           else if (field.kind === "resources") entries.set(name, [stageDraft(field.media)]);
-          else if (field.kind === "choice" && field.choices?.[0] !== undefined) entries.set(name, field.choices[0]);
           else if (field.kind === "number" && field.numberChoices?.[0] !== undefined) entries.set(name, field.numberChoices[0]);
           else if (field.kind === "number" && field.range !== undefined) entries.set(name, field.range[0]);
           else if (field.kind === "boolean") entries.set(name, false);
@@ -912,7 +1018,8 @@ export class CanvasOperations {
               synthesized.add(name);
               values.push("x");
             } else {
-              values.push(value.value);
+              const resolved = reconcileScalar(field, value.value);
+              if (resolved !== undefined) values.push(resolved);
             }
           } else if ("media" in value) {
             values.push(stageReal(await this.openMedia(value.media)));
@@ -948,8 +1055,10 @@ export class CanvasOperations {
         synthesized.add(name);
         values.push(stageDraft(field.media));
       }
-      entries.set(name, "items" in binding ? values : values[0]!);
+      if ("items" in binding) entries.set(name, values);
+      else if (values.length > 0) entries.set(name, values[0]!);
     }
+    clampMaxSumEntries(model.descriptor.constraints, fields, entries);
 
     const tryValidate = (): JsonValue | undefined => {
       try {

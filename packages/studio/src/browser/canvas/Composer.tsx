@@ -1,9 +1,9 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
-import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasValue } from "@hypit/canvas";
+import type { CanvasCommand, CanvasDocument, CanvasValue } from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
 import { NodePanel } from "./NodePanel.js";
@@ -15,7 +15,7 @@ import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js"
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
-import { Dialog, DraftField, IconButton, Picker, t } from "./ui.js";
+import { Dialog, DraftField, IconButton, t } from "./ui.js";
 import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
@@ -41,8 +41,8 @@ function BindingTile({ source, label, board }: { source: CanvasValue; label: str
     ? <MediaPreview resource={resource} title={label}/> : <GitBranch size={16}/>}</span>;
 }
 
-function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
-  node: Recipe; field: Field; catalog: Catalog; revision: string;
+function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
+  node: Recipe; field: Field; model?: CanvasModel | undefined; catalog: Catalog; revision: string;
   pick: (target: PickTarget) => void; busy: boolean; replace?: boolean;
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
@@ -56,10 +56,26 @@ function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, re
 
   async function add(items: CanvasValue[]) {
     if (!items.length || items.length > remaining) throw new Error(t("Too many references for this input.", "选择的素材超过此输入的剩余容量。"));
-    const command = list
-      ? inputCommand(node.id, field.name, { items: [...refs, ...items] })
-      : inputCommand(node.id, field.name, items[0]!);
-    await commit([command], revision);
+    const nextRefs = list ? [...refs, ...items] : items;
+    const commands: CanvasCommand[] = [list
+      ? inputCommand(node.id, field.name, { items: nextRefs })
+      : inputCommand(node.id, field.name, items[0]!)];
+    // Keep maxSum partner fields (e.g. Seedream `images + n <= 15`) automatically within bounds.
+    for (const rule of model?.constraints?.maxSum ?? []) {
+      if (!rule.fields.includes(field.name)) continue;
+      for (const partnerName of rule.fields) {
+        if (partnerName === field.name) continue;
+        const partnerField = model?.authoring.find(item => item.name === partnerName);
+        if (partnerField?.kind !== "number") continue;
+        const binding = node.recipe.inputs[partnerName];
+        const current = binding && "value" in binding && typeof binding.value === "number"
+          ? binding.value
+          : typeof partnerField.default === "number" ? partnerField.default : 1;
+        const maxAllowed = Math.max(partnerField.range?.[0] ?? 1, rule.limit - nextRefs.length);
+        if (current > maxAllowed) commands.push(inputCommand(node.id, partnerName, { value: maxAllowed }));
+      }
+    }
+    await commit(commands, revision);
   }
 
   async function upload(files: File[]) {
@@ -107,9 +123,9 @@ function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, re
   </>;
 }
 
-function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pick, busy }: {
-  node: Recipe; field: Field; board: CanvasDocument; catalog: Catalog; revision: string;
-  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
+function ReferenceFieldGroup({ node, field, model, board, catalog, revision, locate, pick, busy, disabledHint }: {
+  node: Recipe; field: Field; model?: CanvasModel | undefined; board: CanvasDocument; catalog: Catalog; revision: string;
+  locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; disabledHint?: string | undefined;
 }) {
   const label = labelFor(field);
   const [dragging, setDragging] = useState<number>();
@@ -118,6 +134,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
   const refs = values(node.recipe.inputs[field.name]);
   const list = field.kind === "resources";
   const isAudioSlot = field.media === "audio";
+  const slotDisabled = Boolean(disabledHint);
   const remaining = list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
   const bindingLabel = (source: CanvasValue) => "media" in source ? mediaName(source.media.path)
     : "from" in source ? (() => {
@@ -157,7 +174,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
               onClick={() => { if ("from" in source) locate(source.from.node); }}>
               <AudioLines size={13} aria-hidden="true"/>
               <span className="generation-audio-chip-name">{name}</span>
-            </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+            </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
               pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
               trigger={<Menu.Trigger className="generation-audio-chip-main" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
                 <AudioLines size={13} aria-hidden="true"/>
@@ -175,7 +192,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
           {list ? <button type="button" className="generation-reference-preview" title={name}
             onClick={() => { if ("from" in source) locate(source.from.node); }}>
             <BindingTile source={source} label={name} board={board}/>
-          </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+          </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
             pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
             trigger={<Menu.Trigger className="generation-reference-preview" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
               <BindingTile source={source} label={name} board={board}/>
@@ -185,14 +202,14 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
             disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={11}/></button>
         </span>;
       })}
-      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
         pick={pick} busy={busy} onError={setError} onUploading={setUploading}
         trigger={isAudioSlot
-          ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={label} disabled={busy || uploading}>
+          ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
               <Plus size={14} aria-hidden="true"/>
               <span>{refs.length ? t("Add audio", "添加音频") : t("Choose audio", "选择音频")}</span>
             </Menu.Trigger>
-          : <Menu.Trigger className="generation-reference-add" aria-label={label} title={label} disabled={busy || uploading}>
+          : <Menu.Trigger className="generation-reference-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
               <Plus size={18}/>
             </Menu.Trigger>}/>}
     </div>
@@ -200,54 +217,42 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
   </div>;
 }
 
-function SurfaceMediaBar({ node, slots, board, catalog, revision, locate, pick, busy }: {
-  node: Recipe; slots: readonly Field[]; board: CanvasDocument; catalog: Catalog; revision: string;
+function SurfaceMediaBar({ node, model, slots, board, catalog, revision, locate, pick, busy }: {
+  node: Recipe; model?: CanvasModel | undefined; slots: readonly Field[]; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
 }) {
   if (!slots.length) return null;
+  const slotsByName = new Map(slots.map(field => [field.name, field]));
+  const disabledHintFor = (field: Field): string | undefined => {
+    for (const rule of model?.constraints?.requiresOther ?? []) {
+      if (rule.field !== field.name) continue;
+      const satisfied = rule.anyOf.some(other => values(node.recipe.inputs[other]).length > 0);
+      if (!satisfied) {
+        const names = rule.anyOf.map(other => {
+          const target = slotsByName.get(other);
+          return target ? labelFor(target) : fieldLabel(other);
+        });
+        return t(`Add ${names.join(" or ")} first`, `请先添加${names.join("或")}`);
+      }
+    }
+    return undefined;
+  };
   return <div className="generation-reference-groups">
-    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field}
+    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field} model={model}
       board={board} catalog={catalog} revision={revision}
-      locate={locate} pick={pick} busy={busy}/>)}
+      locate={locate} pick={pick} busy={busy} disabledHint={disabledHintFor(field)}/>)}
   </div>;
 }
 
-function mediaOptions(node: Exclude<CanvasNode, Recipe>, catalog: Catalog) {
-  const paths = [...new Set([node.media.path, ...catalog.media.entries.filter(entry => entry.state === "available").map(entry => entry.reference.path)])];
-  return paths.map(path => ({ value: path, label: mediaName(path) }));
-}
-
-function MediaInspector({ node, catalog, revision, close }: {
-  node: Exclude<CanvasNode, Recipe>; catalog: Catalog; revision: string; close: () => void;
-}) {
-  const reduced = useReducedMotion();
-  const name = nodeTitle(node, catalog.models);
-  return <motion.section className="generation-composer graph-inspector" aria-label={name}
-    style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, .92)}>
-    <header>
-      <strong>{name}</strong>
-      <div className="generation-composer-actions">
-        <IconButton label={t("Close", "关闭")} onClick={close}><X size={15}/></IconButton>
-      </div>
-    </header>
-    <div className="canvas-inspector-scroll">
-      <label className="canvas-inspector-field"><span>{t("Media asset", "项目素材")}</span>
-        <Picker label={t("Media asset", "项目素材")} value={node.media.path} options={mediaOptions(node, catalog)}
-          onChange={path => void commit([{ kind: "node.set-media", node: node.id, media: { path } }], revision).catch(() => {})}/>
-      </label>
-    </div>
-  </motion.section>;
-}
-
 export function Composer({ node, board, catalog, revision, busy, suspended, sidePanelOpen = false, close, locate, pick, refresh }: {
-  node: CanvasNode; board: CanvasDocument; catalog: Catalog; revision: string; busy: boolean; suspended: boolean;
+  node: Recipe; board: CanvasDocument; catalog: Catalog; revision: string; busy: boolean; suspended: boolean;
   sidePanelOpen?: boolean; close: () => void; locate: (id: string) => void; pick: (target: PickTarget) => void; refresh: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
-  return <NodePanel nodeId={node.id} suspended={suspended} expanded={expanded} sidePanelOpen={sidePanelOpen}>{!("recipe" in node)
-    ? <MediaInspector node={node} catalog={catalog} revision={revision} close={close}/>
-    : <RecipeComposer node={node} board={board} catalog={catalog} revision={revision} busy={busy}
-      close={close} locate={locate} pick={pick} refresh={refresh} expanded={expanded} setExpanded={setExpanded}/>}</NodePanel>;
+  return <NodePanel nodeId={node.id} suspended={suspended} expanded={expanded} sidePanelOpen={sidePanelOpen}>
+    <RecipeComposer node={node} board={board} catalog={catalog} revision={revision} busy={busy}
+      close={close} locate={locate} pick={pick} refresh={refresh} expanded={expanded} setExpanded={setExpanded}/>
+  </NodePanel>;
 }
 
 function RecipeComposer({ node, board, catalog, revision, busy, close, locate, pick, refresh, expanded, setExpanded }: {
@@ -260,13 +265,6 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   const extraTrayRef = useRef<HTMLDivElement>(null);
   const { getViewport, setViewport } = useReactFlow();
   const store = useStoreApi();
-  const [missingInputs, setMissingInputs] = useState<ReadonlySet<string>>(() => new Set());
-  const applyNeeds = useCallback((next: readonly string[]) => {
-    setMissingInputs(current => {
-      const fields = new Set(next);
-      return fields.size === current.size && [...fields].every(name => current.has(name)) ? current : fields;
-    });
-  }, []);
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
   useLayoutEffect(() => {
@@ -308,7 +306,27 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
 
   const stringValue = (field: Field) => {
     const binding = node.recipe.inputs[field.name];
-    return binding && "value" in binding ? String(binding.value ?? "") : String(field.default ?? "");
+    if (binding && "value" in binding && binding.value !== undefined && binding.value !== null) {
+      if (field.kind === "choice" && field.choices && !field.choices.includes(String(binding.value))) {
+        return String(field.default ?? field.choices[0] ?? "");
+      }
+      if (field.kind === "number" && typeof binding.value === "number") {
+        if (field.numberChoices && !field.numberChoices.includes(binding.value)) {
+          return String(field.default ?? field.numberChoices[0] ?? "");
+        }
+        if (field.range) {
+          const [min, max] = field.range;
+          if (binding.value < min || binding.value > max) {
+            return String(Math.min(max, Math.max(min, binding.value)));
+          }
+        }
+      }
+      return String(binding.value);
+    }
+    if (field.default !== undefined) return String(field.default);
+    if (field.kind === "choice" && field.choices?.[0] !== undefined) return field.choices[0];
+    if (field.kind === "number" && field.numberChoices?.[0] !== undefined) return String(field.numberChoices[0]);
+    return "";
   };
   const boolValue = (field: Field) => {
     const binding = node.recipe.inputs[field.name];
@@ -321,8 +339,6 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     const value = binding !== undefined && "value" in binding ? binding.value : fallback;
     return JSON.stringify(value ?? fallback) !== JSON.stringify(fallback);
   };
-
-  const extraModified = layout.extra.some(({ field }) => isFieldModified(field));
 
   const models = catalog.palette.filter(item => item.media === node.media && item.id !== node.recipe.model);
   if (model) models.unshift(model);
@@ -373,16 +389,53 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     </span>;
   };
 
-  const toSettingItems = (entries: readonly ResolvedSettingField[]) => entries.map(({ field, control, randomizable }) => {
+  const toSettingItems = (entries: readonly ResolvedSettingField[]) => entries.map(({ field, control, randomizable, locked }) => {
     const linked = renderLinked(field);
-    return linked ? { field, binding: linked } : {
-      field,
+    if (linked) return { field, binding: linked };
+
+    let effectiveField = field;
+    let effectiveLocked = Boolean(locked);
+    let displayOverride: string | undefined;
+    let lockedHint: string | undefined;
+
+    // Enforce maxSum constraints (e.g. Seedream `images + n <= 15`) directly in the selectable range.
+    if (effectiveField.kind === "number" && effectiveField.range !== undefined) {
+      let [min, max] = effectiveField.range;
+      for (const rule of model?.constraints?.maxSum ?? []) {
+        if (!rule.fields.includes(effectiveField.name)) continue;
+        let used = 0;
+        for (const other of rule.fields) {
+          if (other === effectiveField.name) continue;
+          used += values(node.recipe.inputs[other]).length;
+        }
+        const capped = Math.max(min, Math.min(max, rule.limit - used));
+        if (capped < max) {
+          max = capped;
+          effectiveField = { ...effectiveField, range: [min, max] };
+        }
+      }
+    }
+
+    // Enforce mutually exclusive constraints (e.g. PixVerse `duration` disabled when `referenceVideos` is bound).
+    for (const rule of model?.constraints?.requiredUnlessPresent ?? []) {
+      if (rule.field !== effectiveField.name || !rule.forbidWhenPresent) continue;
+      if (values(node.recipe.inputs[rule.unlessPresent]).length > 0) {
+        effectiveLocked = true;
+        displayOverride = t("Follow video", "跟随视频");
+        lockedHint = t("Duration follows the reference video", "时长跟随参考视频");
+      }
+    }
+
+    return {
+      field: effectiveField,
       control,
-      value: stringValue(field),
-      ...(field.kind === "boolean" ? { boolValue: boolValue(field) } : {}),
-      ...(isFieldModified(field) ? { modified: true } : {}),
+      value: stringValue(effectiveField),
+      ...(displayOverride ? { displayOverride } : {}),
+      ...(effectiveField.kind === "boolean" ? { boolValue: boolValue(effectiveField) } : {}),
+      ...(isFieldModified(effectiveField) ? { modified: true } : {}),
       ...(randomizable ? { randomizable } : {}),
-      missing: missingInputs.has(field.name),
+      ...(effectiveLocked ? { locked: true } : {}),
+      ...(lockedHint ? { lockedHint } : {}),
     };
   });
 
@@ -408,7 +461,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     </div>
     <div className="generation-composer-scroll">
       <div className="generation-compose-form">
-        <SurfaceMediaBar node={node} slots={layout.media} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy}/>
+        <SurfaceMediaBar node={node} model={model} slots={layout.media} board={board} catalog={catalog} revision={revision} locate={locate} pick={pick} busy={busy}/>
 
         {layout.content.length > 0 && <div className={`generation-text-blocks${namedContent ? " is-multi" : ""}${layout.media.length === 0 ? " no-media" : ""}`}>
           {layout.content.map(({ field, emphasis, toggleField }) => {
@@ -418,7 +471,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
             const heading = labelFor(field);
             const toggleLabel = toggleField ? labelFor(toggleField) : undefined;
             const linked = renderLinked(field);
-            return <div className={`generation-prompt ${emphasis}${namedContent ? " is-named" : ""}${disabledInput ? " is-disabled" : ""}${collapsedByToggle ? " is-collapsed" : ""}${missingInputs.has(field.name) ? " is-missing" : ""}`} key={field.name}>
+            return <div className={`generation-prompt ${emphasis}${namedContent ? " is-named" : ""}${disabledInput ? " is-disabled" : ""}${collapsedByToggle ? " is-collapsed" : ""}`} key={field.name}>
               {(namedContent || toggleField) && <div className="generation-prompt-label">
                 <span className="generation-prompt-heading">
                   <span>{heading}</span>
@@ -457,12 +510,10 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
             className={`setting-select-quiet generation-more-trigger${extraOpen ? " is-open" : ""}`}
             aria-expanded={extraOpen} onClick={() => setExtraOpen(open => !open)}>
             <span>{t("More", "更多")}</span>
-            {extraModified && <span className="generation-more-dot" aria-hidden="true"/>}
             <ChevronDown size={13} className={`generation-more-chevron${extraOpen ? " is-open" : ""}`} aria-hidden="true"/>
           </button>}
         </div>
-        {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}
-          onNeeds={applyNeeds}/>}
+        {model && <GenerationActions node={node} catalog={catalog} busy={busy} refresh={refresh}/>}
       </div>
     </footer>
 

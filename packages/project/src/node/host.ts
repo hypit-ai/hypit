@@ -43,8 +43,6 @@ export type OpenNodeProjectHostOptions = {
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
   readonly mediaProxyExecutor?: ProjectMediaProxyExecutor;
-  /** Directory this project's derived L2 picture preview cache lives in, outside the Project Boundary. */
-  readonly pictureCacheDirectory?: string;
   /** The Media Executor step this Host binds for adoption. */
   readonly mediaInspector?: ProjectMediaInspector;
   readonly bundledPackages?: readonly BundledNodeHypitPackage[];
@@ -98,7 +96,6 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     const { address, size } = installed.resolve(path);
     return { address, size };
   });
-  const pictureCacheDirectory = options.pictureCacheDirectory === undefined ? undefined : resolve(options.pictureCacheDirectory);
   return openProjectHost({
     boundary: { root, manifest },
     packages: components.environment,
@@ -106,7 +103,6 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     assets,
     files,
     resources,
-    ...(pictureCacheDirectory === undefined ? {} : { pictureCacheDirectory }),
     observeCanonicalFiles: () => observeNodeCanonicalFiles(root),
     executionClients: options.executionClients ?? [],
     ...(options.discoverExecutionClients === undefined ? {} : { discoverExecutionClients: options.discoverExecutionClients }),

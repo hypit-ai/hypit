@@ -33,35 +33,10 @@ export interface HtmlFrameExecutor {
   readonly measurePictures?: MeasureHtmlPictures;
   /** Keep measurement resources for an explicitly owned compilation/monitor lifetime. */
   openMeasurements?(): Promise<HtmlPictureMeasurements>;
-  /** An interactive monitor owns this session across content revisions. */
-  openPreview?(signal?: AbortSignal): Promise<HtmlPreviewSession>;
   capture(request: HtmlFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
   captureFrames?(request: HtmlFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture?(request: Pick<HtmlRasterRequest, "program" | "picture">, signal?: AbortSignal): Promise<HtmlFrameCapture>;
   openSourceFrames?(program: HtmlFrameRequest["program"], signal: AbortSignal): Promise<HtmlSourceFrames>;
-}
-
-export type HtmlPreviewContent = Pick<HtmlRasterRequest, "program" | "picture"> & {
-  /** Strictly increasing within one open session. Content is immutable after acceptance. */
-  readonly revision: number;
-};
-
-export type HtmlPreviewDemand = {
-  readonly revision: number;
-  /** Strictly increasing within one open session, independent of content revision. */
-  readonly sequence: number;
-  readonly frame: number;
-};
-
-export type HtmlPreviewFrame = HtmlPreviewDemand & { readonly bytes: Uint8Array };
-
-export interface HtmlPreviewSession {
-  /** Accept content without preparing unused frames. Supersedes outstanding demands. */
-  update(content: HtmlPreviewContent): Promise<void>;
-  /** Latest demand wins. Superseded/cancelled demands reject with AbortError; the session survives. */
-  render(demand: HtmlPreviewDemand, signal?: AbortSignal): Promise<HtmlPreviewFrame>;
-  /** Release the renderer and all session-owned resources, including work still in flight. */
-  close(): Promise<void>;
 }
 
 export interface HtmlFrameCapture {
@@ -147,4 +122,80 @@ export interface HtmlVideoExecutor {
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
   prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution>;
   validateAudio?(program: AudioProgram, range?: TemporalRange): void;
+}
+
+export type HtmlRenderSegmentPriority = "playhead" | "forward" | "backward";
+
+export type HtmlRenderSegmentStatus = "clean" | "dirty" | "queued" | "rendering" | "failed";
+
+export type HtmlRenderSegmentArtifact = {
+  readonly signature: string;
+  readonly resource: MediaResource;
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly quality: HtmlRasterRequest["quality"];
+  readonly encoder?: HtmlVideoEncoder;
+  readonly hardwareEncoder?: boolean;
+};
+
+export type HtmlRenderSegmentJob = {
+  readonly scope: string;
+  readonly signature: string;
+  readonly kind: "still" | "video";
+  readonly priority: HtmlRenderSegmentPriority;
+  readonly order: number;
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly quality: HtmlRasterRequest["quality"];
+  /** Optional span identity so consecutive sequential sub-segments retain live component instances. */
+  readonly spanKey?: string;
+  /** Lazy program producer invoked only when the job is actually scheduled to execute. */
+  readonly compileProgram: (signal: AbortSignal) => Promise<HtmlFrameRequest["program"]>;
+};
+
+export type HtmlRenderSegmentEvent = {
+  readonly scope: string;
+  readonly signature: string;
+  readonly status: HtmlRenderSegmentStatus;
+  readonly artifact?: HtmlRenderSegmentArtifact;
+  readonly diagnostic?: string;
+};
+
+/**
+ * Host-owned content-addressed closed-GOP MP4 segment store and preemptible idle render queue.
+ * Lives under ApplicationHost / LocalRenderRuntime (never inside ProjectHost or browser main thread).
+ */
+export interface HtmlRenderSegmentStore {
+  lookup(scope: string, signature: string): Promise<HtmlRenderSegmentArtifact | undefined>;
+  /** Acquire the shared top-priority export lock on the host hardware gate (preempts background work). */
+  beginExport?(): () => void;
+  /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */
+  renderImmediate(
+    job: Omit<HtmlRenderSegmentJob, "priority" | "order">,
+    signal?: AbortSignal,
+  ): Promise<HtmlRenderSegmentArtifact>;
+  /**
+   * Render a contiguous delivery span directly to an ephemeral file using the identical closed-GOP MP4
+   * bitstream spec, without writing into the preview segment cache store or triggering LRU eviction.
+   */
+  renderToFile?(
+    job: Omit<HtmlRenderSegmentJob, "priority" | "order">,
+    destination: string,
+    options?: {
+      readonly signal?: AbortSignal;
+      readonly onProgress?: (completedFrames: number) => void;
+    },
+  ): Promise<HtmlRenderSegmentArtifact>;
+  enqueue(job: HtmlRenderSegmentJob): Promise<HtmlRenderSegmentArtifact>;
+  cancel(scope: string, signature: string): void;
+  cancelScope(scope: string): void;
+  clearScope(scope: string): Promise<void>;
+  /** Update a session's foreground busy lease so background caching yields to live playback/scrubbing/edits. */
+  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void;
+  releaseForegroundLease(leaseId: string): void;
+  subscribe(listener: (event: HtmlRenderSegmentEvent) => void): () => void;
 }

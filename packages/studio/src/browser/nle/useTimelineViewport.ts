@@ -1,5 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import type { PlayheadClock } from "./playhead-clock.js";
 import { defaultMaxZoom, emptyTimelineMinZoom, timelineEndPadding, timelineStartPadding } from "./timelineGeometry.js";
 
 const zoomSteps = 31;
@@ -41,8 +42,8 @@ function contentWidth(width: number, frames: number, pixelsPerFrame: number): nu
 }
 
 export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, labelWidth: number, identity: string,
-  lastClipEnd: number, fps: number, { frame, playing, reveal }: {
-    readonly frame: number;
+  lastClipEnd: number, fps: number, { playheadClock, playing, reveal }: {
+    readonly playheadClock: PlayheadClock;
     readonly playing: boolean;
     readonly reveal: { readonly frame: number } | undefined;
   }) {
@@ -53,6 +54,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const applied = useRef<ZoomRequest>(undefined);
   const drawnLeft = useRef(request.left);
   const knownLeft = useRef(request.left);
+  const knownWidth = useRef(900);
   const follow = useRef<"paused" | "following" | "detached">("paused");
   const lastReveal = useRef(reveal);
   const [measured, setMeasured] = useState<{ request: ZoomRequest; viewport: TimelineViewport }>(() => ({
@@ -62,6 +64,8 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const observe = useCallback((element: HTMLDivElement, zoom: ZoomRequest) => {
     const viewport = { left: element.scrollLeft, top: element.scrollTop,
       width: Math.max(0, element.clientWidth - labelWidth), height: element.clientHeight };
+    knownWidth.current = viewport.width;
+    knownLeft.current = viewport.left;
     element.style.setProperty("--nle-timeline-content-left", `${viewport.left + labelWidth}px`);
     setMeasured(previous => previous.request === zoom && previous.viewport.left === viewport.left
       && previous.viewport.top === viewport.top && previous.viewport.width === viewport.width
@@ -176,11 +180,11 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     if (element === null || requested.current !== request) return;
     const width = element.clientWidth - labelWidth;
     if (width <= 0) return;
+    knownWidth.current = width;
     lastReveal.current = reveal;
-    // A native scroll can move the viewport before its scroll event is delivered.
     noticeHorizontalScroll(element);
     const left = element.scrollLeft;
-    const x = timelineStartPadding + (seek?.frame ?? frame) * request.zoom / fps;
+    const x = timelineStartPadding + (seek?.frame ?? playheadClock.read()) * request.zoom / fps;
     const visible = x >= left && x < left + width;
     if (playing) {
       if (follow.current === "paused") {
@@ -191,7 +195,28 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     } else if (visible) return;
     positionViewport(element, Math.max(0, x - width * .2));
     observe(element, request);
-  }, [scroller, frame, playing, reveal, request, fps, labelWidth, noticeHorizontalScroll, positionViewport, observe]);
+  }, [scroller, playheadClock, playing, reveal, request, fps, labelWidth, noticeHorizontalScroll, positionViewport, observe]);
+
+  // Follow the live playback clock directly without React re-renders or per-frame synchronous layout reads.
+  useEffect(() => {
+    if (!playing) return;
+    return playheadClock.subscribe(() => {
+      if (follow.current !== "following") return;
+      const element = scroller.current;
+      if (element === null || requested.current !== request) return;
+      const cachedWidth = knownWidth.current;
+      const x = timelineStartPadding + playheadClock.read() * request.zoom / fps;
+      if (cachedWidth > 0 && x < knownLeft.current + cachedWidth - 1) return;
+      const width = element.clientWidth - labelWidth;
+      if (width <= 0) return;
+      knownWidth.current = width;
+      noticeHorizontalScroll(element);
+      if (follow.current !== "following") return;
+      if (x < element.scrollLeft + width - 1) return;
+      positionViewport(element, Math.max(0, x - width * .2));
+      observe(element, request);
+    });
+  }, [playing, playheadClock, scroller, request, fps, labelWidth, noticeHorizontalScroll, positionViewport, observe]);
 
   const viewport = measured.request === request ? measured.viewport : { ...measured.viewport, left: request.left };
   useLayoutEffect(() => { drawnLeft.current = viewport.left; }, [viewport.left]);

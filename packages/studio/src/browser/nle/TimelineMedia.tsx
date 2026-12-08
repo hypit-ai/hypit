@@ -63,7 +63,8 @@ export function useTimelineMedia(
       return { composition, items };
     });
   }, [active, composition, previewSources]);
-  return { left, right, active, visible, retained: held?.composition === composition ? held.items : active };
+  const retained = held?.composition === composition ? held.items : active;
+  return useMemo(() => ({ left, right, active, visible, retained }), [left, right, active, visible, retained]);
 }
 
 function trimSourceTime(source: TemporalMap | undefined, start: ExactTemporalValue,
@@ -143,9 +144,12 @@ function TimelineAudio({ source, clock, generation, pixelsPerSecond, from, until
   </span>);
 }
 
-export function TimelineSourcePreview({ source, pictureItem, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true }: {
+const stampSize = 24;
+
+export function TimelineSourcePreview({ source, pictureItem, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true }: {
   readonly source: NleStudioTimelinePreview;
   readonly pictureItem: boolean;
+  readonly stamp?: boolean;
   readonly generation: number;
   readonly authored: { readonly startFrame: number; readonly durationFrames: number };
   readonly window: { readonly start: number; readonly duration: number };
@@ -234,6 +238,16 @@ export function TimelineSourcePreview({ source, pictureItem, generation, authore
     ? <TimelineAudio source={audio} clock={sample.clock} generation={generation} pixelsPerSecond={pixelsPerSecond}
         from={drawFrom} until={drawUntil} active={drawing} visible={visible}/>
     : undefined;
+  const stampAt = useCallback(() => range?.start ?? exactTemporalZero(), [range]);
+  if (stamp) {
+    if (picture === undefined) return null;
+    return <span className="nle-clip-stamp" aria-hidden="true">
+      <SourceFilmstrip className="nle-clip-filmstrip" active={active} firstPicture={visible ? "visible" : "nearby"}
+        source={"target" in picture ? picture : { media: picture.media, generation, version: picture.version }}
+        sourceAt={stampAt} tileRatio={1} layout={{ width: stampSize, height: stampSize }}
+        timed={false} fit="contain" backdrop="none"/>
+    </span>;
+  }
   return <span ref={strip} className="nle-clip-media" aria-hidden="true"
     style={{ left: (origin - window.start) * frameWidth + drawFrom, width: stripWidth }}>
     {drawFrom < drawUntil && picture !== undefined && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} firstPicture={visible ? "visible" : "nearby"}

@@ -1,4 +1,19 @@
-/* Unified Studio Theme Tokens */
+/* ==========================================================================
+   Hypit Unified Studio Theme System (Parameterized & Decoupled)
+   --------------------------------------------------------------------------
+   Layer 1 · Primitives : Brand HSL + Warm Charcoal Darkroom & Light Paper
+   Layer 2 · Semantics  : Surfaces, Inks, Borders, Actions (decoupled!)
+   Layer 3 · Scopes     : Canvas & NLE workspace role mappings
+
+   Quick tuning guide (edit Layer 1 only):
+   - Brand color   : --brand-h (349 = favicon #E83F5F, 344 = logo #DE3C66)
+                     --brand-s, --brand-l-dark, --brand-l-light
+   - Black depth   : --dark-l-0 .. --dark-l-5 (lower = deeper obsidian)
+   - Surface warmth: --tone-s-dark (7% = hypit.ai warm charcoal, 0% = neutral)
+   - Primary CTA   : --action-primary-* (global) & --nle-action-primary-* (NLE)
+   - Logo accent   : --brand-logo-symbol (currentColor | var(--brand-fill))
+   ========================================================================== */
+
 @property --studio-theme-weight {
   syntax: "<percentage>";
   inherits: true;
@@ -6,6 +21,7 @@
 }
 
 :root {
+  /* ── Layout, Type & Motion Metrics ───────────────────────────────────── */
   --font-size-caption: 12px;
   --font-size-small: var(--font-size-caption);
   --font-size-body: 13px;
@@ -32,53 +48,249 @@
   --panel-padding: 16px;
   --scrollbar-size: 6px;
   --card-inset: 12px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --menu-item-height: 28px;
   --control-height: 32px;
   --control-compact-height: 28px;
   --panel-header-height: 40px;
   --dialog-header-height: 44px;
   --dialog-inset: 20px;
   --dialog-gap: var(--space-item);
+
+  /* ── Theme Polarity Driver (0% = Light, 100% = Dark) ─────────────────── */
   --studio-theme-weight: 0%;
-  /* Reverse foreground polarity near the middle of the surface fade. */
   --studio-theme-ink-weight: clamp(0%, calc((var(--studio-theme-weight) - 49%) * 50), 100%);
   color-scheme: light;
-  --control-focus: color-mix(in srgb, #686868, #9e9e9e var(--studio-theme-weight));
-  /* Pitch Black OLED + Leica Cinema Vermilion (Fill vs luminous Ink split) */
-  --brand-fill: color-mix(in srgb, #d4353f, #d4353f var(--studio-theme-weight));
-  --brand-fill-hover: color-mix(in srgb, #be2a33, #e4434d var(--studio-theme-weight));
-  --pink: color-mix(in srgb, #d4353f, #f56b73 var(--studio-theme-weight));
-  --pink-hover: color-mix(in srgb, #be2a33, #ff8188 var(--studio-theme-weight));
-  --pink-soft: color-mix(in srgb, #fdecee, rgba(212, 53, 63, .16) var(--studio-theme-weight));
-  --pink-wash: color-mix(in srgb, #fff7f8, rgba(212, 53, 63, .08) var(--studio-theme-weight));
-  --bg: color-mix(in srgb, #f5f5f5, #040404 var(--studio-theme-weight));
-  --neutral-bg: color-mix(in srgb, #f5f5f5, #040404 var(--studio-theme-weight));
-  --new-tab-bg: var(--neutral-bg);
-  --surface: color-mix(in srgb, #ffffff, #0d0d0d var(--studio-theme-weight));
-  --popover: color-mix(in srgb, #ffffff, #141414 var(--studio-theme-weight));
-  --control-bg: color-mix(in srgb, #efefef, #141414 var(--studio-theme-weight));
-  --message-bg: color-mix(in srgb, #efefef, #171717 var(--studio-theme-weight));
-  --titlebar: color-mix(in srgb, #f5f5f5, #040404 var(--studio-theme-weight));
+
+  /* ══════════════════════════════════════════════════════════════════════
+     LAYER 1 · PRIMITIVES (Single Source of Truth)
+     ══════════════════════════════════════════════════════════════════════ */
+
+  /* 1A. Brand Accent — Hypit Favicon Cherry-Rose (#E83F5F) */
+  --brand-h: 349;
+  --brand-s: 79%;
+  --brand-l-light: 51%;
+  --brand-l-dark: 58%;
+  --brand-light: hsl(var(--brand-h) var(--brand-s) var(--brand-l-light));
+  --brand-dark: hsl(var(--brand-h) var(--brand-s) var(--brand-l-dark));
+  --brand-hover-light: hsl(var(--brand-h) var(--brand-s) calc(var(--brand-l-light) - 6%));
+  --brand-hover-dark: hsl(var(--brand-h) calc(var(--brand-s) + 6%) calc(var(--brand-l-dark) + 5%));
+  --brand-high-dark: hsl(var(--brand-h) calc(var(--brand-s) + 4%) calc(var(--brand-l-dark) + 10%));
+  --brand-low-dark: hsl(var(--brand-h) var(--brand-s) calc(var(--brand-l-dark) - 12%));
+
+  /* 1B. Neutral Surface Tint — Warm Charcoal Darkroom, Crisp Gallery Paper Light */
+  --tone-h: var(--brand-h);
+  --tone-s-dark: 7%;
+  --tone-s-light: 2%;
+
+  /* 1C. Darkroom Tonal Ladder (calibrates Home, Settings, NLE & Canvas) */
+  --dark-l-0: 4.2%;   /* #0C0A0B · Deep stage well / NLE backdrop / media recess */
+  --dark-l-1: 5.5%;   /* #0F0D0E · Primary app canvas (aligned with hypit.ai) */
+  --dark-l-2: 8.4%;   /* #171415 · Cards & NLE panels */
+  --dark-l-3: 11.4%;  /* #1F1B1D · Controls, popovers & panel headers */
+  --dark-l-4: 15.0%;  /* #282426 · Hover & selected surfaces */
+  --dark-l-5: 19.2%;  /* #332E30 · Pressed & active tab surfaces */
+
+  --dark-0: hsl(var(--tone-h) var(--tone-s-dark) var(--dark-l-0));
+  --dark-1: hsl(var(--tone-h) var(--tone-s-dark) var(--dark-l-1));
+  --dark-2: hsl(var(--tone-h) var(--tone-s-dark) var(--dark-l-2));
+  --dark-3: hsl(var(--tone-h) 6% var(--dark-l-3));
+  --dark-4: hsl(var(--tone-h) 5% var(--dark-l-4));
+  --dark-5: hsl(var(--tone-h) 5% var(--dark-l-5));
+  --dark-ink-1: hsl(var(--tone-h) 16% 95%);  /* #F4EFF1 · Pearl-white (matches #EEE7EC) */
+  --dark-ink-2: hsl(var(--tone-h) 5% 68%);   /* #B2AAAD · Secondary ink */
+  --dark-ink-3: hsl(var(--tone-h) 4% 49%);   /* #827B7E · Muted ink */
+  --dark-border-faint: rgb(255 245 248 / 6.5%);
+  --dark-border: rgb(255 245 248 / 9.5%);
+  --dark-border-strong: rgb(255 245 248 / 18%);
+
+  /* 1D. Light Gallery Paper Tonal Ladder (matches logo-line-light.svg #272328) */
+  --light-0: hsl(var(--tone-h) var(--tone-s-light) 93.5%);  /* Recessed stage well & media backdrop */
+  --light-1: hsl(var(--tone-h) var(--tone-s-light) 97.2%);  /* Primary app & canvas backdrop */
+  --light-2: #ffffff;                                       /* Primary cards, panels & floating popovers */
+  --light-3: hsl(var(--tone-h) var(--tone-s-light) 95.2%);  /* Subtle control & pill fills on white cards */
+  --light-4: hsl(var(--tone-h) var(--tone-s-light) 91.0%);  /* Solid emphasized surface */
+  --light-5: hsl(var(--tone-h) var(--tone-s-light) 86.5%);  /* Solid pressed surface */
+  --light-ink-1: hsl(var(--tone-h) 6% 11%);
+  --light-ink-2: hsl(var(--tone-h) 3% 36%);
+  --light-ink-3: hsl(var(--tone-h) 2% 52%);
+  --light-border-faint: rgb(24 16 20 / 6%);
+  --light-border: rgb(24 16 20 / 9.5%);
+  --light-border-strong: rgb(24 16 20 / 18%);
+
+  /* ══════════════════════════════════════════════════════════════════════
+     LAYER 2 · SEMANTIC ROLES (Derived & Decoupled)
+     ══════════════════════════════════════════════════════════════════════ */
+
+  /* 2A. Brand Signature Tokens (never drifts to washed-out pink) */
+  --brand-fill: color-mix(in srgb, var(--brand-light), var(--brand-dark) var(--studio-theme-weight));
+  --brand-fill-hover: color-mix(in srgb, var(--brand-hover-light), var(--brand-hover-dark) var(--studio-theme-weight));
+  --brand-ink: var(--brand-fill);
+  --brand-soft: color-mix(in srgb, var(--brand-fill) 14%, transparent);
+  --brand-wash: color-mix(in srgb, var(--brand-fill) 7.5%, transparent);
+  --brand-glow: color-mix(in srgb, var(--brand-fill) 32%, transparent);
+
+  /* Brand logo accent policy (flip --brand-logo-symbol to var(--brand-fill) for official 2-tone lockup) */
+  --brand-logo-symbol: currentColor;
+  --brand-logo-dot: var(--brand-fill);
+
+  /* Legacy accent alias kept aligned to Brand Signature for precision indicators */
+  --pink: var(--brand-ink);
+  --pink-hover: var(--brand-fill-hover);
+  --pink-soft: var(--brand-soft);
+  --pink-wash: var(--brand-wash);
+
+  /* 2B. Primary Action Tokens (decoupled from Brand so CTA strategy is a 1-block toggle) */
+  --action-primary-bg: var(--brand-fill);
+  --action-primary-hover: var(--brand-fill-hover);
+  --action-primary-ink: #ffffff;
+
+  /* NLE calm-deck overrides: pearl-white primary CTA & chrome, cherry-rose precision indicators */
+  --nle-action-primary-bg: var(--text);
+  --nle-action-primary-hover: color-mix(in srgb, var(--text) 88%, var(--bg));
+  --nle-action-primary-ink: var(--bg-well);
+  --nle-active-ink: var(--text);
+  --nle-indicator: var(--brand-fill);
+
+  /* 2C. Surface & Elevation Roles (Physical Height Decoupled from Control Fill)
+     - --bg-well          : Recessed wells, media frames, timeline tracks
+     - --bg               : Primary app & canvas backdrop
+     - --surface          : Primary cards, panels & Composer
+     - --surface-floating : Floating overlays (menus, popovers, dropdowns) — pure white in light, +1 step in dark
+     - --surface-elevated : Subtle inner control fills & secondary panels on cards */
+  --bg-well: color-mix(in srgb, var(--light-0), var(--dark-0) var(--studio-theme-weight));
+  --bg: color-mix(in srgb, var(--light-1), var(--dark-1) var(--studio-theme-weight));
+  --neutral-bg: var(--bg);
+  --new-tab-bg: var(--bg);
+  --surface: color-mix(in srgb, var(--light-2), var(--dark-2) var(--studio-theme-weight));
+  --surface-floating: color-mix(in srgb, var(--light-2), var(--dark-3) var(--studio-theme-weight));
+  --surface-elevated: color-mix(in srgb, var(--light-3), var(--dark-3) var(--studio-theme-weight));
+  --popover: var(--surface-floating);
+  --control-bg: var(--surface-elevated);
+  --message-bg: var(--surface-floating);
+  --titlebar: color-mix(in srgb, var(--light-1), var(--dark-2) var(--studio-theme-weight));
   --sidebar: var(--titlebar);
-  --rail: color-mix(in srgb, rgba(248, 248, 248, .92), rgba(13, 13, 13, .92) var(--studio-theme-weight));
-  --rail-base: color-mix(in srgb, #f5f5f5, #0b0b0b var(--studio-theme-weight));
-  --glass-highlight: color-mix(in srgb, rgba(255, 255, 255, .7), rgba(255, 255, 255, .035) var(--studio-theme-weight));
-  --selected: color-mix(in srgb, #e8e8e8, #1a1a1a var(--studio-theme-weight));
-  /* Hover fills like the selected state. */
-  --hover: var(--selected);
-  --tab-selected: color-mix(in srgb, #ffffff, #1d1d1d var(--studio-theme-weight));
-  --text: color-mix(in srgb, #141414, #f0f0f0 var(--studio-theme-ink-weight));
-  --muted: color-mix(in srgb, #747474, #888888 var(--studio-theme-weight));
-  --border: color-mix(in srgb, rgba(0, 0, 0, .07), rgba(255, 255, 255, .065) var(--studio-theme-weight));
-  --border-strong: color-mix(in srgb, rgba(0, 0, 0, .16), rgba(255, 255, 255, .13) var(--studio-theme-weight));
-  /* Thin edge on controls, cards and pills; translucent so it sits just off any fill. */
-  --border-faint: color-mix(in srgb, rgba(0, 0, 0, .06), rgba(255, 255, 255, .055) var(--studio-theme-weight));
-  --scrollbar: color-mix(in srgb, #cccccc, #2c2c2c var(--studio-theme-weight));
-  --disabled: color-mix(in srgb, #eeeeee, #121212 var(--studio-theme-weight));
-  --success: color-mix(in srgb, #2f855a, #68c196 var(--studio-theme-weight));
-  --error: color-mix(in srgb, #c8404b, #eb7f86 var(--studio-theme-weight));
-  --error-soft: color-mix(in srgb, #fff0f1, rgba(235, 127, 134, .14) var(--studio-theme-weight));
-  --shadow: 0 10px 32px color-mix(in srgb, rgba(0, 0, 0, .08), rgba(0, 0, 0, .55) var(--studio-theme-weight));
+  --rail: color-mix(in srgb, rgb(248 247 248 / 92%), rgb(19 16 17 / 92%) var(--studio-theme-weight));
+  --rail-base: var(--surface);
+  --glass-highlight: color-mix(in srgb, rgb(255 255 255 / 72%), rgb(255 245 248 / 4%) var(--studio-theme-weight));
+  /* Translucent interactive tints adapt cleanly over any surface (cards, backdrops, floating popovers). */
+  --hover: color-mix(in srgb, rgb(24 16 20 / 4.8%), rgb(255 245 248 / 6.5%) var(--studio-theme-weight));
+  --selected: color-mix(in srgb, rgb(24 16 20 / 8.2%), rgb(255 245 248 / 11%) var(--studio-theme-weight));
+  --pressed: color-mix(in srgb, rgb(24 16 20 / 12%), rgb(255 245 248 / 15.5%) var(--studio-theme-weight));
+  --tab-selected: var(--selected);
+  --disabled: color-mix(in srgb, var(--light-3), var(--dark-2) var(--studio-theme-weight));
+
+  /* 2D. Ink & Border Roles */
+  --text: color-mix(in srgb, var(--light-ink-1), var(--dark-ink-1) var(--studio-theme-ink-weight));
+  --text-secondary: color-mix(in srgb, var(--light-ink-2), var(--dark-ink-2) var(--studio-theme-weight));
+  --muted: color-mix(in srgb, var(--light-ink-3), var(--dark-ink-3) var(--studio-theme-weight));
+  --border-faint: color-mix(in srgb, var(--light-border-faint), var(--dark-border-faint) var(--studio-theme-weight));
+  --border: color-mix(in srgb, var(--light-border), var(--dark-border) var(--studio-theme-weight));
+  --border-strong: color-mix(in srgb, var(--light-border-strong), var(--dark-border-strong) var(--studio-theme-weight));
+  --control-focus: color-mix(in srgb, var(--light-ink-2), var(--dark-ink-2) var(--studio-theme-weight));
+  --scrollbar: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 18%) var(--studio-theme-weight));
+
+  /* 2E. Semantic Status & Shadows */
+  --success: color-mix(in srgb, #2f855a, #63c797 var(--studio-theme-weight));
+  --error: color-mix(in srgb, #c9364a, #f27486 var(--studio-theme-weight));
+  --error-soft: color-mix(in srgb, rgb(201 54 74 / 10%), rgb(242 116 134 / 14%) var(--studio-theme-weight));
+  --shadow-lg: 0 22px 68px color-mix(in srgb, rgb(0 0 0 / 14%), rgb(0 0 0 / 68%) var(--studio-theme-weight));
+  --shadow: 0 1px 3px color-mix(in srgb, rgb(0 0 0 / 5%), rgb(0 0 0 / 26%) var(--studio-theme-weight)),
+    0 12px 32px color-mix(in srgb, rgb(0 0 0 / 9%), rgb(0 0 0 / 54%) var(--studio-theme-weight));
+
+  /* 2F. NLE Timeline Semantic Palette (Content-Invariance Abstraction)
+     Shell chrome flips polarity (light paper <-> warm charcoal); timeline clip objects stay
+     visually invariant: rich mid-lightness solid fills + crisp white ink in BOTH light & dark.
+     - Media cards (picture / component / audio): neutral --nle-media-bg + dark-scrim white chip
+     - Audio waveform (bin / timeline / video audio-band / monitor / canvas): #398d9c (light) / #4fa6b5 (dark)
+     - 6 Borderless Solid Bars in 3 OKLCH quadrants (cherry-rose 355°–30° reserved for #E83F5F playhead):
+       · Words    : Warm Orange ( 58° ± 12° -> text 46°, subtitle 70°)
+       · Graphics : Emerald     (148° ± 12° -> sticker 136°, shape 160°)
+       · Post-FX  : Violet      (304° ± 12° -> effect 292°, filter 316°) */
+  --nle-fam-words-h: 58;
+  --nle-fam-graphics-h: 148;
+  --nle-fam-post-h: 304;
+  --nle-fam-spread-h: 12;
+
+  /* Light mode uses soft pastel fills while label chips stay invariant dark-scrim + white ink
+     (matching picture / component / audio cards across both themes). */
+  --nle-bar-l-light: 0.87;
+  --nle-bar-c-light: 0.082;
+  --nle-bar-dl-light: -0.03;
+  --nle-bar-l-dark: 0.50;
+  --nle-bar-c-dark: 0.125;
+  --nle-bar-dl-dark: 0.04;
+
+  /* Unified NLE Overlay Chip System (Timeline Cards + Bars + Media Bin Duration/Added/Status)
+     - Geometry & type are 100% shared: 14px height, 0 4px inset, 3px radius, 10px/500 tabular-nums.
+     - Ink polarity is 100% shared: deep charcoal on light, pearl-white on dark.
+     - Two glass densities (swap --nle-chip-bar-bg to var(--nle-chip-media-bg) to force 100% identical fills):
+       · Media overlay (bin thumbnails, video/component/audio cards, transitions): high-opacity frosted glass.
+       · Solid bar label (6 OKLCH bars): light frosted glass on light pastels, subtle lifted white tint on dark bars. */
+  --nle-chip-height: 14px;
+  --nle-chip-pad-x: 4px;
+  --nle-chip-radius: 3px;
+  --nle-chip-font-size: 10px;
+  --nle-chip-font-weight: 500;
+  --nle-chip-ink: color-mix(in srgb, #1c1a1e, #f4eff1 var(--studio-theme-ink-weight));
+
+  --nle-chip-media-bg: color-mix(in srgb, rgb(255 255 255 / 82%), rgb(14 12 13 / 68%) var(--studio-theme-weight));
+  --nle-chip-media-shadow:
+    0 0 0 0.5px color-mix(in srgb, rgb(24 16 20 / 12%), rgb(255 245 248 / 10%) var(--studio-theme-weight)),
+    0 1px 2px color-mix(in srgb, rgb(0 0 0 / 9%), rgb(0 0 0 / 26%) var(--studio-theme-weight));
+
+  --nle-chip-bar-bg: color-mix(in srgb, rgb(255 255 255 / 58%), rgb(255 255 255 / 15%) var(--studio-theme-weight));
+  --nle-chip-bar-shadow:
+    0 0 0 0.5px color-mix(in srgb, rgb(24 16 20 / 8%), transparent var(--studio-theme-weight));
+
+  /* Clip selection & trim handles (decoupled from body --text so light mode avoids harsh black) */
+  --nle-clip-selection: color-mix(in srgb, hsl(var(--tone-h) 6% 38%), var(--dark-ink-1) var(--studio-theme-weight));
+  --nle-trim-fill: color-mix(in srgb, #ffffff, var(--dark-ink-1) var(--studio-theme-weight));
+  --nle-trim-ring: color-mix(in srgb, rgb(32 24 28 / 40%), transparent var(--studio-theme-weight));
+  --nle-trim-shadow: color-mix(in srgb, rgb(0 0 0 / 18%), rgb(0 0 0 / 28%) var(--studio-theme-weight));
+
+  --nle-audio-wave-light: #398d9c;
+  --nle-audio-wave-on-dark: #4fa6b5;
+  --nle-audio-wave: color-mix(
+    in srgb,
+    var(--nle-audio-wave-light),
+    var(--nle-audio-wave-on-dark) var(--studio-theme-weight)
+  );
+  --nle-text-clip: color-mix(
+    in oklch,
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-words-h) - var(--nle-fam-spread-h))),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-words-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
+  --nle-subtitle-clip: color-mix(
+    in oklch,
+    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-words-h) + var(--nle-fam-spread-h))),
+    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-words-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
+  --nle-sticker-clip: color-mix(
+    in oklch,
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-graphics-h) - var(--nle-fam-spread-h))),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-graphics-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
+  --nle-shape-clip: color-mix(
+    in oklch,
+    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-graphics-h) + var(--nle-fam-spread-h))),
+    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-graphics-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
+  --nle-effect-clip: color-mix(
+    in oklch,
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-post-h) - var(--nle-fam-spread-h))),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-post-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
+  --nle-filter-clip: color-mix(
+    in oklch,
+    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-post-h) + var(--nle-fam-spread-h))),
+    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-post-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
+  );
 }
+
 :root[data-theme="dark"] {
   --studio-theme-weight: 100%;
   color-scheme: dark;
@@ -91,9 +303,13 @@
   transition: none !important;
 }
 
-/* Canvas Workspace surface & node palette (scoped to avoid overriding NLE tokens) */
-.canvas-workspace-host {
-  /* Typography scale aligned with NLE Studio */
+/* ════════════════════════════════════════════════════════════════════════
+   LAYER 3 · CANVAS WORKSPACE SCOPE (Canvas-Only Tokens; Shared Surface/Ink/
+   Interactive Tokens Inherit Directly from :root So Portals Always Match)
+   ════════════════════════════════════════════════════════════════════════ */
+
+.canvas-workspace-host,
+.canvas-dialog {
   --font-size-badge: 11px;
   --font-size-caption: 12px;
   --font-size-body: 13px;
@@ -102,109 +318,59 @@
   --line-height-ui: 1.5;
   --line-height-label: 1.4;
 
-  /* Spacing & radii */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
   --radius-panel: 18px;
 
-  /* Component metrics */
   --control-height: 32px;
   --control-compact-height: 30px;
-  --menu-item-height: 30px;
   --panel-header-height: 40px;
   --scrollbar-size: 6px;
 
-  /* Motion */
-  --ease-soft: cubic-bezier(.4, 0, .2, 1);
-
-  /* Light theme — pure neutral surfaces, accent reserved for flow & primary CTA */
-  color-scheme: light;
-  --bg: #ffffff;
-  --card-bg: #f5f5f5;
-  --surface: #ffffff;
-  --hover: #f2f2f2;
-  --selected: #e8e8e8;
-  --pressed: #dedede;
-  --text: #1f1f1f;
-  --text-secondary: #595959;
-  --muted: #8a8a8a;
-  --border: rgb(0 0 0 / 8%);
-  --border-faint: rgb(0 0 0 / 8%);
-  --border-strong: rgb(0 0 0 / 16%);
-  --node-frame-hover: rgb(0 0 0 / 22%);
-  --node-frame-selected: rgb(0 0 0 / 44%);
-  --canvas-dot: rgb(0 0 0 / 15%);
-  --media-scrim: rgb(16 16 16 / 74%);
-  --media-scrim-strong: rgb(16 16 16 / 86%);
-  --media-scrim-text: #f3f3f3;
-  --canvas-media-bg: #ededed;
-  --canvas-alpha-checker: #dfdfdf;
-  --media-waveform: #398d9c;
-  --folder-back: #dfe3e8;
-  --folder-face: #eef1f5;
+  --card-bg: var(--bg-well);
+  --node-frame-hover: rgb(24 16 20 / 22%);
+  --node-frame-selected: rgb(24 16 20 / 46%);
+  --canvas-dot: hsl(var(--tone-h) 2% 78%);
+  --media-scrim: rgb(14 11 12 / 74%);
+  --media-scrim-strong: rgb(14 11 12 / 86%);
+  --media-scrim-text: #f4eff1;
+  --canvas-media-bg: var(--bg-well);
+  --canvas-alpha-checker: var(--light-4);
+  --media-waveform: var(--nle-audio-wave);
+  --folder-back: #e6e4e5;
+  --folder-face: #f3f1f2;
   --folder-lip: #ffffff;
 
-  --accent: #d4353f;
-  --accent-hover: #be2a33;
-  --accent-high: #f56b73;
-  --accent-low: #a82029;
-  --accent-glow: rgb(212 53 63 / 28%);
-  --accent-soft: #fdecee;
-
-  --success: #358362;
-  --error: #c8444d;
-  --error-soft: #fff1f2;
+  --accent: var(--brand-fill);
+  --accent-hover: var(--brand-fill-hover);
+  --accent-high: var(--brand-high-dark);
+  --accent-low: var(--brand-low-dark);
+  --accent-glow: color-mix(in srgb, var(--brand-fill) 28%, transparent);
+  --accent-soft: color-mix(in srgb, var(--brand-fill) 12%, transparent);
 
   --shadow-sm: 0 4px 16px rgb(0 0 0 / 8%);
   --shadow-md: 0 12px 36px rgb(0 0 0 / 12%);
   --shadow-lg: 0 20px 64px rgb(0 0 0 / 16%);
 }
 
-:root[data-theme="dark"] .canvas-workspace-host {
-  color-scheme: dark;
-  --bg: #040404;
-  --card-bg: #0d0d0d;
-  --surface: #121212;
-  --hover: #1a1a1a;
-  --selected: #212121;
-  --pressed: #282828;
-  --text: #f0f0f0;
-  --text-secondary: #a0a0a0;
-  --muted: #767676;
-  --border: rgb(255 255 255 / 6.5%);
-  --border-faint: rgb(255 255 255 / 5.5%);
-  --border-strong: rgb(255 255 255 / 13%);
-  --node-frame-hover: rgb(255 255 255 / 20%);
-  --node-frame-selected: rgb(255 255 255 / 44%);
-  --canvas-dot: rgb(255 255 255 / 12%);
-  --media-scrim: rgb(4 4 4 / 80%);
-  --media-scrim-strong: rgb(4 4 4 / 92%);
-  --media-scrim-text: #f0f0f0;
-  --canvas-media-bg: #080808;
-  --canvas-alpha-checker: #161616;
-  --media-waveform: #4fa6b5;
-  --folder-back: #1d2024;
-  --folder-face: #262a30;
-  --folder-lip: rgb(255 255 255 / 12%);
+:root[data-theme="dark"] :is(.canvas-workspace-host, .canvas-dialog) {
+  --node-frame-hover: rgb(255 245 248 / 22%);
+  --node-frame-selected: rgb(255 245 248 / 48%);
+  --canvas-dot: hsl(var(--tone-h) 4% 18%);
+  --media-scrim: rgb(11 9 10 / 78%);
+  --media-scrim-strong: rgb(11 9 10 / 90%);
+  --media-scrim-text: var(--dark-ink-1);
+  --canvas-alpha-checker: var(--dark-2);
+  --folder-back: var(--dark-2);
+  --folder-face: var(--dark-3);
+  --folder-lip: rgb(255 245 248 / 14%);
 
-  --accent: #d4353f;
-  --accent-hover: #e4434d;
-  --accent-high: #f56b73;
-  --accent-low: #a82029;
-  --accent-glow: rgb(212 53 63 / 34%);
-  --accent-soft: rgb(212 53 63 / 16%);
+  --accent-glow: color-mix(in srgb, var(--brand-fill) 34%, transparent);
+  --accent-soft: color-mix(in srgb, var(--brand-fill) 16%, transparent);
 
-  --success: #79bea1;
-  --error: #e78389;
-  --error-soft: #352026;
-
-  --shadow-sm: 0 4px 18px rgb(0 0 0 / 32%);
-  --shadow-md: 0 14px 42px rgb(0 0 0 / 46%);
-  --shadow-lg: 0 22px 68px rgb(0 0 0 / 56%);
+  --shadow-sm: 0 4px 18px rgb(0 0 0 / 42%);
+  --shadow-md: 0 14px 44px rgb(0 0 0 / 56%);
+  --shadow-lg: 0 24px 72px rgb(0 0 0 / 68%);
 }

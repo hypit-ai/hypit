@@ -13,8 +13,6 @@ export type ProjectHostContext = {
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
-  /** Optional OS-cache directory allocated for this project's rebuildable L2 picture preview cache. */
-  readonly pictureCacheDirectory?: string;
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
 };
@@ -39,8 +37,7 @@ export type ProjectHostEvent =
     }
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
-  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
-  | { readonly kind: "picture.cache"; readonly invalidated: readonly ["picture-cache"]; readonly composition?: string };
+  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 
@@ -61,7 +58,6 @@ export class ProjectHost {
   readonly assets: ProjectAssetService;
   readonly files: ProjectFiles;
   readonly resources: ProjectResourceGateway;
-  readonly pictureCacheDirectory?: string;
   readonly #initialExecutionClients: readonly ProjectExecutionClient[];
   readonly #executionClients = new Map<string, ProjectExecutionClient>();
   readonly #discoverExecutionClients: ProjectExecutionDiscovery | undefined;
@@ -95,7 +91,6 @@ export class ProjectHost {
     this.assets = options.assets;
     this.files = options.files;
     this.resources = options.resources;
-    if (options.pictureCacheDirectory !== undefined) this.pictureCacheDirectory = options.pictureCacheDirectory;
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;
     this.#observeCanonicalFiles = options.observeCanonicalFiles;
@@ -161,16 +156,6 @@ export class ProjectHost {
       canonicalFiles,
       media,
     };
-  }
-
-  /** Broadcasts a rebuildable preview-cache update for all Surfaces attached to this ProjectHost. */
-  emitPictureCache(composition?: string): void {
-    if (this.#closePromise !== undefined) return;
-    this.#emit({
-      kind: "picture.cache",
-      invalidated: ["picture-cache"],
-      ...(composition === undefined ? {} : { composition }),
-    });
   }
 
   executionClient(environment: string): ProjectExecutionClient | undefined {

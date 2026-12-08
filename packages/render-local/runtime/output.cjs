@@ -96,9 +96,29 @@ ipcRenderer.on("hypit-configure", async (_event, input) => {
     if (!sdr) throw Error("GPU encoder received an unsupported picture requirement");
     options = { ...input, frameBytes: input.width * input.height * 4 };
     options.encodeCapacity = Math.max(1, Math.min(8, Math.floor(input.maxPendingBytes / options.frameBytes)));
-    const config = { codec: "avc1.640034", width: input.width, height: input.height, bitrate: input.bitrate,
-      framerate: input.fps, latencyMode: "quality", hardwareAcceleration: "prefer-hardware", avc: { format: "annexb" } };
-    if (!(await VideoEncoder.isConfigSupported(config)).supported)
+    const pixels = input.width * input.height;
+    const isWindows = process.platform === "win32";
+    const codecCandidates = pixels <= 1920 * 1080
+      ? (input.fps <= 30.5
+        ? ["avc1.640028", "avc1.64002a", "avc1.640032", "avc1.640034", "avc1.4d4028", "avc1.42e028"]
+        : ["avc1.64002a", "avc1.640032", "avc1.640034", "avc1.4d402a"])
+      : ["avc1.640033", "avc1.640034", "avc1.640032", "avc1.4d4033"];
+    // Windows MediaFoundation/NVENC encoders frequently emit B-frames in "quality" mode,
+    // which violates display-order Annex-B output; prefer "realtime" on Windows first.
+    const latencyModes = isWindows ? ["realtime", "quality"] : ["quality", "realtime"];
+    let config;
+    for (const latencyMode of latencyModes) {
+      for (const codec of codecCandidates) {
+        const candidate = { codec, width: input.width, height: input.height, bitrate: input.bitrate,
+          framerate: input.fps, latencyMode, hardwareAcceleration: "prefer-hardware", avc: { format: "annexb" } };
+        if ((await VideoEncoder.isConfigSupported(candidate)).supported) {
+          config = candidate;
+          break;
+        }
+      }
+      if (config) break;
+    }
+    if (!config)
       throw Error("The selected Electron/GPU does not support the requested H.264 encoding configuration");
     canvas = new OffscreenCanvas(input.width, input.height);
     context = canvas.getContext("2d", { alpha: false, colorSpace: "srgb" });

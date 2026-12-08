@@ -119,7 +119,7 @@ export function parseHypiHubProfile(raw: unknown): HypiHubAccountProfile {
   const email = firstString(nested.email, root.email);
   const name = firstString(nested.display_name, nested.displayName, nested.name, nested.username, nested.nickname, email) ?? "Hypit User";
   const id = firstString(nested.id, nested.sub, nested.user_id, root.id);
-  const avatarUrl = firstString(nested.avatar_url, nested.avatarUrl, nested.picture, root.avatar_url);
+  const avatarUrl = firstString(nested.avatar, nested.avatar_url, nested.avatarUrl, nested.picture, root.avatar, root.avatar_url);
   return {
     ...(id === undefined ? {} : { id }),
     name,

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -161,7 +161,10 @@ export function openNodeHypitApplication(
     bundledPackages,
     catalogUrl: () => state.settings().registryUrl,
   });
-  const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime(options.localHtmlVideo ?? {});
+  const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
+    ...(options.localHtmlVideo ?? {}),
+    segmentCacheRoot: join(cacheRoot, "render-segments"),
+  });
   const video = renderRuntime.video;
   return openApplicationHost({
     state,
@@ -177,10 +180,6 @@ export function openNodeHypitApplication(
         const id = state.projectByRoot(root)?.id;
         return id === undefined ? undefined : join(cacheRoot, "media-proxies", id);
       },
-      pictureCacheDirectory: root => {
-        const id = state.projectByRoot(root)?.id;
-        return id === undefined ? undefined : join(cacheRoot, "preview", id);
-      },
       mediaProxyExecutor: {
         generate: generation => renderRuntime.generateMediaProxy(generation),
         close: async () => {},
@@ -190,6 +189,11 @@ export function openNodeHypitApplication(
     products: [createNleStudioProductProvider({
       deliveryExecutor: video,
       frameExecutor: video,
+      ...(renderRuntime.segmentStore === undefined ? {} : {
+        segmentStore: renderRuntime.segmentStore,
+        segmentScope: project => state.projectByRoot(project.boundary.root)?.id
+          ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
+      }),
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
     }), createCanvasStudioProductProvider({

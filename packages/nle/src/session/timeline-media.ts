@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ProjectMediaCatalog } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
+import { acceptsNleMediaTrackRole, isNleVisualComponentTrackRole, nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
   type NleComposition, type NlePresentItem, type NleProject } from "../index.js";
 import { compareExactTemporalValues, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
@@ -46,8 +46,9 @@ export function timelinePreviewSources(
   };
   const result: [string, NleStudioTimelinePreview][] = [];
   for (const track of composition.tracks) {
-    const pictureRole = acceptsNleMediaTrackRole(track.role);
-    if (!pictureRole && track.role !== "audio") continue;
+    const pictureMediaRole = acceptsNleMediaTrackRole(track.role);
+    const visualComponentRole = isNleVisualComponentTrackRole(track.role);
+    if (!pictureMediaRole && !visualComponentRole && track.role !== "audio") continue;
     for (const item of track.items) {
       if (item.kind !== "present") continue;
       if (item.source === "composition") {
@@ -68,7 +69,7 @@ export function timelinePreviewSources(
         }]);
         continue;
       }
-      if (item.source === "component" && options.renderedPicture && pictureRole && item.picture !== undefined) {
+      if (item.source === "component" && options.renderedPicture && visualComponentRole && item.picture !== undefined) {
         const target = { kind: "component", composition: composition.id, item: item.id } as const;
         result.push([item.id, { start: item.start, picture: { target,
           version: renderedPreviewVersion(options.revision, catalog.generation, options.fileGeneration, target),

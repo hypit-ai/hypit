@@ -1,12 +1,11 @@
 import type { NleDraftRequest } from "../surface/index.js";
 import type { NleStudioDraftResponse } from "./protocol.js";
-export { ProjectPictureCache, projectPictureCache, type PictureCacheEntryMeta, type PictureCacheLookupHit, type PictureCacheLookupQuery, type PictureCachePutInput } from "./picture-cache.js";
 import { mediaFileLabel } from "./media-label.js";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
-import type { HtmlFrameExecutor, HtmlVideoExecutor } from "@hypit/picture-program/video";
+import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor } from "@hypit/picture-program/video";
 import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
@@ -97,7 +96,6 @@ import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
 import { planMatteBinding, projectRelationSources } from "./relation-sources.js";
 import { planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
-import { NleStudioPreview } from "./preview.js";
 import { NleStudioProgramme } from "./programme.js";
 import type {
   NleStudioActionObservation,
@@ -121,6 +119,7 @@ import type {
   NleStudioOperation,
   NleStudioOperationReceipt,
   NleStudioPreviewProjection,
+  NleStudioRenderSegmentsProjection,
   NleStudioSpeedEdit,
   NleStudioStatus,
   NleStudioTimelineCutsProjection,
@@ -136,10 +135,22 @@ const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<
 const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
-function projectDeliveryService(project: ProjectHost, executor: HtmlVideoExecutor): NleDeliveryService {
+function projectDeliveryService(
+  project: ProjectHost,
+  executor: HtmlVideoExecutor,
+  segmentStore?: HtmlRenderSegmentStore,
+  segmentScope?: string,
+  mediaTools?: LocalMediaToolchainOptions,
+): NleDeliveryService {
   const existing = sharedDeliveryServices.get(project);
   if (existing !== undefined) return existing;
-  const service = openNleDeliveryService({ host: project, executor });
+  const service = openNleDeliveryService({
+    host: project,
+    executor,
+    ...(segmentStore === undefined ? {} : { segmentStore }),
+    ...(segmentScope === undefined ? {} : { segmentScope }),
+    ...(mediaTools === undefined ? {} : { mediaTools }),
+  });
   sharedDeliveryServices.set(project, service);
   return service;
 }
@@ -149,13 +160,14 @@ export type OpenNleStudioProductSessionOptions = {
   readonly document: string;
   readonly autoSave?: false | { readonly delayMs: number };
   readonly frameExecutor?: HtmlFrameExecutor;
-  readonly playbackExecutor?: HtmlVideoExecutor;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly mediaImport?: NleStudioMediaImportPort;
   readonly assertMediaUnused?: AssertMediaUnused;
   readonly delivery?: NleDeliveryService;
   /** True only when the session exclusively owns the delivery service lifetime (default false for shared project delivery). */
   readonly ownsDelivery?: boolean;
+  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentScope?: string;
 };
 
 export type NleStudioProductInput = {
@@ -209,7 +221,6 @@ export class NleStudioProductSession {
   readonly #surface: NleEditingSurface;
   readonly #autoSave: NleAutoSaveLease | undefined;
   #packages: NleStudioPackageBridge;
-  readonly #preview: NleStudioPreview | undefined;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
   readonly programme: NleStudioProgramme | undefined;
@@ -228,6 +239,8 @@ export class NleStudioProductSession {
   readonly #deliveryHandles = new Set<NleDeliveryActionHandle>();
   readonly #unsubscribeSurface: () => void;
   readonly #unsubscribeMedia: () => void;
+  readonly #unsubscribeSegments: (() => void) | undefined;
+  readonly #foregroundLeaseId = randomUUID();
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
@@ -250,12 +263,13 @@ export class NleStudioProductSession {
     packages: NleStudioPackageBridge;
     autoSave: OpenNleStudioProductSessionOptions["autoSave"];
     frameExecutor: HtmlFrameExecutor | undefined;
-    playbackExecutor: HtmlVideoExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
     mediaImport: NleStudioMediaImportPort | undefined;
     assertMediaUnused: AssertMediaUnused | undefined;
     delivery: NleDeliveryService | undefined;
     ownsDelivery: boolean;
+    segmentStore: HtmlRenderSegmentStore | undefined;
+    segmentScope: string | undefined;
   }) {
     this.#project = value.project;
     this.#context = value.context;
@@ -265,20 +279,20 @@ export class NleStudioProductSession {
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
     this.#packages = value.packages;
-    this.#preview = value.frameExecutor === undefined ? undefined : new NleStudioPreview({
-      host: value.project, document: value.projectDocument, frame: value.frameExecutor,
-      ...(value.playbackExecutor === undefined ? {} : { video: value.playbackExecutor }),
-      ...(value.mediaTools === undefined ? {} : { mediaTools: value.mediaTools }),
-      publish: action => this.#publishAction(action),
-    });
     this.programme = value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
         this.#fileGeneration += 1;
-        this.#preview?.invalidate();
         this.#emit({ scope: "product", kind: "preview.inputs-changed", status: this.#status(), invalidated: ["preview", "timeline", "inspector"] });
       }, () => {
         this.#emit({ scope: "product", kind: "preview.proxy-ready", status: this.#status(), invalidated: ["preview"] });
+      }, {
+        ...(value.segmentStore === undefined ? {} : { store: value.segmentStore }),
+        ...(value.segmentScope === undefined ? {} : { scope: value.segmentScope }),
       });
+    this.#unsubscribeSegments = this.programme?.segments.subscribe((composition, segments) => {
+      if (composition !== this.#editing.activeComposition) return;
+      this.#emit({ scope: "segment-cache", composition, segments });
+    });
     if (value.frameExecutor?.openCapture !== undefined) {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
         value.frameExecutor.openCapture.bind(value.frameExecutor), action => this.#publishAction(action),
@@ -297,7 +311,7 @@ export class NleStudioProductSession {
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
       if (change.kind !== "savepoint") {
         this.#updateEditingContext(this.#projectLease.service.snapshot().project);
-        this.#preview?.invalidate();
+        this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false, undefined, 1_200);
       }
       const invalidated: NleStudioInvalidation[] = change.kind === "savepoint" ? []
         : ["project", "timeline", "canvas", "inspector", "preview", "delivery"];
@@ -312,10 +326,6 @@ export class NleStudioProductSession {
       : acquireNleAutoSave(this.#context, this.#projectDocument, this.#projectLease.service, value.autoSave?.delayMs ?? 200,
         () => this.#emit({ scope: "product", kind: "document.persistence", status: this.#status(), invalidated: [] }));
     this.#unsubscribeMedia = this.#project.subscribe((event) => {
-      if (event.kind === "picture.cache") {
-        this.#emit({ scope: "project", kind: "picture.cache", status: this.#status(), invalidated: [] });
-        return;
-      }
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
         return;
@@ -332,7 +342,6 @@ export class NleStudioProductSession {
         this.#catalogTokens.clear();
         this.#catalogResources.clear();
         this.#fileGeneration += 1;
-        this.#preview?.invalidate();
         this.programme?.invalidateAudio();
         this.#emit({
           scope: "project",
@@ -346,7 +355,6 @@ export class NleStudioProductSession {
       if (event.kind !== "media.catalog") return;
       this.#programmeMediaGeneration = event.generation;
       this.programme?.invalidateAudio();
-      this.#preview?.invalidate();
       this.#emit({
         scope: "project",
         kind: "media.catalog",
@@ -385,12 +393,13 @@ export class NleStudioProductSession {
         packages,
         autoSave: options.autoSave,
         frameExecutor: options.frameExecutor,
-        playbackExecutor: options.playbackExecutor,
         mediaTools: options.mediaTools,
         mediaImport: options.mediaImport,
         assertMediaUnused: options.assertMediaUnused,
         delivery: options.delivery,
         ownsDelivery: options.ownsDelivery === true,
+        segmentStore: options.segmentStore,
+        segmentScope: options.segmentScope,
       });
     } catch (error) {
       projectLease.close();
@@ -556,8 +565,6 @@ export class NleStudioProductSession {
   resource(token: string): ProjectHostResourceResolution {
     this.#assertOpen();
     if (this.#mediaTokens.has(token) || this.#catalogTokens.has(token)) return this.#project.resources.resolve(token);
-    const preview = this.#preview?.resource(token);
-    if (preview !== undefined) return preview;
     const renderedPreview = this.#renderedPreviews?.resource(token);
     if (renderedPreview !== undefined) return renderedPreview;
     const renderedAudio = this.#renderedAudio?.resource(token);
@@ -593,7 +600,7 @@ export class NleStudioProductSession {
     const entries = [
       ...this.#packages.components.map<NleStudioCatalogEntry>(entry => ({
         kind: "component",
-        category: entry.role === "picture" ? "component" : entry.role,
+        category: entry.role,
         package: entry.package,
         offering: entry.id,
         title: entry.title,
@@ -833,7 +840,7 @@ export class NleStudioProductSession {
     const item = source?.item;
     if (source === undefined || !acceptsNleMediaTrackRole(source.track.role) || item?.kind !== "present" || !item.enabled
         || item.source !== "media" || item.picture === undefined) {
-      throw new Error("NLE Studio Freeze requires an enabled Media Picture on a picture or sticker Track.");
+      throw new Error("NLE Studio Freeze requires an enabled Media Picture on a picture Track.");
     }
     const group = composition.groups.find(group => group.items.includes(item.id));
     if (group !== undefined) {
@@ -985,7 +992,7 @@ export class NleStudioProductSession {
   }
 
   #previewProjection(): NleStudioPreviewProjection {
-    if (this.#preview === undefined || this.programme === undefined) return { state: "unavailable" };
+    if (this.programme === undefined) return { state: "unavailable" };
     const accepted = this.#projectLease.service.snapshot();
     const draft = this.#surface.draftSnapshot();
     const project = draft?.project ?? accepted.project;
@@ -999,8 +1006,7 @@ export class NleStudioProductSession {
         draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence },
         this.#previewEffective);
     if (programme === undefined) this.programme.clear();
-    return { state: "available", playback: this.#preview.playback, waveform: this.#preview.waveform,
-      generation: this.#preview.generation, ...(programme === undefined ? {} : { programme }) };
+    return { state: "available", ...(programme === undefined ? {} : { programme }) };
   }
 
   observeFonts(sources: readonly string[]) {
@@ -1245,6 +1251,7 @@ export class NleStudioProductSession {
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
     this.#assertOpen();
+    this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, request.kind === "begin" || request.kind === "replace", undefined, 1_200);
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
     let notify = false;
@@ -1315,7 +1322,7 @@ export class NleStudioProductSession {
       role?: NleTrack["role"],
     ) => {
       const target = input.target ?? (input.track === undefined ? undefined : { track: input.track });
-      // Without a Component role this places Media or a Composition, which sticker Tracks also carry.
+      // Without a Component role this places Media or a Composition on a picture Track.
       const placement = allocateTimelinePlacement(context, { medium, role: role ?? medium, target, start, duration: length,
         media: role === undefined && medium === "picture" });
       if (input.insertTracks === undefined) return placement;
@@ -1327,7 +1334,6 @@ export class NleStudioProductSession {
       if (!project.compositions.some(entry => entry.id === target)) throw new Error(`Unknown NLE Composition ${target}.`);
       this.#editing.activeComposition = target;
       this.#navigation = next;
-      this.#preview?.invalidate();
       return this.#sessionChange(operation.kind, ["timeline", "canvas", "inspector", "media", "preview"],
         { composition: target, frame });
     };
@@ -1739,13 +1745,6 @@ export class NleStudioProductSession {
     if (snapshot.revision !== request.expectedProjectRevision) {
       throw new NleEditingSurfaceRevisionConflict(request.expectedProjectRevision, snapshot.revision);
     }
-    if (request.kind !== "delivery") {
-      if (request.composition !== this.#editing.activeComposition) {
-        throw new Error(`NLE Studio preview targets inactive Composition ${request.composition}.`);
-      }
-      if (this.#preview === undefined) throw new Error("NLE Studio preview is unavailable.");
-      return this.#preview.start(request, snapshot.project, snapshot.project.editRate);
-    }
     if (this.#delivery === undefined) throw new Error("NLE Studio video delivery is unavailable.");
     const handle = await this.#delivery.start({
       document: this.#projectDocument, destination: request.destination, profile: request.profile, snapshot: snapshot.project,
@@ -1769,8 +1768,6 @@ export class NleStudioProductSession {
   observeAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
     if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.observe(handle));
-    const preview = this.#preview?.observe(handle);
-    if (preview !== undefined) return preview;
     const renderedPreview = this.#renderedPreviews?.observe(handle);
     if (renderedPreview !== undefined) return renderedPreview;
     const renderedAudio = this.#renderedAudio?.observe(handle);
@@ -1783,8 +1780,6 @@ export class NleStudioProductSession {
   cancelAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
     if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.cancel(handle));
-    const preview = this.#preview?.cancel(handle);
-    if (preview !== undefined) return preview;
     const renderedPreview = this.#renderedPreviews?.cancel(handle);
     if (renderedPreview !== undefined) return renderedPreview;
     const renderedAudio = this.#renderedAudio?.cancel(handle);
@@ -1828,6 +1823,47 @@ export class NleStudioProductSession {
     return this.#deliverySubscriptions.size > 0 || this.#projectLease.service.snapshot().dirty;
   }
 
+  observeSegments(): NleStudioRenderSegmentsProjection {
+    this.#assertOpen();
+    const composition = this.#editing.activeComposition;
+    return this.programme?.segments.projection(this.#projectDocument, composition)
+      ?? { composition, totalFrames: 0, revision: 0, segments: [] };
+  }
+
+  async updatePreviewLease(input: {
+    readonly busy?: boolean;
+    readonly playheadFrame?: number;
+    readonly cooldownMs?: number;
+    readonly slowFrame?: number;
+    readonly durationMs?: number;
+    readonly action?: "prerender" | "clear";
+  }): Promise<void> {
+    this.#assertOpen();
+    const coordinator = this.programme?.segments;
+    if (coordinator === undefined) return;
+    const composition = this.#editing.activeComposition;
+    if (input.action === "clear") {
+      await coordinator.clearCache();
+      return;
+    }
+    if (input.action === "prerender") {
+      coordinator.prerenderHeavySegments(this.#projectDocument, composition);
+      return;
+    }
+    if (input.busy !== undefined || input.playheadFrame !== undefined || input.cooldownMs !== undefined) {
+      coordinator.setForegroundBusy(
+        this.#foregroundLeaseId,
+        input.busy === true,
+        input.playheadFrame,
+        input.cooldownMs,
+      );
+    }
+    if (typeof input.slowFrame === "number" && Number.isFinite(input.slowFrame)
+      && typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
+      coordinator.reportSlowFrame(this.#projectDocument, composition, Math.floor(input.slowFrame), input.durationMs);
+    }
+  }
+
   async close(): Promise<void> {
     if (this.closed.aborted) return;
     await this.#autoSave?.flush();
@@ -1837,6 +1873,8 @@ export class NleStudioProductSession {
     this.#navigation = [];
     this.#unsubscribeSurface();
     this.#unsubscribeMedia();
+    this.#unsubscribeSegments?.();
+    this.programme?.segments.releaseForegroundLease(this.#foregroundLeaseId);
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();
     this.#deliveryHandles.clear();
@@ -1844,7 +1882,7 @@ export class NleStudioProductSession {
     this.#surface.close();
     if (this.#ownsDelivery) this.#delivery?.close();
     try {
-      await Promise.all([this.#preview?.close(), this.#renderedPreviews?.close(), this.#renderedAudio?.close(),
+      await Promise.all([this.#renderedPreviews?.close(), this.#renderedAudio?.close(),
         this.programme?.close(), this.#mediaViews?.close()]);
     }
     finally {
@@ -1880,6 +1918,8 @@ function productInput(value: unknown): NleStudioProductInput {
 export type NleStudioProductProviderOptions = {
   readonly frameExecutor?: HtmlFrameExecutor;
   readonly deliveryExecutor?: HtmlVideoExecutor;
+  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentScope?: (project: ProjectHost) => string;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly assertMediaUnused?: AssertMediaUnused;
 };
@@ -1917,16 +1957,19 @@ export function createNleStudioProductProvider(
           return { reference: result.reference };
         },
       };
-      const delivery = options.deliveryExecutor === undefined ? undefined : projectDeliveryService(project, options.deliveryExecutor);
+      const segmentScope = options.segmentScope?.(project);
+      const delivery = options.deliveryExecutor === undefined ? undefined
+        : projectDeliveryService(project, options.deliveryExecutor, options.segmentStore, segmentScope, options.mediaTools);
       return await openNleStudioProductSession({
         project,
         document: selected.document,
         ...(options.frameExecutor === undefined ? {} : { frameExecutor: options.frameExecutor }),
-        ...(options.deliveryExecutor === undefined ? {} : { playbackExecutor: options.deliveryExecutor }),
         mediaTools: options.mediaTools ?? {},
         ...(mediaImport === undefined ? {} : { mediaImport }),
         ...(options.assertMediaUnused === undefined ? {} : { assertMediaUnused: options.assertMediaUnused }),
         ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
+        ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
+        ...(segmentScope === undefined ? {} : { segmentScope }),
       });
     },
   };

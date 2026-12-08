@@ -19,7 +19,7 @@ const fadeDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 4 } } 
 const tierBoard = defineComponent({
   id: "tier-board",
   title: "评级榜单",
-  role: "picture",
+  role: "component",
   subcategory: "infographic",
   duration: 8,
   sourceTime: () => ({ kind: "timed" }),

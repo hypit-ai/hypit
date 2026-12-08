@@ -1,0 +1,102 @@
+[hidden] { display: none !important; }
+
+:where(button, input, select, textarea) {
+  font: inherit;
+  color: inherit;
+  -webkit-app-region: no-drag;
+}
+
+:where(button) {
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color .16s var(--ease-soft), color .16s var(--ease-soft), border-color .16s var(--ease-soft);
+}
+:where(button:disabled) { cursor: default; opacity: .45; }
+
+:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 1px solid var(--control-focus);
+  outline-offset: 2px;
+}
+
+:where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select, textarea) {
+  min-width: 0;
+  border: 1px solid var(--border-faint);
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--text);
+  transition: border-color .16s var(--ease-soft), background-color .16s var(--ease-soft);
+}
+:where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select) {
+  height: var(--control-height);
+  padding: 0 var(--control-inset);
+}
+:where(textarea) { padding: 8px var(--control-inset); resize: vertical; }
+:where(input::placeholder, textarea::placeholder) { color: var(--muted); }
+:where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), textarea, select):focus {
+  border-color: var(--control-focus);
+  outline: none;
+}
+:where(input:is([type="checkbox"], [type="radio"], [type="range"])) { accent-color: var(--pink); }
+
+:where(.button, .icon-button, .select-trigger, .studio-btn-primary, .studio-btn-secondary, .studio-btn-subtle) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-label);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-label);
+}
+
+:where(.button, .studio-btn-primary, .studio-btn-secondary, .studio-btn-subtle) {
+  min-height: var(--control-compact-height);
+  padding: 5px var(--control-compact-inset);
+  background: var(--control-bg);
+  color: var(--text);
+  white-space: nowrap;
+}
+:where(.studio-btn-secondary) { box-shadow: inset 0 0 0 1px var(--border-faint); }
+:where(:is(.button, .studio-btn-secondary):hover:not(:disabled)) { background: var(--hover); }
+:where(:is(.button, .studio-btn-secondary):active:not(:disabled)) { background: var(--pressed); }
+:where(.button.ghost, .studio-btn-subtle) { background: transparent; color: var(--muted); box-shadow: none; }
+:where(:is(.button.ghost, .studio-btn-subtle):hover:not(:disabled)) { background: var(--hover); color: var(--text); }
+:where(.button.primary, .studio-btn-primary) { background: var(--action-primary-bg); color: var(--action-primary-ink); box-shadow: none; }
+:where(:is(.button.primary, .studio-btn-primary):hover:not(:disabled)) { background: var(--action-primary-hover); }
+:where(.button.neutral-primary) { background: var(--text); color: var(--bg); box-shadow: none; }
+:where(:is(.button.neutral-primary):hover:not(:disabled)) { opacity: .9; }
+:where(.button.danger) { color: var(--error); background: var(--error-soft); box-shadow: none; }
+
+:where(.icon-button) {
+  flex: none;
+  width: var(--control-compact-height);
+  height: var(--control-compact-height);
+  padding: 0;
+  color: var(--muted);
+}
+:where(.icon-button:hover:not(:disabled)) { background: var(--hover); color: var(--text); }
+:where(.icon-button:active:not(:disabled)) { background: var(--pressed); }
+:where(.icon-button.selected) {
+  background: var(--selected);
+  color: var(--text);
+}
+
+.select-trigger {
+  justify-content: space-between;
+  width: 100%;
+  min-height: var(--control-height);
+  padding: 4px 10px;
+  background: var(--control-bg);
+  box-shadow: inset 0 0 0 1px var(--border-faint);
+  text-align: left;
+  font-size: var(--font-size-body);
+}
+.select-trigger:hover:not(:disabled) { background: var(--hover); }
+.select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-trigger > svg { flex: none; color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  button, input, select, textarea { transition: none; }
+}

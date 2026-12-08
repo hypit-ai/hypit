@@ -40,7 +40,7 @@ const pendingLimit = 8;
 const maxPositions = 24;
 const pageSamples = 120;
 const pageLimit = 12;
-const openPageLimit = 2;
+const openPageLimit = 1;
 const idleMs = 15_000;
 
 function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesPerSecond: bigint): SampleGrid {

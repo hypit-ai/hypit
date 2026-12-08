@@ -1,0 +1,420 @@
+import { createHash } from "node:crypto";
+import type { MediaResource } from "@hypit/media";
+import type { HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore, MeasureHtmlPictures } from "@hypit/picture-program/video";
+import { ProjectFileReads, type ProjectHost } from "@hypit/project";
+import type { TemporalRate } from "@hypit/temporal/algebra";
+import {
+  NleCompilationCache,
+  prepareNleCompilation,
+  type NleRenderSegmentDescriptor,
+  type NleRenderSegmentPlan,
+  type PreparedNleCompilation,
+} from "../delivery/index.js";
+import type { NleProject } from "../index.js";
+import type {
+  NleStudioRenderSegmentEntry,
+  NleStudioRenderSegmentsProjection,
+  NleStudioRenderSegmentStatus,
+} from "./protocol.js";
+
+const DEFAULT_BACKGROUND = "#15161b";
+const coordinatorByProject = new WeakMap<ProjectHost, ProjectSegmentCoordinator>();
+
+export type SegmentCoordinatorListener = (
+  composition: string,
+  projection: NleStudioRenderSegmentsProjection,
+) => void;
+
+type ActiveCompositionState = {
+  readonly documentPath: string;
+  readonly composition: string;
+  readonly snapshot: NleProject;
+  readonly rate: TemporalRate;
+  readonly compilation: PreparedNleCompilation;
+  readonly plan: NleRenderSegmentPlan;
+};
+
+/**
+ * ProjectHost-scoped singleton coordinating cut-aligned Lowered-IR segment plans,
+ * idle pre-rendering against ApplicationHost's LocalRenderRuntime, and out-of-band
+ * segment status fan-out to all attached Product Sessions on the same project.
+ */
+export class ProjectSegmentCoordinator {
+  readonly #host: ProjectHost;
+  readonly #compilationCache: NleCompilationCache;
+  readonly #store: HtmlRenderSegmentStore | undefined;
+  readonly #scope: string;
+  readonly #unsubscribeStore: (() => void) | undefined;
+  readonly #listeners = new Set<SegmentCoordinatorListener>();
+
+  readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
+  readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
+  readonly #runtimeHeavy = new Set<string>();
+  readonly #planAbortByKey = new Map<string, AbortController>();
+  #playheadFrame = 0;
+  #activeKey: string | undefined;
+  #revision = 0;
+  #notifyTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #pendingNotifyCompositions = new Set<string>();
+
+  constructor(
+    host: ProjectHost,
+    compilationCache: NleCompilationCache,
+    store: HtmlRenderSegmentStore | undefined,
+    scope?: string,
+  ) {
+    this.#host = host;
+    this.#compilationCache = compilationCache;
+    this.#store = store;
+    this.#scope = scope ?? createHash("sha256").update(host.boundary.root).digest("hex").slice(0, 16);
+    this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
+  }
+
+  get scope(): string {
+    return this.#scope;
+  }
+
+  get store(): HtmlRenderSegmentStore | undefined {
+    return this.#store;
+  }
+
+  subscribe(listener: SegmentCoordinatorListener): () => void {
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  setForegroundBusy(leaseId: string, busy: boolean, playheadFrame?: number, cooldownMs?: number): void {
+    if (playheadFrame !== undefined && Number.isFinite(playheadFrame)) {
+      this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
+    }
+    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs);
+    if (!busy && this.#activeKey !== undefined) {
+      const state = this.#states.get(this.#activeKey);
+      if (state !== undefined) this.#reprioritizeQueue(state);
+    }
+  }
+
+  releaseForegroundLease(leaseId: string): void {
+    this.#store?.releaseForegroundLease(leaseId);
+  }
+
+  /**
+   * Recompute the cut-aligned Lowered-IR SegmentPlan for a committed NLE snapshot.
+   * Uses pure Set diffing (oldSigs - newSigs -> cancel; newSigs -> disk probe + idle queue).
+   */
+  syncComposition(input: {
+    readonly documentPath: string;
+    readonly composition: string;
+    readonly snapshot: NleProject;
+    readonly rate: TemporalRate;
+    readonly canvas: { readonly width: number; readonly height: number };
+    readonly measurePictures?: MeasureHtmlPictures;
+  }): void {
+    const key = `${input.documentPath}\u0000${input.composition}`;
+    this.#activeKey = key;
+    this.#planAbortByKey.get(key)?.abort();
+    const controller = new AbortController();
+    this.#planAbortByKey.set(key, controller);
+
+    void (async () => {
+      try {
+        const compilation = await prepareNleCompilation({
+          host: this.#host,
+          document: input.documentPath,
+          snapshot: input.snapshot,
+          composition: input.composition,
+          signal: controller.signal,
+          fileReads: new ProjectFileReads(this.#host.files),
+          pictureOnly: true,
+          cache: this.#compilationCache,
+          measurePictures: input.measurePictures,
+        });
+        if (controller.signal.aborted) return;
+
+        const plan = compilation.planSegments({
+          composition: input.composition,
+          frameRate: input.rate,
+          canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_BACKGROUND },
+          quality: "standard",
+        });
+
+        const previous = this.#states.get(key);
+        const nextState: ActiveCompositionState = {
+          documentPath: input.documentPath,
+          composition: input.composition,
+          snapshot: input.snapshot,
+          rate: input.rate,
+          compilation,
+          plan,
+        };
+        this.#states.set(key, nextState);
+
+        // Cancel obsolete queued/active jobs via pure Set difference.
+        if (this.#store !== undefined && previous !== undefined) {
+          const activeSigs = new Set<string>();
+          for (const st of this.#states.values()) {
+            for (const seg of st.plan.segments) activeSigs.add(seg.signature);
+          }
+          for (const oldSeg of previous.plan.segments) {
+            if (!activeSigs.has(oldSeg.signature)) {
+              this.#store.cancel(this.#scope, oldSeg.signature);
+            }
+          }
+        }
+
+        // Probe disk store with bounded concurrency (16) and skip unpromoted `light` segments,
+        // so multi-hour plain videos incur 0 disk probes and multi-hour heavy timelines never hit EMFILE.
+        if (this.#store !== undefined) {
+          const candidates = plan.segments.filter(
+            seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
+          );
+          const concurrency = Math.min(16, candidates.length);
+          let cursor = 0;
+          await Promise.all(Array.from({ length: concurrency }, async () => {
+            while (!controller.signal.aborted) {
+              const seg = candidates[cursor++];
+              if (seg === undefined) break;
+              const hit = await this.#store!.lookup(this.#scope, seg.signature);
+              if (hit !== undefined && !controller.signal.aborted) {
+                this.#artifacts.set(seg.signature, hit);
+                this.#statusBySignature.set(seg.signature, "clean");
+              }
+            }
+          }));
+        }
+        if (controller.signal.aborted) return;
+
+        this.#enqueueEligible(nextState, false);
+        this.#scheduleNotify(input.composition);
+      } catch {
+        // Ignore aborted or invalid intermediate snapshots during rapid edits.
+      } finally {
+        if (this.#planAbortByKey.get(key) === controller) {
+          this.#planAbortByKey.delete(key);
+        }
+      }
+    })();
+  }
+
+  projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
+    const state = this.#states.get(`${documentPath}\u0000${composition}`);
+    if (state === undefined) {
+      return { composition, totalFrames: 0, revision: this.#revision, segments: [] };
+    }
+    const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map(seg => {
+      const artifact = this.#artifacts.get(seg.signature);
+      if (artifact !== undefined) {
+        return {
+          index: seg.index,
+          startFrame: seg.startFrame,
+          endFrameExclusive: seg.endFrameExclusive,
+          signature: seg.signature,
+          kind: seg.kind,
+          status: "clean",
+          url: `api/programme-segments/${seg.signature}.mp4`,
+        };
+      }
+      const tracked = this.#statusBySignature.get(seg.signature);
+      const status: NleStudioRenderSegmentStatus = tracked !== undefined
+        ? tracked
+        : this.#needsBackgroundCache(seg) ? "dirty" : "light";
+      return {
+        index: seg.index,
+        startFrame: seg.startFrame,
+        endFrameExclusive: seg.endFrameExclusive,
+        signature: seg.signature,
+        kind: seg.kind,
+        status,
+      };
+    });
+    return {
+      composition,
+      totalFrames: state.plan.totalFrames,
+      revision: this.#revision,
+      segments: entries,
+    };
+  }
+
+  async segmentResource(signature: string): Promise<MediaResource | undefined> {
+    const cached = this.#artifacts.get(signature);
+    if (cached !== undefined) return cached.resource;
+    if (this.#store === undefined) return undefined;
+    const hit = await this.#store.lookup(this.#scope, signature);
+    if (hit === undefined) return undefined;
+    this.#artifacts.set(signature, hit);
+    this.#statusBySignature.set(signature, "clean");
+    return hit.resource;
+  }
+
+  reportSlowFrame(documentPath: string, composition: string, frame: number, durationMs: number): void {
+    const state = this.#states.get(`${documentPath}\u0000${composition}`);
+    if (state === undefined) return;
+    const fps = state.rate.numerator / state.rate.denominator;
+    const budgetMs = 1000 / Math.max(1, fps);
+    if (durationMs <= budgetMs * 0.7) return;
+    const seg = state.plan.segments.find(s => frame >= s.startFrame && frame < s.endFrameExclusive);
+    if (seg === undefined || this.#artifacts.has(seg.signature)) return;
+    // Never auto-promote a long unfragmented plain video span into a background cache render on one slow frame.
+    const maxPromotableFrames = Math.max(1, Math.round(fps * 12));
+    if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
+    if (!this.#runtimeHeavy.has(seg.signature)) {
+      this.#runtimeHeavy.add(seg.signature);
+      this.#enqueueOne(state, seg, "playhead", 0);
+      this.#scheduleNotify(composition);
+    }
+  }
+
+  prerenderHeavySegments(documentPath: string, composition: string): void {
+    const state = this.#states.get(`${documentPath}\u0000${composition}`);
+    if (state === undefined) return;
+    this.#enqueueEligible(state, true);
+    this.#scheduleNotify(composition);
+  }
+
+  async clearCache(): Promise<void> {
+    this.#artifacts.clear();
+    this.#statusBySignature.clear();
+    this.#runtimeHeavy.clear();
+    await this.#store?.clearScope(this.#scope);
+    for (const state of this.#states.values()) {
+      this.#scheduleNotify(state.composition);
+    }
+  }
+
+  #needsBackgroundCache(seg: NleRenderSegmentDescriptor): boolean {
+    return seg.kind === "heavy" || this.#runtimeHeavy.has(seg.signature);
+  }
+
+  #reprioritizeQueue(state: ActiveCompositionState): void {
+    this.#enqueueEligible(state, false);
+  }
+
+  #enqueueEligible(state: ActiveCompositionState, includeStill: boolean): void {
+    if (this.#store === undefined) return;
+    const segments = state.plan.segments;
+    if (segments.length === 0) return;
+    let playheadIdx = segments.findIndex(s => this.#playheadFrame >= s.startFrame && this.#playheadFrame < s.endFrameExclusive);
+    if (playheadIdx < 0) playheadIdx = 0;
+
+    // For automatic idle pre-rendering on very long timelines, bound caching to a ±120s window around the playhead
+    // (manual prerenderHeavySegments queues across the full timeline).
+    const fps = Math.max(1, state.rate.numerator / state.rate.denominator);
+    const windowRadiusFrames = Math.round(120 * fps);
+
+    for (const seg of segments) {
+      if (this.#artifacts.has(seg.signature)) continue;
+      if (!this.#needsBackgroundCache(seg) && !(includeStill && seg.kind === "still")) continue;
+      if (!includeStill) {
+        const distFrames = this.#playheadFrame < seg.startFrame
+          ? seg.startFrame - this.#playheadFrame
+          : this.#playheadFrame >= seg.endFrameExclusive
+            ? this.#playheadFrame - seg.endFrameExclusive
+            : 0;
+        if (distFrames > windowRadiusFrames) continue;
+      }
+      let priority: HtmlRenderSegmentPriority;
+      let order: number;
+      if (seg.index === playheadIdx) {
+        priority = "playhead";
+        order = 0;
+      } else if (seg.index > playheadIdx) {
+        priority = "forward";
+        order = seg.index - playheadIdx;
+      } else {
+        priority = "backward";
+        order = playheadIdx - seg.index;
+      }
+      this.#enqueueOne(state, seg, priority, order);
+    }
+  }
+
+  #enqueueOne(
+    state: ActiveCompositionState,
+    seg: NleRenderSegmentDescriptor,
+    priority: HtmlRenderSegmentPriority,
+    order: number,
+  ): void {
+    if (this.#store === undefined) return;
+    const { plan, compilation } = state;
+    const frames = Array.from({ length: seg.frameCount }, (_, i) => seg.startFrame + i);
+    void this.#store.enqueue({
+      scope: this.#scope,
+      signature: seg.signature,
+      kind: seg.kind === "still" ? "still" : "video",
+      priority,
+      order,
+      width: plan.canvas.width,
+      height: plan.canvas.height,
+      frameCount: seg.frameCount,
+      frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
+      quality: plan.quality,
+      spanKey: seg.spanKey,
+      compileProgram: async signal => {
+        signal.throwIfAborted();
+        return compilation.compilePicture({
+          frameRate: plan.frameRate,
+          frames,
+          canvas: plan.canvas,
+        });
+      },
+    }).catch(() => undefined);
+  }
+
+  #onStoreEvent(event: HtmlRenderSegmentEvent): void {
+    if (event.scope !== this.#scope) return;
+    if (event.status === "clean" && event.artifact !== undefined) {
+      this.#artifacts.set(event.signature, event.artifact);
+    }
+    this.#statusBySignature.set(event.signature, event.status);
+    for (const state of this.#states.values()) {
+      if (state.plan.segments.some(seg => seg.signature === event.signature)) {
+        this.#scheduleNotify(state.composition);
+      }
+    }
+  }
+
+  #scheduleNotify(composition: string): void {
+    this.#revision += 1;
+    this.#pendingNotifyCompositions.add(composition);
+    if (this.#notifyTimer !== undefined) return;
+    this.#notifyTimer = setTimeout(() => {
+      this.#notifyTimer = undefined;
+      const comps = [...this.#pendingNotifyCompositions];
+      this.#pendingNotifyCompositions.clear();
+      for (const comp of comps) {
+        const state = [...this.#states.values()].find(s => s.composition === comp);
+        if (state === undefined) continue;
+        const proj = this.projection(state.documentPath, comp);
+        for (const listener of this.#listeners) {
+          try { listener(comp, proj); } catch { /* Ignore subscriber failures. */ }
+        }
+      }
+    }, 120).unref();
+  }
+
+  close(): void {
+    this.#unsubscribeStore?.();
+    if (this.#notifyTimer !== undefined) {
+      clearTimeout(this.#notifyTimer);
+      this.#notifyTimer = undefined;
+    }
+    for (const controller of this.#planAbortByKey.values()) controller.abort();
+    this.#planAbortByKey.clear();
+    this.#listeners.clear();
+  }
+}
+
+export function sharedProjectSegmentCoordinator(
+  host: ProjectHost,
+  compilationCache: NleCompilationCache,
+  store: HtmlRenderSegmentStore | undefined,
+  scope?: string,
+): ProjectSegmentCoordinator {
+  let coordinator = coordinatorByProject.get(host);
+  if (coordinator === undefined) {
+    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope);
+    coordinatorByProject.set(host, coordinator);
+  }
+  return coordinator;
+}

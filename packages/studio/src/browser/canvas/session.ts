@@ -56,6 +56,7 @@ function resetState(): void {
   boardRead += 1;
   catalogRead += 1;
   pending = 0;
+  blockingPending = 0;
   queue = Promise.resolve();
   if (retryTimer !== undefined) {
     window.clearTimeout(retryTimer);
@@ -184,9 +185,14 @@ export function startSession(): () => void {
   };
 }
 
-function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
+let blockingPending = 0;
+
+function serialized<Result>(run: () => Promise<Result>, quiet = false): Promise<Result> {
   pending++;
-  update({ busy: true });
+  if (!quiet) {
+    blockingPending++;
+    update({ busy: true });
+  }
   const result = queue.then(async () => {
     try { return await run(); }
     catch (error) {
@@ -207,9 +213,9 @@ function serialized<Result>(run: () => Promise<Result>): Promise<Result> {
     }
   }).finally(() => {
     pending--;
-    if (!pending) {
-      update({ busy: false });
-      void refreshBoard().catch(report);
+    if (!quiet) {
+      blockingPending--;
+      if (!blockingPending) update({ busy: false });
     }
   });
   queue = result.catch(() => {});
@@ -225,13 +231,14 @@ function transact(commands: CanvasCommand[], expectedRevision: string) {
   return request<CanvasCommandReceipt>("command", { expectedRevision, commands });
 }
 
-export function commit(commands: CanvasCommand[], revision?: string) {
+export function commit(commands: CanvasCommand[], revision?: string, options?: { readonly quiet?: boolean }) {
   if (!commands.length) return Promise.resolve();
+  const quiet = options?.quiet === true;
   return serialized(async () => {
-    await transact(commands, revision ?? boardNow().revision);
+    await transact(commands, quiet ? boardNow().revision : (revision ?? boardNow().revision));
     await refreshBoard();
-    notify("");
-  });
+    if (!quiet) notify("");
+  }, quiet);
 }
 
 /** Undo and redo belong to this window's Canvas session on the Host; another caller's later edit blocks the step. */

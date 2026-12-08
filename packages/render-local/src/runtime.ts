@@ -1,5 +1,6 @@
-import type { HtmlFrameExecutor, HtmlVideoExecutor, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
+import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { HardwareGate } from "./hardware-gate.js";
 import {
   LocalMediaSourcePreviews,
   generateLocalMediaProxy,
@@ -8,30 +9,49 @@ import {
   resolveLocalMediaToolchain,
   type LocalMediaToolchainOptions,
 } from "./media/index.js";
-import { createLocalHtmlVideoExecutor, type LocalHtmlVideoTools } from "./video/index.js";
+import { LocalRenderSegmentStore } from "./segment-store.js";
+import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle, type LocalHtmlVideoTools } from "./video/index.js";
+
+export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
+  /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
+  readonly segmentCacheRoot?: string;
+  readonly maxSegmentCacheBytes?: number;
+};
 
 /**
  * Host-scoped audiovisual runtime coordinating hardware capability probing,
- * video export priority over background proxy encoding, and shared media/render executors.
+ * the single HardwareGate (Export > ForegroundBusy > Idle background), and shared media/render executors.
  */
 export class LocalRenderRuntime {
   readonly tools: LocalHtmlVideoTools;
-  readonly video: HtmlVideoExecutor & HtmlFrameExecutor;
-  #activeExports = 0;
-  readonly #exportIdleWaiters = new Set<() => void>();
+  readonly gate = new HardwareGate();
+  readonly video: LocalHtmlVideoExecutorHandle;
+  readonly segmentStore: HtmlRenderSegmentStore | undefined;
+  readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
+  readonly #exportReleases: Array<() => void> = [];
   #observedGpu: GpuRendererInfo | undefined;
 
-  constructor(tools: LocalHtmlVideoTools = {}) {
+  constructor(tools: LocalRenderRuntimeOptions = {}) {
     this.tools = { ...tools };
+    if (tools.segmentCacheRoot !== undefined && tools.segmentCacheRoot.trim().length > 0) {
+      this.#segmentStoreImpl = new LocalRenderSegmentStore({
+        directory: tools.segmentCacheRoot,
+        gate: this.gate,
+        ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
+        ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
+        ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
+        ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
+        onGpuObserved: info => { this.#observedGpu = info; },
+      });
+      this.segmentStore = this.#segmentStoreImpl;
+    }
     this.video = createLocalHtmlVideoExecutor({
       ...this.tools,
-      onExportStart: () => { this.#activeExports += 1; },
+      onExportStart: () => {
+        this.#exportReleases.push(this.gate.beginExport());
+      },
       onExportEnd: () => {
-        this.#activeExports = Math.max(0, this.#activeExports - 1);
-        if (this.#activeExports === 0) {
-          for (const wake of this.#exportIdleWaiters) wake();
-          this.#exportIdleWaiters.clear();
-        }
+        this.#exportReleases.pop()?.();
       },
       onGpuObserved: (info) => { this.#observedGpu = info; },
     });
@@ -51,25 +71,6 @@ export class LocalRenderRuntime {
     };
   }
 
-  /** Pause background media proxy work while an active video export owns the local GPU/CPU. */
-  async #waitForBackgroundWindow(signal?: AbortSignal): Promise<void> {
-    while (this.#activeExports > 0) {
-      signal?.throwIfAborted();
-      await new Promise<void>((resolve, reject) => {
-        const wake = () => {
-          signal?.removeEventListener("abort", abort);
-          resolve();
-        };
-        const abort = () => {
-          this.#exportIdleWaiters.delete(wake);
-          reject(signal?.reason);
-        };
-        this.#exportIdleWaiters.add(wake);
-        signal?.addEventListener("abort", abort, { once: true });
-      });
-    }
-  }
-
   inspectMedia(path: string, mediaType: string, signal?: AbortSignal) {
     const options: LocalMediaToolchainOptions & { readonly signal?: AbortSignal } = {
       ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
@@ -83,12 +84,15 @@ export class LocalRenderRuntime {
     generation: Parameters<typeof generateLocalMediaProxy>[0],
     signal?: AbortSignal,
   ): ReturnType<typeof generateLocalMediaProxy> {
-    await this.#waitForBackgroundWindow(signal);
-    return await generateLocalMediaProxy(generation, {
-      ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
-      ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
-      ...(signal === undefined ? {} : { signal }),
-    });
+    const effectiveSignal = signal ?? generation.signal;
+    return await this.gate.runBackgroundProxy(
+      () => generateLocalMediaProxy(generation, {
+        ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
+        ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
+        ...(effectiveSignal === undefined ? {} : { signal: effectiveSignal }),
+      }),
+      effectiveSignal,
+    );
   }
 
   openMediaViewExecutor(directory: string) {
@@ -109,11 +113,15 @@ export class LocalRenderRuntime {
   }
 
   async close(): Promise<void> {
-    for (const wake of this.#exportIdleWaiters) wake();
-    this.#exportIdleWaiters.clear();
+    while (this.#exportReleases.length > 0) this.#exportReleases.pop()?.();
+    this.gate.close();
+    await Promise.all([
+      this.#segmentStoreImpl?.close(),
+      this.video.close(),
+    ]);
   }
 }
 
-export function openLocalRenderRuntime(tools: LocalHtmlVideoTools = {}): LocalRenderRuntime {
+export function openLocalRenderRuntime(tools: LocalRenderRuntimeOptions = {}): LocalRenderRuntime {
   return new LocalRenderRuntime(tools);
 }

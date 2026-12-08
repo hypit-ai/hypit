@@ -70,9 +70,8 @@ supplies only the alpha input to its relation. Audio on that Present can still e
 inside the programme. The edit range reaches the end of the
 last authored Item. Item enablement and Track signal switches gate evaluation while preserving those boundaries.
 
-Picture Tracks declare a `picture`, `text`, `subtitle`, `sticker`, `shape`, `filter`, `adjustment` or `effect` role. Audio Tracks
-declare the `audio` role. Text, subtitle and shape Tracks contain Component Presents. Picture and sticker Tracks
-carry Media, Media frame and Composition Presents; Components use the Track role their definition declares. Filter and adjustment
+Picture Tracks declare a `picture`, `component`, `sticker`, `shape`, `text`, `subtitle`, `filter`, `adjustment` or `effect` role. Audio Tracks
+declare the `audio` role. `component`, `sticker`, `shape`, `text` and `subtitle` Tracks contain Component Presents; `picture` Tracks carry Media, Media frame and Composition Presents. Components use the Track role their definition declares. Filter and adjustment
 Tracks contain Adjust Items. Adjust Items use a Picture filter, adjustment or effect Track. Items on those roles carry a name.
 The authored Track order determines Picture paint order and the signal available to each Adjust.
 A Track `name` is an optional user label; an unnamed Track is presented by its role in the reader's locale.

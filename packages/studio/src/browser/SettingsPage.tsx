@@ -15,6 +15,7 @@ import {
   type ApplicationProjection,
   type ApplicationTheme,
 } from "./api.js";
+import { StudioDialog } from "./shared/StudioDialog.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
@@ -449,7 +450,7 @@ export function SettingsPage(props: SettingsPageProps) {
             <div className="settings-row" key={env.id}>
               <div>
                 <strong>{env.title}</strong>
-                <p>{env.id} · {env.kind}</p>
+                <p>{env.id} / {env.kind}</p>
               </div>
               <span className="settings-status-tag" data-ok={env.online !== false ? "true" : undefined}>
                 {env.online !== false ? tr("就绪", "Ready") : tr("离线", "Offline")}
@@ -459,77 +460,78 @@ export function SettingsPage(props: SettingsPageProps) {
         </section>
       </main>
 
-      {byokOpen && (
-        <div className="studio-modal-backdrop" onClick={() => !byokBusy && setByokOpen(false)}>
-          <div className="studio-modal" role="dialog" aria-label={tr("BYOK 接管规则", "BYOK Override Rule")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{editingRule ? tr("编辑 BYOK 接管规则", "Edit BYOK Override") : tr("添加 BYOK 接管规则", "Add BYOK Override")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setByokOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            <form onSubmit={(e) => void submitByok(e)}>
-              <label className="studio-field">
-                <span>{tr("供应商协议", "Provider")}</span>
-                <select
-                  value={byokProvider}
-                  disabled={byokBusy}
-                  onChange={(e) => {
-                    const next = e.target.value as ApplicationByokProvider;
-                    setByokProvider(next);
-                    if (!editingRule) {
-                      setByokLabel(providerDefaults[next].label);
-                      setByokBaseUrl(providerDefaults[next].baseUrl);
-                    }
-                  }}
-                >
-                  <option value="hypihub">HypiHub (API Key)</option>
-                  <option value="openai-compatible">OpenAI Compatible</option>
-                  <option value="fal">fal.ai</option>
-                  <option value="replicate">Replicate</option>
-                  <option value="custom">{tr("自定义协议", "Custom")}</option>
-                </select>
-              </label>
-              <label className="studio-field">
-                <span>{tr("规则名称", "Label")}</span>
-                <input value={byokLabel} disabled={byokBusy} onChange={(e) => setByokLabel(e.target.value)} required />
-              </label>
-              <label className="studio-field">
-                <span>Base URL</span>
-                <input value={byokBaseUrl} disabled={byokBusy} onChange={(e) => setByokBaseUrl(e.target.value)} required />
-              </label>
-              <label className="studio-field">
-                <span>{tr("接管模型（逗号分隔，留空表示匹配全部）", "Target models (comma-separated, blank for all)")}</span>
-                <input
-                  value={byokModelsText}
-                  disabled={byokBusy}
-                  onChange={(e) => setByokModelsText(e.target.value)}
-                  placeholder="bytedance/seedance-2-fast, openai/gpt-image-2"
-                />
-              </label>
-              <label className="studio-field">
-                <span>{editingRule?.hasApiKey ? tr("API Key（留空保持不变）", "API Key (leave blank to keep current)") : "API Key"}</span>
-                <input
-                  type="password"
-                  value={byokApiKey}
-                  disabled={byokBusy}
-                  onChange={(e) => setByokApiKey(e.target.value)}
-                  placeholder={editingRule?.keyHint ?? "sk-..."}
-                />
-              </label>
-              {byokError && <p className="studio-field-error">{byokError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={byokBusy} onClick={() => setByokOpen(false)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={byokBusy || !byokLabel.trim() || !byokBaseUrl.trim()}>
-                  {tr("保存规则", "Save override")}
-                </button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
+      <StudioDialog
+        open={byokOpen}
+        title={tr("BYOK 接管规则", "BYOK Override Rule")}
+        className="studio-modal"
+        onOpenChange={(open) => { if (!byokBusy) setByokOpen(open); }}
+      >
+        <header className="studio-modal-header">
+          <h3>{editingRule ? tr("编辑 BYOK 接管规则", "Edit BYOK Override") : tr("添加 BYOK 接管规则", "Add BYOK Override")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setByokOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <form onSubmit={(e) => void submitByok(e)}>
+          <label className="studio-field">
+            <span>{tr("供应商协议", "Provider")}</span>
+            <select
+              value={byokProvider}
+              disabled={byokBusy}
+              onChange={(e) => {
+                const next = e.target.value as ApplicationByokProvider;
+                setByokProvider(next);
+                if (!editingRule) {
+                  setByokLabel(providerDefaults[next].label);
+                  setByokBaseUrl(providerDefaults[next].baseUrl);
+                }
+              }}
+            >
+              <option value="hypihub">HypiHub (API Key)</option>
+              <option value="openai-compatible">OpenAI Compatible</option>
+              <option value="fal">fal.ai</option>
+              <option value="replicate">Replicate</option>
+              <option value="custom">{tr("自定义协议", "Custom")}</option>
+            </select>
+          </label>
+          <label className="studio-field">
+            <span>{tr("规则名称", "Label")}</span>
+            <input value={byokLabel} disabled={byokBusy} onChange={(e) => setByokLabel(e.target.value)} required />
+          </label>
+          <label className="studio-field">
+            <span>Base URL</span>
+            <input value={byokBaseUrl} disabled={byokBusy} onChange={(e) => setByokBaseUrl(e.target.value)} required />
+          </label>
+          <label className="studio-field">
+            <span>{tr("接管模型（逗号分隔，留空表示匹配全部）", "Target models (comma-separated, blank for all)")}</span>
+            <input
+              value={byokModelsText}
+              disabled={byokBusy}
+              onChange={(e) => setByokModelsText(e.target.value)}
+              placeholder="bytedance/seedance-2-fast, openai/gpt-image-2"
+            />
+          </label>
+          <label className="studio-field">
+            <span>{editingRule?.hasApiKey ? tr("API Key（留空保持不变）", "API Key (leave blank to keep current)") : "API Key"}</span>
+            <input
+              type="password"
+              value={byokApiKey}
+              disabled={byokBusy}
+              onChange={(e) => setByokApiKey(e.target.value)}
+              placeholder={editingRule?.keyHint ?? "sk-..."}
+            />
+          </label>
+          {byokError && <p className="studio-field-error">{byokError}</p>}
+          <footer className="studio-modal-footer">
+            <button type="button" className="studio-btn-secondary" disabled={byokBusy} onClick={() => setByokOpen(false)}>
+              {tr("取消", "Cancel")}
+            </button>
+            <button type="submit" className="studio-btn-primary" disabled={byokBusy || !byokLabel.trim() || !byokBaseUrl.trim()}>
+              {tr("保存规则", "Save override")}
+            </button>
+          </footer>
+        </form>
+      </StudioDialog>
     </div>
   );
 }

@@ -5,6 +5,18 @@ import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
 
+async function statWithRetry(url: URL, attempts: number) {
+  for (let i = 0; i < attempts; i += 1) {
+    const info = await stat(url).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (info !== undefined) return info;
+    if (i + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+  return undefined;
+}
+
 function mediaTypeFor(file: string): string {
   if (file.endsWith(".html")) return "text/html; charset=utf-8";
   if (file.endsWith(".css")) return "text/css; charset=utf-8";
@@ -26,10 +38,7 @@ export const studioAppNodeAdapter: NodeApplicationHomeAdapter = {
         : undefined;
     if (file === undefined) return false;
     const assetUrl = new URL("./browser/" + file, import.meta.url);
-    const info = await stat(assetUrl).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
+    const info = await statWithRetry(assetUrl, file === "index.html" ? 3 : 1);
     if (info === undefined || !info.isFile()) return false;
     response.writeHead(200, {
       "content-type": mediaTypeFor(file),

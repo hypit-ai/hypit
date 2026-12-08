@@ -46,8 +46,27 @@ export function timelineFrameAt(viewport: HTMLElement, bounds: DOMRect, x: numbe
   return (x - bounds.left - timelineOrigin + viewport.scrollLeft) / pixels;
 }
 
+export type TimelineTrackPresentation = "card" | "stamp-bar" | "bar";
+
+/**
+ * Unified timeline visual archetypes:
+ * - "card": 62px dark time-varying strip (video/image/audio/dynamic component) with top scrim header and repeating thumbnails/waveforms.
+ * - "stamp-bar": 36px compact tinted strip (sticker/shape) with a single fixed 24x24 preview stamp on the left and centered header.
+ * - "bar": 36px compact tinted strip (text/subtitle/filter/effect) with centered text/operator header.
+ */
+export function timelineTrackPresentation(role: NleTimelineSceneTrack["role"] | undefined): TimelineTrackPresentation {
+  if (role === undefined) return "card";
+  if (role === "picture" || role === "audio" || role === "component") return "card";
+  if (role === "sticker" || role === "shape") return "stamp-bar";
+  return "bar";
+}
+
+export function isVisualCardTrackRole(role: NleTimelineSceneTrack["role"]): boolean {
+  return role === "picture" || role === "component" || role === "sticker" || role === "shape";
+}
+
 export function rowSize(row: Pick<NleTimelineSceneTrack, "role"> | undefined): number {
-  return row === undefined || row.role === "picture" || row.role === "audio" ? rowHeight : 36;
+  return timelineTrackPresentation(row?.role) === "card" ? rowHeight : 36;
 }
 
 export function timelineItemLabel(item: NleTimelineSceneItem, role: NleTimelineSceneTrack["role"]): string {

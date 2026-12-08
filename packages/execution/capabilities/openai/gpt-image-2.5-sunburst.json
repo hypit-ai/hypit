@@ -1,6 +1,6 @@
 {
-  "id": "openai/gpt-image-2.5-sunburst-text-to-image",
-  "title": "GPT Image 2.5 Sunburst Text to Image",
+  "id": "openai/gpt-image-2.5-sunburst",
+  "title": "GPT Image 2.5 Sunburst",
   "protocol": "image-generation.v1",
   "status": "active",
   "authoring": [
@@ -8,7 +8,8 @@
       "name": "mode",
       "kind": "choice",
       "choices": [
-        "text"
+        "text",
+        "edit"
       ],
       "required": true,
       "default": "text"
@@ -42,6 +43,18 @@
         "8:9"
       ],
       "default": "1:1"
+    },
+    {
+      "name": "images",
+      "kind": "resources",
+      "media": "image",
+      "role": "reference",
+      "required": true,
+      "when": {
+        "field": "mode",
+        "equals": "edit"
+      },
+      "maxItems": 16
     },
     {
       "name": "resolution",

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, Coins, LoaderCircle, LogIn } from "lucide-react";
 import type { Money, PriceRate } from "@hypit/execution";
-import type { CanvasModel, CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
+import type { CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
 import { matchingByokOverride, useCanvasAppContext } from "./appContext.js";
 import { fieldLabel } from "./presentation.js";
 import { invoke, notify, quote, refreshCatalog, report, requestEpoch, requestedTarget, setTarget, useCanvasSession, type Recipe } from "./session.js";
@@ -45,22 +45,6 @@ function priceDisplay(receipt: CanvasQuoteReceipt) {
   return undefined;
 }
 
-function readinessSummary(receipt: CanvasQuoteReceipt, model?: CanvasModel): string {
-  const fields = new Map((model?.authoring ?? []).map(field => [field.name, field]));
-  const notes = receipt.needs.map(item => {
-    if (item.code === "upstream-pending") return t("Waiting for upstream result", "等待上游生成完成");
-    if (item.code === "missing-selection") return t("Select an upstream result first", "请先在上游节点选用结果");
-    if (item.code === "missing-input" && item.input) {
-      const field = fields.get(item.input);
-      const label = field?.label ?? fieldLabel(item.input);
-      const isMedia = field?.kind === "resource" || field?.kind === "resources";
-      return isMedia ? t(`Add ${label}`, `请先添加「${label}」`) : t(`Enter ${label}`, `请先填写「${label}」`);
-    }
-    return item.message;
-  });
-  return [...new Set(notes)].slice(0, 2).join(" · ");
-}
-
 type Quote = { key: string; receipt: CanvasQuoteReceipt } | { key: string; issue: string };
 
 /** Media assets this card names; a quote stands on them, so their availability joins its key. */
@@ -98,12 +82,11 @@ function priceTooltip(receipt: CanvasQuoteReceipt, balanceCredits?: number): str
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
-export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
+export function GenerationActions({ node, catalog, busy, refresh }: {
   node: Recipe;
   catalog: Catalog;
   busy: boolean;
   refresh: () => void;
-  onNeeds?: (fields: readonly string[]) => void;
 }) {
   const { targets, epochs } = useCanvasSession();
   const { account, byok, onSignIn } = useCanvasAppContext();
@@ -167,14 +150,7 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
 
   const priced = showHypitPricing && receipt ? priceDisplay(receipt) : undefined;
   const pricingHint = showHypitPricing && receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
-  const readinessHint = receipt !== undefined && receipt.needs.length > 0 ? readinessSummary(receipt, model) : undefined;
-  const statusText = environments.length === 0 ? t("No target", "无执行目标")
-    : busy ? t("Saving…", "保存中…")
-    : showHypitPricing && receipt === undefined ? t("Quoting…", "报价中…") : undefined;
   const submitLabel = working ? t("Submitting…", "提交中…") : t("Generate", "生成");
-  useEffect(() => {
-    onNeeds?.(receipt?.needs.flatMap(item => item.input === undefined ? [] : [item.input]) ?? []);
-  }, [receipt, onNeeds]);
 
   return <>
     <div className="generation-run-controls">
@@ -191,8 +167,6 @@ export function GenerationActions({ node, catalog, busy, refresh, onNeeds }: {
         {priced.coin && <Coins size={13} aria-hidden="true"/>}
         <span>{priced.free ? t("Free", "免费") : priced.value}</span>
       </span>}
-      {(readinessHint !== undefined || statusText !== undefined)
-        && <span className="generation-needs" title={readinessHint}>{readinessHint ?? statusText}</span>}
       {signInRequired && onSignIn ? (
         <button
           type="button"

@@ -1,6 +1,6 @@
 import type { NleDraftRequest, NleDraftEdit } from "../surface/index.js";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -512,19 +512,6 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     return request as NleStudioActionRequest;
   }
   if (!integer(request.expectedProjectRevision)) throw new Error("NLE Studio Action requires a Project revision.");
-  if (request.kind === "frame-preview" || request.kind === "playback-preview" || request.kind === "programme-waveform") {
-    const common = ["kind", "expectedProjectRevision", "composition", "atFrame"];
-    const range = request.kind === "frame-preview" ? fields(request, ...common)
-      : integer(request.durationFrames, 1) && (request.kind === "playback-preview"
-        ? fields(request, ...common, "durationFrames")
-        : fields(request, ...common, "durationFrames", "width", "height")
-          && (request.width === undefined || integer(request.width, 16) && Number(request.width) <= 2048)
-          && (request.height === undefined || integer(request.height, 16) && Number(request.height) <= 512));
-    if (!range || !identity(request.composition) || !integer(request.atFrame)) {
-      throw new Error(`NLE Studio ${request.kind} fields are invalid.`);
-    }
-    return request as NleStudioActionRequest;
-  }
   if (request.kind !== "delivery") throw new Error("NLE Studio Action kind is invalid.");
   const profile = record(request.profile, "NLE Studio delivery profile");
   const picture = record(profile.picture, "NLE Studio delivery Picture profile");
@@ -585,6 +572,7 @@ async function sendResource(
   request: IncomingMessage,
   response: ServerResponse,
   cors = false,
+  immutable = false,
 ): Promise<void> {
   const information = await stat(resource.address);
   if (!information.isFile()) throw new Error("NLE Studio resource is not a file.");
@@ -607,7 +595,7 @@ async function sendResource(
     "content-type": resource.mediaType,
     "content-length": length,
     "accept-ranges": "bytes",
-    "cache-control": "no-store",
+    "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store",
     ...(cors ? { "access-control-allow-origin": "*" } : {}),
     ...(range === undefined ? {} : { "content-range": `bytes ${range.start}-${range.end}/${information.size}` }),
   });
@@ -631,6 +619,16 @@ async function sendProgramme(
   const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
   if (programme !== undefined && resourceKey !== undefined && (request.method === "GET" || request.method === "HEAD")) {
     await sendResource(programme.resourceByKey(resourceKey), request, response, true);
+    return true;
+  }
+  const segmentSignature = /^\/api\/programme-segments\/([a-f0-9]{32})\.mp4$/u.exec(pathname)?.[1];
+  if (programme !== undefined && segmentSignature !== undefined && (request.method === "GET" || request.method === "HEAD")) {
+    const resource = await programme.segments.segmentResource(segmentSignature);
+    if (resource === undefined) {
+      response.writeHead(404, { "cache-control": "no-store", "access-control-allow-origin": "*" }).end();
+      return true;
+    }
+    await sendResource(resource, request, response, true, true);
     return true;
   }
   const match = /^\/api\/programme\/([0-9a-f-]{36})\/(.+)$/u.exec(pathname);
@@ -663,97 +661,6 @@ async function sendProgramme(
     sendJson(response, 200, await programme.renditions(generation, url.searchParams.get("window") ?? ""));
     return true;
   }
-  if (request.method === "OPTIONS" && (route === "cache/frame" || route === "cache/clear" || route === "cache/coverage.json")) {
-    response.writeHead(204, {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET, PUT, POST, OPTIONS",
-      "access-control-allow-headers": "content-type",
-      "access-control-max-age": "600",
-      "cache-control": "no-store",
-    }).end();
-    return true;
-  }
-  if (request.method === "GET" && route === "cache/frame") {
-    response.setHeader("access-control-allow-origin", "*");
-    const bucketKey = url.searchParams.get("bucket") ?? "";
-    const isStatic = url.searchParams.get("static") === "1";
-    const timeNum = url.searchParams.get("num") ?? "0";
-    const timeDen = url.searchParams.get("den") ?? "1";
-    const timeSec = Number(url.searchParams.get("sec") ?? "0");
-    const density = Number(url.searchParams.get("density") ?? "1");
-    const temporalToleranceSec = Number(url.searchParams.get("tol") ?? "0");
-    const allowLowerDensityFallback = url.searchParams.get("lower") === "1";
-    const hit = bucketKey.length === 0 ? undefined : await programme.lookupCachedFrame({
-      bucketKey, isStatic, timeNum, timeDen, timeSec, density, temporalToleranceSec, allowLowerDensityFallback,
-    });
-    if (hit === undefined) {
-      response.writeHead(204, { "cache-control": "no-store" }).end();
-      return true;
-    }
-    const bytes = await readFile(hit.address).catch(() => undefined);
-    if (bytes === undefined) {
-      response.writeHead(204, { "cache-control": "no-store" }).end();
-      return true;
-    }
-    response.writeHead(200, {
-      "content-type": hit.entry.mediaType,
-      "content-length": bytes.byteLength,
-      "cache-control": "no-store",
-      "access-control-expose-headers": "x-hypit-cache-kind,x-hypit-cache-density,x-hypit-cache-time-num,x-hypit-cache-time-den,x-hypit-cache-time-sec",
-      "x-hypit-cache-kind": hit.kind,
-      "x-hypit-cache-density": String(hit.entry.density),
-      "x-hypit-cache-time-num": hit.entry.timeNum,
-      "x-hypit-cache-time-den": hit.entry.timeDen,
-      "x-hypit-cache-time-sec": String(hit.entry.timeSec),
-    }).end(bytes);
-    return true;
-  }
-  if (request.method === "PUT" && route === "cache/frame") {
-    response.setHeader("access-control-allow-origin", "*");
-    const bucketKey = url.searchParams.get("bucket") ?? "";
-    const isStatic = url.searchParams.get("static") === "1";
-    const timeNum = url.searchParams.get("num") ?? "0";
-    const timeDen = url.searchParams.get("den") ?? "1";
-    const timeSec = Number(url.searchParams.get("sec") ?? "0");
-    const density = Number(url.searchParams.get("density") ?? "1");
-    const width = Number(url.searchParams.get("width") ?? "0");
-    const height = Number(url.searchParams.get("height") ?? "0");
-    const mediaType = typeof request.headers["content-type"] === "string" && request.headers["content-type"].length > 0
-      ? request.headers["content-type"].split(";")[0]!.trim()
-      : "image/webp";
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of request) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.byteLength;
-      if (total > 32 * 1024 * 1024) {
-        response.writeHead(413, { "cache-control": "no-store" }).end();
-        return true;
-      }
-      chunks.push(buf);
-    }
-    if (bucketKey.length > 0 && total > 0) {
-      await programme.storeCachedFrame(generation, {
-        bucketKey, isStatic, timeNum, timeDen, timeSec, density, width, height, mediaType,
-      }, Buffer.concat(chunks));
-    }
-    response.writeHead(204, { "cache-control": "no-store" }).end();
-    return true;
-  }
-  if (request.method === "GET" && route === "cache/coverage.json") {
-    response.setHeader("access-control-allow-origin", "*");
-    const win = url.searchParams.get("window") ?? "";
-    const density = Number(url.searchParams.get("density") ?? "1");
-    const renditionKey = url.searchParams.get("renditionKey") ?? "";
-    sendJson(response, 200, await programme.cachedCoverage(generation, win, renditionKey, density));
-    return true;
-  }
-  if (request.method === "POST" && route === "cache/clear") {
-    response.setHeader("access-control-allow-origin", "*");
-    await programme.clearPictureCache(generation);
-    response.writeHead(204, { "cache-control": "no-store" }).end();
-    return true;
-  }
   if (request.method === "POST" && route === "activate") {
     programme.activate(generation);
     response.writeHead(204).end();
@@ -761,6 +668,7 @@ async function sendProgramme(
   }
   if (request.method === "GET" && route === "index.html") {
     const assets = new URL("../../programme-assets/", url).href;
+    const segments = new URL("../../programme-segments/", url).href;
     const programmeRoot = new URL("../", url).href;
     let html: string;
     try { html = await programme.document(generation, Number(url.searchParams.get("frame"))); }
@@ -776,7 +684,7 @@ async function sendProgramme(
     response.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${programmeRoot}`,
+      "content-security-policy": `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${segments} ${programmeRoot}`,
     }).end(html);
     return true;
   }
@@ -844,7 +752,7 @@ async function receiveMediaFile(
 
 // The sandboxed programme document has an opaque origin and no Application credentials; its generation and
 // content-key addresses authorize only the programme bytes they name.
-const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64})$/u;
+const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4)$/u;
 
 export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: nleStudioProduct,
@@ -935,7 +843,24 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         await sendResource(studio.resource(token), request, response);
         return true;
       }
-      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/")) && await sendProgramme(studio, request, response, url, pathname)) return true;
+      if (request.method === "GET" && pathname === "/api/preview/segments") {
+        sendJson(response, 200, studio.observeSegments());
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/preview/lease") {
+        const body = record(await jsonBody(request), "Preview lease update");
+        await studio.updatePreviewLease({
+          ...(typeof body.busy === "boolean" ? { busy: body.busy } : {}),
+          ...(typeof body.playheadFrame === "number" ? { playheadFrame: body.playheadFrame } : {}),
+          ...(typeof body.cooldownMs === "number" ? { cooldownMs: body.cooldownMs } : {}),
+          ...(typeof body.slowFrame === "number" ? { slowFrame: body.slowFrame } : {}),
+          ...(typeof body.durationMs === "number" ? { durationMs: body.durationMs } : {}),
+          ...(body.action === "prerender" || body.action === "clear" ? { action: body.action } : {}),
+        });
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+        return true;
+      }
+      if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/")) && await sendProgramme(studio, request, response, url, pathname)) return true;
       return false;
     } catch (error) {
       const documentConflict = error instanceof NleDocumentConflict;

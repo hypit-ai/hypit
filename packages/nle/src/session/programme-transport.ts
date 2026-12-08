@@ -8,13 +8,6 @@ export const programmeAudioSampleRate = 48_000;
 export const programmePictureFrames = (fps: number): number => Math.max(1, Math.ceil(15 * fps));
 export const programmePictureWindowLimit = 8;
 
-export type ProgrammeCacheCoverage = {
-  readonly exact: readonly (readonly [number, number])[];
-  readonly approx: readonly (readonly [number, number])[];
-  readonly bytes: number;
-  readonly count: number;
-};
-
 /** Monitor output tier. It is a Studio preference, never a Project fact, and delivery always uses the full resolution. */
 export type NleStudioPreviewTier = "full" | "half" | "quarter";
 export const nleStudioPreviewTiers: readonly NleStudioPreviewTier[] = ["full", "half", "quarter"];

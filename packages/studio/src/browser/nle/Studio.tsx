@@ -7,6 +7,7 @@ import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surf
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPlayheadClock, usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type {
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
@@ -20,6 +21,7 @@ import type {
   NleStudioOperation,
   NleStudioOperationReceipt,
   NleStudioProcessEdit,
+  NleStudioRenderSegmentsProjection,
   NleStudioTransitionCatalogEntry,
 } from "@hypit/nle/session/protocol";
 import {
@@ -37,6 +39,7 @@ import {
   readTransitionInspector,
   readMediaDrop,
   readOpen,
+  readPreviewSegments,
   refreshOpen,
   reloadSession,
   resolveStudioUrl,
@@ -73,7 +76,7 @@ import { PictureAlignment } from "./PictureAlignment.js";
 import { enterMotion } from "./motion.js";
 import { editableSelection, resolveGroupSelection, selectionAtFrame } from "./selection.js";
 import { useClipClipboard } from "./useClipClipboard.js";
-import { ErrorNotice } from "./ErrorNotice.js";
+import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { useAssetDrag } from "./useAssetDrag.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
@@ -124,8 +127,8 @@ function readPreviewPreference(): NleStudioPreviewPreference {
 }
 
 const inspectorRoleLabels = {
-  picture: ["画面", "Picture"], audio: ["音频", "Audio"], text: ["文本", "Text"],
-  subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
+  picture: ["画面", "Picture"], audio: ["音频", "Audio"], component: ["组件", "Component"],
+  text: ["文本", "Text"], subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
   filter: ["滤镜", "Filter"], effect: ["特效", "Effect"],
 } as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], readonly [string, string]>;
 type EditPosition = { readonly at: ExactTemporalValue; readonly selection: readonly string[]; readonly transition: string | undefined };
@@ -165,6 +168,18 @@ export type StudioProps = {
   readonly active?: boolean;
 };
 
+function LiveReviewPanel({ playheadClock, review, anchorFor, capture, jump, hasProgramme }: {
+  readonly playheadClock: PlayheadClock;
+  readonly review: ReturnType<typeof useReviewComments>;
+  readonly anchorFor: (frame: number) => Parameters<typeof ReviewPanel>[0]["at"];
+  readonly capture: () => Parameters<typeof ReviewPanel>[0]["at"];
+  readonly jump: Parameters<typeof ReviewPanel>[0]["jump"];
+  readonly hasProgramme: boolean;
+}) {
+  const liveFrame = usePlayheadFrame(playheadClock);
+  return <ReviewPanel review={review} at={anchorFor(liveFrame)} capture={capture} jump={jump} hasProgramme={hasProgramme}/>;
+}
+
 export function Studio({ mode = "timeline", onModeChange, active = true }: StudioProps = {}) {
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -202,14 +217,21 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const [timelineReveal, setTimelineReveal] = useState<{ frame: number }>();
   const frameRef = useRef(0);
+  const playheadClock = useMemo(() => createPlayheadClock(0), []);
   const playheadTime = useRef<ExactTemporalValue>(exactTemporalZero());
   const resolveEditTime = useRef<(position: number) => ExactTemporalValue>(() => exactTemporalZero());
   const setFrame = useCallback((value: number | ((previous: number) => number), exact?: ExactTemporalValue) => {
     const next = typeof value === "function" ? value(frameRef.current) : value;
     playheadTime.current = exact ?? resolveEditTime.current(next);
     frameRef.current = next;
+    playheadClock.publish(next);
     updateFrame(next);
-  }, []);
+  }, [playheadClock]);
+  const advancePlaybackFrame = useCallback((next: number) => {
+    playheadTime.current = resolveEditTime.current(next);
+    frameRef.current = next;
+    playheadClock.publish(next);
+  }, [playheadClock]);
   const navigationFrame = useRef<number | undefined>(undefined);
   const clipboardToken = useRef<string | undefined>(undefined);
   const [sourceId, setSourceId] = useState<string>();
@@ -293,6 +315,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const [playing, setPlaying] = useState(false);
   const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; projectRevision: number }>();
+  const [renderSegments, setRenderSegments] = useState<NleStudioRenderSegmentsProjection>();
   const [muted, setMuted] = useState(false);
   const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
   const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
@@ -371,19 +394,34 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
     onTier: adoptPreviewTier,
   });
+  const stopPlayback = useCallback(() => {
+    setPlaying(false);
+    setPlaybackProgress(undefined);
+    updateFrame(frameRef.current);
+  }, []);
   const programme = useProgrammePreview(
     picture, previewFrame, canPreview,
+    renderSegments?.composition === composition ? renderSegments : undefined,
     {
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
-      muted, mode: previewTransport, onFrame: setFrame,
+      muted, mode: previewTransport, onFrame: advancePlaybackFrame,
       onPresented: previewQuality,
       onProgress: setPlaybackProgress,
       onEnd: () => { setFrame(playbackEnd); setPlaying(false); setPlaybackProgress(undefined); },
-      onError: message => { setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
+      onError: message => { setFrame(frameRef.current); setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
     },
   );
-  const refreshCacheRef = useRef<() => void>(() => {});
-  refreshCacheRef.current = programme.refreshCache;
+  useEffect(() => {
+    if (composition === undefined || picture === undefined) {
+      setRenderSegments(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    void readPreviewSegments(controller.signal)
+      .then(data => { if (!controller.signal.aborted && data !== undefined) setRenderSegments(data); })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [composition, picture?.generation]);
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
     if (sessionTier === undefined) return;
@@ -452,8 +490,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       setPlaybackProgress(undefined);
       return;
     }
-    if (programme.failure !== undefined || !canPreview || busy || picture === undefined || playFrom === undefined) {
-      setPlaying(false);
+    if (programme.failure !== undefined || programme.deviceStatus !== undefined || !canPreview || busy || picture === undefined || playFrom === undefined) {
+      stopPlayback();
       return;
     }
     if (picture.generation !== playFrom.generation) {
@@ -463,10 +501,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         setPlayFrom({ generation: picture.generation, frame: resumeFrame,
           composition: picture.composition, projectRevision: picture.projectRevision });
       } else {
-        setPlaying(false);
+        stopPlayback();
       }
     }
-  }, [playing, canPreview, busy, picture, playFrom, playbackEnd, programme.failure]);
+  }, [playing, canPreview, busy, picture, playFrom, playbackEnd, programme.failure, programme.deviceStatus, stopPlayback]);
   const storeSession = useCallback((next: NleStudioOpenProjection) => {
     const visible = sessionRef.current?.preview;
     if (visible?.state === "available" && next.preview.state === "available"
@@ -567,7 +605,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     }
     editsInFlight.current += 1;
     if (gesture === undefined) setBusy(true);
-    setFailure(undefined); setPlaying(false);
+    setFailure(undefined); stopPlayback();
     try {
       await enqueue(async () => {
         const position = (): EditPosition => ({ at: playheadTime.current, selection: selectionRef.current, transition: transitionRef.current });
@@ -631,8 +669,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       ready: () => { setFailure(undefined); open = true; schedule(); },
       change: event => {
         if (event.scope === "action") return;
-        if (event.scope === "project" && event.kind === "picture.cache") {
-          refreshCacheRef.current();
+        if (event.scope === "segment-cache") {
+          setRenderSegments(event.segments);
           return;
         }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
@@ -741,7 +779,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   });
 
   const togglePlayback = useCallback(() => {
-    if (playing) { setPlaying(false); setPlaybackProgress(undefined); return; }
+    if (playing) { stopPlayback(); return; }
     if (editsInFlight.current > 0 || !canPreview || playbackEnd <= 0 || picture === undefined) return;
     const start = frameRef.current >= playbackEnd ? 0 : Math.floor(frameRef.current);
     programme.unlockAudio();
@@ -750,15 +788,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setPlayFrom({ generation: picture.generation, frame: start,
       composition: picture.composition, projectRevision: picture.projectRevision });
     setPlaying(true);
-  }, [canPreview, picture, playbackEnd, playing, programme.unlockAudio, setFrame]);
+  }, [canPreview, picture, playbackEnd, playing, programme.unlockAudio, setFrame, stopPlayback]);
 
   const keyboard = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     if (!active && playing) {
-      setPlaying(false);
-      setPlaybackProgress(undefined);
+      stopPlayback();
     }
-  }, [active, playing]);
+  }, [active, playing, stopPlayback]);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -1134,7 +1171,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         break;
     }
   };
-  const previewAsset = (entry: NleStudioMediaEntry) => { setPlaying(false); setSourceId(entry.id); };
+  const previewAsset = (entry: NleStudioMediaEntry) => { stopPlayback(); setSourceId(entry.id); };
   const revealProgrammeFrame = (value: number) => {
     const target = Math.max(0, Math.min(playbackEnd, value));
     setFrame(target); setTimelineReveal({ frame: target });
@@ -1447,19 +1484,19 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     "--nle-properties-preferred": `${panelWidths.properties}px`,
   } as React.CSSProperties}>
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
-        <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog modal">
+        <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog">
           <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
           <Dialog.Description>{localize("当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。", "Your changes are unsaved. Using the file version discards those changes and clears undo history.")}</Dialog.Description>
           <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{localize("暂不处理", "Later")}</button>
             <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{localize("使用文件中的版本", "Use file version")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
-      <ErrorNotice message={showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic}
+      <Notice closeLabel={localize("关闭错误提示", "Dismiss error")} message={!active ? undefined : (showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic)}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
         {session.status.persistence.state === "error" && !session.status.persistence.conflict && <button type="button" className="button"
           onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{localize("重试保存", "Retry save")}</button>}
         {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{localize("处理冲突", "Resolve conflict")}</button>}
-      </ErrorNotice>
+      </Notice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
         <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
@@ -1480,12 +1517,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
-          transport={previewTransport} onTransport={changePreviewTransport} progress={playbackProgress}
+          transport={previewTransport} onTransport={changePreviewTransport}
+          onPrerenderSegments={programme.prerenderHeavySegments} onClearSegmentCache={programme.clearSegmentCache}
+          progress={playbackProgress}
           {...(reviewing ? { review: {
             previous: reviewPrevious === undefined ? undefined : () => seekProgramme(reviewPrevious),
             next: reviewNext === undefined ? undefined : () => seekProgramme(reviewNext),
           } } : {})}
-          programme={{ frame, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
+          programme={{ playheadClock, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
             toggle: togglePlayback, seek: value => seekProgramme(studioGridPosition(value, scene.editRate, frameGrid)),
             step: delta => seekProgramme(delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta) }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
@@ -1509,6 +1548,16 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
                   </button>;
                 })}
           </div>
+            {programme.deviceStatus !== undefined && (
+              <div className="studio-preview-device-overlay" data-state={programme.deviceStatus.state} role={programme.deviceStatus.state === "failed" ? "alert" : "status"}>
+                <p>{programme.deviceStatus.message}</p>
+                {programme.deviceStatus.state === "failed" && (
+                  <button type="button" className="button" onClick={programme.recoverPreview}>
+                    {localize("重新加载预览", "Reload preview")}
+                  </button>
+                )}
+              </div>
+            )}
             {reviewing && <button type="button" className="nle-review-picture-toggle" disabled={!canPlayProgramme && !playing}
               aria-label={playing ? localize("点击画面暂停", "Pause preview") : localize("点击画面播放", "Play preview")} onClick={togglePlayback}/>}
             {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
@@ -1519,14 +1568,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         </PreviewMonitor>
         <PanelResizeHandle side="properties" label={reviewing ? localize("调整评论面板宽度", "Resize comments panel") : localize("调整属性面板宽度", "Resize properties panel")} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
         <aside className="nle-properties" aria-label={reviewing ? localize("评论面板", "Comments panel") : localize("属性面板", "Properties panel")}>
-          {reviewing ? <ReviewPanel key={scene.composition} review={review} at={commentAnchor(frame)}
-            capture={() => { setPlaying(false); return commentAnchor(frameRef.current); }}
+          {reviewing ? <LiveReviewPanel key={scene.composition} playheadClock={playheadClock} review={review} anchorFor={commentAnchor}
+            capture={() => { stopPlayback(); return commentAnchor(frameRef.current); }}
             jump={at => seekProgramme(reviewFrame(at))} hasProgramme={playbackEnd > 0}/>
             : <InspectorTabs key={JSON.stringify([scene.composition, inspectorPages[0].id, inspectorTarget])} pages={inspectorPages}/>}
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} renderSegments={renderSegments?.composition === scene.composition ? renderSegments : undefined} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
         fileDrop={filePlacement?.composition === scene.composition ? { frame: studioFramePosition(filePlacement.at, scene.editRate), pending: true }
@@ -1568,7 +1617,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           kind: "project.transact", expectedProjectRevision: current.status.projectRevision,
           commands: [{ kind: "composition.move", id, ...(before === undefined ? {} : { before }) }],
         }))}
-        onCompositionInsert={source => place({ ...operationContext, kind: "composition.materialize", source, at: editTime(frame) })}
+        onCompositionInsert={source => place({ ...operationContext, kind: "composition.materialize", source, at: editTime(frameRef.current) })}
         onCompositionCopy={source => void perform(async () => {
           const result = await operate({ ...operationContext, kind: "composition.duplicate", source });
           const copy = result.result?.composition;

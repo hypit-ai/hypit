@@ -144,6 +144,7 @@ function componentOffering(entry: ProjectPackageCatalogResolution, definitions: 
   assertExactTemporalValue(value.duration as ExactTemporalValue, `${label} duration`);
   assert(compareExactTemporalValues(value.duration as ExactTemporalValue, exactTemporalZero()) > 0,
     `${label} duration must be positive.`);
+  const role = definitions.definition(symbol).role;
   const layout = typeof value.layout === "function"
     ? value.layout as (canvas: NleCanvas) => NlePictureLayout
     : value.layout as NlePictureLayout | undefined;
@@ -152,7 +153,7 @@ function componentOffering(entry: ProjectPackageCatalogResolution, definitions: 
     package: entry.package,
     id: entry.id,
     title: entry.title,
-    role: definitions.definition(symbol).role,
+    role,
     value: {
       component: structuredClone(symbol),
       parameters: structuredClone(value.parameters),

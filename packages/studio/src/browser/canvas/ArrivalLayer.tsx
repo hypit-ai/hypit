@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useStoreApi } from '@xyflow/react';
+import { dotGridStep } from './CanvasOverlays.js';
 import mark from './logo-mark.svg?raw';
 
 /**
@@ -51,8 +52,8 @@ export function ArrivalLayer() {
       const data = symbolMask();
       if (!arrival || !data) return;
       const elapsed = Math.max(0, now - arrival.startedAt) / arrival.scale;
-      if (elapsed >= 1250) { arrival = undefined; return; }
-      const star = Math.min(1, elapsed / 680), ripple = Math.min(1, elapsed / 1250), origin = arrival.origin;
+      if (elapsed >= 700) { arrival = undefined; return; }
+      const star = Math.min(1, elapsed / 420), ripple = Math.min(1, elapsed / 700), origin = arrival.origin;
       const base = Math.min(width * .5, maskWidth);
       const intensity = (x: number, y: number, z: number, scale: number) => {
         const w = base * scale, u = (x - origin.x) / w + .5, v = (y - origin.y) / (w * maskHeight / maskWidth) + .5;
@@ -61,10 +62,11 @@ export function ArrivalLayer() {
       };
       const eStar = easeOut(star), eRipple = easeOut(ripple), burstScale = .62 + 1.42 * eStar, waveScale = .16 + 2.22 * eRipple;
       const burstAlpha = .24 * Math.sin(Math.PI * star), envelope = Math.sin(Math.PI * ripple);
-      const reach = 2.4 * base, reachY = reach * maskHeight / maskWidth, gap = 18 * zoom;
-      if (gap < 8) return;
-      // Background dots sit half a gap off the canvas origin, half a pixel left and up.
-      const offsetX = ((panX + gap / 2 - .5) % gap + gap) % gap, offsetY = ((panY + gap / 2 - .5) % gap + gap) % gap;
+      const { minorScreen, majorScreen, minorOpacity } = dotGridStep(zoom);
+      const gap = minorOpacity >= 0.35 ? minorScreen : majorScreen;
+      const reach = 2.4 * base, reachY = reach * maskHeight / maskWidth;
+      // Align arrival pulse dots with the exact world-origin lattice used by CanvasDots.
+      const offsetX = ((panX % gap) + gap) % gap, offsetY = ((panY % gap) + gap) % gap;
       const theme = getComputedStyle(element);
       const dot = theme.color, accent = theme.getPropertyValue('--accent');
       for (let row = Math.max(0, Math.floor((origin.y - reachY / 2 - offsetY) / gap)); row <= Math.min(Math.ceil((origin.y + reachY / 2 - offsetY) / gap), Math.floor((height - offsetY) / gap)); row++)
@@ -96,7 +98,7 @@ export function ArrivalLayer() {
         arrival = { origin: { x: panX + (position.x + width / 2) * zoom, y: panY + (position.y + height / 2) * zoom }, startedAt: performance.now(), scale: reduced ? .128 : 1 };
         if (frame === null) frame = requestAnimationFrame(draw);
       };
-      timer = setTimeout(attempt, 120);
+      timer = setTimeout(attempt, 0);
     };
     listeners.add(begin);
     return () => { listeners.delete(begin); clearTimeout(timer); if (frame !== null) cancelAnimationFrame(frame); };

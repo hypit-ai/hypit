@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { Menu } from "@base-ui/react/menu";
-import { AlertCircle, Check, ChevronDown, X } from "lucide-react";
-import { enterMotion, popupMotion } from "./motion.js";
+import { Check, ChevronDown, X } from "lucide-react";
+import { popupMotion } from "./motion.js";
 
 import { t } from "./locale.js";
 export { t, zh } from "./locale.js";
@@ -12,21 +12,14 @@ export function IconButton({ label, className, ...props }: ButtonHTMLAttributes<
   return <button type="button" className={`icon-button ${className ?? ""}`} title={label} aria-label={label} {...props}/>;
 }
 
-export function Notice({ message, problem, close }: { message: string; problem: boolean; close: () => void }) {
-  const reduced = useReducedMotion();
-  return <AnimatePresence>{message && <motion.div {...enterMotion(reduced)} className={`canvas-notice${problem ? " problem" : ""}`} role={problem ? "alert" : "status"}>
-    {problem && <AlertCircle size={17}/>}<span>{message}</span><IconButton label={t("Dismiss", "关闭提示")} onClick={close}><X size={15}/></IconButton>
-  </motion.div>}</AnimatePresence>;
-}
-
-export function Dialog({ title, children, close, wide = false, lightbox = false, headerExtra }: {
-  title: string; children: ReactNode; close: () => void; wide?: boolean; lightbox?: boolean; headerExtra?: ReactNode;
+export function Dialog({ title, children, close, wide = false, lightbox = false, className, headerExtra }: {
+  title: string; children: ReactNode; close: () => void; wide?: boolean; lightbox?: boolean; className?: string | undefined; headerExtra?: ReactNode;
 }) {
   const reduced = useReducedMotion();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   return createPortal(<motion.dialog ref={dialog} aria-label={title}
-    className={`canvas-dialog${wide ? " wide" : ""}${lightbox ? " lightbox" : ""}`}
+    className={`canvas-dialog${wide ? " wide" : ""}${lightbox ? " lightbox" : ""}${className ? ` ${className}` : ""}`}
     onCancel={event => { event.preventDefault(); close(); }}
     onClick={event => { if (event.target === event.currentTarget) close(); }} {...popupMotion(reduced, .94)}>
     <div className="canvas-dialog-inner">
@@ -81,14 +74,16 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
 
 type Option = { value: string; label: string };
 
-export function Picker({ label, value, options, onChange, disabled = false, className = "select-trigger", displayValue }: {
-  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string; displayValue?: string;
+export function Picker({ label, value, options, onChange, disabled = false, className = "select-trigger", prefix, displayValue, title }: {
+  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string; prefix?: string; displayValue?: string; title?: string;
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [portal, setPortal] = useState<HTMLElement>();
   return <Menu.Root modal={false} onOpenChange={open => { if (open) setPortal(trigger.current?.closest("dialog") ?? undefined); }}>
-    <Menu.Trigger ref={trigger} disabled={disabled} className={className} aria-label={label}>
-      <span>{displayValue ?? options.find(option => option.value === value)?.label ?? value}</span><ChevronDown size={13}/>
+    <Menu.Trigger ref={trigger} disabled={disabled} className={className} aria-label={label} title={title}>
+      {prefix !== undefined && <span className="setting-select-prefix">{prefix}</span>}
+      <span className="setting-select-value">{displayValue ?? options.find(option => option.value === value)?.label ?? value}</span>
+      <ChevronDown size={13}/>
     </Menu.Trigger>
     <Menu.Portal {...(portal ? { container: portal } : {})}><Menu.Positioner className="dropdown-positioner" sideOffset={5} collisionPadding={12}>
       <Menu.Popup className="dropdown-content dropdown-menu">

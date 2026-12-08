@@ -3,9 +3,10 @@ export * from "./stage.js";
 export * from "./server.js";
 export { renderHtmlVisualLocally, captureHtmlFrameLocally, measureHtmlPicturesLocally, openHtmlPictureMeasurementsLocally,
   htmlPictureMeasurementScript, captureHtmlFramesLocally, openHtmlFrameCaptureLocally, renderHtmlFramesLocally } from "./render.js";
-export * from "./preview.js";
 export * from "./concurrency.js";
 export * from "./process-tree.js";
 export * from "./hardware.js";
+export * from "./hardware-gate.js";
+export * from "./segment-store.js";
 export * from "./runtime.js";
 export { createHtmlSourceFrameIndexReader, createPreparedSourceFrames } from "./source-frames.js";

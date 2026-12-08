@@ -10,6 +10,7 @@ import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { libraryMediaType } from "./library-media.js";
 import { resolveStudioUrl } from "./api.js";
+import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { timecode } from "./timecode.js";
 
 type SourcePlayback = {
@@ -113,12 +114,38 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   };
 }
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, progress, review, children }: {
+function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek, onSeek }: {
+  readonly playheadClock: PlayheadClock;
+  readonly end: number;
+  readonly fps: number;
+  readonly frameGrid: boolean;
+  readonly canSeek: boolean;
+  readonly onSeek: (frame: number) => void;
+}) {
+  const frame = usePlayheadFrame(playheadClock);
+  const seekPosition = Math.min(frame, end);
+  const fraction = end > 0 ? seekPosition / end : 0;
+  const currentLabel = timecode(Math.floor(frame), fps);
+  const endLabel = timecode(end, fps);
+  return <>
+    <input className="nle-monitor-seek"
+      type="range" min={0} max={end || 1} step={frameGrid ? 1 : "any"} value={seekPosition} disabled={!canSeek}
+      style={{ "--monitor-progress": `${fraction * 100}%` } as CSSProperties}
+      aria-label={localize("时间线播放位置", "Timeline playhead")}
+      aria-valuetext={currentLabel}
+      onChange={event => onSeek(event.currentTarget.valueAsNumber)}/>
+    <span className="nle-transport-time">
+      <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
+      <span className="separator">/</span><span className="total">{endLabel}</span></span>
+  </>;
+}
+
+export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
   readonly programme: {
-    readonly frame: number;
+    readonly playheadClock: PlayheadClock;
     readonly frameGrid: boolean;
     readonly end: number;
     readonly fps: number;
@@ -137,6 +164,8 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onPreference: (preference: NleStudioPreviewPreference) => void;
   readonly transport: ProgrammePlaybackMode;
   readonly onTransport: (mode: ProgrammePlaybackMode) => void;
+  readonly onPrerenderSegments?: () => void;
+  readonly onClearSegmentCache?: () => void;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: { readonly previous: (() => void) | undefined; readonly next: (() => void) | undefined };
   readonly children: ReactNode;
@@ -147,27 +176,52 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   const sourceType = source === undefined ? undefined : libraryMediaType(source);
   const title = source === undefined ? projectName : mediaFileLabel(source);
   const tierLabels: Readonly<Record<NleStudioPreviewPreference, string>> = {
-    auto: localize("自动", "Auto"), full: localize("全分辨率", "Full"), half: "1/2", quarter: "1/4",
+    auto: localize("自动", "Auto"), full: localize("原画", "Full"), half: "1/2", quarter: "1/4",
   };
   const tiers = nleStudioPreviewPreferences.map(value => ({ value, label: tierLabels[value] }));
-  const qualityLabel = preference === "auto" ? `${tierLabels.auto} · ${tierLabels[effective]}` : tierLabels[preference];
   const tierLabel = localize("预览画质", "Preview quality");
+  const tierSummary = preference === "auto"
+    ? `${tierLabels.auto} (${tierLabels[effective]})`
+    : tierLabels[preference];
   const transportLabels: Readonly<Record<ProgrammePlaybackMode, string>> = {
-    realtime: localize("实时", "Realtime"), "render-locked": localize("逐帧", "Frame-locked"),
+    realtime: localize("实时优先", "Realtime"), "render-locked": localize("逐帧渲染", "Frame-locked"),
   };
   const transportLabel = localize("播放方式", "Playback mode");
   const dropped = progress === undefined ? 0 : Math.max(0, progress.sent - progress.shown);
   const playing = source === undefined ? programme.playing : playback.playing;
+  // Stabilize drop indicator over a 600ms sliding window so transient 1-frame jitters never flash or shift layout.
+  const dropWindowRef = useRef<{ readonly at: number; readonly dropped: number; readonly sent: number } | undefined>(undefined);
+  const [sustainedDrop, setSustainedDrop] = useState<{ readonly active: boolean; readonly count: number }>({ active: false, count: 0 });
+  useEffect(() => {
+    if (!playing || transport !== "realtime" || source !== undefined) {
+      dropWindowRef.current = undefined;
+      setSustainedDrop(current => (current.active || current.count !== 0 ? { active: false, count: 0 } : current));
+      return;
+    }
+    const now = performance.now();
+    const prev = dropWindowRef.current;
+    if (prev === undefined || (progress?.sent ?? 0) < prev.sent) {
+      dropWindowRef.current = { at: now, dropped, sent: progress?.sent ?? 0 };
+      return;
+    }
+    if (now - prev.at >= 600) {
+      const deltaSent = Math.max(1, (progress?.sent ?? 0) - prev.sent);
+      const deltaDropped = Math.max(0, dropped - prev.dropped);
+      const active = deltaDropped >= 3 && deltaDropped / deltaSent >= 0.15;
+      dropWindowRef.current = { at: now, dropped, sent: progress?.sent ?? 0 };
+      setSustainedDrop(current => (current.active === active && current.count === dropped ? current : { active, count: dropped }));
+    }
+  }, [playing, transport, source, dropped, progress?.sent]);
   const canPlay = source === undefined ? programme.canPlay : playback.timed && source.resource !== undefined && !playback.failed;
   const staticSource = source !== undefined && !playback.timed;
   const sourceEnd = mediaDuration ?? playback.duration;
   const seekEnd = source === undefined ? programme.end : sourceEnd;
-  const seekPosition = Math.min(source === undefined ? programme.frame : playback.time, seekEnd);
+  const seekPosition = source === undefined ? 0 : Math.min(playback.time, seekEnd);
   const canSeek = canPlay && seekEnd > 0 && (source === undefined || playback.duration > 0);
   const seek = source === undefined ? programme.seek : playback.seek;
   const fraction = seekEnd > 0 ? seekPosition / seekEnd : 0;
   const { fps } = programme;
-  const currentLabel = timecode(source === undefined ? Math.floor(programme.frame) : playback.time * fps, fps);
+  const currentLabel = timecode(playback.time * fps, fps);
   const endLabel = timecode(source === undefined ? programme.end : sourceEnd * fps, fps);
   const elementKey = `${playback.key}:${playback.attempt}`;
   const scrubber = (waveformSeek = false) => <input className={waveformSeek ? "nle-waveform-seek" : "nle-monitor-seek"}
@@ -180,45 +234,89 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
 
   return <section className="nle-monitor">
     <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
+      {source === undefined && (
+        <span
+          className="nle-monitor-drop-dot"
+          data-active={sustainedDrop.active || undefined}
+          role={sustainedDrop.active ? "status" : undefined}
+          title={sustainedDrop.active ? localize(`实时播放存在丢帧（${sustainedDrop.count} 帧），可降低预览画质`, `Playback dropping frames (${sustainedDrop.count}); lower preview quality if needed`) : undefined}
+          aria-label={sustainedDrop.active ? localize("实时播放存在丢帧", "Playback dropping frames") : undefined}
+        />
+      )}
       {source === undefined && <Menu.Root modal={false}>
-        <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={tierLabel}
-          title={`${tierLabel} · ${qualityLabel}`}>
-          <Gauge size={15} aria-hidden="true"/>
+        <Menu.Trigger
+          className="icon-button nle-monitor-icon-trigger"
+          data-pinned={preference !== "auto" || undefined}
+          aria-label={`${tierLabel}：${tierSummary}`}
+          title={`${tierLabel} · ${tierSummary}`}>
+          <Gauge size={15} strokeWidth={1.75} aria-hidden="true"/>
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
-            <Menu.Popup className="dropdown-content dropdown-menu" aria-label={tierLabel}>
-              <Menu.RadioGroup value={preference} onValueChange={value => onPreference(value as NleStudioPreviewPreference)}>
-                {tiers.map(option => <Menu.RadioItem className="dropdown-item" key={option.value} value={option.value} closeOnClick>
-                  <span>{option.label}{option.value === "auto" ? ` · ${tierLabels[effective]}` : ""}</span>
-                  <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
-                </Menu.RadioItem>)}
-              </Menu.RadioGroup>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>}
-      {source === undefined && <Menu.Root modal={false}>
-        <Menu.Trigger className="icon-button nle-monitor-tier" aria-label={transportLabel}
-          title={`${transportLabel} · ${transportLabels[transport]}`}>
-          <Timer size={15} aria-hidden="true"/>
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
-            <Menu.Popup className="dropdown-content dropdown-menu" aria-label={transportLabel}>
-              <Menu.RadioGroup value={transport} onValueChange={value => onTransport(value as ProgrammePlaybackMode)}>
-                {(Object.keys(transportLabels) as ProgrammePlaybackMode[]).map(mode =>
-                  <Menu.RadioItem className="dropdown-item" key={mode} value={mode} closeOnClick>
-                    <span>{transportLabels[mode]}</span>
+            <Menu.Popup className="dropdown-content dropdown-menu nle-monitor-menu" aria-label={tierLabel}>
+              <Menu.Group>
+                <Menu.GroupLabel className="dropdown-group-label">{tierLabel}</Menu.GroupLabel>
+                <Menu.RadioGroup value={preference} onValueChange={value => onPreference(value as NleStudioPreviewPreference)}>
+                  {tiers.map(option => <Menu.RadioItem className="dropdown-item" key={option.value} value={option.value} closeOnClick>
+                    <span className="dropdown-item-label">{option.label}</span>
+                    {option.value === "auto" && <span className="dropdown-item-hint">{tierLabels[effective]}</span>}
                     <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
                   </Menu.RadioItem>)}
-              </Menu.RadioGroup>
+                </Menu.RadioGroup>
+              </Menu.Group>
+              {(onPrerenderSegments !== undefined || onClearSegmentCache !== undefined) && <>
+                <Menu.Separator className="dropdown-separator"/>
+                <Menu.Group>
+                  <Menu.GroupLabel className="dropdown-group-label">{localize("渲染缓存", "Render cache")}</Menu.GroupLabel>
+                  {onPrerenderSegments !== undefined && <Menu.Item className="dropdown-item" onClick={onPrerenderSegments} closeOnClick>
+                    <span className="dropdown-item-label">{localize("预渲染重负载区", "Prerender heavy segments")}</span>
+                  </Menu.Item>}
+                  {onClearSegmentCache !== undefined && <Menu.Item className="dropdown-item" onClick={onClearSegmentCache} closeOnClick>
+                    <span className="dropdown-item-label">{localize("清除预览缓存", "Clear render cache")}</span>
+                  </Menu.Item>}
+                </Menu.Group>
+              </>}
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>}
-      {source === undefined && playing && transport === "realtime" && dropped > 0
-        && <span className="nle-monitor-stat" title={localize("播放期间被丢弃的帧", "Frames dropped during playback")}>{localize(`丢帧 ${dropped}`, `${dropped} dropped`)}</span>}
+      {source === undefined && <Menu.Root modal={false}>
+        <Menu.Trigger
+          className="icon-button nle-monitor-icon-trigger"
+          data-pinned={transport !== "realtime" || undefined}
+          aria-label={`${transportLabel}：${transportLabels[transport]}`}
+          title={`${transportLabel} · ${transportLabels[transport]}`}>
+          <Timer size={15} strokeWidth={1.75} aria-hidden="true"/>
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
+            <Menu.Popup className="dropdown-content dropdown-menu nle-monitor-menu" aria-label={transportLabel}>
+              <Menu.Group>
+                <Menu.GroupLabel className="dropdown-group-label">{transportLabel}</Menu.GroupLabel>
+                <Menu.RadioGroup value={transport} onValueChange={value => onTransport(value as ProgrammePlaybackMode)}>
+                  {(Object.keys(transportLabels) as ProgrammePlaybackMode[]).map(mode =>
+                    <Menu.RadioItem className="dropdown-item" key={mode} value={mode} closeOnClick>
+                      <span className="dropdown-item-label">{transportLabels[mode]}</span>
+                      <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                    </Menu.RadioItem>)}
+                </Menu.RadioGroup>
+              </Menu.Group>
+              {(onPrerenderSegments !== undefined || onClearSegmentCache !== undefined) && <>
+                <Menu.Separator className="dropdown-separator"/>
+                <Menu.Group>
+                  <Menu.GroupLabel className="dropdown-group-label">{localize("渲染缓存", "Render cache")}</Menu.GroupLabel>
+                  {onPrerenderSegments !== undefined && <Menu.Item className="dropdown-item" onClick={onPrerenderSegments} closeOnClick>
+                    <span className="dropdown-item-label">{localize("预渲染重负载区", "Prerender heavy segments")}</span>
+                  </Menu.Item>}
+                  {onClearSegmentCache !== undefined && <Menu.Item className="dropdown-item" onClick={onClearSegmentCache} closeOnClick>
+                    <span className="dropdown-item-label">{localize("清除预览缓存", "Clear render cache")}</span>
+                  </Menu.Item>}
+                </Menu.Group>
+              </>}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>}
       {review === undefined && <IconButton label={expanded ? localize("恢复预览", "Restore preview") : localize("放大预览", "Expand preview")} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
     </div>
     <div className="nle-stage">
@@ -240,10 +338,13 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
       </div>}
     </div>
     <div className="nle-transport" data-static={staticSource}>
-      {scrubber()}
-      <span className="nle-transport-time">
-        <span className="current" title={source === undefined ? `${(programme.frame / fps).toFixed(6)} s` : undefined}>{staticSource ? "--:--:--:--" : currentLabel}</span>
-        <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span>
+      {source === undefined
+        ? <ProgrammeTransportReadout playheadClock={programme.playheadClock} end={programme.end} fps={fps}
+            frameGrid={programme.frameGrid} canSeek={canSeek} onSeek={programme.seek}/>
+        : <>{scrubber()}
+          <span className="nle-transport-time">
+            <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
+            <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span></>}
       <button type="button" className="nle-play" aria-label={playing ? localize("暂停", "Pause") : localize("播放", "Play")} disabled={!canPlay && !playing}
         onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
       <span className="nle-transport-actions">

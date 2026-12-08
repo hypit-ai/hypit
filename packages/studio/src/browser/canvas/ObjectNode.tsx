@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 import { Handle, NodeResizeControl, Position, useStore, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
-  ChevronLeft, ChevronRight, CircleAlert, Clock3, Expand, FileWarning, History, LoaderCircle, MoreHorizontal, Plus, RotateCw, Square,
+  ArrowLeftRight, ChevronLeft, ChevronRight, CircleAlert, Clock3, Expand, FileWarning, History, LoaderCircle, MoreHorizontal, Plus, RotateCw, Square,
 } from "lucide-react";
 import type { CanvasNode, CanvasPlacement, CanvasSelection } from "@hypit/canvas";
 import { followConnector, releaseConnector, type ConnectorSide } from "./connectorGlyph.js";
@@ -25,21 +25,24 @@ type CardData = {
   files: readonly MediaCandidate[];
   selection?: CanvasSelection | undefined;
   specHint?: string | undefined;
+  mediaSpec?: string | undefined;
   audioCaption?: string | undefined;
   mediaMissing?: { readonly name: string; readonly reason?: string } | undefined;
   awaiting: boolean;
   singleSelected: boolean;
   historyOpen: boolean;
-  manualSize: boolean;
+  fresh?: boolean;
   renaming: boolean;
   revision: string;
   busy: boolean;
   onAspect: (aspect: number) => void;
+  onPress: () => void;
   onStartRename: () => void;
   onStopRename: () => void;
   onToggleHistory: () => void;
   onOpenLightbox: () => void;
   onOpenContextMenu: (x: number, y: number) => void;
+  onReplaceMedia?: () => void;
   onRetry?: () => void;
   onCancelRun?: () => void;
   resizeStart: () => void;
@@ -105,18 +108,17 @@ function InlineTitle({ id, title, revision, busy, renaming, onStartRename, onSto
       onChange={event => setDraft(event.currentTarget.value)}
       onBlur={() => finish(true)}
       onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.stopPropagation();
         if (event.key === "Enter") { event.preventDefault(); finish(true); }
         if (event.key === "Escape") { event.preventDefault(); finish(false); }
       }}/>;
   }
 
-  return <button type="button" className="graph-object-title-btn nodrag" title={t("Click to rename", "点击重命名")}
-    onPointerDown={event => event.stopPropagation()}
-    onClick={event => { event.stopPropagation(); if (!busy) onStartRename(); }}
-    onDoubleClick={event => event.stopPropagation()}>
+  return <span className="graph-object-title-btn" title={t("Double-click to rename", "双击重命名")}
+    onDoubleClick={event => { event.stopPropagation(); if (!busy) onStartRename(); }}>
     {title}
-  </button>;
+  </span>;
 }
 
 const zoomOf = (state: { transform: [number, number, number] }) => state.transform[2];
@@ -200,7 +202,8 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
   const isImage = resource !== undefined && !resource.mediaType.startsWith("video/") && !resource.mediaType.startsWith("audio/");
 
   return <article data-graph-node={id}
-    className={`graph-object${selected ? " selected" : ""}${showToolbar ? " has-toolbar" : ""}${resource ? " graph-object-has-media" : ""}${isEmpty ? " is-empty" : ""}${active ? " is-generating" : ""}${isAudio ? " is-audio" : ""}`}
+    className={`graph-object${selected ? " selected" : ""}${showToolbar ? " has-toolbar" : ""}${resource ? " graph-object-has-media" : ""}${isEmpty ? " is-empty" : ""}${active ? " is-generating" : ""}${isAudio ? " is-audio" : ""}${data.fresh ? " is-fresh" : ""}`}
+    onPointerDownCapture={data.onPress}
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     <header className="graph-object-header">
       <Icon size={15} aria-hidden="true"/>
@@ -210,6 +213,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
         {data.backgroundRunning && <span className="history-live-dot" aria-hidden="true"/>}
         {files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1}/${files.length}` : `${files.length}`) : t("Running", "生成中")}
       </span>}
+      {!showToolbar && !isRecipe && data.mediaSpec && <span className="graph-object-header-badge">{data.mediaSpec}</span>}
     </header>
 
     <AnimatePresence>{showToolbar && <motion.div key="toolbar" className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("Node actions", "节点操作")}
@@ -228,6 +232,8 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
         {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("Next result", "下一个结果")}
           disabled={data.busy} onClick={() => stepHistory(1)}><ChevronRight size={13}/></button>}
       </div>}
+      {!isRecipe && data.onReplaceMedia && <button type="button" className="graph-node-tb-btn" title={t("Replace media", "替换素材")} aria-label={t("Replace media", "替换素材")}
+        disabled={data.busy} onClick={data.onReplaceMedia}><ArrowLeftRight size={13}/></button>}
       {resource && <button type="button" className="graph-node-tb-btn" title={t("Preview", "大图预览")} aria-label={t("Preview", "大图预览")}
         onClick={data.onOpenLightbox}><Expand size={13}/></button>}
       <button type="button" className="graph-node-tb-btn" title={t("More actions", "更多操作")} aria-label={t("More actions", "更多操作")}
@@ -238,13 +244,13 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     </motion.div>}</AnimatePresence>
 
     <div className="canvas-object-content" ref={media}>
-      {resource ? <div className={`graph-object-media${isImage ? " is-image" : ""}${data.manualSize ? " is-manual" : ""}`}>
+      {resource ? <div className={`graph-object-media${isImage ? " is-image" : ""}`}>
         {resource.mediaType.startsWith("video/")
           ? <CardVideo src={resource.url} title={title} hovered={hovered && !active} selected={selected && data.singleSelected && !active}
-            manualSize={data.manualSize} onAspect={data.onAspect}/>
+            onAspect={data.onAspect}/>
           : resource.mediaType.startsWith("audio/")
             ? <CardAudio src={resource.url} title={title} caption={data.audioCaption}/>
-            : <MediaPreview resource={resource} title={title} className={data.manualSize ? "fit-contain" : "fit-cover"} onAspect={data.onAspect}/>}
+            : <MediaPreview resource={resource} title={title} className="fit-cover" onAspect={data.onAspect}/>}
       </div> : isLoading ? <div className={`canvas-card-loading${isAudio ? " is-audio" : ""}`} aria-busy="true">
         {isAudio && <>
           <span className="canvas-loading-circle" aria-hidden="true"/>
@@ -322,7 +328,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     {data.accepts && <Connector id={id} side="target"/>}
     {data.supplies && <Connector id={id} side="source"/>}
 
-    {selected && <NodeResizeControl className="canvas-object-resize" position="bottom-right" autoScale={false} minWidth={160} minHeight={isAudio ? 72 : 96}
+    {selected && !isAudio && <NodeResizeControl className="canvas-object-resize" position="bottom-right" autoScale={false} keepAspectRatio minWidth={160} minHeight={96}
       shouldResize={() => !data.busy} onResizeStart={data.resizeStart} onResizeEnd={(_, placement) => data.resizeFinish(placement)}>
       <CornerResizeGrip/>
     </NodeResizeControl>}

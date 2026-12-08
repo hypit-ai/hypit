@@ -519,7 +519,7 @@ export function MediaPicker({
     {(!panel || picked.length > 0) && <footer className="canvas-media-picker-footer">
       <span role="status">
         {t(`${selected.length} selected`, `已选择 ${selected.length} 个`)}
-        {Number.isFinite(limit) && t(` · up to ${limit}`, ` · 最多 ${limit} 个`)}
+        {Number.isFinite(limit) && t(`, up to ${limit}`, `，最多 ${limit} 个`)}
       </span>
       {!panel && <button type="button" className="button" disabled={saving} onClick={close}>{t("Cancel", "取消")}</button>}
       <button type="button" className="button neutral-primary" disabled={disabled || saving || loading || invalid || !selected.length}

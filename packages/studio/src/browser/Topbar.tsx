@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
-import { ChevronDown, Coins, ExternalLink, LogIn, LogOut, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
+import { Popover } from "@base-ui/react/popover";
+import { useEffect, useRef, useState } from "react";
+import { Coins, ExternalLink, LogIn, LogOut, RefreshCw, Settings, User } from "lucide-react";
 import {
   beginAccountLogin,
   cancelAccountLogin,
   completeAccountLogin,
-  fetchProjectPackages,
   logoutAccount,
   refreshAccount,
   renameProjectManifest,
@@ -12,10 +12,10 @@ import {
   type ApplicationAccountProjection,
   type ApplicationCapabilities,
   type ApplicationTheme,
-  type ProjectPackagesDetail,
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
+import { Notice } from "./shared/Notice.js";
 
 export type TopbarWorkspaceProps = {
   readonly projectId: string;
@@ -80,47 +80,70 @@ export function Topbar(props: TopbarProps) {
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
+  const rawAvatarUrl = props.account.profile?.avatarUrl;
+  const avatarUrl = summary.signedIn && rawAvatarUrl && !avatarFailed
+    ? `/api/application/account/avatar?v=${encodeURIComponent(rawAvatarUrl)}`
+    : undefined;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [rawAvatarUrl]);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
   const [manualCode, setManualCode] = useState("");
   const [showManual, setShowManual] = useState(false);
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
   const [renameBusy, setRenameBusy] = useState(false);
-  const [renameError, setRenameError] = useState("");
-  const [packagesOpen, setPackagesOpen] = useState(false);
-  const [packagesDetail, setPackagesDetail] = useState<ProjectPackagesDetail>();
-  const [packagesLoading, setPackagesLoading] = useState(false);
+  const [renameError, setRenameError] = useState<string>();
+  const renameInputRef = useRef<HTMLInputElement>(null);
+  const renameFinishedRef = useRef(false);
 
   useEffect(() => {
     setRenameDraft(workspace?.projectName ?? "");
   }, [workspace?.projectName]);
 
   useEffect(() => {
-    if (!packagesOpen || !workspace) return;
-    let active = true;
-    setPackagesLoading(true);
-    void fetchProjectPackages(workspace.projectId)
-      .then((detail) => { if (active) setPackagesDetail(detail); })
-      .catch(() => undefined)
-      .finally(() => { if (active) setPackagesLoading(false); });
-    return () => { active = false; };
-  }, [packagesOpen, workspace?.projectId]);
+    if (!renaming) return;
+    renameFinishedRef.current = false;
+    const input = renameInputRef.current;
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }, [renaming]);
 
-  const submitRename = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!workspace) return;
+  const startRename = () => {
+    if (!workspace || renameBusy) return;
+    setRenameDraft(workspace.projectName);
+    setRenameError(undefined);
+    setRenaming(true);
+  };
+
+  const cancelRename = () => {
+    renameFinishedRef.current = true;
+    setRenaming(false);
+    setRenameDraft(workspace?.projectName ?? "");
+  };
+
+  const commitRename = async () => {
+    if (renameFinishedRef.current || !workspace || renameBusy) return;
+    renameFinishedRef.current = true;
     const next = renameDraft.trim();
-    if (!next || renameBusy) return;
+    setRenaming(false);
+    if (!next || next === workspace.projectName) {
+      setRenameDraft(workspace.projectName);
+      return;
+    }
     setRenameBusy(true);
-    setRenameError("");
+    setRenameError(undefined);
     try {
       const updated = await renameProjectManifest(workspace.projectId, next);
       workspace.onProjectRenamed(updated.name);
-      setRenameOpen(false);
     } catch (error) {
+      setRenameDraft(workspace.projectName);
       setRenameError(error instanceof Error ? error.message : String(error));
     } finally {
       setRenameBusy(false);
@@ -228,52 +251,39 @@ export function Topbar(props: TopbarProps) {
           </a>
 
           {props.surface === "workspace" && workspace && (
-            <div className="studio-project-menu-wrap">
+            renaming ? (
+              <input
+                ref={renameInputRef}
+                type="text"
+                className="studio-project-title-input"
+                aria-label={tr("重命名项目", "Rename project")}
+                value={renameDraft}
+                disabled={renameBusy}
+                onChange={(event) => setRenameDraft(event.target.value)}
+                onBlur={() => void commitRename()}
+                onKeyDown={(event) => {
+                  event.stopPropagation();
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    void commitRename();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelRename();
+                  }
+                }}
+              />
+            ) : (
               <button
                 type="button"
                 className="studio-project-title"
-                aria-expanded={projectMenuOpen}
-                aria-haspopup="menu"
-                title={workspace.projectName}
-                onClick={() => setProjectMenuOpen((open) => !open)}
+                disabled={renameBusy}
+                title={tr(`${workspace.projectName}（点击重命名）`, `${workspace.projectName} (click to rename)`)}
+                aria-label={tr(`项目名称：${workspace.projectName}，点击重命名`, `Project name: ${workspace.projectName}, click to rename`)}
+                onClick={startRename}
               >
                 <span className="studio-project-title-text">{workspace.projectName}</span>
-                <ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>
-              {projectMenuOpen && (
-                <>
-                  <div className="studio-popover-backdrop" onClick={() => setProjectMenuOpen(false)} />
-                  <div className="studio-project-popover" role="menu" aria-label={tr("项目操作", "Project actions")}>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="studio-menu-item"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setRenameDraft(workspace.projectName);
-                        setRenameError("");
-                        setRenameOpen(true);
-                      }}
-                    >
-                      <Pencil size={13} strokeWidth={1.65} />
-                      <span>{tr("重命名项目", "Rename project")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="studio-menu-item"
-                      onClick={() => {
-                        setProjectMenuOpen(false);
-                        setPackagesOpen(true);
-                      }}
-                    >
-                      <Package size={13} strokeWidth={1.65} />
-                      <span>{tr("项目组件包", "Project packages")}</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
+            )
           )}
 
           {props.surface === "settings" && (
@@ -307,114 +317,138 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          <div className="studio-account-wrap">
-            <button
-              type="button"
-              className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}${accountOpen ? " is-open" : ""}`}
-              aria-expanded={accountOpen}
-              aria-haspopup="dialog"
-              aria-label={tr("账号与设置", "Account & Settings")}
-              title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
-              onClick={() => setAccountOpen((open) => !open)}
-            >
-              {summary.signedIn ? (
-                <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
-              ) : (
-                <User size={13} strokeWidth={1.75} aria-hidden="true" />
-              )}
-            </button>
-
-            {accountOpen && (
-              <>
-                <div className="studio-popover-backdrop" onClick={() => setAccountOpen(false)} />
-                <div className="studio-account-popover" role="dialog" aria-label={tr("账号与设置", "Account & Settings")}>
-                  <div className="studio-account-header">
-                    <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
-                      {summary.signedIn ? summary.initial : <User size={14} strokeWidth={1.7} />}
-                    </span>
-                    <div className="studio-account-meta">
-                      <strong>{summary.title}</strong>
-                      <small>{en ? summary.subtitleEn : summary.subtitleZh}</small>
-                    </div>
-                    <button
-                      type="button"
-                      className="studio-chrome-btn"
-                      disabled={refreshingAccount}
-                      aria-label={tr("刷新账号状态", "Refresh account status")}
-                      title={tr("刷新", "Refresh")}
-                      onClick={() => void handleRefreshAccount()}
-                    >
-                      <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
-                    </button>
-                  </div>
-
-                  {summary.signedIn && creditsLabel !== undefined && (
-                    <div className="studio-account-balance">
-                      <Coins size={13} aria-hidden="true" />
-                      <span>{tr("积分余额", "Credits")}</span>
-                      <strong>{creditsLabel}</strong>
-                    </div>
+          <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
+            {props.surface === "workspace" ? (
+              <Popover.Trigger
+                className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
+                aria-label={tr("账号与设置", "Account & Settings")}
+                title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+              >
+                {avatarUrl ? (
+                  <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
+                ) : summary.signedIn ? (
+                  <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
+                ) : (
+                  <User size={13} strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </Popover.Trigger>
+            ) : (
+              <Popover.Trigger
+                className={`studio-account-pill${summary.signedIn ? " is-connected" : ""}`}
+                aria-label={tr("账号与设置", "Account & Settings")}
+                title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+              >
+                <span className={`studio-avatar-dot${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
+                  {avatarUrl ? (
+                    <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
+                  ) : summary.signedIn ? (
+                    <span className="studio-avatar-initial">{summary.initial}</span>
+                  ) : (
+                    <User size={11} strokeWidth={1.85} />
                   )}
+                </span>
+                <span className="studio-account-pill-name">
+                  {summary.signedIn ? summary.title : tr("登录", "Sign in")}
+                </span>
+              </Popover.Trigger>
+            )}
 
-                  {!summary.signedIn && !pendingLogin && (
-                    <div className="studio-account-auth-box">
-                      <p className="studio-account-hint">
-                        {tr("登录 Hypit 账号以启用 AI 生成与云端积分抵扣；本地剪辑无需登录。", "Sign in to Hypit for AI generation and credit billing; local editing works offline.")}
-                      </p>
+            <Popover.Portal>
+              <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
+                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={tr("账号与设置", "Account & Settings")}>
+                  <div className="studio-account-identity">
+                    <div className="studio-account-header">
+                      <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
+                        {avatarUrl ? (
+                          <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
+                        ) : summary.signedIn ? summary.initial : <User size={15} strokeWidth={1.7} />}
+                      </span>
+                      <div className="studio-account-meta">
+                        <strong>{summary.title}</strong>
+                        <small>{en ? summary.subtitleEn : summary.subtitleZh}</small>
+                      </div>
                       <button
                         type="button"
-                        className="studio-btn-primary studio-account-cta"
-                        disabled={authBusy}
-                        onClick={() => void handleStartLogin()}
+                        className="icon-button"
+                        disabled={refreshingAccount}
+                        aria-label={tr("刷新账号状态", "Refresh account status")}
+                        title={tr("刷新", "Refresh")}
+                        onClick={() => void handleRefreshAccount()}
                       >
-                        <LogIn size={13} strokeWidth={1.8} />
-                        <span>{authBusy ? tr("正在打开登录页…", "Opening sign-in…") : tr("登录 Hypit 账号", "Sign in to Hypit")}</span>
+                        <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
                       </button>
                     </div>
-                  )}
 
-                  {pendingLogin && (
-                    <div className="studio-account-auth-box">
-                      <p className="studio-account-hint">
-                        {tr("请在浏览器新标签页中完成 Hypit 授权，授权后将自动同步。", "Complete authorization in the opened browser tab; status updates automatically.")}
-                      </p>
-                      <div className="studio-account-pending-actions">
-                        <a
-                          className="studio-btn-secondary"
-                          href={pendingLogin.authorizationUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                    {summary.signedIn && creditsLabel !== undefined && (
+                      <div className="studio-account-balance">
+                        <Coins size={13} aria-hidden="true" />
+                        <span>{tr("积分余额", "Credits")}</span>
+                        <strong>{creditsLabel}</strong>
+                      </div>
+                    )}
+
+                    {!summary.signedIn && !pendingLogin && (
+                      <div className="studio-account-auth-box">
+                        <p className="studio-account-hint">
+                          {tr("登录 Hypit 账号以启用 AI 生成与云端积分抵扣；本地剪辑无需登录。", "Sign in to Hypit for AI generation and credit billing; local editing works offline.")}
+                        </p>
+                        <button
+                          type="button"
+                          className="studio-btn-primary studio-account-cta"
+                          disabled={authBusy}
+                          onClick={() => void handleStartLogin()}
                         >
-                          <ExternalLink size={12} />
-                          <span>{tr("重新打开授权页", "Open auth page")}</span>
-                        </a>
-                        <button type="button" className="studio-btn-secondary" disabled={authBusy} onClick={() => void handleCancelLogin()}>
-                          {tr("取消", "Cancel")}
+                          <LogIn size={13} strokeWidth={1.8} />
+                          <span>{authBusy ? tr("正在打开登录页…", "Opening sign-in…") : tr("登录 Hypit 账号", "Sign in to Hypit")}</span>
                         </button>
                       </div>
-                      <button type="button" className="studio-text-link" onClick={() => setShowManual((v) => !v)}>
-                        {showManual ? tr("隐藏手动授权码", "Hide manual code") : tr("无法自动回调？手动粘贴 code#state", "Paste code#state manually")}
-                      </button>
-                      {showManual && (
-                        <form className="studio-account-manual" onSubmit={(e) => void handleSubmitManualCode(e)}>
-                          <input
-                            value={manualCode}
-                            onChange={(e) => setManualCode(e.target.value)}
-                            placeholder="code#state"
-                            disabled={authBusy}
-                          />
-                          <button type="submit" className="studio-btn-primary" disabled={authBusy || !manualCode.trim()}>
-                            {tr("提交", "Submit")}
+                    )}
+
+                    {pendingLogin && (
+                      <div className="studio-account-auth-box">
+                        <p className="studio-account-hint">
+                          {tr("请在浏览器新标签页中完成 Hypit 授权，授权后将自动同步。", "Complete authorization in the opened browser tab; status updates automatically.")}
+                        </p>
+                        <div className="studio-account-pending-actions">
+                          <a
+                            className="studio-btn-secondary"
+                            href={pendingLogin.authorizationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <ExternalLink size={12} />
+                            <span>{tr("重新打开授权页", "Open auth page")}</span>
+                          </a>
+                          <button type="button" className="studio-btn-secondary" disabled={authBusy} onClick={() => void handleCancelLogin()}>
+                            {tr("取消", "Cancel")}
                           </button>
-                        </form>
-                      )}
-                    </div>
-                  )}
+                        </div>
+                        <button type="button" className="studio-text-link" onClick={() => setShowManual((v) => !v)}>
+                          {showManual ? tr("隐藏手动授权码", "Hide manual code") : tr("无法自动回调？手动粘贴 code#state", "Paste code#state manually")}
+                        </button>
+                        {showManual && (
+                          <form className="studio-account-manual" onSubmit={(e) => void handleSubmitManualCode(e)}>
+                            <input
+                              value={manualCode}
+                              onChange={(e) => setManualCode(e.target.value)}
+                              placeholder="code#state"
+                              disabled={authBusy}
+                            />
+                            <button type="submit" className="studio-btn-primary" disabled={authBusy || !manualCode.trim()}>
+                              {tr("提交", "Submit")}
+                            </button>
+                          </form>
+                        )}
+                      </div>
+                    )}
+
+                    {authError && <p className="studio-field-error">{authError}</p>}
+                  </div>
 
                   {summary.signedIn && (
                     <button
                       type="button"
-                      className="studio-menu-item"
+                      className="dropdown-item"
                       disabled={authBusy}
                       onClick={() => void handleLogout()}
                     >
@@ -423,39 +457,39 @@ export function Topbar(props: TopbarProps) {
                     </button>
                   )}
 
-                  {authError && <p className="studio-field-error">{authError}</p>}
+                  <div className="dropdown-separator" aria-hidden="true" />
 
-                  <div className="studio-account-divider" />
+                  <div className="studio-account-preferences">
+                    <div className="studio-account-row">
+                      <span>{tr("外观", "Appearance")}</span>
+                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("外观", "Appearance")}>
+                        {(["light", "dark", "system"] as const).map((choice) => (
+                          <button
+                            key={choice}
+                            type="button"
+                            aria-pressed={props.themeSetting === choice}
+                            onClick={() => props.onSetTheme(choice)}
+                          >
+                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
 
-                  <div className="studio-account-row">
-                    <span>{tr("外观", "Appearance")}</span>
-                    <div className="studio-mini-seg" role="group" aria-label={tr("外观", "Appearance")}>
-                      {(["light", "dark", "system"] as const).map((choice) => (
-                        <button
-                          key={choice}
-                          type="button"
-                          aria-pressed={props.themeSetting === choice}
-                          onClick={() => props.onSetTheme(choice)}
-                        >
-                          {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
-                        </button>
-                      ))}
+                    <div className="studio-account-row">
+                      <span>{tr("语言", "Language")}</span>
+                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("语言", "Language")}>
+                        <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
+                        <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
+                      </div>
                     </div>
                   </div>
 
-                  <div className="studio-account-row">
-                    <span>{tr("语言", "Language")}</span>
-                    <div className="studio-mini-seg" role="group" aria-label={tr("语言", "Language")}>
-                      <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
-                      <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
-                    </div>
-                  </div>
-
-                  <div className="studio-account-divider" />
+                  <div className="dropdown-separator" aria-hidden="true" />
 
                   <a
                     href="/settings"
-                    className="studio-menu-item"
+                    className="dropdown-item"
                     onClick={(event) => {
                       if (!shouldInterceptLinkClick(event)) return;
                       event.preventDefault();
@@ -466,98 +500,18 @@ export function Topbar(props: TopbarProps) {
                     <Settings size={13} strokeWidth={1.65} />
                     <span>{tr("全部设置…", "All settings…")}</span>
                   </a>
-                </div>
-              </>
-            )}
-          </div>
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
         </div>
       </header>
 
-      {renameOpen && workspace && (
-        <div className="studio-modal-backdrop" onClick={() => !renameBusy && setRenameOpen(false)}>
-          <div className="studio-modal" role="dialog" aria-label={tr("重命名项目", "Rename project")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("重命名项目", "Rename project")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setRenameOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            <form onSubmit={(e) => void submitRename(e)}>
-              <label className="studio-field">
-                <span>{tr("项目名称", "Project name")}</span>
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  disabled={renameBusy}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  placeholder={tr("输入项目名称", "Enter project name")}
-                />
-              </label>
-              {renameError && <p className="studio-field-error">{renameError}</p>}
-              <footer className="studio-modal-footer">
-                <button type="button" className="studio-btn-secondary" disabled={renameBusy} onClick={() => setRenameOpen(false)}>
-                  {tr("取消", "Cancel")}
-                </button>
-                <button type="submit" className="studio-btn-primary" disabled={renameBusy || renameDraft.trim().length === 0}>
-                  {tr("保存", "Save")}
-                </button>
-              </footer>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {packagesOpen && workspace && (
-        <div className="studio-drawer-backdrop" onClick={() => setPackagesOpen(false)}>
-          <aside className="studio-drawer" role="dialog" aria-label={tr("项目组件包", "Project packages")} onClick={(e) => e.stopPropagation()}>
-            <header className="studio-modal-header">
-              <h3>{tr("组件包与项目概况", "Packages & project")}</h3>
-              <button type="button" className="studio-chrome-btn" onClick={() => setPackagesOpen(false)} aria-label={tr("关闭", "Close")}>
-                <X size={15} />
-              </button>
-            </header>
-            {packagesLoading || !packagesDetail ? (
-              <p className="studio-muted">{tr("正在读取项目组件包…", "Loading project packages…")}</p>
-            ) : (
-              <div className="studio-drawer-body">
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("标准库基线", "Standard Library")}</span>
-                  <div className="studio-kv">
-                    <strong>{packagesDetail.standardLibrary === "default" ? tr("Hypit 标准库（已启用）", "Hypit Standard Library (enabled)") : tr("已禁用", "Disabled")}</strong>
-                    <span>{tr(`${packagesDetail.catalog.length} 个可用条目`, `${packagesDetail.catalog.length} catalog offerings`)}</span>
-                  </div>
-                </div>
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("已激活包", "Active packages")}</span>
-                  {packagesDetail.packages.length === 0 ? (
-                    <p className="studio-muted">{tr("当前仅使用内置标准库。", "Using bundled Standard Library only.")}</p>
-                  ) : (
-                    <ul className="studio-package-list">
-                      {packagesDetail.packages.map((pkg) => (
-                        <li key={pkg}><code>{pkg}</code></li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-                <div className="studio-drawer-section">
-                  <span className="studio-eyebrow">{tr("规范文件", "Canonical files")}</span>
-                  <div className="studio-file-pills">
-                    <span data-present={packagesDetail.canonicalFiles.timeline}>timeline.svml</span>
-                    <span data-present={packagesDetail.canonicalFiles.canvas}>canvas.json</span>
-                    <span data-present={packagesDetail.canonicalFiles.comments}>comments.json</span>
-                  </div>
-                </div>
-                {props.capabilities.localFilesystem && (
-                  <div className="studio-drawer-section">
-                    <span className="studio-eyebrow">{tr("目录路径", "Directory")}</span>
-                    <code className="studio-path-code">{packagesDetail.root}</code>
-                  </div>
-                )}
-              </div>
-            )}
-          </aside>
-        </div>
-      )}
+      <Notice
+        message={renameError}
+        closeLabel={tr("关闭错误提示", "Dismiss error")}
+        onClose={() => setRenameError(undefined)}
+      />
     </>
   );
 }

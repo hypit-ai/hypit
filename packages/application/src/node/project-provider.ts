@@ -90,8 +90,6 @@ export type NodeApplicationProjectProviderOptions =
   & {
     /** One cache directory per canonical project root, outside the Project Boundary. Unregistered projects skip the cache. */
     readonly mediaProxyDirectory?: (projectRoot: string) => string | undefined;
-    /** One L2 picture preview cache directory per canonical project root, outside the Project Boundary. */
-    readonly pictureCacheDirectory?: (projectRoot: string) => string | undefined;
   };
 
 export function createNodeApplicationProjectProvider(
@@ -101,14 +99,12 @@ export function createNodeApplicationProjectProvider(
     identify: identifyNodeApplicationProject,
     open: async (value, executionClients, discoverExecutionClients) => {
       const selected = input(value);
-      const { mediaProxyDirectory: proxyDirFor, pictureCacheDirectory: pictureDirFor, ...shared } = options;
+      const { mediaProxyDirectory: proxyDirFor, ...shared } = options;
       const proxyDirectory = proxyDirFor?.(selected.root);
-      const pictureDirectory = pictureDirFor?.(selected.root);
       return await openNodeProjectHost({
         ...shared,
         root: selected.root,
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),
-        ...(pictureDirectory === undefined ? {} : { pictureCacheDirectory: pictureDirectory }),
         executionClients,
         ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
       });

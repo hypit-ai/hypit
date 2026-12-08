@@ -197,7 +197,7 @@ function SwatchCollection({ section, collection, disabled, onEdit, onInvoke }: C
         onEdit(section, sample.id, color);
       }}/>}
       {collection.rows.map(row => {
-        const label = `${row.label ?? row.swatch}${row.modified ? " · 已调整" : ""}`;
+        const label = `${row.label ?? row.swatch}${row.modified ? "（已调整）" : ""}`;
         return <button type="button" className="nle-inspector-swatch" key={row.id}
           aria-label={label} title={label} aria-pressed={row.id === selected?.id} data-modified={row.modified}
           onClick={() => { beforeSample.current = undefined; setSelectedId(row.id); }}>
@@ -515,7 +515,7 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
       disabled={disabled} onEdit={onEdit} commitEqualInput={section === placement?.id && linkedLayoutCount !== undefined}/>;
   return <Section title="空间">
     {placement !== undefined && <>
-      {linkedLayoutCount !== undefined && <Row label="布局范围"><output>整轨 · {linkedLayoutCount} 个片段</output></Row>}
+      {linkedLayoutCount !== undefined && <Row label="布局范围"><output>整轨，{linkedLayoutCount} 个片段</output></Row>}
       {pair("位置", placement.id, placementFields.get("x"), placementFields.get("y"), "X", "Y")}
       {alignment}
       {pair("尺寸", placement.id, placementFields.get("width"), placementFields.get("height"), "W", "H")}
@@ -527,6 +527,13 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
         value={Number(focus.value) * 100} unit="%" range={{ minimum: 0, maximum: 100 }} slider={{ origin: 50 }}
         disabled={disabled} commitEqualInput={linkedLayoutCount !== undefined}
         onCommit={focus.editable ? value => onEdit(placement.id, focus.id, value / 100) : undefined}/>}
+      {field("opacity")}
+      {field("blendMode")}
+      {placementFields.get("anchorX") !== undefined && placementFields.get("anchorY") !== undefined && (
+        <Section title="锚点" defaultOpen={false} nested>
+          {pair("位置", placement.id, placementFields.get("anchorX"), placementFields.get("anchorY"), "X", "Y")}
+        </Section>
+      )}
     </>}
     {crop !== undefined && <Section title="裁剪" defaultOpen={false} nested>
       {pair("左右", crop.id, cropFields.get("left"), cropFields.get("right"), "左", "右")}

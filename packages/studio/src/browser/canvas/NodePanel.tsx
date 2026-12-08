@@ -1,8 +1,8 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useStore } from "@xyflow/react";
 import { motion, useIsPresent, useReducedMotion, type MotionStyle } from "motion/react";
-import { softEase } from "./motion.js";
+import { outEase } from "./motion.js";
 
 const panelVisibility = { visible: { opacity: 1 }, hidden: { opacity: 0 } };
 type PanelPlacement = MotionStyle & { "--node-panel-origin": string };
@@ -12,7 +12,7 @@ const PANEL_TOP_GAP = 44;
 const VIEWPORT_INSET = 12;
 const RAIL_INSET = 72;
 const SIDE_GAP = 20;
-const SIDE_WIDTH = 256;
+const SIDE_WIDTH = 280;
 const SIDE_COMPOSER_GAP = 12;
 const MIN_BESIDE_COMPOSER = 360;
 
@@ -57,7 +57,7 @@ function solveSideGeometry(x: number, y: number, width: number, height: number, 
   const left = Math.min(Math.max(rawLeft, leftRail), viewportWidth - clampedWidth - VIEWPORT_INSET);
   const minHeight = Math.min(220, Math.max(120, viewportHeight - 2 * VIEWPORT_INSET));
   const top = Math.max(VIEWPORT_INSET, Math.min(y, viewportHeight - VIEWPORT_INSET - minHeight));
-  const maxHeight = Math.max(minHeight, Math.min(460, viewportHeight - top - VIEWPORT_INSET));
+  const maxHeight = Math.max(minHeight, Math.min(560, viewportHeight - top - VIEWPORT_INSET));
   const composerSpace = side === "right"
     ? left - SIDE_COMPOSER_GAP - leftRail
     : viewportWidth - VIEWPORT_INSET - (left + clampedWidth + SIDE_COMPOSER_GAP);
@@ -71,6 +71,15 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
   const present = useIsPresent();
   const reduced = useReducedMotion();
   const [concealing, setConcealing] = useState(false);
+  const [morphing, setMorphing] = useState(false);
+  const prevExpanded = useRef(expanded);
+  useEffect(() => {
+    if (prevExpanded.current === expanded) return;
+    prevExpanded.current = expanded;
+    setMorphing(true);
+    const timer = window.setTimeout(() => setMorphing(false), 220);
+    return () => window.clearTimeout(timer);
+  }, [expanded]);
   const container = useStore(state => state.domNode?.querySelector(".react-flow__renderer"));
   const [x, y, width, height, viewportWidth, viewportHeight, dragging] = useNodeRect(nodeId);
 
@@ -101,12 +110,12 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
   const interactive = present && !parked;
   const expandedWidth = Math.max(0, Math.min(920, viewportWidth - 2 * leftRail));
   const placement: PanelPlacement = expanded ? {
-    left: (viewportWidth - expandedWidth) / 2, top: "50%", width: expandedWidth,
-    maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET), transform: "translateY(-50%)", "--node-panel-origin": "50% 50%",
+    left: (viewportWidth - expandedWidth) / 2, top: viewportHeight / 2, width: expandedWidth,
+    maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET), translate: "0 -50%", "--node-panel-origin": "50% 50%",
   } : {
     left, top: anchor, width: panelWidth,
     maxHeight: Math.max(0, Math.min(440, placeBelow ? viewportHeight - anchor - VIEWPORT_INSET : anchor - VIEWPORT_INSET)),
-    ...(placeBelow ? {} : { transform: "translateY(-100%)" }),
+    translate: placeBelow ? "0 0%" : "0 -100%",
     "--node-panel-origin": `${Math.max(0, Math.min(panelWidth, center - left))}px ${placeBelow ? "0%" : "100%"}`,
   };
 
@@ -118,9 +127,9 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
     if (interactive) lastPlacement.current = placement;
   });
   if (!container) return null;
-  return createPortal(<motion.div className="graph-node-panel nodrag nopan nowheel" initial={false}
+  return createPortal(<motion.div className={`graph-node-panel nodrag nopan nowheel${morphing ? " is-morphing" : ""}`} initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
-    transition={{ duration: reduced ? 0 : 0.18, ease: softEase }}
+    transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
     aria-hidden={!interactive} inert={!interactive}
     style={interactive ? placement : lastPlacement.current ?? placement}>
@@ -168,7 +177,7 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
   if (!container) return null;
   return createPortal(<motion.div className="graph-node-side-panel nodrag nopan nowheel" initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
-    transition={{ duration: reduced ? 0 : 0.16, ease: softEase }}
+    transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
     aria-hidden={!interactive} inert={!interactive}
     style={interactive ? placement : lastPlacement.current ?? placement}>

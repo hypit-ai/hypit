@@ -1,4 +1,5 @@
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
+import { t } from "./locale.js";
 import type { Field } from "./wiring.js";
 
 export type SettingControlKind = "select" | "number" | "text" | "color";
@@ -13,6 +14,7 @@ export type ResolvedSettingField = {
   readonly field: Field;
   readonly control: SettingControlKind;
   readonly randomizable?: boolean;
+  readonly locked?: boolean;
 };
 
 export type ResolvedModelLayout = {
@@ -114,20 +116,43 @@ export function resolveModelLayout(model: CanvasModel | undefined, activeFields:
   }
 
   // `quality` acts as the resolution tier when a model has no `resolution` field (e.g. Seedream 5 Lite 2K/3K/4K).
-  const hasResolution = activeByName.has("resolution") && !isDegenerate(activeByName.get("resolution")!);
+  const hasResolution = activeByName.has("resolution");
 
-  // 4. Split remaining non-degenerate scalar fields into primary bar vs collapsible extra row.
+  // 4. Split remaining scalar fields into primary bar vs collapsible extra row.
+  // Primary creative specs (aspectRatio, resolution, duration, size) stay visible in a locked/disabled
+  // state when narrowed to a single value or emptied by a mode override (e.g. frames mode following first frame),
+  // rather than vanishing and making the bar jump.
   const bar: ResolvedSettingField[] = [];
   const extra: ResolvedSettingField[] = [];
 
-  for (const field of activeFields) {
-    if (claimed.has(field.name) || isDegenerate(field)) continue;
-    const resolved: ResolvedSettingField = { field, ...controlForField(field) };
-    const goesToBar = field.name === "mode"
-      || controllingFields.has(field.name)
-      || (field.required === true && (field.kind === "choice" || field.kind === "number"))
-      || primaryBarKeys.has(field.name)
-      || (field.name === "quality" && !hasResolution);
+  for (const raw of model.authoring) {
+    const active = activeByName.get(raw.name);
+    if (active === undefined) {
+      if (primaryBarKeys.has(raw.name) && raw.kind === "choice" && raw.overrides?.some(item => item.choices?.length === 0)) {
+        const { when: _when, disabledWhen: _disabledWhen, overrides: _overrides, ...base } = raw;
+        const lockedField: Field = {
+          ...base,
+          choices: ["adaptive"],
+          default: "adaptive",
+          choiceLabels: { ...(base.choiceLabels ?? {}), adaptive: base.choiceLabels?.adaptive ?? t("Adaptive", "自适应") },
+        };
+        bar.push({ field: lockedField, control: "select", locked: true });
+      }
+      continue;
+    }
+    if (claimed.has(active.name)) continue;
+    const degenerate = isDegenerate(active);
+    if (degenerate && !primaryBarKeys.has(active.name)) continue;
+    const resolved: ResolvedSettingField = {
+      field: active,
+      ...controlForField(active),
+      ...(degenerate ? { locked: true } : {}),
+    };
+    const goesToBar = active.name === "mode"
+      || controllingFields.has(active.name)
+      || (active.required === true && (active.kind === "choice" || active.kind === "number"))
+      || primaryBarKeys.has(active.name)
+      || (active.name === "quality" && !hasResolution);
     if (goesToBar) bar.push(resolved);
     else extra.push(resolved);
   }

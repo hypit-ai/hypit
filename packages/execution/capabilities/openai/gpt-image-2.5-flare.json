@@ -1,6 +1,6 @@
 {
-  "id": "openai/gpt-image-2.5-sunburst-image-to-image",
-  "title": "GPT Image 2.5 Sunburst Image to Image",
+  "id": "openai/gpt-image-2.5-flare",
+  "title": "GPT Image 2.5 Flare",
   "protocol": "image-generation.v1",
   "status": "active",
   "authoring": [
@@ -8,10 +8,11 @@
       "name": "mode",
       "kind": "choice",
       "choices": [
+        "text",
         "edit"
       ],
       "required": true,
-      "default": "edit"
+      "default": "text"
     },
     {
       "name": "prompt",
@@ -49,6 +50,10 @@
       "media": "image",
       "role": "reference",
       "required": true,
+      "when": {
+        "field": "mode",
+        "equals": "edit"
+      },
       "maxItems": 16
     },
     {

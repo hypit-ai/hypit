@@ -13,6 +13,7 @@ import type {
   AgentHandoffEntry,
   AgentHandoffInput,
   AgentHandoffStatus,
+  ApplicationAccountAvatar,
   ApplicationAccountController,
   ApplicationAccountPendingLogin,
   ApplicationAccountProjection,
@@ -46,7 +47,6 @@ type ProjectEntry = {
   readonly id: ApplicationProjectId;
   readonly key: string;
   readonly host: ProjectHost;
-  readonly unsubscribeHost: () => void;
   readonly leases: Set<ApplicationProjectLeaseHandle>;
   readonly sessions: Set<ApplicationProductSessionHandle>;
 };
@@ -564,21 +564,10 @@ export class ApplicationHost {
           await host.close();
           throw new Error("ApplicationHost closed while opening a Project Boundary.");
         }
-        const unsubscribeHost = host.subscribe((event) => {
-          if (event.kind === "picture.cache") {
-            this.#emit({
-              kind: "picture.cache",
-              project: persisted.id,
-              ...(event.composition === undefined ? {} : { composition: event.composition }),
-              invalidated: ["application"],
-            });
-          }
-        });
         const entry: ProjectEntry = {
           id: persisted.id,
           key: identified.key,
           host,
-          unsubscribeHost,
           leases: new Set(),
           sessions: new Set(),
         };
@@ -650,7 +639,6 @@ export class ApplicationHost {
 
   async #closeUnusedProject(entry: ProjectEntry): Promise<void> {
     if (entry.leases.size > 0 || entry.sessions.size > 0 || !this.#projects.has(entry.key)) return;
-    entry.unsubscribeHost();
     this.#projects.delete(entry.key);
     this.#projectsById.delete(entry.id);
     const closing = entry.host.close().finally(() => {
@@ -1080,6 +1068,11 @@ export class ApplicationHost {
   async refreshAccount(signal?: AbortSignal): Promise<ApplicationAccountProjection> {
     this.#assertOpen();
     return await this.#account.refresh(signal);
+  }
+
+  async fetchAccountAvatar(signal?: AbortSignal): Promise<ApplicationAccountAvatar | undefined> {
+    this.#assertOpen();
+    return await this.#account.fetchAvatar?.(signal);
   }
 
   async beginAccountLogin(options?: { readonly manual?: boolean }): Promise<ApplicationAccountPendingLogin> {

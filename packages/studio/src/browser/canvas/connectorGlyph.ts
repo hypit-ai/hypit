@@ -37,7 +37,7 @@ export function followConnector(element: HTMLElement, side: ConnectorSide, clien
     if (state.currentX === undefined || state.currentY === undefined) ({ x: state.currentX, y: state.currentY } = connectorDefault(side));
     const elapsed = state.lastAt === undefined ? 1000 / 60 : clamp(now - state.lastAt, 0, 64);
     state.lastAt = now;
-    const ease = 1 - Math.exp(-elapsed / 80);
+    const ease = 1 - Math.exp(-elapsed / 35);
     state.currentX! += (state.targetX! - state.currentX!) * ease;
     state.currentY! += (state.targetY! - state.currentY!) * ease;
     if (Math.abs(state.targetX! - state.currentX!) <= .05 && Math.abs(state.targetY! - state.currentY!) <= .05) {

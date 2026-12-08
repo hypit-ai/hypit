@@ -10,11 +10,13 @@ export type SettingControlProps = {
   readonly control: SettingControlKind;
   readonly showLabel?: boolean;
   readonly value: string;
+  readonly displayOverride?: string;
   readonly boolValue?: boolean;
   readonly modified?: boolean;
   readonly randomizable?: boolean;
+  readonly locked?: boolean;
+  readonly lockedHint?: string;
   readonly disabled?: boolean;
-  readonly missing?: boolean;
   readonly revision: string;
   readonly onChange: (value: string) => void;
   readonly onSave: (value: string, revision: string) => Promise<void>;
@@ -81,24 +83,32 @@ function selectOptions(field: Field): readonly { readonly value: string; readonl
  * free numbers (like `seed`) and free text render as compact inline 30px inputs on the same row.
  */
 export function SettingControl({
-  field, control, showLabel = false, value, boolValue, modified = false, randomizable, disabled, missing, revision, onChange, onSave,
+  field, control, showLabel = false, value, displayOverride, boolValue, modified = false, randomizable, locked = false, lockedHint, disabled, revision, onChange, onSave,
 }: SettingControlProps) {
   const label = field.label ?? fieldLabel(field.name);
-  const isDisabled = Boolean(disabled || field.disabled);
-  const clearable = field.kind !== "boolean" && field.default === undefined && !field.required;
+  const isDisabled = Boolean(disabled || field.disabled || locked);
+  const clearable = !locked && field.kind !== "boolean" && field.default === undefined && !field.required;
 
   if (control === "select") {
     const options = selectOptions(field);
     if (options) {
       const list = clearable ? [{ value: "", label: t("Default", "默认") }, ...options] : [...options];
-      const currentVal = field.kind === "boolean" ? (boolValue ? "true" : "false") : value;
+      const rawVal = field.kind === "boolean" ? (boolValue ? "true" : "false") : value;
+      const inList = list.some(option => option.value === rawVal);
+      const fallbackVal = field.default !== undefined && list.some(option => option.value === String(field.default))
+        ? String(field.default)
+        : (list[0]?.value ?? rawVal);
+      const currentVal = inList ? rawVal : fallbackVal;
+      const singleOption = list.length <= 1;
+      const isLocked = locked || singleOption;
       const matched = list.find(option => option.value === currentVal)?.label;
-      const valueText = matched ?? (currentVal !== "" ? currentVal : t("Default", "默认"));
-      const displayValue = showLabel ? `${label} ${valueText}` : (currentVal !== "" ? valueText : label);
-      const ariaLabel = `${label} · ${valueText}`;
+      const valueText = displayOverride ?? matched ?? (currentVal !== "" ? currentVal : t("Default", "默认"));
+      const displayValue = showLabel ? valueText : (valueText !== "" ? valueText : label);
+      const ariaLabel = `${label} / ${valueText}`;
+      const tooltip = lockedHint ?? (isLocked ? t(`${label}: ${valueText} (fixed in current mode)`, `${label}：当前模式固定为 ${valueText}`) : undefined);
       return <Picker
-        className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}
-        label={ariaLabel} value={currentVal} displayValue={displayValue} options={list} disabled={isDisabled}
+        className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified && !isLocked ? " is-modified" : ""}${isLocked ? " is-locked" : ""}`}
+        label={ariaLabel} {...(tooltip === undefined ? {} : { title: tooltip })} value={currentVal} {...(showLabel ? { prefix: label } : {})} displayValue={displayValue} options={list} disabled={isDisabled || singleOption}
         onChange={next => { if (next !== currentVal) onChange(next); }}/>;
     }
   }
@@ -110,7 +120,7 @@ export function SettingControl({
       const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
       onChange(String(randomSeed));
     };
-    return <div className={`setting-inline-input${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+    return <div className={`setting-inline-input${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
         placeholder={field.placeholder ?? label} onSave={onSave}/>
@@ -124,7 +134,7 @@ export function SettingControl({
   }
 
   if (control === "color") {
-    return <div className={`setting-inline-input${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+    return <div className={`setting-inline-input${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <input type="color" className="setting-color-swatch" disabled={isDisabled} aria-label={label}
         value={/^#[0-9a-f]{6}$/iu.test(value) ? value : "#000000"}
@@ -134,7 +144,7 @@ export function SettingControl({
     </div>;
   }
 
-  return <div className={`setting-inline-input is-text${modified ? " is-modified" : ""}${missing ? " is-missing" : ""}`}>
+  return <div className={`setting-inline-input is-text${modified ? " is-modified" : ""}`}>
     {showLabel && <span className="setting-inline-label">{label}</span>}
     <DraftField label={label} value={value} revision={revision} disabled={isDisabled}
       placeholder={field.placeholder ?? label} onSave={onSave}/>

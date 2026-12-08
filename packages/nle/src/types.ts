@@ -215,17 +215,22 @@ export type NleAdjustItem = NleOperatorAdjustItem;
 export type NleItem = NlePresentItem | NleAdjustItem;
 
 export type NleAdjustTrackRole = "filter" | "effect";
-const componentTrackRoles = ["picture", "text", "subtitle", "sticker", "shape"] as const;
+const componentTrackRoles = ["component", "text", "subtitle", "sticker", "shape"] as const;
 export type NleComponentTrackRole = typeof componentTrackRoles[number];
-export type NleTrackRole = NleComponentTrackRole | "audio" | NleAdjustTrackRole;
+export type NleTrackRole = "picture" | "audio" | NleComponentTrackRole | NleAdjustTrackRole;
 
 export function isNleComponentTrackRole(value: unknown): value is NleComponentTrackRole {
   return componentTrackRoles.some(role => role === value);
 }
 
-/** Picture and sticker Tracks carry Media, Media frames and nested Compositions. */
+/** Picture Tracks carry Media, Media frames and nested Compositions. */
 export function acceptsNleMediaTrackRole(role: NleTrackRole): boolean {
-  return role === "picture" || role === "sticker";
+  return role === "picture";
+}
+
+/** Non-text visual Component Tracks share unified 62px filmstrip-thumbnail presentation. */
+export function isNleVisualComponentTrackRole(role: NleTrackRole): boolean {
+  return role === "component" || role === "sticker" || role === "shape";
 }
 
 export type NleTrack = {

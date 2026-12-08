@@ -5,7 +5,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
 import {
-  ArrowLeft, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, Trash2, Unlink, Upload, X,
+  ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
 import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasPlacement, CanvasValue } from "@hypit/canvas";
 import type { CanvasStudioObservation } from "@hypit/canvas/session/protocol";
@@ -30,7 +30,7 @@ import { resolveSnap, type SnapGuide, type SnapState } from "./snapping.js";
 import { IconButton, t } from "./ui.js";
 import { maxZoom, minZoom, viewportCommands, zoomAround, zoomStep, type Rect } from "./viewport.js";
 import {
-  activeFields, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeSize, nodeSpecHint, nodeTitle,
+  activeFields, audioCardSize, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle,
   outputsFor, resourceField, supplies, wires, type Catalog, type Wire,
 } from "./wiring.js";
 import "@xyflow/react/dist/style.css";
@@ -58,7 +58,6 @@ type ChoiceMenu = { x: number; y: number; title: string; items: AddNodeItem[]; c
 type LayoutGesture = {
   revision: string;
   positions: Map<string, XYPosition>;
-  placements?: ReadonlyMap<string, Partial<CanvasPlacement>>;
 };
 
 const storageKey = (canvas: string) => "hypit:canvas:" + canvas;
@@ -125,6 +124,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const [inspecting, setInspecting] = useState<string>();
   const [historyNode, setHistoryNode] = useState<string>();
   const [renamingNode, setRenamingNode] = useState<string>();
+  const [replacingMedia, setReplacingMedia] = useState<string>();
+  const [layerOrder, setLayerOrder] = useState<Readonly<Record<string, number>>>({});
+  const layerCursor = useRef({ top: 1, bottom: 0 });
   const [lightbox, setLightbox] = useState<{ nodeId: string; initialKey?: string }>();
   const [aspects, setAspects] = useState<Readonly<Record<string, number>>>({});
   const [wire, setWire] = useState<string>();
@@ -142,11 +144,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const [choices, setChoices] = useState<ChoiceMenu>();
   const [pick, setPick] = useState<PickTarget>();
   const [removing, setRemoving] = useState<string[]>();
-  const [layoutPhase, setLayoutPhase] = useState<"adjusting" | "saving">();
+  const [layoutPhase, setLayoutPhase] = useState<"adjusting">();
+  const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
   const [connecting, setConnecting] = useState(false);
   const [guides, setGuides] = useState<SnapGuide[]>([]);
   const [nodes, setNodes] = useState<FlowNode[]>([]);
   const [flowReady, setFlowReady] = useState(false);
+  const [isFramed, setIsFramed] = useState(() => Boolean(initial.viewport) || board.nodes.length === 0);
   const [locating, setLocating] = useState<{ ids: string[]; fresh?: boolean; origin?: Rect | undefined; first?: boolean }>();
   const flow = useRef<ReactFlowInstance<FlowNode, ReferenceCanvasEdge> | null>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -154,18 +158,29 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const viewport = useRef(initial.viewport);
   const saveViewport = useRef(0);
   const layoutGesture = useRef<LayoutGesture | undefined>(undefined);
+  const pendingLayouts = useRef<Map<string, { token: number; patch: Partial<CanvasPlacement> }>>(new Map());
+  const pendingLayoutSeq = useRef(0);
+  const [pendingLayoutTick, setPendingLayoutTick] = useState(0);
+  const freshTimer = useRef(0);
   const snapState = useRef<SnapState>({});
   const bypassSnap = useRef(false);
   const connection = useRef<{ anchor: Anchor; point: XYPosition; start: XYPosition; revision: string } | undefined>(undefined);
   const receiving = useRef(new ReceivingMotion());
   const clipboard = useRef<{ nodes: CanvasNode[]; layouts: CanvasDocument["layout"] } | undefined>(undefined);
-  const framed = useRef(Boolean(initial.viewport));
+  const framed = useRef(Boolean(initial.viewport) || board.nodes.length === 0);
   const view = useMemo(() => viewportCommands(() => flow.current, () => stage.current), []);
   const initialized = useNodesInitialized();
   const links = useMemo(() => wires(board), [board]);
   const usedMedia = useMemo(() => mediaUsedOnCanvas(board), [board]);
   const tracing = trace && board.nodes.some(node => node.id === trace) ? upstream(trace, links) : undefined;
   const byId = useMemo(() => new Map(board.nodes.map(node => [node.id, node])), [board.nodes]);
+  const zIndexMap = useMemo(() => {
+    const count = board.nodes.length + 1;
+    const ordered = board.nodes
+      .map((node, index) => ({ id: node.id, rank: layerOrder[node.id] ?? (index + 1) / count }))
+      .sort((a, b) => a.rank - b.rank);
+    return new Map(ordered.map((entry, index) => [entry.id, index + 1]));
+  }, [board.nodes, layerOrder]);
   const object = byId.get(inspecting ?? "");
   const selectedWire = links.find(link => wireId(link) === wire);
   const hand = spacePan || (tool === "hand" && !pick);
@@ -254,8 +269,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const commands: CanvasCommand[] = valid.map(node => ({ kind: "node.remove", node }));
     void commit(commands, revision).then(() => {
       clear();
-      notify(valid.length === 1 ? t("Node deleted · Undo with Ctrl/Cmd+Z", "已删除节点 · 可按 ⌘Z 撤销")
-        : t(`Deleted ${valid.length} nodes · Undo with Ctrl/Cmd+Z`, `已删除 ${valid.length} 个节点 · 可按 ⌘Z 撤销`));
+      notify(valid.length === 1 ? t("Node deleted. Undo with Ctrl/Cmd+Z", "已删除节点，可按 ⌘Z 撤销")
+        : t(`Deleted ${valid.length} nodes. Undo with Ctrl/Cmd+Z`, `已删除 ${valid.length} 个节点，可按 ⌘Z 撤销`));
     }).catch(() => {});
   }
 
@@ -264,6 +279,38 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!command || busy) return;
     setWire(undefined);
     void commit([command], revision).catch(() => {});
+  }
+
+  function markFresh(ids: readonly string[]) {
+    if (!ids.length) return;
+    window.clearTimeout(freshTimer.current);
+    setFreshIds(new Set(ids));
+    freshTimer.current = window.setTimeout(() => setFreshIds(new Set()), 240);
+  }
+  useEffect(() => () => window.clearTimeout(freshTimer.current), []);
+
+  function bringToFront(ids: readonly string[]) {
+    if (!ids.length) return;
+    setLayerOrder(previous => {
+      if (ids.length === 1 && previous[ids[0]!] === layerCursor.current.top && layerCursor.current.top > 1) return previous;
+      const count = board.nodes.length + 1;
+      const baseRank = (id: string) => previous[id] ?? ((board.nodes.findIndex(n => n.id === id) + 1) / count);
+      const sorted = [...ids].sort((a, b) => baseRank(a) - baseRank(b));
+      const next = { ...previous };
+      for (const id of sorted) next[id] = ++layerCursor.current.top;
+      return next;
+    });
+  }
+  function sendToBack(ids: readonly string[]) {
+    if (!ids.length) return;
+    setLayerOrder(previous => {
+      const count = board.nodes.length + 1;
+      const baseRank = (id: string) => previous[id] ?? ((board.nodes.findIndex(n => n.id === id) + 1) / count);
+      const sorted = [...ids].sort((a, b) => baseRank(b) - baseRank(a));
+      const next = { ...previous };
+      for (const id of sorted) next[id] = --layerCursor.current.bottom;
+      return next;
+    });
   }
 
   function openNodeMenu(node: CanvasNode, x: number, y: number) {
@@ -275,6 +322,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         title: t(`${picked.length} selected`, `已选中 ${picked.length} 个节点`),
         items: [
           { key: "copy", label: t("Copy", "复制"), shortcut: modifier + " C", icon: Copy, run: () => { copy(picked); setChoices(undefined); } },
+          { key: "front", label: t("Bring to front", "置于顶层"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront(picked); setChoices(undefined); } },
+          { key: "back", label: t("Send to back", "置于底层"), shortcut: "[", icon: SendToBack, run: () => { sendToBack(picked); setChoices(undefined); } },
           { key: "delete", label: t("Delete", "删除"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => { setChoices(undefined); removeNodes(picked); } },
         ],
       });
@@ -285,25 +334,28 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const hasPreview = !isRecipe || history.files.length > 0 || currentSelection(board.results[node.id]?.current) !== undefined;
     const layout = board.layout[node.id];
     const hasManualSize = layout?.width !== undefined || layout?.height !== undefined;
-    const aspectKey = aspectIdentity(node, board);
-    const idealSize = nodeSize(node, catalog, aspectKey ? aspects[aspectKey] : undefined);
     const items: AddNodeItem[] = [
       ...(hasPreview ? [{ key: "preview", label: t("Preview", "大图预览"), icon: Expand, run: () => { setChoices(undefined); setLightbox({ nodeId: node.id }); } }] : []),
+      ...(!isRecipe ? [{ key: "replace-media", label: t("Replace media", "替换素材"), icon: ArrowLeftRight, run: () => {
+        setChoices(undefined); setReplacingMedia(node.id);
+      } }] : []),
       ...(isRecipe ? [{ key: "history", label: t("Generation history", "生成历史"), icon: History, run: () => {
-        setChoices(undefined); setPicked([node.id]); setWire(undefined); setHistoryNode(node.id);
+        setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setHistoryNode(node.id);
       } }] : []),
       ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("Clear selected output", "清空当前选用"), icon: CircleOff, run: () => {
         setChoices(undefined);
         void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
       } }] : []),
       { key: "rename", label: t("Rename", "重命名"), icon: Pencil, run: () => {
-        setChoices(undefined); setPicked([node.id]); setWire(undefined); setRenamingNode(node.id);
+        setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id);
       } },
       { key: "copy", label: t("Copy", "复制"), shortcut: modifier + " C", icon: Copy, run: () => { copy([node.id]); setChoices(undefined); } },
       { key: "trace", label: t("Trace upstream", "上游溯源"), icon: GitBranch, separatorBefore: true, run: () => { setChoices(undefined); traceInputs(node.id); } },
-      ...(hasManualSize ? [{ key: "reset-size", label: t("Reset aspect ratio", "重置默认比例"), icon: Maximize, run: () => {
+      { key: "front", label: t("Bring to front", "置于顶层"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront([node.id]); setChoices(undefined); } },
+      { key: "back", label: t("Send to back", "置于底层"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
+      ...(hasManualSize ? [{ key: "reset-size", label: t("Reset default size", "重置默认大小"), icon: Maximize, run: () => {
         setChoices(undefined);
-        void commit([{ kind: "node.resize", node: node.id, width: idealSize.width, height: idealSize.height }], revision).catch(() => {});
+        void commit([{ kind: "node.resize", node: node.id }], revision).catch(() => {});
       } }] : []),
       { key: "delete", label: t("Delete", "删除"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
         setChoices(undefined); removeNodes([node.id]);
@@ -320,9 +372,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       x, y,
       title: `${fieldLabel(targetWire.source.output)} → ${fieldLabel(targetWire.input)}`,
       items: [
-        ...(sourceNode ? [{ key: "source", label: t("Locate upstream", "定位上游") + " · " + nodeTitle(sourceNode, catalog.models), icon: GitBranch,
+        ...(sourceNode ? [{ key: "source", label: t("Locate upstream", "定位上游") + " / " + nodeTitle(sourceNode, catalog.models), icon: GitBranch,
           run: () => { setChoices(undefined); focus(sourceNode.id); } }] : []),
-        ...(targetNode ? [{ key: "target", label: t("Locate downstream", "定位下游") + " · " + nodeTitle(targetNode, catalog.models), icon: GitBranch,
+        ...(targetNode ? [{ key: "target", label: t("Locate downstream", "定位下游") + " / " + nodeTitle(targetNode, catalog.models), icon: GitBranch,
           run: () => { setChoices(undefined); focus(targetNode.id); } }] : []),
         { key: "disconnect", label: t("Disconnect", "断开连线"), shortcut: "⌫", icon: Unlink, danger: true, separatorBefore: true,
           run: () => { setChoices(undefined); disconnectWire(targetWire); } },
@@ -332,34 +384,43 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
 
   useLayoutEffect(() => {
     const gesture = layoutGesture.current;
-    if (gesture && !gesture.placements) return;
+    if (gesture) return;
     const cards = board.nodes.map<ObjectCanvasNode>(node => {
       const saved = board.layout[node.id]!;
-      const position = { ...saved, ...gesture?.placements?.get(node.id) };
+      const pendingPatch = pendingLayouts.current.get(node.id)?.patch;
+      const position = pendingPatch ? { ...saved, ...pendingPatch } : saved;
       const aspectKey = aspectIdentity(node, board);
-      const size = nodeSize(node, catalog, aspectKey ? aspects[aspectKey] : undefined);
+      const size = nodeSize(node, catalog, aspectKey ? aspects[aspectKey] : undefined, board);
+      const isAudio = "recipe" in node
+        ? node.media === "audio"
+        : size.width === audioCardSize.width && size.height === audioCardSize.height;
+      const idealAspect = size.width / size.height;
+      const width = isAudio ? audioCardSize.width
+        : position.width !== undefined ? Math.max(160, Math.round(position.width)) : size.width;
+      const height = isAudio ? audioCardSize.height
+        : position.width !== undefined ? Math.max(96, Math.round(width / idealAspect)) : size.height;
       const history = entries[node.id] ?? emptyHistory;
       const current = board.results[node.id]?.current;
       const run = current?.kind === "invocation" ? history.runs.find(item => item.address.environment === current.address.environment
         && item.address.invocation === current.address.invocation) : undefined;
       const selection = currentSelection(current);
       const backgroundRunning = current?.kind !== "invocation" && history.runs.some(item => activePhases.has(item.phase));
-      const manualSize = position.width !== undefined || position.height !== undefined;
       return {
         id: node.id, type: "object", position: { x: position.x, y: position.y }, selected: picked.includes(node.id),
-        width: position.width ?? size.width, height: position.height ?? size.height,
+        width, height, zIndex: zIndexMap.get(node.id) ?? 1,
         ariaLabel: nodeTitle(node, catalog.models),
         className: [trace === node.id ? "graph-trace-terminal" : tracing?.nodes.has(node.id) ? "graph-trace-member" : tracing ? "graph-trace-ghost" : "",
           pick ? mayPick(node) ? "graph-pick-eligible" : "graph-pick-ineligible" : ""].join(" "),
         data: {
           node, catalog, run, runsCount: history.runs.length, backgroundRunning, files: history.files, selection,
           specHint: nodeSpecHint(node, catalog),
+          mediaSpec: nodeMediaSpec(node, catalog),
           audioCaption: nodeAudioCaption(node, catalog),
           mediaMissing: nodeMediaMissing(node, catalog),
           awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
           singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
           historyOpen: historyNode === node.id,
-          manualSize,
+          fresh: freshIds.has(node.id),
           renaming: renamingNode === node.id,
           revision, busy,
           accepts: inputsFor(node, catalog).length > 0,
@@ -368,20 +429,32 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             if (!aspectKey || !Number.isFinite(ratio) || ratio <= 0) return;
             setAspects(previous => Math.abs((previous[aspectKey] ?? 0) - ratio) < 0.01 ? previous : { ...previous, [aspectKey]: ratio });
           },
-          onStartRename: () => { setPicked([node.id]); setWire(undefined); setRenamingNode(node.id); },
+          onPress: () => {
+            if (hand || pick) return;
+            if (picked.length > 1 && picked.includes(node.id)) bringToFront(picked);
+            else bringToFront([node.id]);
+          },
+          onStartRename: () => { setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id); },
           onStopRename: () => setRenamingNode(currentId => currentId === node.id ? undefined : currentId),
           onToggleHistory: () => {
             setWire(undefined);
             setPicked([node.id]);
+            bringToFront([node.id]);
             setHistoryNode(currentId => currentId === node.id ? undefined : node.id);
           },
           onOpenLightbox: () => setLightbox({ nodeId: node.id }),
           onOpenContextMenu: (x, y) => openNodeMenu(node, x, y),
+          ...(!("recipe" in node) ? { onReplaceMedia: () => setReplacingMedia(node.id) } : {}),
           ...("recipe" in node ? { onRetry: () => void retryNode(node) } : {}),
           ...(run !== undefined && activePhases.has(run.phase) ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
           resizeStart: beginLayout,
-          resizeFinish: ({ width, height }) => finishLayout(width === undefined || height === undefined
-            ? [] : [{ kind: "node.resize", node: node.id, width, height }]),
+          resizeFinish: ({ width: nextWidth }) => finishLayout(nextWidth === undefined
+            ? [] : [{
+              kind: "node.resize",
+              node: node.id,
+              width: Math.max(160, Math.round(nextWidth)),
+              height: Math.max(96, Math.round(Math.max(160, nextWidth) / idealAspect)),
+            }]),
         },
       };
     });
@@ -395,7 +468,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return card;
       });
     });
-  }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects]);
+  }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects, zIndexMap, freshIds, pendingLayoutTick]);
 
   const hasFocus = picked.length > 0 || wire !== undefined;
   // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
@@ -430,15 +503,21 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   useEffect(() => {
     if (!flowReady || !initialized) return;
     if (locating) {
-      const move = locating.fresh ? view.reveal(locating.ids, locating.origin, locating.first) : view.locate(locating.ids);
+      const single = locating.ids.length === 1 ? byId.get(locating.ids[0]!) : undefined;
+      const bottomReserve = single && "recipe" in single ? 220 : 0;
+      const move = locating.fresh
+        ? view.reveal(locating.ids, locating.origin, locating.first, bottomReserve)
+        : view.locate(locating.ids, bottomReserve);
       if (move || view.rect(locating.ids)) {
         setLocating(undefined);
         if (locating.fresh) announceArrival(locating.ids[0]!);
       }
     } else if (!framed.current && nodes.length) {
-      framed.current = true; view.fit(nodes.map(node => node.id));
+      framed.current = true;
+      view.fit(nodes.map(node => node.id), true);
+      setIsFramed(true);
     }
-  }, [flowReady, initialized, locating, nodes, view]);
+  }, [flowReady, initialized, locating, nodes, view, byId]);
 
   useEffect(() => {
     const area = stage.current;
@@ -454,14 +533,15 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return;
       }
       event.preventDefault();
-      if (connection.current || (layoutGesture.current && !layoutGesture.current.placements)) return;
+      if (connection.current || layoutGesture.current) return;
       const current = next ?? flow.current?.getViewport();
       if (!current) return;
       const surface = area.getBoundingClientRect();
       const dx = event.deltaX * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.width : 1);
       const dy = event.deltaY * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.height : 1);
+      const pinchFactor = Math.exp(-Math.max(-45, Math.min(45, dy)) * 0.0065);
       next = zooming ? zoomAround(current, { x: event.clientX - surface.left, y: event.clientY - surface.top },
-        current.zoom * zoomStep ** (-dy / 100)) : event.shiftKey && dx === 0
+        current.zoom * pinchFactor) : event.shiftKey && dx === 0
         ? { ...current, x: current.x - dy } : { ...current, x: current.x - dx, y: current.y - dy };
       if (frame) return;
       frame = requestAnimationFrame(() => {
@@ -476,7 +556,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   useEffect(() => () => receiving.current.cancel(), []);
 
   function focus(id: string) {
-    setPicked([id]); setInspecting(id); setWire(undefined); setHistoryNode(undefined); setLocating({ ids: [id] });
+    const target = byId.get(id);
+    setPicked([id]);
+    bringToFront([id]);
+    setInspecting(target && "recipe" in target ? id : undefined);
+    setWire(undefined);
+    setHistoryNode(undefined);
+    setLocating({ ids: [id] });
   }
   function traceInputs(id: string) {
     setTrace(id); setLocating({ ids: [id] });
@@ -530,26 +616,39 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     layoutGesture.current = { revision, positions: new Map() };
     setLayoutPhase("adjusting");
   }
-  function beginDrag() {
-    setInspecting(undefined);
-    setHistoryNode(undefined);
+  function beginDrag(draggedIds?: readonly string[]) {
+    if (draggedIds && draggedIds.length > 0) {
+      bringToFront(draggedIds);
+      if (inspecting && !draggedIds.includes(inspecting)) setInspecting(undefined);
+      if (historyNode && !draggedIds.includes(historyNode)) setHistoryNode(undefined);
+    }
     beginLayout();
   }
   function finishLayout(commands: Extract<CanvasCommand, { kind: "node.move" | "node.resize" }>[]) {
     const gesture = layoutGesture.current;
-    if (!gesture || gesture.placements) return;
+    if (!gesture) return;
     snapState.current = {}; setGuides([]);
-    if (!commands.length) {
-      layoutGesture.current = undefined;
-      setLayoutPhase(undefined);
-      return;
+    layoutGesture.current = undefined;
+    setLayoutPhase(undefined);
+    if (!commands.length) return;
+    const token = ++pendingLayoutSeq.current;
+    for (const command of commands) {
+      const prev = pendingLayouts.current.get(command.node)?.patch;
+      const patch = command.kind === "node.move"
+        ? { ...prev, x: command.x, y: command.y }
+        : command.width === undefined ? { ...prev } : { ...prev, width: command.width, height: command.height! };
+      pendingLayouts.current.set(command.node, { token, patch });
     }
-    gesture.placements = new Map(commands.map(command => [command.node, command.kind === "node.move"
-      ? { x: command.x, y: command.y } : command.width === undefined ? {} : { width: command.width, height: command.height! }]));
-    setLayoutPhase("saving");
-    void commit(commands, gesture.revision).catch(() => {}).finally(() => {
-      layoutGesture.current = undefined;
-      setLayoutPhase(undefined);
+    setPendingLayoutTick(n => n + 1);
+    void commit(commands, undefined, { quiet: true }).catch(() => {}).finally(() => {
+      let cleared = false;
+      for (const command of commands) {
+        if (pendingLayouts.current.get(command.node)?.token === token) {
+          pendingLayouts.current.delete(command.node);
+          cleared = true;
+        }
+      }
+      if (cleared) setPendingLayoutTick(n => n + 1);
     });
   }
   function finishMove(changed: FlowNode[]) {
@@ -586,7 +685,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (options.command) commands.push(options.command);
     setMenu(undefined); setChoices(undefined);
     void commit(commands, revision).then(() => {
-      setRail(undefined); setTrace(undefined); setPicked([node.id]); setInspecting(node.id); setHistoryNode(undefined);
+      setRail(undefined); setTrace(undefined); setPicked([node.id]); bringToFront([node.id]); markFresh([node.id]);
+      setInspecting("recipe" in node ? node.id : undefined); setHistoryNode(undefined);
       setLocating({ ids: [node.id], fresh: true, origin, first });
     }).catch(() => {});
   }
@@ -759,7 +859,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       ids.push(node.id);
     }
     await commit(commands, revision);
-    setPicked(ids); setInspecting(ids.length === 1 ? ids[0] : undefined); setTrace(undefined);
+    setPicked(ids); bringToFront(ids); if (commands.length > 0) markFresh(ids); setInspecting(undefined); setTrace(undefined);
     setLocating({ ids, fresh: commands.length > 0, origin, first: !board.nodes.length });
   }
 
@@ -780,7 +880,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         });
         await commit(commands);
         const ids = commands.flatMap(command => command.kind === "node.add" ? [command.node.id] : []);
-        setPicked(ids); setInspecting(ids.length === 1 ? ids[0] : undefined); setLocating({ ids, fresh: true, origin: view.origin() });
+        setPicked(ids); bringToFront(ids); markFresh(ids); setInspecting(undefined); setLocating({ ids, fresh: true, origin: view.origin() });
       }
       await refresh();
       setRail(undefined); if (!at) setLibrary({ panel: true }); setQuery("");
@@ -835,7 +935,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     });
     void commit(commands, revision).then(() => {
       const ids = [...copies.values()];
-      setPicked(ids); setInspecting(ids.length === 1 ? ids[0] : undefined);
+      const sole = ids.length === 1 ? source.nodes[0] : undefined;
+      setPicked(ids); bringToFront(ids); markFresh(ids);
+      setInspecting(sole && "recipe" in sole ? ids[0] : undefined);
       setWire(undefined); setHistoryNode(undefined); setRenamingNode(undefined);
       setLocating({ ids, origin, fresh: true });
     }).catch(() => {});
@@ -879,7 +981,20 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (meta && key === "y") { event.preventDefault(); void editHistory("redo").catch(() => {}); }
     if (meta && key === "c" && selectedIds.length) { event.preventDefault(); copy(); }
     if (meta && key === "v" && clipboard.current) { event.preventDefault(); paste(); }
-    if (meta && key === "a") { event.preventDefault(); setPicked(nodes.map(node => node.id)); }
+    if (meta && key === "a") {
+      event.preventDefault();
+      setPicked(nodes.map(node => node.id));
+      setInspecting(undefined);
+      setHistoryNode(undefined);
+      setRenamingNode(undefined);
+      setWire(undefined);
+    }
+    if (!meta && !event.altKey && !event.shiftKey && event.key === "]" && selectedIds.length) {
+      event.preventDefault(); bringToFront(selectedIds);
+    }
+    if (!meta && !event.altKey && !event.shiftKey && event.key === "[" && selectedIds.length) {
+      event.preventDefault(); sendToBack(selectedIds);
+    }
     if (key === "backspace" || key === "delete") {
       if (selectedWire) { event.preventDefault(); disconnectWire(selectedWire); }
       else if (selectedIds.length) { event.preventDefault(); removeNodes(selectedIds); }
@@ -944,9 +1059,15 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const toggleRail = (next: Category) => { setLibrary(undefined); setRail(rail === next ? undefined : next); setQuery(""); };
   const lightboxNode = lightbox ? byId.get(lightbox.nodeId) : undefined;
   const historyTarget = historyNode ? byId.get(historyNode) : undefined;
+  const aspectOf = (targetNode?: CanvasNode) => {
+    if (!targetNode) return undefined;
+    const key = aspectIdentity(targetNode, board);
+    const size = nodeSize(targetNode, catalog, key ? aspects[key] : undefined, board);
+    return size.width > 0 && size.height > 0 ? size.width / size.height : undefined;
+  };
 
   return <ConnectorMenuContext.Provider value={openConnector}><ConnectionPreviewContext.Provider value={previewEnd}>
-    <section ref={section} className={`generation-canvas${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
+    <section ref={section} className={`generation-canvas${isFramed ? " is-framed" : ""}${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
       aria-label={t("Generation canvas", "生成画布")}>
       <CanvasZoom target={section}/>
       <div className="graph-body">
@@ -979,7 +1100,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             onImportFiles={(files, folder) => importFiles(files, undefined, folder)}
             confirmLabel={t("Add to canvas", "添加到画布")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>
         </motion.aside>}
-        {rail && <motion.aside key="models" className="graph-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
+        {rail && <motion.aside key="models" className="graph-library graph-model-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
           <div className="graph-library-heading">
             <strong>{railTitle}</strong>
             <span className="canvas-media-count">{railModels.length}</span>
@@ -1019,12 +1140,10 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             autoPanOnConnect={false} autoPanOnNodeFocus={false} elevateNodesOnSelect={false} selectionMode={SelectionMode.Partial}
             selectionKeyCode={hand || pick ? null : "Shift"} panOnDrag={hand ? [0, 1] : [1]} selectionOnDrag={!hand && !pick}
             elementsSelectable={!hand && !pick} multiSelectionKeyCode={multiSelection} deleteKeyCode={null}
-            nodesDraggable={!busy && !pick && !hand} nodeDragThreshold={4} nodeClickDistance={4}
+            nodesDraggable={!pick && !hand} nodeDragThreshold={4} nodeClickDistance={4} paneClickDistance={4}
             nodesConnectable={!hand && !pick} connectOnClick={false} connectionRadius={0} onNodesChange={positions}
-            onNodeDragStart={beginDrag}
+            onNodeDragStart={(_event, _node, dragged) => beginDrag(dragged.map(item => item.id))}
             onNodeDragStop={(_event, _node, changed) => finishMove(changed)}
-            onSelectionDragStart={beginDrag}
-            onSelectionDragStop={(_event, changed) => finishMove(changed)}
             onNodeClick={(event, node) => {
               if (hand) return;
               if (pick) { chooseOnCanvas(node.data.node); return; }
@@ -1032,7 +1151,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
               setTrace(undefined);
               if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
                 setPicked([node.id]);
-                setInspecting(node.id);
+                bringToFront([node.id]);
+                setInspecting("recipe" in node.data.node ? node.id : undefined);
                 if (historyNode && historyNode !== node.id) setHistoryNode(undefined);
               }
             }}
@@ -1047,7 +1167,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
               event.preventDefault();
               if (!pick && !hand) openNodeMenu(node.data.node, event.clientX, event.clientY);
             }}
-            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
+            onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
             onMoveEnd={(_event, next) => {
               viewport.current = next;
               window.clearTimeout(saveViewport.current);
@@ -1083,31 +1203,45 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           <MousePointer2 size={15}/><span>{t("Select a reference on the canvas", "选择画布上的参考素材")}</span>
           <button type="button" className="button" onClick={() => setPick(undefined)}>{t("Cancel", "取消")}</button>
         </motion.div>}</AnimatePresence>
-        <AnimatePresence>{menu && !choices && <AddNodeMenu key="new" x={menu.x} y={menu.y} title={categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("Add node", "添加节点") : t("New node", "新建节点"))}
-          items={menuItems} empty={t("Nothing to add", "没有可添加的项")} onClose={() => setMenu(undefined)}/>}
-          {choices && <AddNodeMenu key="choices" x={choices.x} y={choices.y} title={choices.title} items={choices.items} empty=""
-            onClose={() => { choices.cancelled?.(); setChoices(undefined); }}/>}</AnimatePresence>
+        <AddNodeMenu menu={choices ? {
+          x: choices.x, y: choices.y, title: choices.title, items: choices.items,
+          onClose: () => { choices.cancelled?.(); setChoices(undefined); },
+        } : menu ? {
+          x: menu.x, y: menu.y,
+          title: categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("Add node", "添加节点") : t("New node", "新建节点")),
+          items: menuItems, empty: t("Nothing to add", "没有可添加的项"), onClose: () => setMenu(undefined),
+        } : undefined}/>
 
-        {/* Decoupled side-anchored Node History Strip — coexists cleanly alongside the bottom Composer */}
+        {/* History strip beside the selected node */}
         <AnimatePresence>{!pick && !connecting && historyTarget && "recipe" in historyTarget && selectedIds.length <= 1 && (
           <NodeSidePanel key={`history-${historyTarget.id}`} nodeId={historyTarget.id} suspended={layoutPhase !== undefined}>
             <NodeHistoryStrip node={historyTarget} document={board} entries={(entries[historyTarget.id] ?? emptyHistory).runs}
-              files={(entries[historyTarget.id] ?? emptyHistory).files} revision={revision} busy={busy} refresh={refreshRuns}
+              files={(entries[historyTarget.id] ?? emptyHistory).files} defaultAspect={aspectOf(historyTarget)}
+              revision={revision} busy={busy} refresh={refreshRuns}
               close={() => setHistoryNode(undefined)}
               onRetry={() => void retryNode(historyTarget)}
               onOpenLightbox={key => setLightbox({ nodeId: historyTarget.id, ...(key ? { initialKey: key } : {}) })}/>
           </NodeSidePanel>
         )}</AnimatePresence>
 
-        {/* Consistent bottom Node Composer — never hidden by the side History Strip */}
-        <AnimatePresence>{!pick && !connecting && object && selectedIds.length <= 1 && <Composer key={object.id}
+        {/* Composer below the selected recipe node */}
+        <AnimatePresence>{!pick && !connecting && object && "recipe" in object && selectedIds.length <= 1 && <Composer key={object.id}
           node={object} catalog={catalog} board={board} revision={revision} refresh={refreshRuns} busy={busy}
           suspended={layoutPhase !== undefined} sidePanelOpen={historyNode === object.id} close={() => setInspecting(undefined)} locate={focus} pick={setPick}/>}</AnimatePresence>
+
+        {replacingMedia && <MediaPicker catalog={catalog} limit={1} disabled={busy} usedMedia={usedMedia}
+          confirmLabel={t("Replace media", "替换素材")} close={() => setReplacingMedia(undefined)}
+          onConfirm={async items => {
+            const choice = items[0];
+            if (!choice) return;
+            await commit([{ kind: "node.set-media", node: replacingMedia, media: choice.reference }], revision);
+            setReplacingMedia(undefined);
+          }}/>}
       </div>
 
       <AnimatePresence>{lightboxNode && <MediaLightbox key={lightboxNode.id} node={lightboxNode} catalog={catalog} document={board}
-        files={(entries[lightboxNode.id] ?? emptyHistory).files} initialKey={lightbox?.initialKey}
-        revision={revision} busy={busy} close={() => setLightbox(undefined)}/>}</AnimatePresence>
+        files={(entries[lightboxNode.id] ?? emptyHistory).files} defaultAspect={aspectOf(lightboxNode)}
+        initialKey={lightbox?.initialKey} revision={revision} busy={busy} close={() => setLightbox(undefined)}/>}</AnimatePresence>
       {removing && <RemoveObjectsDialog ids={removing} board={board} catalog={catalog} revision={revision} busy={busy}
         close={() => setRemoving(undefined)} onRemoved={() => { clear(); setRemoving(undefined); }}/>}
     </section>

@@ -24,6 +24,7 @@ export type {
   AgentHandoffInput,
   AgentHandoffKind,
   AgentHandoffStatus,
+  ApplicationAccountAvatar,
   ApplicationAccountBalance,
   ApplicationAccountController,
   ApplicationAccountPendingLogin,

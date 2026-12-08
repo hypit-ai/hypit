@@ -42,10 +42,16 @@ export type ApplicationAccountProjection = {
   readonly pendingLogin?: ApplicationAccountPendingLogin;
 };
 
+export type ApplicationAccountAvatar = {
+  readonly bytes: Uint8Array;
+  readonly contentType: string;
+};
+
 export type ApplicationAccountController = {
   observe(): ApplicationAccountProjection;
   subscribe(listener: () => void): () => void;
   refresh(signal?: AbortSignal): Promise<ApplicationAccountProjection>;
+  fetchAvatar?(signal?: AbortSignal): Promise<ApplicationAccountAvatar | undefined>;
   beginLogin(options?: { readonly manual?: boolean }): Promise<ApplicationAccountPendingLogin>;
   completeLogin(id: string, codeWithState: string): Promise<ApplicationAccountProjection>;
   cancelLogin(id?: string): void;
@@ -207,7 +213,6 @@ export type ApplicationEvent = (
   | { readonly kind: "execution.changed" }
   | { readonly kind: "context.changed"; readonly surfaceId: string; readonly project: ApplicationProjectId }
   | { readonly kind: "handoff.created" | "handoff.updated"; readonly handoff: string; readonly project?: ApplicationProjectId }
-  | { readonly kind: "picture.cache"; readonly project: ApplicationProjectId; readonly composition?: string }
 ) & { readonly invalidated: readonly ["application"] };
 export type ApplicationEventListener = (event: ApplicationEvent) => void;
 

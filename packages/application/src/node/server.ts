@@ -532,6 +532,21 @@ export class NodeApplicationServer {
       sendJson(response, 200, account);
       return true;
     }
+    if (request.method === "GET" && url.pathname === "/api/application/account/avatar") {
+      const avatar = await this.application.fetchAccountAvatar(AbortSignal.timeout(8_000)).catch(() => undefined);
+      if (avatar === undefined) {
+        fail(response, "not-found", "avatar-unavailable", "Account avatar is unavailable.");
+        return true;
+      }
+      response.writeHead(200, {
+        "content-type": avatar.contentType,
+        "content-length": avatar.bytes.byteLength,
+        "cache-control": "private, max-age=300",
+        "x-content-type-options": "nosniff",
+      });
+      response.end(avatar.bytes);
+      return true;
+    }
     if (request.method === "POST" && url.pathname === "/api/application/account/refresh") {
       const account = await this.application.refreshAccount(AbortSignal.timeout(5_000));
       await this.application.refreshExecution(AbortSignal.timeout(2_000)).catch(() => undefined);
@@ -1098,7 +1113,9 @@ export class NodeApplicationServer {
     if (request.method !== "GET" && request.method !== "HEAD") return false;
     const pathname = url.pathname;
     const isSpaRoute = pathname === "/new-tab"
+      || pathname === "/new-tab/"
       || pathname === "/settings"
+      || pathname === "/settings/"
       || /^\/projects\/[^/]+(?:\/(?:canvas|timeline|comments))?\/?$/u.test(pathname);
     const isHomeAsset = pathname.startsWith("/assets/");
     if (!isSpaRoute && !isHomeAsset) return false;

@@ -16,13 +16,20 @@ export function softEase(progress: number) {
   for (let index = 0; index < 4; index++) t -= (((1.6 * t - 1.8) * t + 1.2) * t - progress) / ((4.8 * t - 3.6) * t + 1.2);
   return t * t * (3 - 2 * t);
 }
+const outCubic = (progress: number) => progress <= 0 ? 0 : progress >= 1 ? 1 : 1 - (1 - progress) ** 3;
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-export const moveOptions = (incremental = false) => ({ duration: reducedMotion() ? 0 : incremental ? 600 : 300, ease: softEase, interpolate: 'linear' as const });
+export const moveOptions = (instant = false) => ({
+  duration: instant || reducedMotion() ? 0 : 240,
+  ease: outCubic,
+  interpolate: 'linear' as const,
+});
 
 /** The content insets narrow together when the canvas is too slim to keep 100px on both sides and 100px of content. */
-export function safeArea(width: number, height: number): Rect {
+export function safeArea(width: number, height: number, bottomReserve = 0): Rect {
   const available = width, content = Math.min(100, available), spare = Math.max(0, available - content), scale = Math.min(1, spare / 200);
-  const left = 100 * scale, right = 100 * scale, top = 80, bottom = 80;
+  const left = 100 * scale, right = 100 * scale, top = 80;
+  const maxExtra = Math.max(0, height - top - 80 - 180);
+  const bottom = 80 + Math.min(Math.max(0, bottomReserve), maxExtra);
   return { x: left, y: top, width: Math.max(1, width - left - right), height: Math.max(1, height - top - bottom) };
 }
 
@@ -71,12 +78,14 @@ export function visibleCanvas(viewport: Viewport, area: Rect): Rect {
   return { x: (area.x - viewport.x) / viewport.zoom, y: (area.y - viewport.y) / viewport.zoom, width: area.width / viewport.zoom, height: area.height / viewport.zoom };
 }
 
-/** New content: keep what was in view and add the target, zooming out only as far as both need. */
-export function incrementalFit(target: Rect, origin: Rect, area: Rect, viewport: Viewport) {
-  if (within(origin, target, viewport.zoom) && inside(target, area, viewport)) return undefined;
-  const both = union(origin, target), fit = Math.min(area.width / both.width, area.height / both.height);
-  const zoom = Math.min(viewport.zoom, clampZoom(fit));
-  const next = fit < minZoom ? nudgeOrCentre(target, area, { ...viewport, zoom }) : nudge(both, area, { ...viewport, zoom }, zoom);
+/** New content: keep user's current zoom whenever possible; only gently pan if outside the safe area. */
+export function incrementalFit(target: Rect, _origin: Rect, area: Rect, viewport: Viewport) {
+  if (inside(target, area, viewport)) return undefined;
+  const maxFitZoom = fitZoom(area, target, viewport.zoom);
+  const zoom = Math.min(viewport.zoom, maxFitZoom);
+  const next = zoom < viewport.zoom
+    ? centre(target, area, zoom)
+    : nudgeOrCentre(target, area, viewport);
   return result(next, viewport);
 }
 
@@ -112,9 +121,9 @@ type Flow = {
 
 /** Viewport commands for one canvas. `element` is the React Flow container; points are relative to it. */
 export function viewportCommands(flow: () => Flow | null, element: () => HTMLElement | null) {
-  const area = () => {
+  const area = (bottomReserve = 0) => {
     const box = element()?.getBoundingClientRect();
-    return box && box.width > 0 && box.height > 0 ? safeArea(box.width, box.height) : undefined;
+    return box && box.width > 0 && box.height > 0 ? safeArea(box.width, box.height, bottomReserve) : undefined;
   };
   const centre = () => {
     const box = element()?.getBoundingClientRect();
@@ -129,8 +138,8 @@ export function viewportCommands(flow: () => Flow | null, element: () => HTMLEle
     });
     return boxes.length ? boxes.reduce(union) : undefined;
   };
-  const move = (next: Viewport | undefined, incremental = false) => {
-    if (next) void flow()?.setViewport(next, moveOptions(incremental));
+  const move = (next: Viewport | undefined, instant = false) => {
+    if (next) void flow()?.setViewport(next, moveOptions(instant));
     return Boolean(next);
   };
   const view = () => flow()?.getViewport();
@@ -149,19 +158,19 @@ export function viewportCommands(flow: () => Flow | null, element: () => HTMLEle
       const current = view();
       return current ? move(zoomAround(current, centre(), current.zoom * factor)) : false;
     },
-    fit(ids: readonly string[]) {
+    fit(ids: readonly string[], instant = false) {
       const current = view(), safe = area(), target = rect(ids);
-      return current && safe && target ? move(locateContent(target, safe, current)) : false;
+      return current && safe && target ? move(locateContent(target, safe, current), instant) : false;
     },
-    /** New content: widen the view from `origin` just enough to include it. */
-    reveal(ids: readonly string[], origin?: Rect, firstOnCanvas = false) {
-      const current = view(), safe = area(), target = rect(ids);
+    /** New content: keep current zoom and only pan gently if outside safe area. */
+    reveal(ids: readonly string[], origin?: Rect, firstOnCanvas = false, bottomReserve = 0) {
+      const current = view(), safe = area(bottomReserve), target = rect(ids);
       if (!current || !safe || !target) return false;
-      if (firstOnCanvas) return move(firstContent(target, safe, current), true);
-      return move(incrementalFit(target, origin ?? visibleCanvas(current, safe), safe, current), true);
+      if (firstOnCanvas) return move(firstContent(target, safe, current));
+      return move(incrementalFit(target, origin ?? visibleCanvas(current, safe), safe, current));
     },
-    locate(ids: readonly string[]) {
-      const current = view(), safe = area(), target = rect(ids);
+    locate(ids: readonly string[], bottomReserve = 0) {
+      const current = view(), safe = area(bottomReserve), target = rect(ids);
       return current && safe && target ? move(locateContent(target, safe, current)) : false;
     },
   };

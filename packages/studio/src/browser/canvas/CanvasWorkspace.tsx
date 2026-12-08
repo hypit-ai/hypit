@@ -6,7 +6,7 @@ import { CanvasAppContext } from "./appContext.js";
 import { CanvasBoard } from "./board.js";
 import { setCanvasLocale, t } from "./locale.js";
 import { configureCanvasSession, notify, refreshCatalog, startSession, useCanvasSession } from "./session.js";
-import { Notice } from "./ui.js";
+import { Notice } from "../shared/Notice.js";
 import "./style.css";
 
 export type CanvasWorkspaceProps = {
@@ -86,7 +86,12 @@ export function CanvasWorkspace({
               <LoaderCircle size={22} />
             </div>
           )}
-          <Notice {...notice} close={() => notify("")} />
+          <Notice
+            message={active ? notice.message : undefined}
+            kind={notice.problem ? "error" : "status"}
+            closeLabel={t("Dismiss notification", "关闭提示")}
+            onClose={() => notify("")}
+          />
         </MotionConfig>
       </div>
     </CanvasAppContext.Provider>

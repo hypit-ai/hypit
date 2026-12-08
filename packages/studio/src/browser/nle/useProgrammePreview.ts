@@ -1,9 +1,19 @@
 import type { NlePictureExtent } from "@hypit/nle";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { nleStudioPreviewTierScale, programmeAudioSampleRate, type ProgrammeCacheCoverage } from "@hypit/nle/session/shared";
-import type { NleStudioProgrammeProjection } from "@hypit/nle/session/protocol";
-import { resolveStudioUrl } from "./api.js";
+import { nleStudioPreviewTierScale, programmeAudioSampleRate } from "@hypit/nle/session/shared";
+import type {
+  NleStudioProgrammeProjection,
+  NleStudioRenderSegmentsProjection,
+  ParentToProgrammeMessage,
+  ProgrammeToParentMessage,
+} from "@hypit/nle/session/protocol";
+import { resolveStudioUrl, updatePreviewLease } from "./api.js";
 import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
+
+export type ProgrammeDeviceStatus = {
+  readonly state: "recovering" | "failed";
+  readonly message: string;
+};
 
 type Mounted = {
   readonly element: HTMLIFrameElement;
@@ -13,29 +23,46 @@ type Mounted = {
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
 };
 
-export function useProgrammePreview(programme: NleStudioProgrammeProjection | undefined, frame: number, seeking: boolean, playback: {
-  readonly from: number | undefined;
-  readonly fps: number;
-  readonly muted: boolean;
-  readonly mode: ProgrammePlaybackMode;
-  readonly onFrame: (frame: number) => void;
-  readonly onPresented?: (frame: number, at: number) => void;
-  readonly onProgress?: (progress: { readonly sent: number; readonly shown: number }) => void;
-  readonly onEnd: () => void;
-  readonly onError: (message: string) => void;
-}) {
+export function useProgrammePreview(
+  programme: NleStudioProgrammeProjection | undefined,
+  frame: number,
+  seeking: boolean,
+  renderSegments: NleStudioRenderSegmentsProjection | undefined,
+  playback: {
+    readonly from: number | undefined;
+    readonly fps: number;
+    readonly muted: boolean;
+    readonly mode: ProgrammePlaybackMode;
+    readonly onFrame: (frame: number) => void;
+    readonly onPresented?: (frame: number, at: number) => void;
+    readonly onProgress?: (progress: { readonly sent: number; readonly shown: number }) => void;
+    readonly onEnd: () => void;
+    readonly onError: (message: string) => void;
+  },
+) {
   const [surface, setSurface] = useState<NleStudioProgrammeProjection>();
   const [installation, setInstallation] = useState(0);
   const [mountRevision, setMountRevision] = useState(0);
   const updating = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
-  const [cacheCoverage, setCacheCoverage] = useState<ProgrammeCacheCoverage>();
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
+  const [deviceStatus, setDeviceStatus] = useState<{ generation: string; state: "recovering" | "failed"; message: string }>();
+  const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
   const mounted = useRef(new Map<string, Mounted>());
   const sequence = useRef(0);
   const waiters = useRef(new Map<number, { resolve: () => void; reject: (error: Error) => void }>());
   const progress = useRef({ sent: 0, shown: 0 });
+  const lastProgressAt = useRef(0);
+  const lastPlayheadLeaseAt = useRef(0);
+  const latestSegmentsRef = useRef(renderSegments);
+  latestSegmentsRef.current = renderSegments;
+  const emitProgress = useCallback((force = false) => {
+    const now = performance.now();
+    if (!force && now - lastProgressAt.current < 250) return;
+    lastProgressAt.current = now;
+    callbacks.current.onProgress?.({ ...progress.current });
+  }, []);
   const audio = useRef<{ context: AudioContext; output: GainNode }>(undefined);
   const running = useRef<{ generation: string; transport: number; mode: ProgrammePlaybackMode; stop: () => void }>(undefined);
   const callbacks = useRef(playback);
@@ -46,6 +73,21 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
   const current = useRef({ programme, visible, target, seeking });
   current.current = { programme, visible, target, seeking };
 
+  const postToPage = useCallback((page: Mounted | undefined, message: ParentToProgrammeMessage) => {
+    page?.element.contentWindow?.postMessage(message, "*");
+  }, []);
+
+  const pushSegmentsToPage = useCallback((page: Mounted | undefined, generation: string) => {
+    const segs = latestSegmentsRef.current;
+    if (page === undefined || page.generation !== generation) return;
+    const matched = segs?.composition === current.current.programme?.composition ? segs : undefined;
+    postToPage(page, {
+      kind: "programme-segments",
+      generation,
+      ...(matched === undefined ? {} : { segments: matched }),
+    });
+  }, [postToPage]);
+
   const send = useCallback(() => {
     const { programme, target, seeking } = current.current;
     if (!programme || running.current?.generation === programme.generation) return;
@@ -55,24 +97,31 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
       || (page.sent?.frame === target && page.sent.transport === undefined)) return;
     const request = { frame: target, sequence: ++sequence.current };
     page.sent = request;
-    page.element.contentWindow?.postMessage({ kind: "programme-seek", generation, ...request }, "*");
-  }, []);
+    postToPage(page, { kind: "programme-seek", generation, ...request });
+  }, [postToPage]);
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== "null") return;
       const { programme, target, seeking } = current.current;
-      const data = event.data;
+      const data = event.data as ProgrammeToParentMessage | undefined;
+      if (!data || typeof data !== "object" || typeof data.kind !== "string") return;
       const shared = [...mounted.current.values()].find(page => page.element.contentWindow === event.source);
-      if (data?.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
-        shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
-        mounted.current.set(data.generation, shared);
-        const request = { frame: current.current.target, sequence: ++sequence.current };
-        shared.sent = request;
-        shared.element.contentWindow?.postMessage({ kind: "programme-seek", generation: data.generation, ...request }, "*");
+      if (data.kind === "programme-slow-frame" && shared !== undefined
+        && typeof data.frame === "number" && typeof data.durationMs === "number") {
+        updatePreviewLease({ slowFrame: data.frame, durationMs: data.durationMs });
         return;
       }
-      if (data?.kind === "programme-install-error" && shared !== undefined) {
+      if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
+        shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
+        mounted.current.set(data.generation, shared);
+        pushSegmentsToPage(shared, data.generation);
+        const request = { frame: current.current.target, sequence: ++sequence.current };
+        shared.sent = request;
+        postToPage(shared, { kind: "programme-seek", generation: data.generation, ...request });
+        return;
+      }
+      if (data.kind === "programme-install-error" && shared !== undefined) {
         const failed = typeof data.target === "string" ? data.target : data.generation;
         if (updating.current !== undefined && failed !== undefined && failed !== updating.current) return;
         updating.current = undefined;
@@ -84,18 +133,32 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
         return;
       }
-      if (data?.kind === "programme-cache-coverage" && shared !== undefined && data.generation === current.current.programme?.generation) {
-        if (Array.isArray(data.exact) && Array.isArray(data.approx)) {
-          setCacheCoverage({
-            exact: data.exact,
-            approx: data.approx,
-            bytes: typeof data.bytes === "number" ? data.bytes : 0,
-            count: typeof data.count === "number" ? data.count : 0,
-          });
+      if (data.kind === "programme-device-state" && shared !== undefined && typeof data.generation === "string") {
+        if (data.state === "ready") {
+          setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
+          setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));
+          setError(current => (current?.generation === data.generation ? undefined : current));
+          return;
         }
-        return;
+        if (data.state === "recovering" || data.state === "failed") {
+          if (data.gpuBusy !== false) setGpuBusyGeneration(data.generation);
+          const silentRecovery = data.state === "recovering" && data.silent === true;
+          if (!silentRecovery) {
+            const run = running.current;
+            if (run !== undefined && run.generation === data.generation) {
+              for (const waiter of waiters.current.values()) waiter.reject(new DOMException("Preview display reset.", "AbortError"));
+              waiters.current.clear();
+              run.stop();
+            }
+            const message = typeof data.message === "string" && data.message.length > 0
+              ? data.message
+              : (data.state === "recovering" ? "正在恢复预览画面…" : "预览画面暂时中断，请点击重新加载预览。");
+            setDeviceStatus({ generation: data.generation, state: data.state, message });
+          }
+          return;
+        }
       }
-      if (data?.kind !== "programme-presented" && data?.kind !== "programme-error") return;
+      if (data.kind !== "programme-presented" && data.kind !== "programme-error") return;
       if (data.generation === updating.current && shared !== undefined) {
         updating.current = undefined; setInstallation(value => value + 1);
       }
@@ -118,7 +181,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
           callbacks.current.onPresented?.(data.frame, performance.now());
           waiters.current.get(data.sequence)?.resolve();
           progress.current.shown += 1;
-          callbacks.current.onProgress?.({ ...progress.current });
+          emitProgress();
           if (run.mode === "render-locked") callbacks.current.onFrame(data.frame);
         }
         if (data.kind === "programme-error" && typeof data.message === "string") {
@@ -142,15 +205,15 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [send]);
+  }, [emitProgress, postToPage, pushSegmentsToPage, send]);
 
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
-    if (programme === undefined) { setSurface(undefined); setCacheCoverage(undefined); mounted.current.clear(); updating.current = undefined; }
+    if (programme === undefined) { setSurface(undefined); setDeviceStatus(undefined); setGpuBusyGeneration(undefined); mounted.current.clear(); updating.current = undefined; }
     else if (surface === undefined || surface.composition !== programme.composition) {
-      setCacheCoverage(undefined); mounted.current.clear(); updating.current = undefined; setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
+      mounted.current.clear(); updating.current = undefined; setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
     }
   }, [programme, surface]);
   useEffect(() => {
@@ -158,28 +221,36 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     const page = [...mounted.current.values()].find(value => value.element.isConnected);
     if (page === undefined || page.generation === programme.generation) return;
     updating.current = programme.generation;
-    page.element.contentWindow?.postMessage({ kind: "programme-update", generation: programme.generation,
-      frame: current.current.target, base: new URL("./", new URL(resolveStudioUrl(programme.document), location.href)).href }, "*");
-  }, [programme, surface, installation]);
+    postToPage(page, {
+      kind: "programme-update",
+      generation: programme.generation,
+      frame: current.current.target,
+      base: new URL("./", new URL(resolveStudioUrl(programme.document), location.href)).href,
+    });
+  }, [programme, surface, installation, postToPage]);
   useEffect(() => {
     if (programme === undefined) return;
     const page = mounted.current.get(programme.generation);
     if (page === undefined || page.generation !== programme.generation) return;
-    page.element.contentWindow?.postMessage({
+    postToPage(page, {
       kind: "programme-density",
       generation: programme.generation,
       density: nleStudioPreviewTierScale[programme.tier],
-    }, "*");
-  }, [programme?.generation, programme?.tier]);
+    });
+  }, [programme?.generation, programme?.tier, postToPage]);
   useEffect(() => {
     if (programme === undefined || programme.proxyGeneration === undefined) return;
     const page = mounted.current.get(programme.generation);
     if (page === undefined || page.generation !== programme.generation) return;
-    page.element.contentWindow?.postMessage({
+    postToPage(page, {
       kind: "programme-renditions",
       generation: programme.generation,
-    }, "*");
-  }, [programme?.generation, programme?.proxyGeneration]);
+    });
+  }, [programme?.generation, programme?.proxyGeneration, postToPage]);
+  useEffect(() => {
+    if (programme === undefined) return;
+    pushSegmentsToPage(mounted.current.get(programme.generation), programme.generation);
+  }, [programme?.generation, renderSegments, pushSegmentsToPage]);
   useLayoutEffect(() => {
     if (ready) setActive(programme);
   }, [ready, programme]);
@@ -192,6 +263,24 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     const pending = requestAnimationFrame(send);
     return () => cancelAnimationFrame(pending);
   }, [generation, visibleGeneration, target, seeking, from, send]);
+
+  // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
+  const isPlaying = from !== undefined;
+  const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === generation;
+  useEffect(() => {
+    if (programme === undefined) return;
+    if (isPlaying || deviceUnavailable) {
+      updatePreviewLease({ busy: true, playheadFrame: target });
+      return () => {
+        updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+      };
+    }
+    updatePreviewLease({ busy: false, playheadFrame: target, cooldownMs: 1_200 });
+  }, [programme?.generation, isPlaying, deviceUnavailable, target]);
+
+  useEffect(() => () => {
+    updatePreviewLease({ busy: false, cooldownMs: 0 });
+  }, []);
 
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;
@@ -232,7 +321,7 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
     if (page === undefined) return;
     const transport = ++sequence.current;
     progress.current = { sent: 0, shown: 0 };
-    callbacks.current.onProgress?.({ ...progress.current });
+    emitProgress(true);
     const stop = playProgramme({ document, start, end, fps, mode,
       audio: mode === "realtime" ? audio.current : undefined,
       present(frame, advancing) {
@@ -240,9 +329,14 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
         page.sent = request;
         const kind = mode === "render-locked" ? "programme-seek" : (advancing ? "programme-play" : "programme-seek");
         const policyMode = mode === "render-locked" ? "render-locked" : (advancing ? "realtime" : "paused");
-        page.element.contentWindow?.postMessage({ kind, generation, policyMode, ...request }, "*");
+        postToPage(page, { kind, generation, policyMode, ...request });
         progress.current.sent += 1;
-        callbacks.current.onProgress?.({ ...progress.current });
+        emitProgress();
+        const now = performance.now();
+        if (now - lastPlayheadLeaseAt.current >= 1_000) {
+          lastPlayheadLeaseAt.current = now;
+          updatePreviewLease({ busy: true, playheadFrame: frame });
+        }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);
           return;
@@ -268,39 +362,46 @@ export function useProgrammePreview(programme: NleStudioProgrammeProjection | un
       for (const waiter of waiters.current.values()) waiter.reject(new DOMException("Playback stopped.", "AbortError"));
       waiters.current.clear();
     };
-  }, [document, generation, from, start, end, fps, mode]);
+  }, [document, generation, from, start, end, fps, mode, emitProgress]);
 
   const loaded = (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
-    mounted.current.set(entry.generation, { element, generation: entry.generation, revision: 0 });
+    const page: Mounted = { element, generation: entry.generation, revision: 0 };
+    mounted.current.set(entry.generation, page);
+    pushSegmentsToPage(page, entry.generation);
     setInstallation(value => value + 1);
     send();
   };
 
-  const waiting = seeking && generation !== undefined && !ready;
+  const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
+    ? { state: deviceStatus.state, message: deviceStatus.message }
+    : undefined;
+  const waiting = seeking && generation !== undefined && !ready && activeDeviceStatus === undefined;
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: "预览画面准备超时。" }), 15_000);
     return () => window.clearTimeout(timer);
   }, [waiting, generation, target]);
 
-  const refreshCache = useCallback(() => {
-    const activeProg = current.current.programme;
-    if (activeProg === undefined) return;
-    const page = mounted.current.get(activeProg.generation);
-    page?.element.contentWindow?.postMessage({ kind: "programme-cache-refresh", generation: activeProg.generation }, "*");
+  const recoverPreview = useCallback(() => {
+    const latest = current.current.programme;
+    setDeviceStatus(undefined);
+    setGpuBusyGeneration(undefined);
+    setError(undefined);
+    if (latest === undefined) return;
+    mounted.current.clear();
+    updating.current = undefined;
+    setSurface({ ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` });
+    setMountRevision(value => value + 1);
+    setInstallation(value => value + 1);
   }, []);
 
-  const clearCache = useCallback(() => {
-    const activeProg = current.current.programme;
-    if (activeProg === undefined) return;
-    const page = mounted.current.get(activeProg.generation);
-    page?.element.contentWindow?.postMessage({ kind: "programme-clear-cache", generation: activeProg.generation }, "*");
-    setCacheCoverage(undefined);
-  }, []);
+  const prerenderHeavySegments = useCallback(() => updatePreviewLease({ action: "prerender" }), []);
+  const clearSegmentCache = useCallback(() => updatePreviewLease({ action: "clear" }), []);
 
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, sourceExtent, cacheCoverage, refreshCache, clearCache,
+    visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
+    prerenderHeavySegments, clearSegmentCache,
     mountRevision,
     documents: surface === undefined ? [] : [surface],
   };

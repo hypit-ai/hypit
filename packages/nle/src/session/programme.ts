@@ -1,18 +1,46 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
-import type { HtmlFrameExecutor, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
+import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/render-local/media";
 import { indexNleProject, nleCompositionDuration, type NleProject } from "../index.js";
-import { NleCompilationCache, prepareNleCompilation, prepareNleCompositionAudio, type NlePicturePlacementPart, type NleTransitionPictureEdgeRoom, type PreparedNleCompilation } from "../delivery/index.js";
+import {
+  NleCompilationCache,
+  prepareNleCompilation,
+  prepareNleCompositionAudio,
+  type NlePicturePlacementPart,
+  type NleTransitionPictureEdgeRoom,
+  type PreparedNleCompilation,
+} from "../delivery/index.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { compareExactTemporalValues, exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammeCacheCoverage, type ProgrammePictureSample } from "./programme-transport.js";
-import { projectPictureCache, type PictureCacheLookupHit, type PictureCacheLookupQuery, type PictureCachePutInput, type ProjectPictureCache } from "./picture-cache.js";
-import type { NleStudioProgrammeProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "./protocol.js";
+import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
+import { sharedProjectSegmentCoordinator, type ProjectSegmentCoordinator } from "./segment-coordinator.js";
+import { renderProgrammeDriverScript } from "./programme-driver.js";
+import type {
+  NleStudioProgrammeProjection,
+  NleStudioTransitionPictureEdgeRoom,
+  NleStudioTransitionPictureRoom,
+} from "./protocol.js";
 import { studioFramePosition, studioFrameTime } from "./timeline-time.js";
+
+const compilationCachesByProject = new WeakMap<ProjectHost, NleCompilationCache>();
+
+function sharedCompilationCache(host: ProjectHost): NleCompilationCache {
+  let cache = compilationCachesByProject.get(host);
+  if (cache === undefined) {
+    cache = new NleCompilationCache();
+    compilationCachesByProject.set(host, cache);
+  }
+  return cache;
+}
+
+export type NleStudioProgrammeSegmentOptions = {
+  readonly store?: HtmlRenderSegmentStore;
+  readonly scope?: string;
+};
 
 type PictureWindow = {
   readonly key: string;
@@ -151,7 +179,6 @@ function programmePresentation(
   tier: NleStudioPreviewTier,
   renditions: ResolvedRenditions,
   draft: boolean,
-  l2Enabled: boolean,
 ) {
   const placements = window.placementElements;
   const { width, height } = program.canvas;
@@ -163,9 +190,9 @@ function programmePresentation(
   }
   return {
     width, height,
+    fps: program.frameRate.numerator / program.frameRate.denominator,
     density: nleStudioPreviewTierScale[tier],
     draft,
-    l2Enabled,
     nativeSources: renditions.nativeSources,
     sourceRenditions: renditions.sourceRenditions,
     lookAhead, samples, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
@@ -179,251 +206,11 @@ function programmeDriver(
   tier: NleStudioPreviewTier,
   renditions: ResolvedRenditions,
   draft: boolean,
-  l2Enabled: boolean,
 ) {
-  const { width, height, density, nativeSources, sourceRenditions, lookAhead, samples } = programmePresentation(program, window, tier, renditions, draft, l2Enabled);
-  return `<script>
-(() => {
-  let generation=${JSON.stringify(generation)};
-  let base='./',coverage=${JSON.stringify({ key: window.key, start: window.start, end: window.end, frameCount: window.frameCount })};
-  let l2Enabled=${l2Enabled ? "true" : "false"};
-  let options={density:${density},draft:${draft ? "true" : "false"},l2CacheBase:l2Enabled?'./cache':null,nativeSources:${JSON.stringify(nativeSources)},sourceRenditions:${JSON.stringify(sourceRenditions)},lookAhead:${lookAhead},frameBase:'./windows/'+coverage.key+'/source'};
-  let width=${width},height=${height},samples=${JSON.stringify(samples).replaceAll('<', '\\u003c')};
-  const root=document.getElementById('hypit-program');
-  const player=window.__hypitFrameProgram;
-  for(const element of [document.documentElement,document.body]){
-    element.style.width='100%';element.style.height='100%';
-  }
-  root.style.cssText+=';width:${width}px;height:${height}px;transform-origin:0 0';
-  const fit=()=>{
-    const scale=Math.min(innerWidth/width,innerHeight/height);
-    const x=(innerWidth-width*scale)/2,y=(innerHeight-height*scale)/2;
-    root.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
-  };
-  fit();addEventListener('resize',fit);
-  let pending, active, pendingUpdate, sequence=0, reportedSamples=false, prefetched, prefetchController, lastPresentedFrame, lastWasPlaying=false;
-  let idleTimer=0, idleController=null, lastCoverageReportAt=0;
-  let l2Coverage={exact:[],approx:[],bytes:0,count:0};
-  const report=value=>parent.postMessage({...value,generation},location.origin);
-  function mergeSpans(a,b){
-    const all=[...(a||[]),...(b||[])].sort((x,y)=>x[0]-y[0]);
-    const out=[];
-    for(const span of all){
-      const prev=out[out.length-1];
-      if(prev&&span[0]<=prev[1])prev[1]=Math.max(prev[1],span[1]);
-      else out.push([span[0],span[1]]);
-    }
-    return out;
-  }
-  function computeRenditionKey(){
-    const r=options.sourceRenditions;
-    if(!r||typeof r!=='object')return '';
-    let out='';
-    for(const k of Object.keys(r).sort()){if(r[k]?.url)out+=k+'='+r[k].url+';';}
-    return out;
-  }
-  function reportCacheCoverage(force=false){
-    const now=performance.now();
-    if(!force&&now-lastCoverageReportAt<180)return;
-    lastCoverageReportAt=now;
-    try{
-      const cov=player.getCacheCoverage(options);
-      const shift=spans=>spans.map(([s,e])=>[s+coverage.start,e+coverage.start]);
-      const exact=mergeSpans(shift(cov.exact),l2Coverage.exact);
-      const approx=mergeSpans(shift(cov.approx),l2Coverage.approx);
-      report({kind:'programme-cache-coverage',exact,approx,bytes:cov.bytes+l2Coverage.bytes,count:cov.count+l2Coverage.count});
-    }catch{}
-  }
-  async function refreshL2Coverage(){
-    if(!options.l2CacheBase)return;
-    try{
-      const q=new URLSearchParams({window:coverage.key,density:String(options.density),renditionKey:computeRenditionKey()});
-      const res=await fetch(options.l2CacheBase+'/coverage.json?'+q);
-      if(!res.ok)return;
-      const data=await res.json();
-      l2Coverage={exact:Array.isArray(data.exact)?data.exact:[],approx:Array.isArray(data.approx)?data.approx:[],bytes:Number(data.bytes)||0,count:Number(data.count)||0};
-      reportCacheCoverage(true);
-    }catch{}
-  }
-  void refreshL2Coverage();
-  function stopIdle(){
-    if(idleTimer){clearTimeout(idleTimer);idleTimer=0;}
-    if(idleController){idleController.abort();idleController=null;}
-  }
-  function scheduleIdle(){
-    stopIdle();
-    if(lastWasPlaying||options.draft||active||pending||pendingUpdate||lastPresentedFrame===undefined)return;
-    const startFrom=lastPresentedFrame;
-    idleTimer=setTimeout(()=>{
-      idleTimer=0;
-      if(lastWasPlaying||options.draft||active||pending||pendingUpdate)return;
-      const controller=new AbortController();
-      idleController=controller;
-      void (async()=>{
-        const horizon=Math.min(coverage.end-1,startFrom+180);
-        for(let f=startFrom+1;f<=horizon;f++){
-          if(controller.signal.aborted||active||pending||pendingUpdate||lastWasPlaying||options.draft)break;
-          const local=f-coverage.start;
-          if(local<0||local>=player.frameCount)break;
-          try{
-            const res=await player.preRenderFrame(local,options,controller.signal);
-            if(controller.signal.aborted)break;
-            if(res?.cached)reportCacheCoverage(false);
-          }catch{break;}
-          await new Promise(r=>setTimeout(r,8));
-        }
-        if(idleController===controller){
-          idleController=null;
-          reportCacheCoverage(true);
-        }
-      })();
-    },320);
-  }
-  let installationConfirmed=false;
-  async function confirmInstallation(signal){
-    if(installationConfirmed)return;
-    const response=await fetch(base+'installed?window='+encodeURIComponent(coverage.key),{method:'POST',signal});
-    if(!response.ok){const issue=await response.json().catch(()=>undefined);throw new Error(issue?.error??'无法确认预览窗口。');}
-    installationConfirmed=true;
-  }
-  async function install(target,targetBase,frame,signal){
-    const query=new URLSearchParams({base:generation,revision:String(player.revision),window:coverage.key,frame:String(frame)});
-    const response=await fetch(targetBase+'update.json?'+query,{signal});
-    if(!response.ok){const issue=await response.json().catch(()=>undefined);throw new Error(issue?.error??'无法准备预览窗口。');}
-    const next=await response.json();signal.throwIfAborted();
-    if(target!==generation)player.pausePlayback();
-    player.update(next.update);
-    generation=next.generation;base=targetBase;
-    const presentation=next.presentation;
-    width=presentation.width;height=presentation.height;samples=presentation.samples;
-    coverage={key:presentation.window,start:presentation.start,end:presentation.end,frameCount:presentation.frameCount};
-    l2Enabled=Boolean(presentation.l2Enabled);
-    options={density:presentation.density??options.density,draft:Boolean(presentation.draft),l2CacheBase:l2Enabled?base+'cache':null,nativeSources:presentation.nativeSources,sourceRenditions:presentation.sourceRenditions??{},lookAhead:presentation.lookAhead,frameBase:base+'windows/'+coverage.key+'/source'};
-    reportedSamples=false;
-    prefetchController?.abort();prefetched=undefined;
-    root.style.width=width+'px';root.style.height=height+'px';fit();
-    installationConfirmed=false;await confirmInstallation(signal);
-    l2Coverage={exact:[],approx:[],bytes:0,count:0};
-    reportCacheCoverage(true);
-    void refreshL2Coverage();
-  }
-  async function refreshRenditions(){
-    try{
-      const response=await fetch(base+'renditions.json?window='+encodeURIComponent(coverage.key));
-      if(!response.ok)return;
-      const next=await response.json();
-      options={...options,nativeSources:next.nativeSources??options.nativeSources,sourceRenditions:next.sourceRenditions??options.sourceRenditions};
-      reportCacheCoverage(true);
-      scheduleIdle();
-    }catch{}
-  }
-  async function presentLatest(){
-    if(active)return;
-    stopIdle();
-    if(pendingUpdate){
-      const next=pendingUpdate;pendingUpdate=undefined;
-      const controller=new AbortController();active={controller};
-      try{
-        await confirmInstallation(controller.signal);
-        await install(next.generation,next.base,next.frame,controller.signal);
-        report({kind:'programme-installed',revision:player.revision});
-      }catch(error){if(!controller.signal.aborted)report({kind:'programme-install-error',target:next.generation,message:String(error.message??error)});}
-      finally{active=undefined;}
-    }
-    const request=pending;pending=undefined;
-    if(!request){
-      if(pendingUpdate)void presentLatest();
-      else scheduleIdle();
-      return;
-    }
-    const controller=new AbortController();active={controller,request};
-    try{
-      await confirmInstallation(controller.signal);
-      const frame=Math.max(0,Math.min(request.frame,coverage.frameCount-1));
-      if(frame<coverage.start||frame>=coverage.end)await install(generation,base,frame,controller.signal);
-      const localFrame=frame-coverage.start;
-      const present=request.kind==='programme-play'?player.playFrame:player.seekFrame;
-      lastWasPlaying=request.kind==='programme-play';
-      const callOptions=request.policyMode?{...options,policyMode:request.policyMode}:options;
-      const result=await present(localFrame,callOptions,controller.signal);
-      lastPresentedFrame=frame;
-      if(request.kind==='programme-seek'&&!controller.signal.aborted&&!request.internal){
-        report({kind:'programme-presented',sequence:request.sequence,frame,frameCount:coverage.frameCount,
-          transport:request.transport,cacheHit:result?.hit??'miss',samples:reportedSamples?undefined:samples});reportedSamples=true;
-      }
-      if(request.kind==='programme-play'&&!controller.signal.aborted){
-        report({kind:'programme-presented',sequence:request.sequence,frame,frameCount:coverage.frameCount,
-          transport:request.transport,cacheHit:result?.hit??'miss'});
-      }
-      reportCacheCoverage(request.kind==='programme-seek');
-      if(request.kind==='programme-play'&&coverage.end<coverage.frameCount&&frame>=coverage.end-Math.ceil(options.lookAhead)&&prefetched!==coverage.end){
-        prefetched=coverage.end;prefetchController=new AbortController();
-        const target=prefetched;
-        void fetch(base+'prepare-window?frame='+target,{signal:prefetchController.signal}).then(response=>{
-          if(!response.ok&&prefetched===target)prefetched=undefined;
-        }).catch(()=>{if(prefetched===target)prefetched=undefined;});
-      }
-    }catch(error){
-      if(!controller.signal.aborted&&!request.internal)report({kind:'programme-error',sequence:request.sequence,
-        transport:request.transport,message:String(error.message??error)});
-    }finally{
-      active=undefined;
-      if(pending||pendingUpdate)void presentLatest();
-      else scheduleIdle();
-    }
-  }
-  addEventListener('message',event=>{
-    const request=event.data;
-    if(event.source!==parent||event.origin!==location.origin)return;
-    if(request?.kind==='programme-update'){
-      stopIdle();
-      pendingUpdate=request;pending=undefined;
-      if(active)active.controller.abort();
-      void presentLatest();return;
-    }
-    if(request?.kind==='programme-density'&&request.generation===generation&&typeof request.density==='number'&&request.density>0){
-      if(options.density===request.density)return;
-      stopIdle();
-      options={...options,density:request.density};
-      reportCacheCoverage(true);
-      void refreshL2Coverage();
-      if(!lastWasPlaying&&lastPresentedFrame!==undefined&&!pending&&!active){
-        pending={kind:'programme-seek',generation,frame:lastPresentedFrame,sequence,internal:true};
-        void presentLatest();
-      }
-      return;
-    }
-    if(request?.kind==='programme-renditions'&&request.generation===generation){
-      stopIdle();
-      void refreshRenditions();
-      return;
-    }
-    if(request?.kind==='programme-cache-refresh'&&request.generation===generation){
-      void refreshL2Coverage();
-      return;
-    }
-    if(request?.kind==='programme-clear-cache'&&request.generation===generation){
-      stopIdle();
-      player.clearFrameCache();
-      l2Coverage={exact:[],approx:[],bytes:0,count:0};
-      if(options.l2CacheBase)void fetch(options.l2CacheBase+'/clear',{method:'POST'}).catch(()=>{});
-      reportCacheCoverage(true);
-      scheduleIdle();
-      return;
-    }
-    if(request?.generation!==generation)return;
-    if((request.kind!=='programme-seek'&&request.kind!=='programme-play')
-      ||!Number.isSafeInteger(request.sequence)||request.sequence<=sequence
-      ||!Number.isSafeInteger(request.frame))return;
-    stopIdle();
-    sequence=request.sequence;pending=request;
-    if(request.kind==='programme-seek')player.pausePlayback();
-    if(active&&(request.kind!=='programme-play'||active.request?.kind!=='programme-play'
-      ||active.request.transport!==request.transport))active.controller.abort();
-    void presentLatest();
+  return renderProgrammeDriverScript({
+    generation,
+    presentation: programmePresentation(program, window, tier, renditions, draft),
   });
-})();
-</script>`;
 }
 
 /** One Studio session's Picture documents and their handoff to the browser. */
@@ -439,8 +226,8 @@ export class NleStudioProgramme {
   #sharedAudio: SharedAudio | undefined;
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
-  readonly #pictureCache: ProjectPictureCache;
   readonly #compilationCache: NleCompilationCache;
+  readonly segments: ProjectSegmentCoordinator;
   #materializer = new HtmlProgramMaterializer();
   #measurements: Promise<HtmlPictureMeasurements> | undefined;
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
@@ -448,16 +235,17 @@ export class NleStudioProgramme {
 
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: HtmlFrameExecutor,
     readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void,
-    readonly onProxyReady?: () => void) {
-    this.#pictureCache = projectPictureCache(host);
-    this.#compilationCache = this.#pictureCache.compilationCache;
+    readonly onProxyReady?: () => void, segmentOptions?: NleStudioProgrammeSegmentOptions) {
+    this.#compilationCache = sharedCompilationCache(host);
+    this.segments = sharedProjectSegmentCoordinator(
+      host,
+      this.#compilationCache,
+      segmentOptions?.store,
+      segmentOptions?.scope,
+    );
     this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
     });
-  }
-
-  get pictureCache(): ProjectPictureCache {
-    return this.#pictureCache;
   }
 
   get compilationCache(): NleCompilationCache {
@@ -616,7 +404,8 @@ export class NleStudioProgramme {
     draft?: import("@hypit/nle/surface").NleDraftProjection, tier: NleStudioPreviewTier = "full"): NleStudioProgrammeProjection {
     if (this.#current?.key === key && !this.#current.inputsChanged) {
       if (this.#current.files.isCurrent()) {
-        if (this.#current.tier !== tier || this.#current.projection.proxyGeneration !== this.#proxyGeneration) {
+        if (this.#current.tier !== tier
+          || this.#current.projection.proxyGeneration !== this.#proxyGeneration) {
           this.#current.tier = tier;
           this.#current.projection = {
             ...this.#current.projection,
@@ -631,16 +420,32 @@ export class NleStudioProgramme {
       this.onInputsChanged?.();
     }
     this.#stopFileCheck();
-    if (this.#current !== undefined) this.#remember(this.#current);
+    const previous = this.#current;
+    if (previous !== undefined) this.#remember(previous);
     const generation = randomUUID();
     const projection: NleStudioProgrammeProjection = {
       generation, composition, projectRevision, contentRevision: ++this.#revision, tier,
       proxyGeneration: this.#proxyGeneration,
       ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/index.html`,
     };
-    this.#current = { key, revision: this.#revision, projection, snapshot, rate, tier,
+    const nextProgramme: Programme = {
+      key, revision: this.#revision, projection, snapshot, rate, tier,
       controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
-      usedMedia: new Set(indexNleProject(snapshot).mediaAssetPaths()), resolvedMedia: new Map() };
+      usedMedia: new Set(indexNleProject(snapshot).mediaAssetPaths()), resolvedMedia: new Map(),
+    };
+    this.#current = nextProgramme;
+    if (draft === undefined) {
+      const comp = snapshot.compositions.find(entry => entry.id === composition);
+      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.canvas, "full");
+      this.segments.syncComposition({
+        documentPath: this.documentPath,
+        composition,
+        snapshot,
+        rate,
+        canvas: { width: canvas.width, height: canvas.height },
+        measurePictures: this.#measurePictures,
+      });
+    }
     return projection;
   }
 
@@ -674,7 +479,7 @@ export class NleStudioProgramme {
     }
     this.#proxyChanges.clear();
     this.clear();
-    await Promise.allSettled([...this.#retiring, this.#pictureCache.flush()]);
+    await Promise.allSettled(this.#retiring);
   }
 
   #retire(value: Programme | undefined): void {
@@ -816,10 +621,11 @@ export class NleStudioProgramme {
       measurePictures: this.#measurePictures,
     }).then(compilation => {
       signal.throwIfAborted();
-      return compilation.compilePicture({ frameRate: rate, frames, canvas, onItemPlacement(part, element) {
+      const compiled = compilation.compilePicture({ frameRate: rate, frames, canvas, onItemPlacement(part, element) {
         const elements = window.placementElements.get(part.item) ?? [];
         elements.push({ ...part, element }); window.placementElements.set(part.item, elements);
       } });
+      return compiled;
     }).catch(error => {
       if (window.program === pending) delete window.program;
       throw error;
@@ -859,30 +665,7 @@ export class NleStudioProgramme {
     value.controller.signal.throwIfAborted();
     const html = htmlProgramDocument(state);
     const bodyEnd = html.lastIndexOf("</body>");
-    return html.slice(0, bodyEnd) + programmeDriver(generation, program, window, value.tier, renditions, value.projection.draft !== undefined, this.#pictureCache.enabled) + html.slice(bodyEnd);
-  }
-
-  lookupCachedFrame(query: PictureCacheLookupQuery): Promise<PictureCacheLookupHit | undefined> {
-    return this.#pictureCache.lookup(query);
-  }
-
-  async storeCachedFrame(generation: string, input: Omit<PictureCachePutInput, "composition">, bytes: Uint8Array): Promise<void> {
-    const value = this.#find(generation);
-    await this.#pictureCache.put({ ...input, composition: value.projection.composition }, bytes);
-  }
-
-  async cachedCoverage(generation: string, key: string, renditionKey: string, density: number): Promise<ProgrammeCacheCoverage> {
-    const value = this.#find(generation);
-    const window = value.windows.get(key);
-    if (window === undefined) return { exact: [], approx: [], bytes: 0, count: 0 };
-    const program = await this.#prepare(value, window);
-    value.controller.signal.throwIfAborted();
-    return await this.#pictureCache.coverage(program, renditionKey, density, window.start);
-  }
-
-  async clearPictureCache(generation: string): Promise<void> {
-    const value = this.#find(generation);
-    await this.#pictureCache.clear(value.projection.composition);
+    return html.slice(0, bodyEnd) + programmeDriver(generation, program, window, value.tier, renditions, value.projection.draft !== undefined) + html.slice(bodyEnd);
   }
 
   async renditions(generation: string, key: string): Promise<ResolvedRenditions> {
@@ -922,7 +705,7 @@ export class NleStudioProgramme {
     const [before, after, program] = await Promise.all([this.#state(previous, beforeWindow), this.#state(value, window), this.#prepare(value, window)]);
     const renditions = await this.#resolveRenditions(value, program, window);
     return { generation, update: diffHtmlProgramState(before, after, revision, revision + 1),
-      presentation: programmePresentation(program, window, value.tier, renditions, value.projection.draft !== undefined, this.#pictureCache.enabled) };
+      presentation: programmePresentation(program, window, value.tier, renditions, value.projection.draft !== undefined) };
   }
 
   installed(generation: string, key: string): void {

@@ -96,9 +96,47 @@ function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+const splitImageSuffix: Partial<Record<Operation, string>> = {
+  images: "-text-to-image",
+  image_edits: "-image-to-image",
+};
+
+function mergeSplitImageCards(capability: string, cards: readonly HypiHubCard[]): HypiHubCard | undefined {
+  const matched = [
+    cards.find(card => card.names.has(`${capability}-text-to-image`)),
+    cards.find(card => card.names.has(`${capability}-image-to-image`)),
+  ].filter((card): card is HypiHubCard => card !== undefined);
+  if (matched.length === 0) return undefined;
+  const names = new Set<string>([capability]);
+  const operations = new Set<string>();
+  const imageVariants: unknown[] = [];
+  let hasImageVariants = false;
+  for (const card of matched) {
+    for (const name of card.names) names.add(name);
+    for (const op of card.operations) operations.add(op);
+    if (Array.isArray(card.specification?.image_variants)) {
+      hasImageVariants = true;
+      imageVariants.push(...card.specification.image_variants);
+    }
+  }
+  const baseSpec = matched[0]!.specification;
+  const specification = hasImageVariants
+    ? { ...(baseSpec ?? {}), image_variants: imageVariants }
+    : baseSpec;
+  return {
+    id: capability,
+    names,
+    operations,
+    specification,
+    pricing: matched[0]!.pricing,
+    uploads: matched[0]!.uploads,
+  };
+}
+
 /**
  * HypiHub's account catalogue, read through the selected credential and cached briefly. A model is offered by
- * HypiHub exactly when a card lists its canonical id among the card's names.
+ * HypiHub when a card lists its canonical id among the card's names, or when HypiHub publishes split
+ * `-text-to-image` / `-image-to-image` cards for the same image capability.
  */
 export class HypiHubModels {
   readonly #client: HypiHubClient;
@@ -131,18 +169,27 @@ export class HypiHubModels {
   }
 
   async card(capability: string, signal: AbortSignal): Promise<HypiHubCard | undefined> {
-    return (await this.cards(signal)).find(card => card.names.has(capability));
+    const cards = await this.cards(signal);
+    return cards.find(card => card.names.has(capability)) ?? mergeSplitImageCards(capability, cards);
   }
 
   async require(capability: string, operation: Operation, signal: AbortSignal): Promise<HypiHubCard> {
-    const card = await this.card(capability, signal);
-    if (card === undefined) {
-      throw new HypiHubServiceError("hypihub-model-unlisted", `The HypiHub catalogue does not list ${capability}.`);
-    }
-    if (!card.operations.has(operation)) {
+    const cards = await this.cards(signal);
+    const exact = cards.find(card => card.names.has(capability));
+    if (exact !== undefined) {
+      if (exact.operations.has(operation)) return exact;
       throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
     }
-    return card;
+    const suffix = splitImageSuffix[operation];
+    const split = suffix === undefined ? undefined : cards.find(card => card.names.has(`${capability}${suffix}`));
+    if (split !== undefined) {
+      if (split.operations.has(operation)) return split;
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+    }
+    if (mergeSplitImageCards(capability, cards) !== undefined) {
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+    }
+    throw new HypiHubServiceError("hypihub-model-unlisted", `The HypiHub catalogue does not list ${capability}.`);
   }
 }
 

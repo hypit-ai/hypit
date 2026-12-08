@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ApplicationAccountAvatar,
   ApplicationAccountBalance,
   ApplicationAccountController,
   ApplicationAccountPendingLogin,
@@ -8,6 +9,7 @@ import type {
   ApplicationAccountStatus,
 } from "@hypit/application";
 import {
+  fetchWithHypiHubCredential,
   HypiHubClient,
   type HypiHubOAuthConnection,
   type HypiHubOAuthStatus,
@@ -60,8 +62,10 @@ export function createNodeHypitAccountController(
   };
   let cachedProfile: ApplicationAccountProfile | undefined;
   let cachedBalance: ApplicationAccountBalance | undefined;
+  let cachedAvatar: { readonly url: string; readonly avatar: ApplicationAccountAvatar; readonly fetchedAt: number } | undefined;
   let lastMetadataFetchAt = 0;
   let refreshing: Promise<ApplicationAccountProjection> | undefined;
+  const fetcher = options.fetch ?? globalThis.fetch;
 
   function emit(): void {
     options.onChanged?.();
@@ -120,6 +124,7 @@ export function createNodeHypitAccountController(
       if (mapped === "signed-out" || mapped === "reconnect") {
         cachedProfile = undefined;
         cachedBalance = undefined;
+        cachedAvatar = undefined;
         lastMetadataFetchAt = 0;
         return updateProjection(buildProjection(mapped));
       }
@@ -151,6 +156,37 @@ export function createNodeHypitAccountController(
       return () => listeners.delete(listener);
     },
     refresh: (signal) => refresh(signal, true),
+    async fetchAvatar(signal) {
+      if (closed) return undefined;
+      if (cachedProfile === undefined) await refresh(signal, false).catch(() => undefined);
+      const rawUrl = cachedProfile?.avatarUrl;
+      if (!rawUrl) return undefined;
+      let target: URL;
+      try {
+        target = new URL(rawUrl, connection.origin);
+      } catch {
+        return undefined;
+      }
+      if (target.protocol !== "https:" && !(target.protocol === "http:" && ["127.0.0.1", "localhost"].includes(target.hostname))) {
+        return undefined;
+      }
+      if (cachedAvatar !== undefined && cachedAvatar.url === target.href && Date.now() - cachedAvatar.fetchedAt < 10 * 60_000) {
+        return cachedAvatar.avatar;
+      }
+      const reqSignal = signal ?? AbortSignal.timeout(8_000);
+      let response = await fetcher(target.href, { signal: reqSignal }).catch(() => undefined);
+      if ((response === undefined || response.status === 401 || response.status === 403) && target.origin === connection.origin) {
+        response = await fetchWithHypiHubCredential(fetcher, connection, target.href, { signal: reqSignal }).catch(() => undefined);
+      }
+      if (response === undefined || !response.ok) return undefined;
+      const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim() || "image/jpeg";
+      if (!contentType.startsWith("image/")) return undefined;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) return undefined;
+      const avatar: ApplicationAccountAvatar = { bytes, contentType };
+      cachedAvatar = { url: target.href, avatar, fetchedAt: Date.now() };
+      return avatar;
+    },
     async beginLogin(loginOptions) {
       if (closed) throw new Error("Hypit account controller is closed.");
       if (starting) throw new Error("Sign-in is already starting.");
@@ -230,6 +266,7 @@ export function createNodeHypitAccountController(
       await connection.disconnect();
       cachedProfile = undefined;
       cachedBalance = undefined;
+      cachedAvatar = undefined;
       lastMetadataFetchAt = 0;
       return updateProjection(buildProjection("signed-out"));
     },

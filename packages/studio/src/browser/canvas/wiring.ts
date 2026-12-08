@@ -33,7 +33,16 @@ export function sizeForAspect(aspect: number): { width: number; height: number }
   return { width: Math.round(Math.max(180, Math.min(368, height * aspect))), height };
 }
 
-function recipeAspect(node: Recipe, catalog: Catalog): number | undefined {
+function mediaAssetAspect(path: string, catalog: Catalog): number | undefined {
+  const asset = catalog.media.entries.find(entry => entry.reference.path === path);
+  if (!asset || asset.state !== "available" || asset.family === undefined) return undefined;
+  const picture = asset.picture;
+  if (!picture || !picture.codedWidth || !picture.codedHeight) return undefined;
+  const rotated = picture.rotationDegrees === 90 || picture.rotationDegrees === 270;
+  return rotated ? picture.codedHeight / picture.codedWidth : picture.codedWidth / picture.codedHeight;
+}
+
+function recipeAspect(node: Recipe, catalog: Catalog, board?: CanvasDocument): number | undefined {
   const model = catalog.models.find(item => item.id === node.recipe.model);
   const fields = model ? activeFields(node, model) : [];
   for (const name of ["aspectRatio", "size"]) {
@@ -43,17 +52,29 @@ function recipeAspect(node: Recipe, catalog: Catalog): number | undefined {
     const parsed = parseAspect(raw);
     if (parsed !== undefined) return parsed;
   }
+  // In frames/adaptive mode before generation, inherit firstFrame's aspect ratio when known.
+  const firstFrame = node.recipe.inputs.firstFrame;
+  if (firstFrame) {
+    if ("media" in firstFrame) return mediaAssetAspect(firstFrame.media.path, catalog);
+    if ("from" in firstFrame && board) {
+      const origin = board.nodes.find(candidate => candidate.id === firstFrame.from.node);
+      if (origin) {
+        if (!("recipe" in origin)) return mediaAssetAspect(origin.media.path, catalog);
+        return recipeAspect(origin, catalog);
+      }
+    }
+  }
   return undefined;
 }
 
-export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: number) {
+export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: number, board?: CanvasDocument) {
   if (!catalog) return cardSize;
   if ("recipe" in node) {
     if (node.media === "audio") return audioCardSize;
     if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
       return sizeForAspect(naturalAspect);
     }
-    const aspect = recipeAspect(node, catalog);
+    const aspect = recipeAspect(node, catalog, board);
     if (aspect !== undefined) return sizeForAspect(aspect);
     if (node.media === "video") return sizeForAspect(16 / 9);
     return cardSize;
@@ -64,11 +85,22 @@ export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: nu
   if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
     return sizeForAspect(naturalAspect);
   }
+  const aspect = mediaAssetAspect(node.media.path, catalog);
+  return aspect !== undefined ? sizeForAspect(aspect) : cardSize;
+}
+
+export function nodeMediaSpec(node: CanvasNode, catalog: Catalog): string | undefined {
+  if ("recipe" in node) return undefined;
+  const asset = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
+  if (!asset || asset.state !== "available" || asset.family === undefined) return undefined;
   const picture = asset.picture;
-  if (!picture || !picture.codedWidth || !picture.codedHeight) return cardSize;
-  const rotated = picture.rotationDegrees === 90 || picture.rotationDegrees === 270;
-  const aspect = rotated ? picture.codedHeight / picture.codedWidth : picture.codedWidth / picture.codedHeight;
-  return sizeForAspect(aspect);
+  if (picture && picture.codedWidth && picture.codedHeight) {
+    const rotated = picture.rotationDegrees === 90 || picture.rotationDegrees === 270;
+    const w = rotated ? picture.codedHeight : picture.codedWidth;
+    const h = rotated ? picture.codedWidth : picture.codedHeight;
+    return `${w}×${h}`;
+  }
+  return undefined;
 }
 
 export function nodeTitle(node: CanvasNode, models: readonly CanvasModel[]) {
@@ -94,7 +126,7 @@ export function nodeSpecHint(node: CanvasNode, catalog: Catalog): string | undef
     parts.push(label);
     specs++;
   }
-  return parts.join(" · ");
+  return parts.join(" / ");
 }
 
 export function nodeAudioCaption(node: CanvasNode, catalog: Catalog): string | undefined {
@@ -170,7 +202,24 @@ export function modelThrough(model: CanvasModel, catalog: Catalog, target?: { re
 }
 
 export function activeFields(node: Recipe, model: CanvasModel): readonly Field[] {
-  return evaluateModelFields(model.authoring, literalInputs(node), model.restrictions);
+  const raw = literalInputs(node);
+  if (model.restrictions.length === 0) return evaluateModelFields(model.authoring, raw, model.restrictions);
+  const controls = new Set<string>();
+  for (const field of model.authoring) {
+    if (field.when !== undefined) controls.add(field.when.field);
+    for (const override of field.overrides ?? []) controls.add(override.when.field);
+  }
+  if (controls.size === 0) return evaluateModelFields(model.authoring, raw, model.restrictions);
+  const baseline = evaluateModelFields(model.authoring, {}, model.restrictions);
+  const normalized: Record<string, JsonValue | undefined> = { ...raw };
+  for (const name of controls) {
+    if (!Object.hasOwn(normalized, name) || normalized[name] === undefined) continue;
+    const restricted = baseline.find(field => field.name === name);
+    if (restricted?.kind === "choice" && restricted.choices !== undefined && !restricted.choices.includes(String(normalized[name]))) {
+      normalized[name] = restricted.default ?? restricted.choices[0];
+    }
+  }
+  return evaluateModelFields(model.authoring, normalized, model.restrictions);
 }
 
 export function connect(document: CanvasDocument, catalog: Catalog, link: Link): CanvasCommand | undefined {

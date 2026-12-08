@@ -59,8 +59,8 @@ function useResourcePreview(input: CanvasPreviewRequest | undefined, enabled: bo
   return { resource, error, loading };
 }
 
-export function MediaPreview({ resource, title, controls = false, className, onAspect }: {
-  resource: { url: string; mediaType: string }; title: string; controls?: boolean; className?: string;
+export function MediaPreview({ resource, title, className, onAspect }: {
+  resource: { url: string; mediaType: string }; title: string; className?: string;
   onAspect?: (aspect: number) => void;
 }) {
   return resource.mediaType.startsWith("image/") ? <img className={className} src={resource.url} alt={title} draggable={false}
@@ -68,8 +68,8 @@ export function MediaPreview({ resource, title, controls = false, className, onA
       const img = event.currentTarget;
       if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
     }}/>
-    : resource.mediaType.startsWith("audio/") ? <audio className={`nodrag nowheel ${className ?? ""}`} src={resource.url} controls preload="metadata"/>
-    : <video className={`nodrag ${className ?? ""}`} src={resource.url} controls={controls} muted={!controls} preload="metadata" playsInline
+    : resource.mediaType.startsWith("audio/") ? <AudioLines size={18} aria-hidden="true"/>
+    : <video className={`nodrag ${className ?? ""}`} src={resource.url} muted preload="metadata" playsInline
       onLoadedMetadata={event => {
         const video = event.currentTarget;
         if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);

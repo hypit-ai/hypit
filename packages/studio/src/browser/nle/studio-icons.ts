@@ -52,6 +52,15 @@ export const trackLayoutLinkIcons = {
 
 const matteOutline = { cx: "12", cy: "12", r: "9", key: "edge" };
 
+export const timelineToolbarIcons = {
+  frameSnap: createLucideIcon("FrameSnap", [
+    ["rect", { x: "3", y: "4.5", width: "18", height: "15", rx: "2.2", key: "frame" }],
+    ["path", { d: "M3 8.5h18M3 15.5h18", key: "rails" }],
+    ["path", { d: "M7.5 4.5v4M12 4.5v4M16.5 4.5v4", key: "top-perfs" }],
+    ["path", { d: "M7.5 15.5v4M12 15.5v4M16.5 15.5v4", key: "bottom-perfs" }],
+  ]),
+} as const;
+
 export const timelineBadgeIcons = {
   composition: { Icon: Layers, label: "子时间线" },
   matteContent: { Icon: createLucideIcon("MatteContent", [

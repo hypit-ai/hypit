@@ -43,6 +43,7 @@ export async function generateLocalMediaProxy(
       "-vf", `scale=${scaleArgs},setsar=1,format=yuv420p`,
       "-fps_mode", "passthrough",
       "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-profile:v", "high", "-pix_fmt", "yuv420p",
+      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0",
       "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
       "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
       "-an", "-map_metadata", "-1", "-movflags", "+faststart",

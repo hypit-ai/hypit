@@ -17,16 +17,28 @@ export async function openPreviewStage(program: HtmlProgram, options: LocalHtmlR
   let sources: Awaited<ReturnType<typeof createPreparedSourceFrames>> | undefined;
   let read: Awaited<ReturnType<PreviewSourceCache["bind"]>> | undefined;
   let decodedDirectory: string | undefined;
-  let sourcePlan: HtmlProgram["videoSources"] | undefined;
-  let sourceVersions: string | undefined;
-  let sourceFrameCount: number | undefined;
+  let sourceKey: string | undefined;
   const prepare = async (next: HtmlProgram, initial: boolean) => {
     const files = await stageHtmlProgram(next, directory, undefined, "reference", initial, materializer);
-    const versions = JSON.stringify(await Promise.all([...new Set(next.videoSources.map(source => source.resource.address))]
-      .map(address => localVideoSourceVersion(address))));
+    const versions = await Promise.all([...new Set(next.videoSources.map(source => source.resource.address))]
+      .map(async address => [address, await localVideoSourceVersion(address)] as const));
+    const versionMap = new Map(versions);
     resources.clear();
     for (const [path, address] of files.referencedArtifacts ?? []) resources.set(path, address);
-    if (sourcePlan === next.videoSources && sourceFrameCount === next.frameCount && sourceVersions === versions) return files;
+    const nextSourceKey = JSON.stringify({
+      frameCount: next.frameCount,
+      sources: next.videoSources.map(source => ({
+        id: source.id,
+        address: source.resource.address,
+        version: versionMap.get(source.resource.address),
+        streamIndex: source.streamIndex,
+        presentationStart: source.presentationStart,
+        reconstruction: source.reconstruction,
+        interpretation: source.interpretation,
+        sourceFrames: source.sourceFrames,
+      })),
+    });
+    if (sourceKey === nextSourceKey) return files;
     const nextDirectory = join(directory, `decoded-${++generation}`);
     const prepared = await createPreparedSourceFrames({
       program: next, selection: [{ startFrame: 0, endFrameExclusive: next.frameCount }], lazy: true,
@@ -41,7 +53,7 @@ export async function openPreviewStage(program: HtmlProgram, options: LocalHtmlR
     catch (error) { await prepared.close(); throw error; }
     const previous = sources, previousDirectory = decodedDirectory;
     sources = prepared; read = nextRead; decodedDirectory = nextDirectory;
-    sourcePlan = next.videoSources; sourceFrameCount = next.frameCount; sourceVersions = versions;
+    sourceKey = nextSourceKey;
     await previous?.close();
     if (previousDirectory !== undefined) await rm(previousDirectory, { recursive: true, force: true });
     return files;
@@ -56,6 +68,6 @@ export async function openPreviewStage(program: HtmlProgram, options: LocalHtmlR
     server = await serveHtmlProgram(directory, {
       read: (source, frame, signal) => read!(source, frame, signal), close: async () => {},
     }, resources);
-    return { ...files, url: server.url, update: (next: HtmlProgram) => prepare(next, false), close };
+    return { ...files, url: server.url, awaitRawFrame: server.awaitRawFrame, update: (next: HtmlProgram) => prepare(next, false), close };
   } catch (error) { await close(); throw error; }
 }

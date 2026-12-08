@@ -44,7 +44,6 @@ type DeclarativeComponentConfig = {
   readonly kind: "sticker" | "effect-overlay" | "lottie" | "lut-filter";
   readonly title: string;
   readonly file: string;
-  readonly role?: "sticker" | "picture";
   readonly subcategory?: string;
   readonly poster?: string;
   readonly motion?: string;
@@ -101,7 +100,7 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
 
   const packageName = `local/${id}`;
   const symbol = { package: packageName, symbol: id };
-  const role = cfg.role ?? (cfg.kind === "sticker" ? "sticker" : "picture");
+  const role = cfg.kind === "sticker" ? "sticker" : "component";
   const width = typeof cfg.width === "number" && Number.isFinite(cfg.width) && cfg.width > 0 ? cfg.width : 512;
   const height = typeof cfg.height === "number" && Number.isFinite(cfg.height) && cfg.height > 0 ? cfg.height : 512;
   const duration = defaultDuration(cfg.duration);

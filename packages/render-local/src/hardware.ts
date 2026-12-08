@@ -163,10 +163,15 @@ export function buildLocalH264EncoderArgs(input: {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly gopFrames?: number;
 }): BuiltH264EncoderArgs {
   const scaleFactor = Math.max(0.25, (input.width * input.height) / (1920 * 1080) * (Math.max(1, input.fps) / 30));
   const bitrate = Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[input.quality] * scaleFactor)));
+  const gopArgs = input.gopFrames === undefined
+    ? []
+    : ["-g", String(Math.max(1, Math.round(input.gopFrames))), "-bf", "0", "-video_track_timescale", "90000"];
   const colorTags = [
+    ...gopArgs,
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
     "-color_trc", "iec61966-2-1",

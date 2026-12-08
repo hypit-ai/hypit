@@ -38,9 +38,15 @@ export function SourceWaveform({ source, duration, active = true, prioritize = f
   const paint = useRef<WaveformPaint>(undefined);
   const paintedInterval = useRef<readonly [number, number]>(undefined);
   const [size, setSize] = useState({ columns: 0, rows: 0 });
+  const [themeRev, setThemeRev] = useState(0);
   const [painted, setPainted] = useState<string>();
   const identity = source.target === undefined ? JSON.stringify([source.media, source.version ?? source.generation])
     : JSON.stringify(source.target);
+  useLayoutEffect(() => {
+    const observer = new MutationObserver(() => setThemeRev(n => n + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
   useLayoutEffect(() => {
     const element = canvas.current;
     if (element === null) return;
@@ -120,7 +126,7 @@ export function SourceWaveform({ source, duration, active = true, prioritize = f
     paintedInterval.current = [fromSeconds, toSeconds];
     setPainted(identity);
     return () => cancelAnimationFrame(pending);
-  }, [active, centered, columns, fromSeconds, identity, rows, sourceAt, tier, toSeconds]);
+  }, [active, centered, columns, fromSeconds, identity, rows, sourceAt, themeRev, tier, toSeconds]);
   const ready = painted === identity;
   return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;

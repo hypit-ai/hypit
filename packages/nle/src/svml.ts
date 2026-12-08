@@ -737,7 +737,7 @@ function readTrack(value: XmlElement): NleTrack {
   attributes(value, ["id", "kind", "role", "picture-enabled", "audio-enabled"], ["name", "audio-bus"]);
   assertChildren(value, ["present", "adjust"]);
   const role = attr(value, "role");
-  if (role !== "audio" && role !== "filter" && role !== "effect" && !isNleComponentTrackRole(role)) {
+  if (role !== "picture" && role !== "audio" && role !== "filter" && role !== "effect" && !isNleComponentTrackRole(role)) {
     fail(`<track> role ${role} is invalid.`);
   }
   const audioBus = optionalAttr(value, "audio-bus");

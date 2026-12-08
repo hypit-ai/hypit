@@ -320,7 +320,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
         : value.source === "component" ? [...present, "component", "parameters", "parameterRefs", "media", "sourceSize", "sourceDuration"]
           : [...present, "composition", "audio", "sourceWindow"], label);
   }
-  if (track.role === "text" || track.role === "subtitle" || track.role === "shape") {
+  if (isNleComponentTrackRole(track.role)) {
     assert(value.kind === "present" && value.source === "component",
       `${label} must be a Component Present on Track ${track.id}.`);
   }
@@ -393,7 +393,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   } else if (value.source === "media-frame") {
     assertMediaReference(value.asset, `${label}.asset`);
     assert(acceptsNleMediaTrackRole(track.role) && value.picture !== undefined,
-      `${label} requires a Picture appearance on a picture or sticker Track.`);
+      `${label} requires a Picture appearance on a picture Track.`);
     const { pieces } = value.sourceTime as NleTimeMapping;
     const piece = pieces[0];
     assert(pieces.length === 1 && piece !== undefined && isAffineTemporalMapPiece(piece)
@@ -436,7 +436,7 @@ function assertItem(value: unknown, track: NleTrack, ids: Set<string>): asserts 
   } else {
     identity(value.composition, `${label}.composition`);
     assert(acceptsNleMediaTrackRole(track.role) && value.picture !== undefined && value.audio !== undefined,
-      `${label} requires Picture and Audio appearances on a picture or sticker Track.`);
+      `${label} requires Picture and Audio appearances on a picture Track.`);
   }
 }
 
@@ -449,7 +449,7 @@ function assertTrack(value: unknown, trackIds: Set<string>, itemIds: Set<string>
   if (value.name !== undefined) text(value.name, `NLE Track ${value.id}.name`);
   assert(value.kind === "picture" || value.kind === "audio", `NLE Track ${value.id}.kind is invalid.`);
   assert(acceptsNleAdjustTrackRole(value.role, value.kind)
-    || (value.kind === "audio" ? value.role === "audio" : isNleComponentTrackRole(value.role)),
+    || (value.kind === "audio" ? value.role === "audio" : value.role === "picture" || isNleComponentTrackRole(value.role)),
     `NLE Track ${value.id}.role is invalid for its Track kind.`);
   assert(typeof value.pictureEnabled === "boolean", `NLE Track ${value.id}.pictureEnabled must be boolean.`);
   assert(value.kind === "picture" || !value.pictureEnabled, `NLE Track ${value.id} of kind ${value.kind} cannot enable Picture.`);

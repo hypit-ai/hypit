@@ -222,9 +222,8 @@ function catalogCategoryForOffering(
     const defContrib = mod.contributions.find(c => c.kind === "hypit.nle-component-definition")?.value as {
       readonly components?: readonly { readonly component: { readonly symbol: string }; readonly role: string }[];
     } | undefined;
-    const role = defContrib?.components?.find(c => c.component.symbol === compSym?.symbol)?.role ?? "picture";
-    const category = role === "picture" ? "component" : role;
-    return { kind: "component", category, role };
+    const role = defContrib?.components?.find(c => c.component.symbol === compSym?.symbol)?.role ?? "component";
+    return { kind: "component", category: role, role };
   }
   if (offering.kind === "hypit.nle-adjust") {
     const role = typeof val.role === "string" ? val.role : "filter";

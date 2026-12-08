@@ -66,7 +66,7 @@ type NleStudioCatalogCard = NleStudioOfferingReference & {
 
 export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "component";
-  readonly category: "component" | Exclude<NleComponentDefinition["role"], "picture">;
+  readonly category: NleComponentDefinition["role"];
   readonly role: NleComponentDefinition["role"];
   readonly durationFrames: number;
 };
@@ -104,8 +104,26 @@ export type NleStudioCatalogProjection = {
 
 export type NleStudioPreviewProjection =
   | { readonly state: "unavailable" }
-  | { readonly state: "available"; readonly playback: boolean; readonly waveform: boolean; readonly generation: number;
-      readonly programme?: NleStudioProgrammeProjection };
+  | { readonly state: "available"; readonly programme?: NleStudioProgrammeProjection };
+
+export type NleStudioRenderSegmentStatus = "light" | "dirty" | "queued" | "rendering" | "clean" | "failed";
+
+export type NleStudioRenderSegmentEntry = {
+  readonly index: number;
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly signature: string;
+  readonly kind: "still" | "light" | "heavy";
+  readonly status: NleStudioRenderSegmentStatus;
+  readonly url?: string;
+};
+
+export type NleStudioRenderSegmentsProjection = {
+  readonly composition: string;
+  readonly totalFrames: number;
+  readonly revision: number;
+  readonly segments: readonly NleStudioRenderSegmentEntry[];
+};
 
 export type NleStudioProgrammeProjection = {
   readonly contentRevision: number;
@@ -117,6 +135,115 @@ export type NleStudioProgrammeProjection = {
   readonly tier: NleStudioPreviewTier;
   readonly proxyGeneration?: number;
 };
+
+export type NleStudioProgrammeSample = readonly [
+  item: string,
+  extent: { readonly width: number; readonly height: number },
+];
+
+export type NleStudioProgrammeSourceRendition = {
+  readonly url?: string;
+  readonly native: boolean;
+};
+
+export type NleStudioProgrammePresentation = {
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly density: number;
+  readonly draft: boolean;
+  readonly nativeSources: readonly string[];
+  readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
+  readonly lookAhead: number;
+  readonly samples: readonly NleStudioProgrammeSample[];
+  readonly window: string;
+  readonly start: number;
+  readonly end: number;
+  readonly frameCount: number;
+};
+
+export type NleStudioProgrammeDeviceState = "ready" | "recovering" | "failed";
+
+/** Strongly-typed control messages sent from the Studio parent frame to the sandboxed programme iframe. */
+export type ParentToProgrammeMessage =
+  | {
+      readonly kind: "programme-update";
+      readonly generation: string;
+      readonly frame: number;
+      readonly base: string;
+    }
+  | {
+      readonly kind: "programme-density";
+      readonly generation: string;
+      readonly density: number;
+    }
+  | {
+      readonly kind: "programme-renditions";
+      readonly generation: string;
+    }
+  | {
+      readonly kind: "programme-segments";
+      readonly generation: string;
+      readonly segments?: NleStudioRenderSegmentsProjection;
+    }
+  | {
+      readonly kind: "programme-recover";
+      readonly generation: string;
+    }
+  | {
+      readonly kind: "programme-seek" | "programme-play";
+      readonly generation: string;
+      readonly frame: number;
+      readonly sequence: number;
+      readonly transport?: number;
+      readonly policyMode?: "realtime" | "paused" | "render-locked";
+      readonly internal?: boolean;
+    };
+
+/** Strongly-typed status/telemetry messages sent from the sandboxed programme iframe to the Studio parent frame. */
+export type ProgrammeToParentMessage =
+  | {
+      readonly kind: "programme-installed";
+      readonly generation: string;
+      readonly revision: number;
+    }
+  | {
+      readonly kind: "programme-install-error";
+      readonly generation: string;
+      readonly target: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "programme-device-state";
+      readonly generation: string;
+      readonly state: NleStudioProgrammeDeviceState;
+      readonly recovered?: boolean;
+      readonly silent?: boolean;
+      readonly gpuBusy?: boolean;
+      readonly message?: string;
+    }
+  | {
+      readonly kind: "programme-presented";
+      readonly generation: string;
+      readonly sequence: number;
+      readonly frame: number;
+      readonly frameCount: number;
+      readonly transport?: number;
+      readonly samples?: readonly NleStudioProgrammeSample[];
+    }
+  | {
+      readonly kind: "programme-error";
+      readonly generation: string;
+      readonly sequence: number;
+      readonly transport?: number;
+      readonly message: string;
+    }
+  | {
+      readonly kind: "programme-slow-frame";
+      readonly generation: string;
+      readonly frame: number;
+      readonly durationMs: number;
+    };
 
 export type NleStudioTransitionPictureEdgeRoom = {
   readonly movingFrames: number;
@@ -532,12 +659,6 @@ export type NleStudioActionRequest =
   | NleStudioMediaActionRequest
   | NleStudioRenderedPicturePreviewRequest
   | NleStudioRenderedAudioPreviewRequest
-  | (NleStudioCompositionOperation & { readonly kind: "frame-preview"; readonly atFrame: number })
-  | (NleStudioCompositionOperation & { readonly kind: "playback-preview"; readonly atFrame: number; readonly durationFrames: number })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "programme-waveform"; readonly atFrame: number; readonly durationFrames: number;
-      readonly width?: number; readonly height?: number;
-    })
   | {
       readonly kind: "delivery";
       readonly expectedProjectRevision: number;
@@ -575,7 +696,13 @@ export type NleStudioActionEvent = {
   readonly action: Pick<NleStudioActionObservation, "handle" | "state"> & { readonly progress?: number | NleStudioDeliveryProgress };
 };
 
-export type NleStudioEvent = NleStudioProjectionEvent | NleStudioActionEvent;
+export type NleStudioSegmentCacheEvent = {
+  readonly scope: "segment-cache";
+  readonly composition: string;
+  readonly segments: NleStudioRenderSegmentsProjection;
+};
+
+export type NleStudioEvent = NleStudioProjectionEvent | NleStudioActionEvent | NleStudioSegmentCacheEvent;
 export type NleStudioEventListener = (event: NleStudioEvent) => void;
 
 export type NleStudioErrorResponse = {

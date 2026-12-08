@@ -75,7 +75,6 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
   let queuedThrough = 0;
   let anchor: { frame: number; time: number } | undefined;
   let lastFrame = start;
-  let advancing = false;
 
   const stop = () => {
     controller.abort();
@@ -148,11 +147,13 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         input.finish();
         return;
       }
-      const target = Math.min(available - 1, frame);
-      if (target !== lastFrame || advancing !== buffered) {
-        lastFrame = target;
-        advancing = buffered;
-        input.present(target, buffered);
+      // On audio underrun, hold the clock cleanly in buffering state without rewinding or sending programme-seek.
+      if (buffered) {
+        const target = Math.max(lastFrame, Math.min(available - 1, frame));
+        if (target !== lastFrame) {
+          lastFrame = target;
+          input.present(target, true);
+        }
       }
     }
     animation = requestAnimationFrame(tick);

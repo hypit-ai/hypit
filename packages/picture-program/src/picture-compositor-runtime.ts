@@ -378,32 +378,76 @@ function rectApproxEqual(a, b) {
     && Math.abs(a.width - b.width) < 1e-3 && Math.abs(a.height - b.height) < 1e-3;
 }
 
-function createPictureCompositor(canvas) {
+function createContextLostError(stage) {
+  const err = new Error('WebGL2 context lost' + (stage ? ' (' + stage + ')' : '') + '.');
+  err.code = 'WEBGL_CONTEXT_LOST';
+  return err;
+}
+
+function createPictureCompositor(canvas, epoch = 0) {
   const gl = canvas.getContext('webgl2', {
     alpha: true, premultipliedAlpha: true, depth: false, stencil: false,
     antialias: false, preserveDrawingBuffer: true,
   });
   if (!gl) throw new Error('WebGL2 is required for Picture compositing.');
+  if (gl.isContextLost()) throw createContextLostError('init');
+
+  let disposed = false;
+  function isAlive() {
+    return !disposed && !gl.isContextLost();
+  }
+  function assertAlive(stage) {
+    if (disposed || gl.isContextLost()) throw createContextLostError(stage);
+  }
+  function sampleCoords(w, h) {
+    const xMax = Math.max(0, w - 1);
+    const yMax = Math.max(0, h - 1);
+    return [[0, 0], [xMax, 0], [0, yMax], [xMax, yMax], [xMax >> 1, yMax >> 1]];
+  }
+  function checkPixelsOpaque(pixels, w, h) {
+    let anyNonZeroAlpha = false;
+    let allOpaque = true;
+    for (const [x, y] of sampleCoords(w, h)) {
+      const a = pixels[(y * w + x) * 4 + 3];
+      if (a > 0) anyNonZeroAlpha = true;
+      if (a < 250) allOpaque = false;
+    }
+    return { anyNonZeroAlpha, allOpaque };
+  }
 
   const maxTexSize = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
   const maxCubeSize = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE) || 256;
 
   function compileProgram(vSrc, fSrc, label) {
+    assertAlive('compile:' + label);
     const p = gl.createProgram();
     const vs = gl.createShader(gl.VERTEX_SHADER);
+    if (!p || !vs) {
+      if (vs) gl.deleteShader(vs);
+      if (p) gl.deleteProgram(p);
+      assertAlive('compile-alloc:' + label);
+      throw new Error('WebGL2 shader allocation failed (' + label + ').');
+    }
     gl.shaderSource(vs, vSrc);
     gl.compileShader(vs);
     if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
       const log = gl.getShaderInfoLog(vs);
       gl.deleteShader(vs); gl.deleteProgram(p);
+      assertAlive('compile-vs:' + label);
       throw new Error('WebGL2 vertex shader error (' + label + '): ' + log);
     }
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    if (!fs) {
+      gl.deleteShader(vs); gl.deleteProgram(p);
+      assertAlive('compile-fs-alloc:' + label);
+      throw new Error('WebGL2 fragment shader allocation failed (' + label + ').');
+    }
     gl.shaderSource(fs, fSrc);
     gl.compileShader(fs);
     if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
       const log = gl.getShaderInfoLog(fs);
       gl.deleteShader(vs); gl.deleteShader(fs); gl.deleteProgram(p);
+      assertAlive('compile-fs:' + label);
       throw new Error('WebGL2 fragment shader error (' + label + '): ' + log);
     }
     gl.attachShader(p, vs); gl.attachShader(p, fs);
@@ -412,6 +456,7 @@ function createPictureCompositor(canvas) {
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(p);
       gl.deleteProgram(p);
+      assertAlive('link:' + label);
       throw new Error('WebGL2 link error (' + label + '): ' + log);
     }
     return p;
@@ -455,7 +500,7 @@ function createPictureCompositor(canvas) {
   // FBO Pool (LRU-bounded across sizes so animated dimensions never pin stale slots)
   const fboBuckets = new Map();
   const fboLru = [];
-  const fboPoolMax = 24;
+  const fboPoolMax = 12;
   function acquireSurface(width, height, region) {
     const w = Math.max(1, Math.min(maxTexSize, Math.round(width)));
     const h = Math.max(1, Math.min(maxTexSize, Math.round(height)));
@@ -510,15 +555,16 @@ function createPictureCompositor(canvas) {
   const videoTextures = new Map();
   const leafTextureLru = new Map(); // key -> { tex, nodeId, width, height, bytes }
   let leafTextureBytes = 0;
-  const maxLeafTextureBytes = 96 * 1024 * 1024;
-  const maxLeafTextureCount = 64;
+  const maxLeafTextureBytes = 64 * 1024 * 1024;
+  const maxLeafTextureCount = 48;
   const canvasTextures = new Map();
   const customPrograms = new Map();
   const evaluatorCache = new Map();
 
-  function touchLeafCache(key) {
+  function touchLeafCache(key, minW = 0, minH = 0) {
     const entry = leafTextureLru.get(key);
     if (!entry) return null;
+    if (entry.width < minW || entry.height < minH) return null;
     leafTextureLru.delete(key);
     leafTextureLru.set(key, entry);
     return entry;
@@ -541,32 +587,8 @@ function createPictureCompositor(canvas) {
     }
   }
 
-  // L1 RAM FrameCache (GPU texture LRU indexed by SegmentSignature + reduced rational time t + density)
-  const frameCacheLru = new Map(); // id -> entry
-  const frameCacheByBucket = new Map(); // bucketKey -> entry[] (sorted by timeSec)
-  let frameCacheBytes = 0;
-  let frameCacheSeq = 0;
-  const maxFrameCacheBytes = 256 * 1024 * 1024;
-  let cacheWriteFbo = null;
-  let encodeCanvas = null;
+  let externalTex = null;
   let currentFrameProvisional = false;
-
-  function bigGcd(a, b) {
-    a = a < 0n ? -a : a;
-    b = b < 0n ? -b : b;
-    while (b !== 0n) { const t = a % b; a = b; b = t; }
-    return a === 0n ? 1n : a;
-  }
-
-  function rationalFrameTime(frame) {
-    const pf = BigInt(programmeFrameAt(frame));
-    const num = pf * BigInt(state.frameRate.denominator);
-    const den = BigInt(state.frameRate.numerator);
-    const g = bigGcd(num, den);
-    const rn = num / g;
-    const rd = den / g;
-    return { num: rn.toString(), den: rd.toString(), sec: Number(rn) / Number(rd) };
-  }
 
   function segmentAt(frame) {
     const segs = state.document.segments;
@@ -582,272 +604,25 @@ function createPictureCompositor(canvas) {
     return null;
   }
 
-  function removeFrameCacheEntry(entry) {
-    frameCacheLru.delete(entry.id);
-    frameCacheBytes -= entry.bytes;
-    const list = frameCacheByBucket.get(entry.bucketKey);
-    if (list) {
-      const idx = list.indexOf(entry);
-      if (idx >= 0) list.splice(idx, 1);
-      if (list.length === 0) frameCacheByBucket.delete(entry.bucketKey);
-    }
-    gl.deleteTexture(entry.tex);
-  }
-
-  function insertFrameCacheEntry(bucketKey, seg, reqTime, density, tex, width, height) {
-    const list = frameCacheByBucket.get(bucketKey) ?? [];
-    if (!frameCacheByBucket.has(bucketKey)) frameCacheByBucket.set(bucketKey, list);
-    // Replace existing entry at identical (time, density) or static+density
-    for (let i = list.length - 1; i >= 0; i--) {
-      const e = list[i];
-      const sameTime = seg.static ? e.isStatic : (e.timeNum === reqTime.num && e.timeDen === reqTime.den);
-      if (sameTime && Math.abs(e.density - density) < 1e-4) {
-        removeFrameCacheEntry(e);
-      }
-    }
-    const bytes = width * height * 4;
-    const entry = {
-      id: ++frameCacheSeq,
-      bucketKey,
-      isStatic: seg.static,
-      timeNum: seg.static ? 'static' : reqTime.num,
-      timeDen: seg.static ? '1' : reqTime.den,
-      timeSec: seg.static ? 0 : reqTime.sec,
-      density,
-      tex,
-      width,
-      height,
-      bytes,
-    };
-    // Insert sorted by timeSec
-    let lo = 0, hi = list.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (list[mid].timeSec < entry.timeSec) lo = mid + 1;
-      else hi = mid;
-    }
-    list.splice(lo, 0, entry);
-    frameCacheLru.set(entry.id, entry);
-    frameCacheBytes += bytes;
-    while (frameCacheBytes > maxFrameCacheBytes && frameCacheLru.size > 1) {
-      const oldest = frameCacheLru.values().next().value;
-      if (!oldest || oldest === entry) break;
-      removeFrameCacheEntry(oldest);
-    }
-  }
-
-  function lookupFrameCache(frame, requestedDensity, policy, touchLru = true) {
-    if (!policy || policy.mode === 'draft' || policy.mode === 'delivery') return null;
-    const seg = segmentAt(frame);
-    if (!seg) return null;
-    const alpha = state.canvas.alpha ?? 'opaque';
-    const bucketKey = seg.signature + '|' + (policy.renditionKey ?? '') + '|' + alpha;
-    const list = frameCacheByBucket.get(bucketKey);
-    if (!list || list.length === 0) return null;
-
-    const reqDensity = (typeof requestedDensity === 'number' && Number.isFinite(requestedDensity) && requestedDensity > 0)
-      ? Math.max(0.05, Math.min(4, requestedDensity)) : 1;
-    const tol = typeof policy.temporalToleranceSec === 'number' && policy.temporalToleranceSec > 0 ? policy.temporalToleranceSec : 0;
-    const allowLower = policy.allowLowerDensityFallback === true;
-
-    let hit = null;
-    let kind = null;
-
-    if (seg.static) {
-      // Static segment: any cached entry with density >= reqDensity is an exact hit
-      for (const e of list) {
-        if (e.density >= reqDensity - 1e-4) {
-          if (!hit || e.density < hit.density) { hit = e; kind = 'exact'; }
-        }
-      }
-      if (!hit && allowLower) {
-        for (const e of list) {
-          if (!hit || e.density > hit.density) { hit = e; kind = 'approx'; }
-        }
-      }
-    } else {
-      const reqTime = rationalFrameTime(frame);
-      // Binary search neighborhood around reqTime.sec
-      let lo = 0, hi = list.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (list[mid].timeSec < reqTime.sec - tol - 1e-7) lo = mid + 1;
-        else hi = mid;
-      }
-      let bestExact = null;
-      let bestNearHigh = null;
-      let bestNearHighDist = Infinity;
-      let bestLowerExact = null;
-      let bestLowerNear = null;
-      let bestLowerNearDist = Infinity;
-
-      for (let i = lo; i < list.length; i++) {
-        const e = list[i];
-        if (e.timeSec > reqTime.sec + tol + 1e-7) break;
-        const isExactTime = e.timeNum === reqTime.num && e.timeDen === reqTime.den;
-        const dist = isExactTime ? 0 : Math.abs(e.timeSec - reqTime.sec);
-        if (e.density >= reqDensity - 1e-4) {
-          if (isExactTime) {
-            if (!bestExact || e.density < bestExact.density) bestExact = e;
-          } else if (dist <= tol + 1e-9) {
-            if (dist < bestNearHighDist - 1e-9 || (Math.abs(dist - bestNearHighDist) <= 1e-9 && (!bestNearHigh || e.density < bestNearHigh.density))) {
-              bestNearHigh = e;
-              bestNearHighDist = dist;
-            }
-          }
-        } else if (allowLower) {
-          if (isExactTime) {
-            if (!bestLowerExact || e.density > bestLowerExact.density) bestLowerExact = e;
-          } else if (dist <= tol + 1e-9) {
-            if (!bestLowerNear || e.density > bestLowerNear.density || (e.density === bestLowerNear.density && dist < bestLowerNearDist)) {
-              bestLowerNear = e;
-              bestLowerNearDist = dist;
-            }
-          }
-        }
-      }
-      if (bestExact) { hit = bestExact; kind = 'exact'; }
-      else if (bestNearHigh) { hit = bestNearHigh; kind = 'approx'; }
-      else if (bestLowerExact) { hit = bestLowerExact; kind = 'approx'; }
-      else if (bestLowerNear) { hit = bestLowerNear; kind = 'approx'; }
-    }
-
-    if (!hit) return null;
-    if (touchLru) {
-      frameCacheLru.delete(hit.id);
-      frameCacheLru.set(hit.id, hit);
-    }
-    return { kind, entry: hit };
-  }
-
-  function hasExactCached(frame, outputDensity = 1, policy = null) {
-    const res = lookupFrameCache(frame, outputDensity, policy, false);
-    return res !== null && res.kind === 'exact';
-  }
-
-  function tryPresentCached(frame, outputDensity = 1, policy = null) {
-    const res = lookupFrameCache(frame, outputDensity, policy, true);
-    if (!res) return null;
+  function presentExternalSource(source, outputDensity = 1) {
+    assertAlive('presentExternalSource-enter');
+    if (!source) return false;
     const { width: canvasW, height: canvasH } = state.canvas;
     const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
     const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
     const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    if (!externalTex) externalTex = gl.createTexture();
+    if (!externalTex) throw createContextLostError('presentExternalSource-tex');
+    uploadDomTexture(externalTex, source);
     if (canvas.width !== pixelW) canvas.width = pixelW;
     if (canvas.height !== pixelH) canvas.height = pixelH;
     clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
-    drawQuad(null, canvasRegion, pixelW, pixelH, res.entry.tex, canvasRegion, mat4Identity(), 1, null, true);
+    drawQuad(null, canvasRegion, pixelW, pixelH, externalTex, canvasRegion, mat4Identity(), 1, null, true);
     gl.flush();
-    return { hit: res.kind, cachedDensity: res.entry.density, provisional: false };
-  }
-
-  function getCacheCoverage(outputDensity = 1, policy = null) {
-    const exact = [];
-    const approx = [];
-    const checkPolicy = {
-      mode: 'realtime',
-      renditionKey: policy?.renditionKey ?? '',
-      temporalToleranceSec: policy?.temporalToleranceSec ?? Math.min(0.25 * state.frameRate.denominator / state.frameRate.numerator, 0.010),
-      allowLowerDensityFallback: true,
-    };
-    const pushSpan = (arr, f) => {
-      const prev = arr.length > 0 ? arr[arr.length - 1] : null;
-      if (prev && prev[1] === f) prev[1] = f + 1;
-      else arr.push([f, f + 1]);
-    };
-    for (let f = 0; f < state.frameCount; f++) {
-      const res = lookupFrameCache(f, outputDensity, checkPolicy, false);
-      if (!res) continue;
-      if (res.kind === 'exact') pushSpan(exact, f);
-      else pushSpan(approx, f);
-    }
-    return { exact, approx, bytes: frameCacheBytes, count: frameCacheLru.size };
-  }
-
-  function getCacheKeyMeta(frame, outputDensity = 1, policy = null) {
-    const seg = segmentAt(frame);
-    if (!seg) return null;
-    const { width: canvasW, height: canvasH, alpha } = state.canvas;
-    const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
-      ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
-    const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
-    const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
-    const rootDensity = pixelW / canvasW;
-    const reqTime = rationalFrameTime(frame);
-    const bucketKey = seg.signature + '|' + (policy?.renditionKey ?? '') + '|' + (alpha ?? 'opaque');
-    return {
-      bucketKey,
-      isStatic: seg.static,
-      timeNum: seg.static ? 'static' : reqTime.num,
-      timeDen: seg.static ? '1' : reqTime.den,
-      timeSec: seg.static ? 0 : reqTime.sec,
-      density: rootDensity,
-      width: pixelW,
-      height: pixelH,
-    };
-  }
-
-  function hydrateCachedFrame(meta, source, outputDensity = 1, presentToScreen = true) {
-    const tex = gl.createTexture();
-    uploadDomTexture(tex, source);
-    const fakeSeg = { static: meta.isStatic };
-    const reqTime = { num: meta.timeNum, den: meta.timeDen, sec: meta.timeSec };
-    insertFrameCacheEntry(meta.bucketKey, fakeSeg, reqTime, meta.density, tex, meta.width, meta.height);
-    if (presentToScreen) {
-      const { width: canvasW, height: canvasH } = state.canvas;
-      const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
-        ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
-      const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
-      const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
-      const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
-      if (canvas.width !== pixelW) canvas.width = pixelW;
-      if (canvas.height !== pixelH) canvas.height = pixelH;
-      clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
-      drawQuad(null, canvasRegion, pixelW, pixelH, tex, canvasRegion, mat4Identity(), 1, null, true);
-      gl.flush();
-    }
-  }
-
-  function encodeCachedBlob(tex, width, height, fromVisibleCanvas) {
-    if (!encodeCanvas) encodeCanvas = document.createElement('canvas');
-    if (encodeCanvas.width !== width) encodeCanvas.width = width;
-    if (encodeCanvas.height !== height) encodeCanvas.height = height;
-    const ctx = encodeCanvas.getContext('2d');
-    if (!ctx) return null;
-    if (fromVisibleCanvas && canvas.width === width && canvas.height === height) {
-      ctx.clearRect(0, 0, width, height);
-      ctx.drawImage(canvas, 0, 0);
-    } else {
-      const pixels = new Uint8Array(width * height * 4);
-      if (!readbackFbo) readbackFbo = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, readbackFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      // Unpremultiply straight alpha for WebP/PNG encoding
-      for (let i = 0; i < pixels.length; i += 4) {
-        const a = pixels[i + 3];
-        if (a > 0 && a < 255) {
-          const inv = 255 / a;
-          pixels[i] = Math.min(255, Math.round(pixels[i] * inv));
-          pixels[i + 1] = Math.min(255, Math.round(pixels[i + 1] * inv));
-          pixels[i + 2] = Math.min(255, Math.round(pixels[i + 2] * inv));
-        }
-      }
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height), 0, 0);
-    }
-    return new Promise(resolve => {
-      encodeCanvas.toBlob(blob => resolve(blob), 'image/webp', 0.92);
-    });
-  }
-
-  function clearFrameCache() {
-    for (const entry of frameCacheLru.values()) gl.deleteTexture(entry.tex);
-    frameCacheLru.clear();
-    frameCacheByBucket.clear();
-    frameCacheBytes = 0;
+    assertAlive('presentExternalSource-commit');
+    return true;
   }
 
   function getGpuInfo() {
@@ -913,9 +688,195 @@ function createPictureCompositor(canvas) {
 
   // HTML Leaf Rasterizer (SVG foreignObject -> WebGL2 texture, cached by markup+size)
   const dataUrlCache = new Map();
-  let cachedFontCssKey = '';
-  let cachedFontCss = '';
+  const scaledImgDataUrlCache = new Map();
+  const imageBlobCache = new Map();
+  const maxScaledImgCacheEntries = 64;
+  const TRANSPARENT_1X1 = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  let imgScaleCanvas = null;
+  let cachedFontCatalogKey = '';
+  let cachedFontFaces = [];
+  let cachedFontExtraCss = '';
   const xmlSerializer = new XMLSerializer();
+
+  function parseUnicodeRange(spec) {
+    if (!spec) return null;
+    const ranges = [];
+    for (const raw of spec.split(',')) {
+      const part = raw.trim().toUpperCase();
+      if (!part.startsWith('U+')) continue;
+      const body = part.slice(2);
+      if (body.includes('-')) {
+        const [a, b] = body.split('-');
+        const start = parseInt(a, 16), end = parseInt(b, 16);
+        if (Number.isFinite(start) && Number.isFinite(end)) ranges.push([start, end]);
+      } else if (body.includes('?')) {
+        const start = parseInt(body.replaceAll('?', '0'), 16);
+        const end = parseInt(body.replaceAll('?', 'F'), 16);
+        if (Number.isFinite(start) && Number.isFinite(end)) ranges.push([start, end]);
+      } else {
+        const cp = parseInt(body, 16);
+        if (Number.isFinite(cp)) ranges.push([cp, cp]);
+      }
+    }
+    return ranges.length > 0 ? ranges : null;
+  }
+
+  function fontCatalogMeta() {
+    const fontEntries = Object.entries(state.document.styles)
+      .filter(([id, css]) => !state.document.nodes[id] && css.includes('@font-face'));
+    const key = fontEntries.map(([id, css]) => id + ':' + css).join('\n');
+    if (key !== cachedFontCatalogKey) {
+      cachedFontCatalogKey = key;
+      const raw = fontEntries.map(([, css]) => css).join('\n');
+      const faces = [];
+      let extra = '';
+      let lastIndex = 0;
+      const re = /@font-face\s*\{[^}]*\}/gu;
+      let match;
+      while ((match = re.exec(raw)) !== null) {
+        if (match.index > lastIndex) extra += raw.slice(lastIndex, match.index);
+        const rule = match[0];
+        const famMatch = /font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;}\s]+))/iu.exec(rule);
+        const family = (famMatch ? (famMatch[1] ?? famMatch[2] ?? famMatch[3] ?? '') : '').trim().toLowerCase();
+        const styleMatch = /font-style\s*:\s*([^;}\s]+)/iu.exec(rule);
+        const style = (styleMatch ? styleMatch[1] : 'normal').trim().toLowerCase();
+        const rangeMatch = /unicode-range\s*:\s*([^;}]+)/iu.exec(rule);
+        const ranges = parseUnicodeRange(rangeMatch ? rangeMatch[1] : '');
+        faces.push({ rawRule: rule, family, style, ranges, inlined: null });
+        lastIndex = match.index + rule.length;
+      }
+      if (lastIndex < raw.length) extra += raw.slice(lastIndex);
+      cachedFontFaces = faces;
+      cachedFontExtraCss = extra.trim();
+    }
+    return cachedFontCatalogKey;
+  }
+
+  function rangesMatchCodePoints(ranges, codePoints) {
+    if (!ranges) return true;
+    for (const cp of codePoints) {
+      for (let i = 0; i < ranges.length; i++) {
+        const r = ranges[i];
+        if (cp >= r[0] && cp <= r[1]) return true;
+      }
+    }
+    return false;
+  }
+
+  async function getInlinedFontCssForLeaf(el, rawLeafCss, signal) {
+    fontCatalogMeta();
+    if (cachedFontFaces.length === 0 && !cachedFontExtraCss) return '';
+    const text = el.textContent || '';
+    if (text.trim().length === 0) return '';
+    const codePoints = new Set();
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      if (cp !== undefined && cp > 0x20) codePoints.add(cp);
+    }
+    if (codePoints.size === 0) return '';
+
+    const cssLower = (rawLeafCss || '').toLowerCase();
+    let styleBlob = cssLower;
+    if (el.hasAttribute('style')) styleBlob += ' ' + (el.getAttribute('style') || '').toLowerCase();
+    for (const styled of el.querySelectorAll('[style]')) {
+      styleBlob += ' ' + (styled.getAttribute('style') || '').toLowerCase();
+    }
+    try {
+      const rootComputed = getComputedStyle(el);
+      if (rootComputed?.fontFamily) styleBlob += ' ' + rootComputed.fontFamily.toLowerCase();
+    } catch {}
+    const hasItalic = styleBlob.includes('italic') || styleBlob.includes('oblique')
+      || el.querySelector('i,em') !== null;
+
+    const knownFamilies = new Set(cachedFontFaces.map(f => f.family).filter(Boolean));
+    const matchedFamilies = new Set();
+    for (const fam of knownFamilies) {
+      if (styleBlob.includes(fam)) matchedFamilies.add(fam);
+    }
+
+    const selected = [];
+    for (const face of cachedFontFaces) {
+      if (face.family && matchedFamilies.size > 0 && !matchedFamilies.has(face.family)) continue;
+      if (!hasItalic && (face.style === 'italic' || face.style === 'oblique')) continue;
+      if (!rangesMatchCodePoints(face.ranges, codePoints)) continue;
+      selected.push(face);
+    }
+    if (selected.length === 0 && !cachedFontExtraCss) return '';
+    const parts = await Promise.all(selected.map(face => {
+      if (!face.inlined) {
+        face.inlined = inlineCssUrls(face.rawRule, undefined).catch(err => {
+          face.inlined = null;
+          throw err;
+        });
+      }
+      return waitForFrame(face.inlined, signal);
+    }));
+    if (cachedFontExtraCss) parts.push(await inlineCssUrls(cachedFontExtraCss, signal));
+    return parts.join('\n');
+  }
+
+  async function fetchAssetBlob(url, signal) {
+    let promise = imageBlobCache.get(url);
+    if (!promise) {
+      promise = fetch(url).then(res => {
+        if (!res.ok) throw new Error('Cannot inline asset ' + url);
+        return res.blob();
+      });
+      imageBlobCache.set(url, promise);
+      promise.catch(() => { if (imageBlobCache.get(url) === promise) imageBlobCache.delete(url); });
+    }
+    return waitForFrame(promise, signal);
+  }
+
+  async function getScaledImgDataUrl(origImg, rawUrl, needW, needH, signal) {
+    const natW = origImg.naturalWidth;
+    const natH = origImg.naturalHeight;
+    const qW = Math.min(natW, Math.max(32, Math.ceil(needW / 32) * 32));
+    const qH = Math.min(natH, Math.max(32, Math.ceil(needH / 32) * 32));
+    if (natW <= qW * 1.15 && natH <= qH * 1.15 && natW * natH <= 65536) return null;
+    const key = rawUrl + '|' + qW + 'x' + qH;
+    const cached = scaledImgDataUrlCache.get(key);
+    if (cached) {
+      scaledImgDataUrlCache.delete(key);
+      scaledImgDataUrlCache.set(key, cached);
+      return await waitForFrame(cached, signal);
+    }
+    const pending = (async () => {
+      const blob = await fetchAssetBlob(rawUrl, signal);
+      const bitmap = await createImageBitmap(blob, { resizeWidth: qW, resizeHeight: qH, resizeQuality: 'high' });
+      try {
+        if (!imgScaleCanvas) imgScaleCanvas = document.createElement('canvas');
+        if (imgScaleCanvas.width !== qW) imgScaleCanvas.width = qW;
+        if (imgScaleCanvas.height !== qH) imgScaleCanvas.height = qH;
+        const ctx = imgScaleCanvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.clearRect(0, 0, qW, qH);
+        ctx.drawImage(bitmap, 0, 0, qW, qH);
+        return imgScaleCanvas.toDataURL('image/webp', 0.9);
+      } finally {
+        bitmap.close();
+      }
+    })();
+    scaledImgDataUrlCache.set(key, pending);
+    pending.catch(() => { if (scaledImgDataUrlCache.get(key) === pending) scaledImgDataUrlCache.delete(key); });
+    while (scaledImgDataUrlCache.size > maxScaledImgCacheEntries) {
+      const oldest = scaledImgDataUrlCache.keys().next().value;
+      scaledImgDataUrlCache.delete(oldest);
+    }
+    return await waitForFrame(pending, signal);
+  }
+
+  function isElementHiddenInLeaf(node, root) {
+    for (let cur = node; cur && cur !== root; cur = cur.parentElement) {
+      const st = cur.style;
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return true;
+    }
+    try {
+      const cs = getComputedStyle(node);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) <= 0.001) return true;
+    } catch {}
+    return false;
+  }
 
   async function toDataUrl(url, signal) {
     if (!url || url.startsWith('data:')) return url;
@@ -950,32 +911,24 @@ function createPictureCompositor(canvas) {
     });
   }
 
-  async function getInlinedFontCss(signal) {
-    const fontEntries = Object.entries(state.document.styles)
-      .filter(([id, css]) => !state.document.nodes[id] && css.includes('@font-face'));
-    const key = fontEntries.map(([id, css]) => id + ':' + css).join('\n');
-    if (key === cachedFontCssKey) return cachedFontCss;
-    const raw = fontEntries.map(([, css]) => css).join('\n');
-    cachedFontCss = await inlineCssUrls(raw, signal);
-    cachedFontCssKey = key;
-    return cachedFontCss;
-  }
-
   const readbackCanvas = document.createElement('canvas');
   let readbackFbo = null;
   function surfaceToDataUrl(surface) {
+    assertAlive('surfaceToDataUrl-enter');
     const { width, height, fbo, tex } = surface;
     const pixels = new Uint8Array(width * height * 4);
     if (fbo) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     } else {
       if (!readbackFbo) readbackFbo = gl.createFramebuffer();
+      if (!readbackFbo) throw createContextLostError('surfaceToDataUrl-fbo');
       gl.bindFramebuffer(gl.FRAMEBUFFER, readbackFbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     }
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     if (!fbo) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    assertAlive('surfaceToDataUrl-readback');
     for (let i = 0; i < pixels.length; i += 4) {
       const a = pixels[i + 3];
       if (a > 0 && a < 255) {
@@ -1003,20 +956,21 @@ function createPictureCompositor(canvas) {
       pw = Math.max(1, Math.floor(pw * k));
       ph = Math.max(1, Math.floor(ph * k));
     }
-    const fontCss = await getInlinedFontCss(signal);
+    const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const hasSlots = Boolean(slotSurfaces && slotSurfaces.size > 0);
     const hasNestedCanvas = el.querySelector('canvas') !== null;
     const fastKey = !hasSlots && !hasNestedCanvas
-      ? nodeId + '|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + rawLeafCss + '|'
+      ? nodeId + '|' + refW + 'x' + refH + '|' + fontKey + '|' + rawLeafCss + '|'
         + (!node.hasSetup ? (state.document.nodes[nodeId]?.html || '') : (el.getAttribute('style') || '') + '|' + el.innerHTML)
       : null;
     if (fastKey !== null) {
-      const hit = touchLeafCache(fastKey);
+      const hit = touchLeafCache(fastKey, pw, ph);
       if (hit) {
         return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region: node.reference, pooled: false };
       }
     }
+    const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
 
     const clone = el.cloneNode(true);
     clone.style.display = '';
@@ -1054,13 +1008,36 @@ function createPictureCompositor(canvas) {
       }
     }
 
-    // Inline external <img> src and inline style url(...)
-    const imgs = [...clone.querySelectorAll('img[src]')];
-    await Promise.all(imgs.map(async img => {
+    // Inline external <img> src (skip hidden images; downscale oversized images to display-bucket WebP) and inline style url(...)
+    const origImgs = [...el.querySelectorAll('img[src]')];
+    const cloneImgs = [...clone.querySelectorAll('img[src]')];
+    const scaleX = pw / Math.max(1, refW);
+    const scaleY = ph / Math.max(1, refH);
+    await Promise.all(cloneImgs.map(async (img, idx) => {
       const raw = img.getAttribute('src');
-      if (raw && !raw.startsWith('data:')) {
-        img.setAttribute('src', await toDataUrl(raw, signal));
+      if (!raw || raw.startsWith('data:')) return;
+      const orig = origImgs[idx];
+      if (orig) {
+        if (isElementHiddenInLeaf(orig, el)) {
+          img.setAttribute('src', TRANSPARENT_1X1);
+          return;
+        }
+        if (orig.complete && orig.naturalWidth > 0) {
+          const rect = orig.getBoundingClientRect();
+          if (rect.width < 0.5 || rect.height < 0.5) {
+            img.setAttribute('src', TRANSPARENT_1X1);
+            return;
+          }
+          const needW = Math.min(orig.naturalWidth, pw, Math.max(16, Math.ceil(rect.width * scaleX * 1.5)));
+          const needH = Math.min(orig.naturalHeight, ph, Math.max(16, Math.ceil(rect.height * scaleY * 1.5)));
+          const scaled = await getScaledImgDataUrl(orig, raw, needW, needH, signal);
+          if (scaled) {
+            img.setAttribute('src', scaled);
+            return;
+          }
+        }
       }
+      img.setAttribute('src', await toDataUrl(raw, signal));
     }));
     const styledEls = [clone, ...clone.querySelectorAll('[style]')];
     await Promise.all(styledEls.map(async item => {
@@ -1072,8 +1049,8 @@ function createPictureCompositor(canvas) {
 
     const leafCss = await inlineCssUrls(rawLeafCss, signal);
     const xhtml = xmlSerializer.serializeToString(clone);
-    const cacheKey = fastKey ?? (nodeId + '|' + pw + 'x' + ph + '|' + refW + 'x' + refH + '|' + cachedFontCssKey + '|' + leafCss + '|' + xhtml);
-    const slowHit = fastKey === null ? touchLeafCache(cacheKey) : null;
+    const cacheKey = fastKey ?? (nodeId + '|' + refW + 'x' + refH + '|' + fontKey + '|' + leafCss + '|' + xhtml);
+    const slowHit = fastKey === null ? touchLeafCache(cacheKey, pw, ph) : null;
     if (slowHit) {
       return { fbo: null, tex: slowHit.tex, width: slowHit.width, height: slowHit.height, region: node.reference, pooled: false };
     }
@@ -1091,7 +1068,9 @@ function createPictureCompositor(canvas) {
     img.src = svgUrl;
     await waitForFrame(img.decode(), signal);
     signal?.throwIfAborted();
+    assertAlive('rasterize-upload');
     const tex = gl.createTexture();
+    if (!tex) throw createContextLostError('rasterize-tex');
     uploadDomTexture(tex, img);
     putLeafCache(cacheKey, nodeId, tex, pw, ph);
     return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
@@ -1449,6 +1428,7 @@ function createPictureCompositor(canvas) {
   }
 
   async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null) {
+    assertAlive('renderFrame-enter');
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
     currentFrameProvisional = false;
@@ -2045,72 +2025,21 @@ function createPictureCompositor(canvas) {
     }
 
     // Compose the whole frame offscreen at requested outputDensity, then present it with one synchronous blit.
-    // When L1 caching is enabled for this policy, render directly into a fresh cache texture to avoid extra GPU copies.
     const bgRgba = overrideBgRgba ?? (alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background));
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
     if (overrideTargetSurf !== null) {
       clearTarget(overrideTargetSurf.fbo, pixelW, pixelH, bgRgba);
       await renderIntoTarget(comp.root, overrideTargetSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
       signal?.throwIfAborted();
+      assertAlive('renderFrame-override-commit');
       return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
-    }
-    const seg = policy?.writeBackL1 === true ? segmentAt(frame) : null;
-    if (seg !== null) {
-      if (!cacheWriteFbo) cacheWriteFbo = gl.createFramebuffer();
-      const cacheTex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, cacheTex);
-      setTexParams(gl.TEXTURE_2D, gl.LINEAR);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, pixelW, pixelH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, cacheTex, 0);
-      let stored = false;
-      let l2Meta = null;
-      let l2BlobPromise = null;
-      try {
-        clearTarget(cacheWriteFbo, pixelW, pixelH, bgRgba);
-        await renderIntoTarget(comp.root, cacheWriteFbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
-        signal?.throwIfAborted();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-        if (presentToScreen) {
-          if (canvas.width !== pixelW) canvas.width = pixelW;
-          if (canvas.height !== pixelH) canvas.height = pixelH;
-          clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
-          drawQuad(null, canvasRegion, pixelW, pixelH, cacheTex, canvasRegion, mat4Identity(), 1, null, true);
-        }
-        if (!currentFrameProvisional) {
-          const reqTime = rationalFrameTime(frame);
-          const bucketKey = seg.signature + '|' + (policy?.renditionKey ?? '') + '|' + (alpha ?? 'opaque');
-          insertFrameCacheEntry(bucketKey, seg, reqTime, rootDensity, cacheTex, pixelW, pixelH);
-          stored = true;
-          if (policy?.writeBackL2 === true) {
-            l2Meta = {
-              bucketKey,
-              isStatic: seg.static,
-              timeNum: seg.static ? 'static' : reqTime.num,
-              timeDen: seg.static ? '1' : reqTime.den,
-              timeSec: seg.static ? 0 : reqTime.sec,
-              density: rootDensity,
-              width: pixelW,
-              height: pixelH,
-            };
-            l2BlobPromise = encodeCachedBlob(cacheTex, pixelW, pixelH, presentToScreen);
-          }
-        }
-      } finally {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, cacheWriteFbo);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        if (!stored) gl.deleteTexture(cacheTex);
-      }
-      gl.flush();
-      return { hit: 'miss', provisional: currentFrameProvisional, cached: stored, l2Meta, l2BlobPromise };
     }
     const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
     try {
       clearTarget(rootSurf.fbo, pixelW, pixelH, bgRgba);
       await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
       signal?.throwIfAborted();
+      assertAlive('renderFrame-post-render');
       if (presentToScreen) {
         if (canvas.width !== pixelW) canvas.width = pixelW;
         if (canvas.height !== pixelH) canvas.height = pixelH;
@@ -2121,6 +2050,7 @@ function createPictureCompositor(canvas) {
       releaseSurface(rootSurf);
     }
     gl.flush();
+    assertAlive('renderFrame-commit');
     return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
   }
 
@@ -2170,6 +2100,7 @@ function createPictureCompositor(canvas) {
   let rawReadbackBuffer = null;
 
   async function renderFrameRgba(frame, signal, transparent) {
+    assertAlive('renderFrameRgba-enter');
     const comp = state.document.compositor;
     if (!comp || !comp.root) throw new Error('Picture compositor document is missing.');
     const canvasW = state.canvas.width;
@@ -2177,6 +2108,7 @@ function createPictureCompositor(canvas) {
     const pixelW = Math.max(1, Math.round(canvasW));
     const pixelH = Math.max(1, Math.round(canvasH));
     const bgRgba = transparent ? [0, 0, 0, 0] : parseCssColor(state.canvas.background);
+    const expectOpaque = !transparent && bgRgba[3] >= 0.999;
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
     const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
     try {
@@ -2188,6 +2120,11 @@ function createPictureCompositor(canvas) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, rootSurf.fbo);
       gl.readPixels(0, 0, pixelW, pixelH, gl.RGBA, gl.UNSIGNED_BYTE, rawReadbackBuffer);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      assertAlive('renderFrameRgba-readback');
+      if (expectOpaque) {
+        const check = checkPixelsOpaque(rawReadbackBuffer, pixelW, pixelH);
+        if (!check.anyNonZeroAlpha) throw createContextLostError('capture-readback-zero');
+      }
       if (transparent) {
         for (let i = 0; i < byteLength; i += 4) {
           const a = rawReadbackBuffer[i + 3];
@@ -2205,9 +2142,45 @@ function createPictureCompositor(canvas) {
     }
   }
 
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    const canDelete = !gl.isContextLost();
+    if (canDelete) {
+      if (externalTex) gl.deleteTexture(externalTex);
+      for (const entry of leafTextureLru.values()) gl.deleteTexture(entry.tex);
+      for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
+      for (const entry of imageTextures.values()) gl.deleteTexture(entry.tex);
+      for (const tex of videoTextures.values()) gl.deleteTexture(tex);
+      for (const tex of lutTexCache.values()) gl.deleteTexture(tex);
+      for (const s of fboLru) { gl.deleteFramebuffer(s.fbo); gl.deleteTexture(s.tex); }
+      for (const entry of customPrograms.values()) gl.deleteProgram(entry.program);
+      if (readbackFbo) gl.deleteFramebuffer(readbackFbo);
+      if (emptyLut) gl.deleteTexture(emptyLut);
+      for (const p of [blitProg, blendProg, matteProg, alphaMixProg, rgbProg, blurProg, detailProg]) {
+        if (p) gl.deleteProgram(p);
+      }
+      bindCorrection.clear();
+    }
+    externalTex = null;
+    leafTextureLru.clear();
+    leafTextureBytes = 0;
+    canvasTextures.clear();
+    imageTextures.clear();
+    videoTextures.clear();
+    lutTexCache.clear();
+    fboLru.length = 0;
+    fboBuckets.clear();
+    customPrograms.clear();
+    evaluatorCache.clear();
+    readbackFbo = null;
+    rawReadbackBuffer = null;
+  }
+
   return {
+    epoch, isAlive, dispose,
     renderFrame, renderFrameRgba, getGpuInfo, staticSignatureAt,
-    tryPresentCached, hasExactCached, getCacheKeyMeta, hydrateCachedFrame, getCacheCoverage, clearFrameCache,
+    presentExternalSource,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
   };
 }

@@ -198,7 +198,7 @@ function readCard(pricing: Table): Card {
 }
 
 /** Resolve resolution, quality and audio from the request through the card's published media selectors and defaults. */
-function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, flags: Set<string>): Dims | string {
+function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, flags: Set<string>): { readonly dims: Dims; readonly qualityAuto: boolean } | string {
   const media = card.media ?? {};
   const dims: Dims = { resolution: "", quality: "", size: "", flags };
   const read = (field: unknown) => typeof field === "string" && field !== "" && Object.hasOwn(selectors, field) ? selectors[field] : undefined;
@@ -210,6 +210,8 @@ function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, fl
   const alias = aliases[dims.quality.toLowerCase()];
   if (typeof alias === "string" && alias !== "") dims.quality = alias;
   const mapped = table(media.resolution_quality)[normalizeResolution(dims.resolution)];
+  const qualityAuto = typeof quality === "string" && quality.trim().toLowerCase() === "auto"
+    && !(typeof mapped === "string" && mapped !== "");
   if (typeof mapped === "string" && mapped !== "") {
     if (dims.quality !== "" && dims.quality !== "auto" && dims.quality.toLowerCase() !== mapped.toLowerCase()) {
       return "The request states conflicting resolution and quality.";
@@ -234,7 +236,24 @@ function selectDims(card: Card, selectors: Readonly<Record<string, unknown>>, fl
   dims.resolution = normalizeResolution(dims.resolution);
   dims.quality = dims.quality.trim().toLowerCase();
   dims.size = dims.size.trim().toLowerCase();
-  return dims;
+  return { dims, qualityAuto };
+}
+
+/** Whether a model's price actually differs across quality tiers at the current resolution/flags. */
+function qualityVariesPrice(card: Card, rates: Rates, dims: Dims): boolean {
+  const ratioValues = new Set(Object.values(card.ratios.quality).filter(value => value > 0));
+  if (ratioValues.size > 1) return true;
+  if (rates.media.length > 0) {
+    const units = new Set<number>();
+    for (const rate of rates.media) {
+      if (rate.quality === undefined) continue;
+      if (rate.resolution && normalizeResolution(rate.resolution) !== dims.resolution) continue;
+      if (Object.entries(rate.flags ?? {}).some(([flag, on]) => dims.flags.has(flag) !== on)) continue;
+      units.add(rate.unit);
+    }
+    if (units.size > 1) return true;
+  }
+  return false;
 }
 
 const round6 = (value: number) => Math.round(value * 1e6) / 1e6;
@@ -306,7 +325,9 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   const flags = new Set<string>(videos.length > 0 ? ["reference_video"] : []);
   const selected = selectDims(pricing, usage.selectors, flags);
   if (typeof selected === "string") return { kind: "unavailable", reason: selected };
-  const dims = selected;
+  const { dims, qualityAuto } = selected;
+  const isFree = pricing.free || allowance.wholeOrderFree;
+  const usdRates = readRates(prices, "usd");
   const media = pricing.media ?? {};
   const sourceVideoEstimate = table(pricing.estimate?.source_video);
   const outputMatchesSource = media.output_matches_input === true
@@ -316,17 +337,21 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   let seconds = usage.seconds ?? 0;
   if (pricing.mode === "per_second") {
     if (outputMatchesSource) {
-      if (usage.sourceSeconds === undefined) missing.push("source duration");
-      else seconds = usage.sourceSeconds;
+      if (usage.sourceSeconds === undefined) {
+        if (!isFree) missing.push("source duration");
+      } else {
+        seconds = usage.sourceSeconds;
+      }
     } else if (seconds === -1) {
+      seconds = 0;
       const reserved = num(media.auto_seconds);
       if (reserved > 0) {
-        seconds = reserved;
         notes.push(`Automatic duration reserves ${reserved} seconds; the final charge follows the measured output.`);
-      } else missing.push("output duration");
+      }
+      if (!isFree) missing.push("output duration");
     } else if (seconds <= 0) {
       seconds = num(media.seconds);
-      if (seconds <= 0) missing.push("output duration");
+      if (seconds <= 0 && !isFree) missing.push("output duration");
     }
     const minSeconds = num(media.min_seconds);
     if (minSeconds > 0 && seconds > 0 && seconds < minSeconds) {
@@ -335,35 +360,47 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
     }
     if (media.round_output_seconds === true && seconds > 0) seconds = Math.ceil(seconds);
   }
-  const charged = (money: "usd" | "credits") => {
-    const table = readRates(prices, money);
-    return table.media.some(rate => rate.input > 0) || table.perInputSecond > 0;
-  };
+  const chargesInputVideo = usdRates.media.some(rate => rate.input > 0) || usdRates.perInputSecond > 0;
+  const chargesInputImage = usdRates.perInputImage > 0;
   let inputSeconds = 0;
-  if (videos.length > 0 && charged("usd")) {
-    if (videos.some(duration => duration === undefined)) missing.push("reference video duration");
-    else inputSeconds = videos.reduce<number>((sum, duration) => sum + duration!, 0);
+  if (videos.length > 0 && chargesInputVideo) {
+    if (videos.some(duration => duration === undefined)) {
+      if (!isFree) missing.push("reference video duration");
+    } else {
+      inputSeconds = videos.reduce<number>((sum, duration) => sum + duration!, 0);
+    }
+  }
+  if (qualityAuto && !isFree && qualityVariesPrice(pricing, usdRates, dims)) {
+    missing.push("quality");
   }
   const text = usage.text ?? "";
-  if (pricing.mode === "per_character" && usage.text === undefined && !pricing.free) missing.push("text length");
-  if (pricing.mode === "per_audio_second" && usage.audioSeconds === undefined && !pricing.free) missing.push("audio duration");
-  if (pricing.mode === "per_token" && !pricing.free) missing.push("billed tokens");
-  if (pricing.mode === "per_megapixel" && !pricing.free) missing.push("billed megapixels");
+  if (pricing.mode === "per_character" && usage.text === undefined && !isFree) missing.push("text length");
+  if (pricing.mode === "per_audio_second" && usage.audioSeconds === undefined && !isFree) missing.push("audio duration");
+  if (pricing.mode === "per_token" && !isFree) missing.push("billed tokens");
+  if (pricing.mode === "per_megapixel" && !isFree) missing.push("billed megapixels");
   const units: Units = {
     requests: 1, images: usage.images ?? 1, inputImages: usage.inputImages ?? 0, seconds, inputSeconds,
     characters: Array.from(text).length, textBytes: new TextEncoder().encode(text).byteLength, audioSeconds: usage.audioSeconds ?? 0,
   };
-  const usdRates = readRates(prices, "usd");
   if (!pricing.free && usdRates.media.length > 0 && mediaRate(usdRates, units, dims) === undefined && missing.length === 0) {
     return { kind: "unavailable", reason: `HypiHub publishes no ${card.id} rate for ${[dims.resolution, dims.quality].filter(Boolean).join(" ") || "these settings"}.` };
   }
   const rates = unitRates(pricing, prices, units, dims);
   if (missing.length > 0) return { kind: "rates", rates, depends: missing, notes };
-  const usd = allowance.wholeOrderFree ? 0 : cost(pricing, usdRates, units, dims);
-  const credits = allowance.wholeOrderFree ? 0 : cost(pricing, readRates(prices, "credits"), units, dims);
+  const usd = isFree ? 0 : cost(pricing, usdRates, units, dims);
+  const credits = isFree ? 0 : cost(pricing, readRates(prices, "credits"), units, dims);
   if (usd === undefined || credits === undefined || !(usd >= 0) || !(credits >= 0)) {
     return { kind: "rates", rates, depends: ["metering units for this pricing mode"], notes };
   }
+  // Only report fields that actually affect the computed amount so draft placeholders on unbilled fields
+  // (e.g. `images` when perInputImage === 0, or `referenceVideos` when unbilled) never degrade a known total into rates.
+  const actualDepends = isFree ? [] : usage.depends.filter(field => {
+    if (field === "images") return chargesInputImage;
+    if (field === "referenceVideos") return chargesInputVideo;
+    if (field === "duration") return pricing.mode === "per_second";
+    if (field === "text") return pricing.mode === "per_character";
+    return true;
+  });
   const amounts: Money[] = [{ amount: round4(credits), currency: creditCurrency }, { amount: round6(usd), currency: "USD" }];
-  return { kind: "estimate", cost: amounts, rates, depends: usage.depends, notes };
+  return { kind: "estimate", cost: amounts, rates, depends: actualDepends, notes };
 }

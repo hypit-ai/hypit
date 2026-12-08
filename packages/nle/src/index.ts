@@ -24,7 +24,7 @@ export {
   type NleEasingName,
   type NleKeyframe,
 } from "./animated.js";
-export { acceptsNleMediaTrackRole, defaultNleAudioBusId, defaultNleEditRate, nlePictureAnimatedProperties, nlePictureBlendModes, nleProjectFormat } from "./types.js";
+export { acceptsNleMediaTrackRole, defaultNleAudioBusId, defaultNleEditRate, isNleVisualComponentTrackRole, nlePictureAnimatedProperties, nlePictureBlendModes, nleProjectFormat } from "./types.js";
 export {
   acceptsNleAdjustTrackRole,
   assertNleProject,

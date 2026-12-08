@@ -258,7 +258,14 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ columns: 0, rows: 0 });
+  const [themeRev, setThemeRev] = useState(0);
   const [painted, setPainted] = useState(false);
+
+  useLayoutEffect(() => {
+    const observer = new MutationObserver(() => setThemeRev(n => n + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -306,7 +313,7 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
     ctx.closePath();
     ctx.fill();
     setPainted(true);
-  }, [active, columns, rows, tier, duration]);
+  }, [active, columns, rows, tier, duration, themeRev]);
 
   return <>
     <canvas ref={canvas} className="canvas-media-waveform" style={{ visibility: painted ? "visible" : "hidden" }} aria-hidden="true"/>
@@ -350,8 +357,15 @@ function DerivedFilmstrip({ source, duration, timed, active, placeholder }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
+  const [themeRev, setThemeRev] = useState(0);
   const [painted, setPainted] = useState(false);
   const tileRatio = 3 / 4;
+
+  useLayoutEffect(() => {
+    const observer = new MutationObserver(() => setThemeRev(n => n + 1));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -441,7 +455,7 @@ function DerivedFilmstrip({ source, duration, timed, active, placeholder }: {
       didPaint = true;
     }
     if (didPaint) setPainted(true);
-  }, [active, blocks, cells, density, spanWidth, spanHeight, tileWidth]);
+  }, [active, blocks, cells, density, spanWidth, spanHeight, tileWidth, themeRev]);
 
   return <>
     <canvas ref={canvas} className="canvas-media-filmstrip" aria-hidden="true"/>

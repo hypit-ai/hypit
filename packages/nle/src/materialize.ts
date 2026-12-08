@@ -237,7 +237,7 @@ export function createCompositionMaterialization(project: NleProject, input: {
   assert(compareExactTemporalValues(duration, exactTemporalZero()) > 0,
     `NLE Composition ${source.id} has no enabled duration to materialize.`);
   assert(acceptsNleMediaTrackRole(location.track.role),
-    `NLE Composition ${source.id} requires a picture or sticker Track.`);
+    `NLE Composition ${source.id} requires a picture Track.`);
   assert(source.tracks.some(candidate => candidate.items.some(item => item.kind === "present" && item.enabled)),
     `NLE Composition ${source.id} requires an enabled Present to materialize.`);
   if (input.crop !== undefined) assertNlePictureCrop(input.crop);

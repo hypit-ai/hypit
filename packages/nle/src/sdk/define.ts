@@ -237,7 +237,7 @@ function normalizeDuration(value: SdkDuration | undefined, fallbackSeconds: numb
 }
 
 function defaultComponentLayout(role: NleComponentTrackRole, canvas: NleCanvas): NlePictureLayout {
-  if (role === "picture") {
+  if (role === "component") {
     return { x: 0, y: 0, width: canvas.width, height: canvas.height, fit: "fill" };
   }
   const edge = Math.min(canvas.width, canvas.height) * (role === "sticker" ? 0.24 : 0.42);

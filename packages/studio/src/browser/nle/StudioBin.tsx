@@ -5,7 +5,7 @@ import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import { ArrowDownToLine, ChevronRight, Copy, LoaderCircle, Plus, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { exactTemporalRational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
   NleStudioCatalogEntry,
@@ -57,21 +57,85 @@ function MediaCardName({ name, extensionLength }: { readonly name: string; reado
   </span>;
 }
 
-function BinCategories({ choices, current, onSelect, dividerAfter }: {
+function BinCategories({ choices, current, onSelect }: {
   readonly choices: readonly { readonly id: string; readonly label: string }[];
   readonly current: string;
-  readonly onSelect?: (id: string) => void;
-  readonly dividerAfter?: string | undefined;
+  readonly onSelect?: ((id: string) => void) | undefined;
 }) {
   return <nav className="nle-bin-categories" aria-label={document.documentElement.lang.startsWith("en") ? "Categories" : "栏目分类"}>
-    {choices.map(({ id, label }) => <div key={id}>
-      {onSelect === undefined
-        ? <span aria-current={id === current ? "page" : undefined}>{label}</span>
-        : <button type="button" aria-current={id === current ? "page" : undefined}
-          onClick={() => onSelect(id)}>{label}</button>}
-      {dividerAfter === id && <div className="nle-bin-scope-divider" aria-hidden="true"/>}
-    </div>)}
+    {choices.map(({ id, label }) => onSelect === undefined
+      ? <span key={id} aria-current={id === current ? "page" : undefined} title={label}>{label}</span>
+      : <button key={id} type="button" aria-current={id === current ? "page" : undefined} title={label}
+        onClick={() => onSelect(id)}>{label}</button>)}
   </nav>;
+}
+
+const defaultCategoryLabels: Readonly<Record<NleStudioCatalogEntry["category"], readonly [string, string]>> = {
+  text: ["文字", "Text"],
+  subtitle: ["字幕", "Captions"],
+  sticker: ["贴纸", "Stickers"],
+  shape: ["形状", "Shapes"],
+  component: ["组件", "Components"],
+  filter: ["滤镜", "Filters"],
+  effect: ["特效", "Effects"],
+  style: ["样式", "Styles"],
+  animation: ["动画", "Animation"],
+  transition: ["转场", "Transitions"],
+};
+
+function useSectionScrollSpy(
+  containerRef: RefObject<HTMLDivElement | null>,
+  sectionIds: readonly string[],
+) {
+  const [activeId, setActiveId] = useState(sectionIds[0] ?? "");
+  const sectionRefs = useRef(new Map<string, HTMLElement>());
+  const key = sectionIds.join("\0");
+
+  useEffect(() => {
+    setActiveId(current => (sectionIds.includes(current) ? current : (sectionIds[0] ?? "")));
+  }, [key]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || sectionIds.length <= 1) return;
+    const update = () => {
+      const top = container.scrollTop;
+      const atBottom = top + container.clientHeight >= container.scrollHeight - 4;
+      if (atBottom) {
+        setActiveId(sectionIds[sectionIds.length - 1]!);
+        return;
+      }
+      const threshold = top + 56;
+      let current = sectionIds[0]!;
+      for (const id of sectionIds) {
+        const el = sectionRefs.current.get(id);
+        if (el && el.offsetTop <= threshold) current = id;
+      }
+      setActiveId(current);
+    };
+    container.addEventListener("scroll", update, { passive: true });
+    update();
+    return () => container.removeEventListener("scroll", update);
+  }, [containerRef, key]);
+
+  const registerSection = (id: string) => (el: HTMLElement | null) => {
+    if (el) sectionRefs.current.set(id, el);
+    else sectionRefs.current.delete(id);
+  };
+
+  const jumpTo = (id: string) => {
+    setActiveId(id);
+    const container = containerRef.current;
+    const target = sectionRefs.current.get(id);
+    if (!container || !target) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    container.scrollTo({
+      top: Math.max(0, target.offsetTop - 44),
+      behavior: reduced ? "instant" : "smooth",
+    });
+  };
+
+  return { activeId: sectionIds.includes(activeId) ? activeId : (sectionIds[0] ?? ""), registerSection, jumpTo };
 }
 
 function CatalogMotionPreview({ source }: { readonly source: string }) {
@@ -184,9 +248,8 @@ function Browser({
   readonly onEjectComponent?: ((packageName: string) => void) | undefined;
 }) {
   const [query, setQuery] = useState("");
-  const [subcategory, setSubcategory] = useState("");
-  const [scope, setScope] = useState<"project" | "global">("global");
   const [residentOnly, setResidentOnly] = useState(false);
+  const mainRef = useRef<HTMLDivElement>(null);
   const english = document.documentElement.lang.startsWith("en");
 
   const globalForCategory = useMemo(
@@ -198,15 +261,15 @@ function Browser({
     [globalLibrary],
   );
 
-  // Split strictly into two scopes: Project (local/* or project-only npm) vs Global Virtual Page Table (1:1 merged, zero duplicates)
-  const { projectItems, globalItems, hasUnresident } = useMemo(() => {
-    const projectList: UnifiedCatalogCardItem[] = [];
-    const globalMap = new Map<string, UnifiedCatalogCardItem>();
+  // Merge local project items and library items into flat ordered sections (no "Global Library" or "All" tab).
+  const { sections, hasUnresident } = useMemo(() => {
+    const localItems: UnifiedCatalogCardItem[] = [];
+    const libraryMap = new Map<string, UnifiedCatalogCardItem>();
 
     for (const active of entries) {
       const key = `${active.package}#${active.offering}`;
       if (isProjectLocalPackage(active.package, globalPackageSet)) {
-        projectList.push({
+        localItems.push({
           key,
           package: active.package,
           offering: active.offering,
@@ -218,7 +281,7 @@ function Browser({
         });
       } else {
         const matchedGlobal = globalForCategory.find(g => g.package === active.package && g.id === active.offering);
-        globalMap.set(key, {
+        libraryMap.set(key, {
           key,
           package: active.package,
           offering: active.offering,
@@ -234,8 +297,8 @@ function Browser({
 
     for (const remote of globalForCategory) {
       const key = `${remote.package}#${remote.id}`;
-      if (globalMap.has(key)) continue;
-      globalMap.set(key, {
+      if (libraryMap.has(key)) continue;
+      libraryMap.set(key, {
         key,
         package: remote.package,
         offering: remote.id,
@@ -247,54 +310,68 @@ function Browser({
       });
     }
 
-    const globalList = [...globalMap.values()];
+    const libraryList = [...libraryMap.values()];
+    const search = query.trim().toLocaleLowerCase();
+    const matchItem = (item: UnifiedCatalogCardItem, isLocal: boolean) =>
+      (!residentOnly || isLocal || item.resident)
+      && (search === "" || item.title.toLocaleLowerCase().includes(search));
+
+    const built: { readonly id: string; readonly label: string; readonly isLocal: boolean; readonly items: readonly UnifiedCatalogCardItem[] }[] = [];
+    const showLocal = localItems.length > 0 || (category === "component" && (componentDiagnostics?.length ?? 0) > 0);
+    if (showLocal) {
+      const filteredLocal = localItems.filter(item => matchItem(item, true));
+      if (filteredLocal.length > 0 || (search === "" && (componentDiagnostics?.length ?? 0) > 0)) {
+        built.push({ id: "local", label: english ? "Local" : "本地", isLocal: true, items: filteredLocal });
+      }
+    }
+
+    const declaredSubs = catalogSubcategories[category] ?? [];
+    const assigned = new Set<string>();
+    for (const choice of declaredSubs) {
+      const groupItems = libraryList.filter(item => item.subcategory === choice.id && matchItem(item, false));
+      if (groupItems.length > 0) {
+        for (const item of groupItems) assigned.add(item.key);
+        built.push({ id: `sub:${choice.id}`, label: english ? choice.en : choice.zh, isLocal: false, items: groupItems });
+      }
+    }
+
+    const remaining = libraryList.filter(item => !assigned.has(item.key) && matchItem(item, false));
+    if (remaining.length > 0) {
+      const [zhDefault, enDefault] = defaultCategoryLabels[category] ?? ["基础", "General"];
+      const fallbackLabel = declaredSubs.length > 0 ? (english ? "Other" : "其他") : (english ? enDefault : zhDefault);
+      built.push({ id: "default", label: fallbackLabel, isLocal: false, items: remaining });
+    }
+
     return {
-      projectItems: projectList,
-      globalItems: globalList,
-      hasUnresident: globalList.some(item => !item.resident),
+      sections: built,
+      hasUnresident: libraryList.some(item => !item.resident),
     };
-  }, [entries, globalForCategory, globalPackageSet, category]);
+  }, [entries, globalForCategory, globalPackageSet, category, componentDiagnostics, query, residentOnly, english]);
 
-  const showProjectScope = projectItems.length > 0 || (category === "component" && (componentDiagnostics?.length ?? 0) > 0);
-  const activeScope: "project" | "global" = showProjectScope ? scope : "global";
-  const scopedItems = activeScope === "project" ? projectItems : globalItems;
+  const navChoices = useMemo(() => {
+    if (sections.length > 0) return sections.map(({ id, label }) => ({ id, label }));
+    const [zhDefault, enDefault] = defaultCategoryLabels[category] ?? ["基础", "General"];
+    return [{ id: "default", label: english ? enDefault : zhDefault }];
+  }, [sections, category, english]);
 
-  const categories = (catalogSubcategories[category] ?? []).filter(choice => scopedItems.some(entry => entry.subcategory === choice.id));
-  const activeSubcategory = categories.some(choice => choice.id === subcategory) ? subcategory : "";
-  const search = query.trim().toLocaleLowerCase();
-  const filtered = scopedItems.filter(entry =>
-    (activeSubcategory === "" || entry.subcategory === activeSubcategory)
-    && (!residentOnly || activeScope !== "global" || entry.resident)
-    && entry.title.toLocaleLowerCase().includes(search));
-
-  const navChoices = [
-    ...(showProjectScope ? [{ id: "scope:project", label: english ? "Project" : "本项目" }] : []),
-    { id: "scope:global", label: english ? "Global Library" : "全局库" },
-    ...(categories.length > 0 ? [
-      { id: "sub:", label: english ? "All" : "全部" },
-      ...categories.map(choice => ({ id: `sub:${choice.id}`, label: english ? choice.en : choice.zh })),
-    ] : []),
-  ];
-  const currentNav = categories.length > 0 && activeSubcategory !== "" ? `sub:${activeSubcategory}` : `scope:${activeScope}`;
+  const sectionIds = useMemo(() => navChoices.map(c => c.id), [navChoices]);
+  const { activeId, registerSection, jumpTo } = useSectionScrollSpy(mainRef, sectionIds);
+  const showSectionHeaders = sections.length > 1;
+  const search = query.trim();
 
   return <div className="nle-bin-subpanel">
     <BinCategories
-      current={currentNav}
-      dividerAfter={categories.length > 0 ? "scope:global" : undefined}
-      onSelect={id => {
-        if (id === "scope:project") { setScope("project"); setSubcategory(""); }
-        else if (id === "scope:global") { setScope("global"); setSubcategory(""); }
-        else if (id.startsWith("sub:")) setSubcategory(id.slice(4));
-      }}
+      current={activeId}
+      onSelect={sections.length > 1 ? jumpTo : undefined}
       choices={navChoices}/>
-    <div className="nle-bin-main">
+    <div className="nle-bin-main" ref={mainRef}>
       <div className="nle-bin-toolbar">
         <label className="nle-preset-search">
           <Search size={14} aria-hidden="true"/>
           <input value={query} aria-label={english ? "Search offerings" : "搜索条目"}
             placeholder={english ? "Search" : "搜索"} onChange={event => setQuery(event.target.value)}/>
         </label>
-        {activeScope === "global" && hasUnresident && (
+        {hasUnresident && (
           <div className="nle-bin-resident-filter" role="group" aria-label={english ? "Filter resident items" : "筛选下载状态"}>
             <button type="button" aria-pressed={!residentOnly} onClick={() => setResidentOnly(false)}>
               {english ? "All" : "全部"}
@@ -305,52 +382,57 @@ function Browser({
           </div>
         )}
       </div>
-      {filtered.length === 0 ? <p className="nle-preset-empty">{search
+      {sections.length === 0 ? <p className="nle-preset-empty">{search
         ? (english ? "No matching offerings" : "没有匹配的条目") : (english ? "No offerings" : "暂无条目")}</p>
-        : <div className="nle-preset-grid">{filtered.map(item => {
-          const isProcess = item.active?.kind === "process" || item.global?.kind === "process";
-          const medium = item.active?.kind === "process" ? item.active.medium : (item.global?.medium ?? "picture");
-          const unavailable = disabled || (isProcess && !processSignals?.[medium]);
-          const loading = ensuringKey === item.key;
-          const actionLabel = !item.resident
-            ? (english ? "Download and apply" : "下载并应用")
-            : isProcess ? (english ? "Apply to selected clips" : "应用到选中片段")
-              : (item.active?.kind === "transition" || item.global?.kind === "transition")
-                ? (english ? "Apply transition" : "应用转场")
-                : (english ? "Add to timeline" : "添加到时间线");
-          const canEject = activeScope === "global" && onEjectComponent !== undefined && !item.package.startsWith("local/");
-          const cardArticle = <article className="nle-preset" key={item.key}>
-            <CatalogCard item={item} disabled={disabled} unavailable={unavailable} loading={loading}
-              onBeginDrag={onBeginDrag} onActivate={onActivate} onEnsure={onEnsureComponent}/>
-            <IconButton className="nle-preset-add" label={actionLabel} disabled={unavailable || loading}
-              onClick={() => {
-                if (item.active !== undefined) onActivate(item.active);
-                else if (item.global !== undefined) onEnsureComponent?.(item.global);
-              }}>
-              {loading ? <LoaderCircle size={13} className="nle-spin"/> : item.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
-            </IconButton>
-          </article>;
-          if (!canEject) return cardArticle;
-          return <ContextMenu.Root key={item.key}>
-            <ContextMenu.Trigger render={cardArticle}/>
-            <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
-              <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
-                <ContextMenu.Item className="dropdown-item" onClick={() => onEjectComponent(item.package)}>
-                  <Copy size={13} aria-hidden="true"/> {english ? "Copy to Project (Eject)" : "复制到本项目修改"}
-                </ContextMenu.Item>
-              </ContextMenu.Popup>
-            </ContextMenu.Positioner></ContextMenu.Portal>
-          </ContextMenu.Root>;
-        })}</div>}
-      {activeScope === "project" && (componentDiagnostics?.length ?? 0) > 0 && (
-        <div className="nle-bin-diagnostics" role="status">
-          {componentDiagnostics!.map(diag => (
-            <p key={diag.package} title={diag.message}>
-              <strong>{diag.path}</strong>: {diag.message}
-            </p>
-          ))}
-        </div>
-      )}
+        : sections.map(section => (
+          <section key={section.id} ref={registerSection(section.id)} className="nle-bin-section">
+            {showSectionHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
+            {section.items.length > 0 && <div className="nle-preset-grid">{section.items.map(item => {
+              const isProcess = item.active?.kind === "process" || item.global?.kind === "process";
+              const medium = item.active?.kind === "process" ? item.active.medium : (item.global?.medium ?? "picture");
+              const unavailable = disabled || (isProcess && !processSignals?.[medium]);
+              const loading = ensuringKey === item.key;
+              const actionLabel = !item.resident
+                ? (english ? "Download and apply" : "下载并应用")
+                : isProcess ? (english ? "Apply to selected clips" : "应用到选中片段")
+                  : (item.active?.kind === "transition" || item.global?.kind === "transition")
+                    ? (english ? "Apply transition" : "应用转场")
+                    : (english ? "Add to timeline" : "添加到时间线");
+              const canEject = !section.isLocal && onEjectComponent !== undefined && !item.package.startsWith("local/");
+              const cardArticle = <article className="nle-preset" key={item.key}>
+                <CatalogCard item={item} disabled={disabled} unavailable={unavailable} loading={loading}
+                  onBeginDrag={onBeginDrag} onActivate={onActivate} onEnsure={onEnsureComponent}/>
+                <IconButton className="nle-preset-add" label={actionLabel} disabled={unavailable || loading}
+                  onClick={() => {
+                    if (item.active !== undefined) onActivate(item.active);
+                    else if (item.global !== undefined) onEnsureComponent?.(item.global);
+                  }}>
+                  {loading ? <LoaderCircle size={13} className="nle-spin"/> : item.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
+                </IconButton>
+              </article>;
+              if (!canEject) return cardArticle;
+              return <ContextMenu.Root key={item.key}>
+                <ContextMenu.Trigger render={cardArticle}/>
+                <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
+                  <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
+                    <ContextMenu.Item className="dropdown-item" onClick={() => onEjectComponent(item.package)}>
+                      <Copy size={13} aria-hidden="true"/> {english ? "Copy to Local (Eject)" : "复制到本地修改"}
+                    </ContextMenu.Item>
+                  </ContextMenu.Popup>
+                </ContextMenu.Positioner></ContextMenu.Portal>
+              </ContextMenu.Root>;
+            })}</div>}
+            {section.isLocal && (componentDiagnostics?.length ?? 0) > 0 && (
+              <div className="nle-bin-diagnostics" role="status">
+                {componentDiagnostics!.map(diag => (
+                  <p key={diag.package} title={diag.message}>
+                    <strong>{diag.path}</strong>: {diag.message}
+                  </p>
+                ))}
+              </div>
+            )}
+          </section>
+        ))}
     </div>
   </div>;
 }
@@ -372,8 +454,8 @@ function AudioBin({
   readonly onActivateProcess: (entry: NleStudioCatalogEntry) => void;
   readonly processSignals: ProcessSignals | undefined;
 }) {
-  const [scope, setScope] = useState<"project" | "global">("project");
   const [query, setQuery] = useState("");
+  const mainRef = useRef<HTMLDivElement>(null);
   const english = document.documentElement.lang.startsWith("en");
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
   const search = query.trim().toLocaleLowerCase();
@@ -392,18 +474,29 @@ function AudioBin({
       && entry.title.toLocaleLowerCase().includes(search)),
     [catalogEntries, search],
   );
-  const showProjectScope = projectAudio.length > 0 || audioProcesses.some(p => p.package.startsWith("local/"));
-  const activeScope: "project" | "global" = showProjectScope ? scope : (globalAudioAssets.length > 0 || audioProcesses.length > 0 ? "global" : "project");
+
+  const audioSections = useMemo(() => {
+    const list: { readonly id: string; readonly label: string }[] = [];
+    if (projectAudio.length > 0) list.push({ id: "local", label: english ? "Local" : "本地" });
+    if (globalAudioAssets.length > 0) list.push({ id: "stock", label: english ? "Music & SFX" : "音乐音效" });
+    if (audioProcesses.length > 0) list.push({ id: "fx", label: english ? "Audio FX" : "音频效果" });
+    return list;
+  }, [projectAudio.length, globalAudioAssets.length, audioProcesses.length, english]);
+
+  const navChoices = useMemo(
+    () => (audioSections.length > 0 ? audioSections : [{ id: "local", label: english ? "Local" : "本地" }]),
+    [audioSections, english],
+  );
+  const sectionIds = useMemo(() => navChoices.map(c => c.id), [navChoices]);
+  const { activeId, registerSection, jumpTo } = useSectionScrollSpy(mainRef, sectionIds);
+  const showSectionHeaders = audioSections.length > 1;
 
   return <div className="nle-bin-subpanel">
     <BinCategories
-      current={`scope:${activeScope}`}
-      onSelect={id => setScope(id === "scope:project" ? "project" : "global")}
-      choices={[
-        { id: "scope:project", label: english ? "Project" : "本项目" },
-        { id: "scope:global", label: english ? "Global Library" : "全局库" },
-      ]}/>
-    <div className="nle-bin-main">
+      current={activeId}
+      onSelect={audioSections.length > 1 ? jumpTo : undefined}
+      choices={navChoices}/>
+    <div className="nle-bin-main" ref={mainRef}>
       <div className="nle-bin-toolbar">
         <label className="nle-preset-search">
           <Search size={14} aria-hidden="true"/>
@@ -411,68 +504,83 @@ function AudioBin({
             placeholder={english ? "Search audio" : "搜索音频"} onChange={event => setQuery(event.target.value)}/>
         </label>
       </div>
-      {activeScope === "project" ? (
-        projectAudio.length === 0 ? <p className="nle-preset-empty">{english ? "No audio in project" : "项目暂无音频素材，可从素材栏导入或从全局库拉取"}</p>
-          : <div className="nle-preset-grid">{projectAudio.map(entry => {
-            const label = mediaFileLabel(entry);
-            const duration = entry.state === "available" && entry.duration !== undefined ? mediaDuration(entry.duration) : undefined;
-            const used = added.has(entry.id);
-            return <article className="library-card" key={entry.id}>
-              <button type="button" className="library-card-main" disabled={disabled || entry.state !== "available"}
-                onPointerDown={event => {
-                  if (event.button !== 0) return;
-                  onBeginMediaDrag(event, entry, () => onPreviewMedia(entry));
-                }}
-                onDoubleClick={() => onPlaceMedia(entry)}>
-                <MediaThumbnail entry={entry} mediaGeneration={media.derivedViews ? media.generation : undefined}>
-                  {used && <span className="library-added">{localize("已添加", "Added")}</span>}
-                  {duration !== undefined && <span className="library-duration">{duration}</span>}
-                </MediaThumbnail>
-                <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
-              </button>
-              {entry.state === "available" && <span className="library-card-actions">
-                <IconButton label={localize("添加到播放头", "Add at playhead")} disabled={disabled} onClick={() => onPlaceMedia(entry)}>
-                  <Plus size={14}/>
-                </IconButton>
-              </span>}
-            </article>;
-          })}</div>
+      {audioSections.length === 0 ? (
+        <p className="nle-preset-empty">{search
+          ? (english ? "No matching audio" : "没有匹配的音频")
+          : (english ? "No audio yet — import audio in Media" : "暂无音频，可在素材栏导入音频文件")}</p>
       ) : (
-        globalAudioAssets.length === 0 && audioProcesses.length === 0
-          ? <p className="nle-preset-empty">{english ? "No global audio items" : "全局库暂无音频条目"}</p>
-          : <div className="nle-preset-grid">
-            {globalAudioAssets.map(asset => {
-              const loading = ensuringKey === `asset:${asset.id}`;
-              return <article className="nle-preset" key={`asset:${asset.id}`}>
-                <button type="button" className="nle-preset-card" disabled={disabled || loading}
-                  onClick={() => onEnsureAsset?.(asset)}>
-                  <span className="nle-preset-preview" aria-hidden="true">
-                    <studioIcons.audio size={22}/>
-                    {asset.durationSeconds !== undefined && <span className="library-duration">{secondsDuration(asset.durationSeconds)}</span>}
-                    {!asset.resident && !loading && <span className="nle-preset-download"><ArrowDownToLine size={12}/></span>}
-                    {loading && <span className="nle-preset-download is-loading"><LoaderCircle size={12} className="nle-spin"/></span>}
-                  </span>
-                  <span className="nle-preset-name" title={asset.title}>{asset.title}</span>
-                </button>
-                <IconButton className="nle-preset-add" label={asset.resident ? localize("添加到时间线", "Add to timeline") : localize("下载并添加", "Download and add")}
-                  disabled={disabled || loading} onClick={() => onEnsureAsset?.(asset)}>
-                  {loading ? <LoaderCircle size={13} className="nle-spin"/> : asset.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
-                </IconButton>
-              </article>;
-            })}
-            {audioProcesses.map(entry => {
-              const unavailable = disabled || !processSignals?.audio;
-              return <article className="nle-preset" key={catalogDragId(entry)}>
-                <button type="button" className="nle-preset-card" disabled={disabled}
-                  onClick={() => { if (!unavailable) onActivateProcess(entry); }}>
-                  <span className="nle-preset-preview" aria-hidden="true"><studioIcons.audio size={22}/></span>
-                  <span className="nle-preset-name" title={entry.title}>{entry.title}</span>
-                </button>
-                <IconButton className="nle-preset-add" label={localize("应用到选中音频片段", "Apply to selected audio")}
-                  disabled={unavailable} onClick={() => onActivateProcess(entry)}><Plus size={14}/></IconButton>
-              </article>;
-            })}
-          </div>
+        <>
+          {projectAudio.length > 0 && (
+            <section ref={registerSection("local")} className="nle-bin-section">
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Local" : "本地"}</h4>}
+              <div className="nle-preset-grid">{projectAudio.map(entry => {
+                const label = mediaFileLabel(entry);
+                const duration = entry.state === "available" && entry.duration !== undefined ? mediaDuration(entry.duration) : undefined;
+                const used = added.has(entry.id);
+                return <article className="library-card" key={entry.id}>
+                  <button type="button" className="library-card-main" disabled={disabled || entry.state !== "available"}
+                    onPointerDown={event => {
+                      if (event.button !== 0) return;
+                      onBeginMediaDrag(event, entry, () => onPreviewMedia(entry));
+                    }}
+                    onDoubleClick={() => onPlaceMedia(entry)}>
+                    <MediaThumbnail entry={entry} mediaGeneration={media.derivedViews ? media.generation : undefined}>
+                      {used && <span className="library-added">{localize("已添加", "Added")}</span>}
+                      {duration !== undefined && <span className="library-duration">{duration}</span>}
+                    </MediaThumbnail>
+                    <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
+                  </button>
+                  {entry.state === "available" && <span className="library-card-actions">
+                    <IconButton label={localize("添加到播放头", "Add at playhead")} disabled={disabled} onClick={() => onPlaceMedia(entry)}>
+                      <Plus size={14}/>
+                    </IconButton>
+                  </span>}
+                </article>;
+              })}</div>
+            </section>
+          )}
+          {globalAudioAssets.length > 0 && (
+            <section ref={registerSection("stock")} className="nle-bin-section">
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Music & SFX" : "音乐音效"}</h4>}
+              <div className="nle-preset-grid">{globalAudioAssets.map(asset => {
+                const loading = ensuringKey === `asset:${asset.id}`;
+                return <article className="nle-preset" key={`asset:${asset.id}`}>
+                  <button type="button" className="nle-preset-card" disabled={disabled || loading}
+                    onClick={() => onEnsureAsset?.(asset)}>
+                    <span className="nle-preset-preview" aria-hidden="true">
+                      <studioIcons.audio size={22}/>
+                      {asset.durationSeconds !== undefined && <span className="library-duration">{secondsDuration(asset.durationSeconds)}</span>}
+                      {!asset.resident && !loading && <span className="nle-preset-download"><ArrowDownToLine size={12}/></span>}
+                      {loading && <span className="nle-preset-download is-loading"><LoaderCircle size={12} className="nle-spin"/></span>}
+                    </span>
+                    <span className="nle-preset-name" title={asset.title}>{asset.title}</span>
+                  </button>
+                  <IconButton className="nle-preset-add" label={asset.resident ? localize("添加到时间线", "Add to timeline") : localize("下载并添加", "Download and add")}
+                    disabled={disabled || loading} onClick={() => onEnsureAsset?.(asset)}>
+                    {loading ? <LoaderCircle size={13} className="nle-spin"/> : asset.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
+                  </IconButton>
+                </article>;
+              })}</div>
+            </section>
+          )}
+          {audioProcesses.length > 0 && (
+            <section ref={registerSection("fx")} className="nle-bin-section">
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Audio FX" : "音频效果"}</h4>}
+              <div className="nle-preset-grid">{audioProcesses.map(entry => {
+                const unavailable = disabled || !processSignals?.audio;
+                return <article className="nle-preset" key={catalogDragId(entry)}>
+                  <button type="button" className="nle-preset-card" disabled={disabled}
+                    onClick={() => { if (!unavailable) onActivateProcess(entry); }}>
+                    <span className="nle-preset-preview" aria-hidden="true"><studioIcons.audio size={22}/></span>
+                    <span className="nle-preset-name" title={entry.title}>{entry.title}</span>
+                  </button>
+                  <IconButton className="nle-preset-add" label={localize("应用到选中音频片段", "Apply to selected audio")}
+                    disabled={unavailable} onClick={() => onActivateProcess(entry)}><Plus size={14}/></IconButton>
+                </article>;
+              })}</div>
+            </section>
+          )}
+        </>
       )}
     </div>
   </div>;
@@ -510,12 +618,23 @@ function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect 
   </ContextMenu.Positioner></ContextMenu.Portal>;
 }
 
+const stockAssetCategoryLabels: Readonly<Record<Exclude<StudioGlobalLibraryAsset["category"], "audio">, readonly [string, string]>> = {
+  media: ["视频与图片", "Stock Media"],
+  lut: ["LUT 预设", "LUTs"],
+  font: ["字体", "Fonts"],
+  lottie: ["Lottie 动效", "Lottie"],
+  "model-3d": ["3D 模型", "3D Models"],
+  data: ["数据文件", "Data"],
+};
+
 function Assets({
-  media, library, usedMedia, disabled, folderDrop,
-  onImport, onEdit, onEditMedia, onPlace, onApplyLut, onPreview, onOpenFolder, onBeginDrag,
+  media, library, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
+  onImport, onEdit, onEditMedia, onPlace, onApplyLut, onPreview, onOpenFolder, onBeginDrag, onEnsureAsset,
 }: {
   readonly media: NleStudioMediaProjection;
   readonly library: NleStudioMediaLibraryProjection;
+  readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
+  readonly ensuringKey?: string | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
   readonly folderDrop: string | null | undefined;
@@ -527,7 +646,13 @@ function Assets({
   readonly onPreview: (entry: NleStudioMediaEntry) => void;
   readonly onOpenFolder: () => void;
   readonly onBeginDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
+  readonly onEnsureAsset?: ((asset: StudioGlobalLibraryAsset) => void) | undefined;
 }) {
+  const [viewMode, setViewMode] = useState<"local" | "browse">("local");
+  const [pendingJumpId, setPendingJumpId] = useState<string | null>(null);
+  const [stockQuery, setStockQuery] = useState("");
+  const stockMainRef = useRef<HTMLDivElement>(null);
+  const english = document.documentElement.lang.startsWith("en");
   const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState<string | null>(null);
   const [listView, setListView] = useState(false);
@@ -541,6 +666,68 @@ function Assets({
   const breadcrumbs = useRef<HTMLElement>(null);
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
   const search = query.trim().toLocaleLowerCase();
+
+  // Group non-audio stock assets into flat ordered sections (shown when switching off "本地").
+  const stockSections = useMemo(() => {
+    const stockSearch = stockQuery.trim().toLocaleLowerCase();
+    const nonAudio = (globalLibrary?.assets ?? []).filter(
+      asset => asset.kind !== "audio" && asset.category !== "audio",
+    );
+    const byCategory = new Map<string, StudioGlobalLibraryAsset[]>();
+    for (const asset of nonAudio) {
+      const cat = asset.category;
+      const list = byCategory.get(cat) ?? [];
+      list.push(asset);
+      byCategory.set(cat, list);
+    }
+    const order: readonly Exclude<StudioGlobalLibraryAsset["category"], "audio">[] = [
+      "media", "lut", "font", "lottie", "model-3d", "data",
+    ];
+    const sections: { readonly id: string; readonly label: string; readonly items: readonly StudioGlobalLibraryAsset[] }[] = [];
+    for (const cat of order) {
+      const raw = byCategory.get(cat);
+      if (!raw || raw.length === 0) continue;
+      const filtered = stockSearch === ""
+        ? raw
+        : raw.filter(asset => asset.title.toLocaleLowerCase().includes(stockSearch));
+      const [zh, en] = stockAssetCategoryLabels[cat];
+      sections.push({ id: `stock:${cat}`, label: english ? en : zh, items: filtered });
+    }
+    return sections;
+  }, [globalLibrary, stockQuery, english]);
+
+  const stockNavIds = useMemo(() => stockSections.map(s => s.id), [stockSections]);
+  const { activeId: stockActiveId, registerSection: registerStockSection, jumpTo: jumpToStock } = useSectionScrollSpy(
+    stockMainRef,
+    stockNavIds,
+  );
+  useEffect(() => {
+    if (viewMode === "browse" && stockSections.length === 0) setViewMode("local");
+  }, [viewMode, stockSections.length]);
+  useEffect(() => {
+    if (viewMode === "browse" && pendingJumpId !== null) {
+      jumpToStock(pendingJumpId);
+      setPendingJumpId(null);
+    }
+  }, [viewMode, pendingJumpId, jumpToStock]);
+
+  const assetNavChoices = useMemo(() => [
+    { id: "local", label: english ? "Local" : "本地" },
+    ...stockSections.map(({ id, label }) => ({ id, label })),
+  ], [stockSections, english]);
+
+  const handleSelectAssetNav = (id: string) => {
+    if (id === "local") {
+      setViewMode("local");
+      return;
+    }
+    if (viewMode !== "browse") {
+      setViewMode("browse");
+      setPendingJumpId(id);
+    } else {
+      jumpToStock(id);
+    }
+  };
   const locations = useMemo(() => folderLocations(library.state === "available" ? library.root.folders : []), [library]);
   const current = locations.find(({ folder }) => folder.id === folderId);
   const activeFolder = current?.folder.id ?? null;
@@ -616,12 +803,64 @@ function Assets({
     if (target.kind === "folder") onEdit({ kind: "folder.remove", folder: target.value.id });
     else onEditMedia({ kind: "asset.remove", asset: { path: target.value.id } });
   };
+  if (viewMode === "browse" && stockSections.length > 0) {
+    const showHeaders = stockSections.length > 1;
+    const hasMatches = stockSections.some(s => s.items.length > 0);
+    return <div ref={libraryElement} className="nle-bin-subpanel">
+      <BinCategories
+        current={stockActiveId}
+        onSelect={handleSelectAssetNav}
+        choices={assetNavChoices}/>
+      <div className="nle-bin-main" ref={stockMainRef}>
+        <div className="nle-bin-toolbar">
+          <label className="nle-preset-search">
+            <Search size={14} aria-hidden="true"/>
+            <input value={stockQuery} aria-label={english ? "Search stock media" : "搜索素材"}
+              placeholder={english ? "Search" : "搜索"} onChange={event => setStockQuery(event.target.value)}/>
+          </label>
+        </div>
+        {!hasMatches ? (
+          <p className="nle-preset-empty">{english ? "No matching media" : "没有匹配的素材"}</p>
+        ) : (
+          stockSections.map(section => section.items.length === 0 ? null : (
+            <section key={section.id} ref={registerStockSection(section.id)} className="nle-bin-section">
+              {showHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
+              <div className="nle-preset-grid">{section.items.map(asset => {
+                const loading = ensuringKey === `asset:${asset.id}`;
+                return <article className="nle-preset" key={`asset:${asset.id}`}>
+                  <button type="button" className="nle-preset-card" disabled={disabled || loading}
+                    onClick={() => onEnsureAsset?.(asset)}>
+                    <span className="nle-preset-preview" aria-hidden="true">
+                      {asset.posterUrl !== undefined
+                        ? <img className="is-ready" src={resolveStudioUrl(asset.posterUrl)} alt="" loading="lazy" decoding="async"/>
+                        : <studioIcons.assets size={22}/>}
+                      {asset.durationSeconds !== undefined && <span className="library-duration">{secondsDuration(asset.durationSeconds)}</span>}
+                      {!asset.resident && !loading && <span className="nle-preset-download"><ArrowDownToLine size={12}/></span>}
+                      {loading && <span className="nle-preset-download is-loading"><LoaderCircle size={12} className="nle-spin"/></span>}
+                    </span>
+                    <span className="nle-preset-name" title={asset.title}>{asset.title}</span>
+                  </button>
+                  <IconButton className="nle-preset-add" label={asset.resident ? localize("添加到时间线", "Add to timeline") : localize("下载并添加", "Download and add")}
+                    disabled={disabled || loading} onClick={() => onEnsureAsset?.(asset)}>
+                    {loading ? <LoaderCircle size={13} className="nle-spin"/> : asset.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
+                  </IconButton>
+                </article>;
+              })}</div>
+            </section>
+          ))
+        )}
+      </div>
+    </div>;
+  }
   return <div ref={libraryElement} className={`project-library library-editor nle-bin-subpanel${dragging ? " import-dragging" : ""}`}
     onDragEnter={event => { if (event.dataTransfer.types.includes("Files")) { event.preventDefault(); setDragging(true); } }}
     onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
     onDragLeave={event => { const target = event.relatedTarget; if (!(target instanceof Node) || !event.currentTarget.contains(target)) setDragging(false); }}
     onDrop={event => { event.preventDefault(); setDragging(false); if (!disabled) accept(event.dataTransfer.files); }}>
-    <BinCategories current="import" choices={[{ id: "import", label: document.documentElement.lang.startsWith("en") ? "Project" : "本项目" }]}/>
+    <BinCategories
+      current="local"
+      onSelect={assetNavChoices.length > 1 ? handleSelectAssetNav : undefined}
+      choices={assetNavChoices}/>
     <div className="library-toolbar">
       <input ref={input} type="file" accept="image/*,audio/*,video/*,.cube,.ttf,.otf,.woff,.woff2,.json,.glb,.gltf" multiple hidden
         onChange={event => { accept(event.currentTarget.files); event.currentTarget.value = ""; }}/>
@@ -742,7 +981,7 @@ function Assets({
       }}/>}
     {dialog?.kind === "remove" && <AlertDialog.Root defaultOpen onOpenChangeComplete={open => { if (!open) setDialog(undefined); }}>
       <AlertDialog.Portal><AlertDialog.Backdrop className="studio-dialog-backdrop"/>
-        <AlertDialog.Popup className="studio-dialog modal">
+        <AlertDialog.Popup className="studio-dialog nle-editor-dialog">
           <AlertDialog.Title>删除{dialog.target.kind === "folder" ? "文件夹" : "素材"}</AlertDialog.Title>
           <AlertDialog.Description>
             {dialog.target.kind === "folder"
@@ -787,9 +1026,10 @@ export function StudioBin({
   readonly onEnsureGlobalAsset?: ((asset: StudioGlobalLibraryAsset) => void) | undefined;
   readonly onEjectComponent?: ((packageName: string) => void) | undefined;
 }) {
-  if (tab === "assets") return <Assets media={media} library={mediaLibrary} usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
+  if (tab === "assets") return <Assets media={media} library={mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey}
+    usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     onImport={onImportMedia} onEdit={onEditLibrary} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onApplyLut={onApplyLutAsset}
-    onPreview={onPreviewMedia} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag}/>;
+    onPreview={onPreviewMedia} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag} onEnsureAsset={onEnsureGlobalAsset}/>;
   if (tab === "audio") return <AudioBin media={media} catalogEntries={catalog.entries} globalLibrary={globalLibrary}
     usedMedia={usedMedia} ensuringKey={ensuringKey} disabled={disabled}
     onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onBeginMediaDrag={onBeginMediaDrag}
