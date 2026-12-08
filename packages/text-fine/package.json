@@ -1,6 +1,7 @@
 {
   "name": "@hypit/text-fine",
   "version": "0.1.0",
+  "private": true,
   "description": "Rich text and timed caption components for editable Hypit video projects",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

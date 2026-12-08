@@ -1,6 +1,7 @@
 {
   "name": "@hypit/application",
   "version": "0.1.0",
+  "private": true,
   "description": "ApplicationHost lifecycle, project registry and product session composition",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

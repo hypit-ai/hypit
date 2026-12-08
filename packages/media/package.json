@@ -1,6 +1,7 @@
 {
   "name": "@hypit/media",
   "version": "0.1.0",
+  "private": true,
   "description": "Execution-independent media inspection, selection and interpretation",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

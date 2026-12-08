@@ -1,6 +1,7 @@
 {
   "name": "@hypit/motion-fine",
   "version": "0.1.0",
+  "private": true,
   "description": "Baseline spatial styles, clip animations, pure-adjust effects, and transitions for Hypit",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

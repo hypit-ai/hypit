@@ -1,6 +1,7 @@
 {
   "name": "@hypit/render-local",
   "version": "0.1.0",
+  "private": true,
   "description": "Local picture rendering, Chromium WebCodecs zero-copy delivery, FFmpeg muxing, and media probing",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

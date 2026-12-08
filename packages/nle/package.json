@@ -1,6 +1,7 @@
 {
   "name": "@hypit/nle",
   "version": "0.1.0",
+  "private": true,
   "description": "Durable audiovisual composition and direct editing",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

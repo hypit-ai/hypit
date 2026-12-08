@@ -1,6 +1,7 @@
 {
   "name": "@hypit/script",
   "version": "0.1.0",
+  "private": true,
   "description": "Script authoring, caption projection and transcript binding",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

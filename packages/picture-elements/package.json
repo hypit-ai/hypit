@@ -1,6 +1,7 @@
 {
   "name": "@hypit/picture-elements",
   "version": "0.1.0",
+  "private": true,
   "description": "Editable geometry and stickers for Hypit picture tracks",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

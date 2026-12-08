@@ -1,6 +1,7 @@
 {
   "name": "@hypit/ranking-board",
   "version": "0.1.0",
+  "private": true,
   "description": "Official S-D tier ranking board component with configurable showcase fly-in motion and variable-length media entries",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

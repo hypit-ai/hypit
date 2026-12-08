@@ -1,6 +1,7 @@
 {
   "name": "@hypit/picture-program",
   "version": "0.1.0",
+  "private": true,
   "description": "Picture, audio, and video programme intermediate representations",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

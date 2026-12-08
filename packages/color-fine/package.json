@@ -1,6 +1,7 @@
 {
   "name": "@hypit/color-fine",
   "version": "0.1.0",
+  "private": true,
   "description": "Color grading, adjustment layer and LUT filter operators for Hypit",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

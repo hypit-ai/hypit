@@ -18,6 +18,7 @@ export function discoverDefaultHypitModuleBridge(): Record<string, string> {
   // Monorepo layout: packages/project/dist/node/packages.js -> packages/
   const monorepoPackages = resolve(here, "../../..");
   const candidates: readonly [string, string][] = [
+    ["@hypit/hypit/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
     ["@hypit/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
     ["@hypit/nle/sdk", join(monorepoPackages, "nle/dist/sdk/index.js")],
     ["@hypit/nle", join(monorepoPackages, "nle/dist/index.js")],
@@ -34,15 +35,35 @@ export function discoverDefaultHypitModuleBridge(): Record<string, string> {
   for (const [specifier, filePath] of candidates) {
     if (existsSync(filePath)) bridge[specifier] = filePath;
   }
+  const resolvers = [createRequire(import.meta.url), createRequire(resolve(process.cwd(), "package.json"))];
+  const tryResolve = (specifier: string): string | undefined => {
+    for (const req of resolvers) {
+      try { return req.resolve(specifier); } catch { /* try next resolver */ }
+    }
+    return undefined;
+  };
   if (bridge["@hypit/sdk"] === undefined) {
-    try {
-      const req = createRequire(resolve(process.cwd(), "package.json"));
-      const resolved = req.resolve("@hypit/nle/sdk");
+    const resolved = tryResolve("@hypit/hypit/sdk") ?? tryResolve("@hypit/nle/sdk");
+    if (resolved !== undefined) {
+      bridge["@hypit/hypit/sdk"] = resolved;
       bridge["@hypit/sdk"] = resolved;
       bridge["@hypit/nle/sdk"] = resolved;
-    } catch {
-      // Caller can provide explicit moduleBridge when running packaged.
     }
+  }
+  for (const specifier of [
+    "@hypit/nle",
+    "@hypit/nle/surface",
+    "@hypit/nle/delivery",
+    "@hypit/project",
+    "@hypit/media",
+    "@hypit/temporal",
+    "@hypit/temporal/algebra",
+    "@hypit/picture-program",
+    "@hypit/picture-program/audio",
+  ]) {
+    if (bridge[specifier] !== undefined) continue;
+    const resolved = tryResolve(specifier);
+    if (resolved !== undefined) bridge[specifier] = resolved;
   }
   return bridge;
 }

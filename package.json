@@ -17,6 +17,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./sdk": {
+      "hypit-source": "./src/sdk.ts",
+      "types": "./dist/sdk.d.ts",
+      "import": "./dist/sdk.js"
+    },
     "./application": {
       "hypit-source": "./src/application.ts",
       "types": "./dist/application.d.ts",

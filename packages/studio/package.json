@@ -1,6 +1,7 @@
 {
   "name": "@hypit/studio",
   "version": "0.1.0",
+  "private": true,
   "description": "Unified browser SPA for Hypit Home, Project Workspace (Canvas, Timeline, Comments) and Settings",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

@@ -1,6 +1,7 @@
 {
   "name": "@hypit/project",
   "version": "0.1.0",
+  "private": true,
   "description": "Project manifest, package environment and ProjectHost lifecycle",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

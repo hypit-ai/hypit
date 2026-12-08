@@ -1,6 +1,7 @@
 {
   "name": "@hypit/canvas",
   "version": "0.1.0",
+  "private": true,
   "description": "Project Canvas document and generation operations",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",

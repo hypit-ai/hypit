@@ -1,6 +1,7 @@
 {
   "name": "@hypit/execution",
   "version": "0.1.0",
+  "private": true,
   "description": "Recoverable AIGC Invocation and Publication contracts and local execution",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
