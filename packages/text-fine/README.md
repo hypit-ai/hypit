@@ -1,8 +1,11 @@
-# Fine Text
+# Fine Text & Captions
 
-`@hypit/text-fine` supplies the `fine` Picture component. Install and select it in the Project, and select its `text`
-catalog offering to add a Fine Text Item from Studio’s Text bin. SVML Items reference `@hypit/text-fine#fine`.
-The default `placement: { kind: "paragraph", align: "center" }` preserves authored line breaks, aligns each line
+`@hypit/text-fine` is a bundled official baseline package supplying two Picture components:
+
+- **`@hypit/text-fine#fine`** (`role: "text"`): rich typographic text with paragraph/flow/point/path placement, fills, strokes, glows, shadows, backdrops, and optional kinetic sequences.
+- **`@hypit/text-fine#caption`** (`role: "subtitle"`): word-timed highlighted captions sharing the same layout, paint, backdrop, and font stack engine, with a structured segment timing table in Studio's Inspector.
+
+The default `fine` `placement: { kind: "paragraph", align: "center" }` preserves authored line breaks, aligns each line
 within the width of the longest line and takes its height from the laid-out lines. The renderer measures this
 transparent Picture with the resolved fonts before NLE applies the Item’s Picture layout. Moving or scaling the
 Item acts on the measured Picture. A solid backdrop tied to the Composition belongs to a separate Picture Item.

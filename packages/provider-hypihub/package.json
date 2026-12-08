@@ -20,7 +20,6 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/script": "workspace:^0.1.0"
+    "@hypit/execution": "workspace:^0.1.0"
   }
 }

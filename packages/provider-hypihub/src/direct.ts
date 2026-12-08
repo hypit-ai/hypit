@@ -1,7 +1,6 @@
 import { transcriptResource, type Capability, type SpeechSynthesisRequest, type TranscriptionRequest, type VoiceCloneRequest,
   type VoiceDesignRequest } from "@hypit/execution/model";
 import { bindProviderEndpoint, type ProviderDirectContext, type ProviderEndpoint, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
-import { encodeTimedTranscript } from "@hypit/script/transcript";
 import { failed, record, rejectedSubmission, transient, type HypiHubClient, type HypiHubInputs } from "./client.js";
 import { verifyOffering, type HypiHubCard } from "./catalog.js";
 import { HypiHubHttpError } from "./errors.js";
@@ -9,7 +8,6 @@ import { HypiHubOAuthError } from "./oauth.js";
 import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
 import type { HypiHubProviderContext } from "./provider.js";
 import { toolParameters, toolVariant } from "./support.js";
-import { interpretTranscription, type TranscriptionResponse } from "./transcript.js";
 
 function audioMime(format: string | undefined): string {
   switch (format) {
@@ -124,7 +122,10 @@ function bindSpeech(provider: HypiHubProviderContext, capability: Capability<Spe
 }
 
 async function transcript(value: Record<string, unknown>, language: string | undefined, writer: ProviderOutputWriter): Promise<ProviderOutputs> {
-  const bytes = new TextEncoder().encode(encodeTimedTranscript(interpretTranscription(value as TranscriptionResponse, language)));
+  const normalized = language !== undefined && (typeof value.language !== "string" || value.language.trim().length === 0)
+    ? { ...value, language: language.trim().toLowerCase() }
+    : value;
+  const bytes = new TextEncoder().encode(JSON.stringify(normalized, null, 2) + "\n");
   await writer.writeResource("transcript", transcriptResource, { mediaType: "application/json", size: bytes.byteLength, bytes: [bytes] });
   return { status: "complete", values: { transcript: null } };
 }

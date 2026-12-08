@@ -19,7 +19,7 @@ App, CLI, Bench and project programs are explicit callers and projections of tho
 - A completed recoverable Invocation closes typed outputs and owned resources as a Publication.
 - A target owner accepts a Publication through an explicit adoption or materialization Action.
 - NLE owns tracks, items, direct edit time, effects and audiovisual delivery.
-- Scene, Media, semantic evidence, Script and Feedback each preserve their own authoring and evaluation
+- Scene, Media, semantic evidence and Feedback each preserve their own authoring and evaluation
   boundaries.
 - npm and the project lockfile own installed implementation versions.
 

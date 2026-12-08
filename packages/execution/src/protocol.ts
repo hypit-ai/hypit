@@ -50,7 +50,7 @@ export const transcriptResource = "transcript";
 
 const transcriptOutput: Readonly<Record<string, CapabilityOutput>> = {
   transcript: {
-    type: "@hypit/script/transcript",
+    type: "transcription.v1/transcript",
     read(value, resources: Readonly<Record<string, PublicationResource>>) {
       if (value !== null || Object.keys(resources).length !== 1 || resources[transcriptResource]?.mediaType !== "application/json") {
         throw new Error("Transcript output requires one named JSON resource.");

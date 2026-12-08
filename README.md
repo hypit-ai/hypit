@@ -17,7 +17,6 @@ TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + A
 
 - `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
 - `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and generalized Project Asset Service (`./asset/service`, indexing `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data).
-- `@hypit/script` — script documents, speech timing (`./timing`), and timed transcripts (`./transcript`).
 - `@hypit/execution` — data-driven Capability Catalog (JSON model descriptors), protocols (`./protocol`), durable Capability Invocations and Publications.
 - `@hypit/provider-hypihub` — HypiHub Provider Endpoint and credential integration.
 - `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` `ProjectComponentService` (`components/`), package environment, unified Error envelope, and project comments (`./comments`).
@@ -27,7 +26,7 @@ TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + A
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
 - `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), unified authoring SDK (`./sdk`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build and shared design tokens.
-- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine` — 4 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes, unified color grading (`grade` + LUT), and spatial styles / clip animations / pure-adjust effects / transitions.
+- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine` — 5 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes, unified color grading (`grade` + LUT), spatial styles / clip animations / pure-adjust effects / transitions, and audio fades / gain / tone filters / sidechain ducking / crossfade transitions.
 - `@hypit/ranking-board` — standalone official Global Library component package (`tier-board`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry (preserving `src/` for COW Eject).
 - `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
 

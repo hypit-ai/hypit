@@ -6,4 +6,3 @@ export * as nle from "@hypit/nle";
 export * as pictureProgram from "@hypit/picture-program";
 export * as project from "@hypit/project";
 export * as renderLocal from "@hypit/render-local";
-export * as script from "@hypit/script";

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hypitPackage as audioFinePackage } from "@hypit/audio-fine/hypit";
 import { hypitPackage as colorFinePackage } from "@hypit/color-fine/hypit";
 import { hypitPackage as motionFinePackage } from "@hypit/motion-fine/hypit";
 import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/hypit";
@@ -142,6 +143,7 @@ function bundledStandardLibrary(): readonly BundledNodeHypitPackage[] {
     { module: pictureElementsPackage, directory: resolveDir("@hypit/picture-elements/hypit") },
     { module: colorFinePackage, directory: resolveDir("@hypit/color-fine/hypit") },
     { module: motionFinePackage, directory: resolveDir("@hypit/motion-fine/hypit") },
+    { module: audioFinePackage, directory: resolveDir("@hypit/audio-fine/hypit") },
   ];
 }
 

@@ -350,7 +350,7 @@ one named Bus: the `audio` appearance's `bus`, else its Track's `audio-bus`, els
 ```xml
 <audio-bus id="dialogue" name="Dialogue" enabled="true" />
 <audio-bus id="music" name="Music" enabled="true" gain="0.5">
-  <process id="duck" package="@hypit/audio-effects" symbol="duck" enabled="true">
+  <process id="duck" package="@hypit/audio-fine" symbol="duck" enabled="true">
     <parameters>{"thresholdDb":-36,"ratio":10,"attackMs":30,"releaseMs":500}</parameters>
     <bus-input name="sidechain" bus="dialogue" />
   </process>
@@ -384,7 +384,7 @@ input to the processed, post-gain stem of another Bus in the same Composition, a
 </transition>
 
 <transition id="xfade" medium="audio" outgoing="voice-a" incoming="voice-b" duration="1/2"
-            package="@hypit/audio-effects" symbol="crossfade">
+            package="@hypit/audio-fine" symbol="crossfade">
   <parameters>{"curve":"equal-power"}</parameters>
 </transition>
 

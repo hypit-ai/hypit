@@ -49,7 +49,6 @@ const usage = `Usage: hypit <command> [options]
   execution submit|run accept --invocation-id <uuid>; run also accepts --to <path> [--adopt] [--output <name>] [--resource <name>] [--name <label>] [--project <directory>]
   execution inspect|wait|cancel|publication <invocation>
   execution resource <invocation> --output <name> --resource <name> --to <file>
-  transcript align <transcript.json|-> --words <words.json|-> --end <seconds> [--start <seconds>] --to <file>
   nle open|inspect|validate [file.svml] [--project <directory>] [--composition <id>]
   nle frame [file.svml] --at <seconds|f:frame,...> --to <file.png|dir> [--width <px>] [--height <px>] [--background <#rrggbb>]
   nle export [file.svml] --to <project-relative.mp4> [--profile <file>] [--renderer chromium]
@@ -73,15 +72,12 @@ const common = {
 function argumentsFor(raw: string[], group: string, action: string) {
   const options = {
     ...common,
-    ...(group !== "transcript" ? { "endpoint-file": { type: "string" } } as const : {}),
+    "endpoint-file": { type: "string" } as const,
     ...(group === "open" ? { "no-open": { type: "boolean" }, mode: { type: "string" } } as const : {}),
     ...(group === "context" ? { project: { type: "string" }, surface: { type: "string" } } as const : {}),
     ...(group === "inbox" ? { project: { type: "string" }, all: { type: "boolean" }, "claimed-by": { type: "string" } } as const : {}),
     ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
     ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
-    ...(group === "transcript" ? {
-      words: { type: "string" }, start: { type: "string" }, end: { type: "string" }, to: { type: "string" },
-    } as const : {}),
     ...(action === "start" ? { port: { type: "string" } } as const : {}),
     ...(group === "host" && action === "stop" ? { force: { type: "boolean" } } as const : {}),
     ...(group === "host" && action === "start" ? {
@@ -165,7 +161,6 @@ async function command(args: string[]): Promise<void> {
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
-    transcript: ["align"],
     nle: ["open", "inspect", "validate", "frame", "export"],
     canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
   };
@@ -186,7 +181,6 @@ async function command(args: string[]): Promise<void> {
     || (group === "component" && action !== "list")
     || (group === "comments" && !["list", "add"].includes(action))
     || (group === "project" && action !== "list")
-    || group === "transcript"
     || group === "execution" && !["start", "status", "capabilities"].includes(action);
   const takesNode = group === "canvas" && ["node", "history", "quote", "invoke", "adopt"].includes(action);
   if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
@@ -334,11 +328,6 @@ async function command(args: string[]): Promise<void> {
   process.once("SIGINT", interrupt);
   const { signal } = interruption;
   try {
-    if (group === "transcript") {
-      const { transcriptAlignCommand } = await import("./cli/transcript.js");
-      output(await transcriptAlignCommand(subject, text("words"), text("start"), text("end"), text("to"), signal));
-      return;
-    }
     if (group === "auth" || group === "execution") {
       const explicitExecutionEndpoint = text("execution-endpoint-file");
       const targetStandaloneExecution = explicitExecutionEndpoint !== undefined
