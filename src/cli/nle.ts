@@ -1,6 +1,6 @@
-import { realpath } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { resolveNodeProjectBoundary } from "@hypit/project/node";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { NleStudioActionRequest, NleStudioDeliveryActionObservation, NleStudioObservation } from "@hypit/nle/session/protocol";
 import type { LocalHostClient } from "./client.js";
@@ -17,18 +17,60 @@ function projectPath(root: string, path: string) {
   return child.split(sep).join("/");
 }
 
-export async function nleCommand(host: LocalHostClient, action: string, document: string, options: {
-  readonly project?: string; readonly to?: string; readonly profile?: string;
+function parseAtSpec(
+  raw: string,
+  editRate: { readonly numerator: number; readonly denominator: number },
+): number[] {
+  const tokens = raw.split(",").map(item => item.trim()).filter(Boolean);
+  if (tokens.length === 0) throw new CliUsageError("nle frame --at requires at least one time (seconds) or frame (f:<index>).");
+  const frames: number[] = [];
+  for (const token of tokens) {
+    if (/^f:/iu.test(token)) {
+      const value = Number(token.slice(2));
+      if (!Number.isSafeInteger(value) || value < 0) {
+        throw new CliUsageError(`Invalid frame specification ${token}. Use a non-negative integer like f:24.`);
+      }
+      frames.push(value);
+      continue;
+    }
+    const seconds = Number(token);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      throw new CliUsageError(`Invalid time specification ${token}. Use non-negative seconds like 1.5 or frame index like f:36.`);
+    }
+    frames.push(Math.max(0, Math.round((seconds * editRate.numerator) / editRate.denominator)));
+  }
+  return [...new Set(frames)].sort((a, b) => a - b);
+}
+
+export async function nleCommand(host: LocalHostClient, action: string, document: string | undefined, options: {
+  readonly project?: string;
+  readonly to?: string;
+  readonly profile?: string;
   readonly renderer?: string;
-  readonly noOpen?: boolean; readonly progress: boolean;
+  readonly composition?: string;
+  readonly at?: string;
+  readonly width?: string;
+  readonly height?: string;
+  readonly background?: string;
+  readonly noOpen?: boolean;
+  readonly progress: boolean;
 }, signal: AbortSignal): Promise<CliResult> {
-  const documentPath = await realpath(resolve(options.project ?? process.cwd(), document));
   const renderer = options.renderer;
   if (renderer !== undefined && renderer !== "chromium") {
     throw new CliUsageError("nle export --renderer must be chromium.");
   }
-  const root = options.project === undefined ? await projectRoot(dirname(documentPath)) : await realpath(options.project);
+  const explicitRoot = options.project === undefined ? undefined : await projectRoot(await realpath(resolve(options.project)));
+  let root: string;
+  let documentPath: string;
+  if (document === undefined) {
+    root = explicitRoot ?? await projectRoot(process.cwd());
+    documentPath = await realpath(resolve(root, "timeline.svml"));
+  } else {
+    documentPath = await realpath(resolve(explicitRoot ?? process.cwd(), document));
+    root = explicitRoot ?? await projectRoot(dirname(documentPath));
+  }
   const relativeDocument = projectPath(root, documentPath);
+
   if (action === "open") {
     const registered = await host.registerProject(root, signal);
     const route = `/projects/${encodeURIComponent(registered.id)}/timeline`;
@@ -39,6 +81,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       text: semanticUrl,
     };
   }
+
   const project = await host.openProject(root, signal);
   const { nleStudioProduct } = await import("@hypit/nle/session");
   let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
@@ -48,16 +91,120 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       method: "POST", body: { project: project.handle, product: nleStudioProduct, input, browser: false }, signal,
     });
     const routes = new URL("api/", session!.url).pathname;
+
+    if (action === "validate") {
+      const result = await host.request<{
+        readonly ok: boolean;
+        readonly document: string;
+        readonly revision: number;
+        readonly dirty: boolean;
+        readonly composition: string;
+        readonly canvas: { readonly width: number; readonly height: number };
+        readonly editRate: { readonly numerator: number; readonly denominator: number };
+        readonly tracks: number;
+        readonly items: number;
+        readonly transitions: number;
+        readonly durationSeconds: number;
+        readonly totalFrames: number;
+        readonly diagnostics: readonly { readonly owner: string; readonly message: string; readonly path?: string }[];
+      }>(routes + "validate", {
+        method: "POST",
+        body: options.composition === undefined ? {} : { composition: options.composition },
+        signal,
+      });
+      const fps = Number((result.editRate.numerator / result.editRate.denominator).toFixed(3));
+      const summary = `${result.ok ? "VALID" : "INVALID"} ${result.document} (${result.composition})`
+        + ` · ${result.canvas.width}x${result.canvas.height} @ ${fps}fps`
+        + ` · ${result.tracks} tracks · ${result.items} items · ${result.transitions} transitions`
+        + ` · ${result.durationSeconds.toFixed(2)}s (${result.totalFrames} frames)`;
+      const diagLines = result.diagnostics.map(d => `ERROR [${d.owner}]${d.path ? ` (${d.path})` : ""}: ${d.message}`);
+      return {
+        value: result,
+        text: [summary, ...diagLines].join("\n"),
+        failed: !result.ok,
+      };
+    }
+
     const observation = await host.request<NleStudioObservation>(routes + "observe", {
       method: "POST", body: { kind: "open" }, signal,
     });
     if (observation.kind !== "open") throw new Error("NLE Host returned an unexpected observation.");
     const { value } = observation;
+
     if (action === "inspect") {
-      const { project, status, timeline } = value;
-      return { value: { project, status, timeline }, text: `${project.document}  revision ${status.projectRevision}`
-        + (status.projectDirty ? " (unsaved)" : "") + `\n${timeline.scene.tracks.length} tracks · ${timeline.scene.programmeEndFrame} frames` };
+      const { project: proj, status, timeline } = value;
+      return {
+        value: { project: proj, status, timeline },
+        text: `${proj.document}  revision ${status.projectRevision}`
+          + (status.projectDirty ? " (unsaved)" : "")
+          + `\n${timeline.scene.tracks.length} tracks · ${timeline.scene.programmeEndFrame} frames`,
+      };
     }
+
+    if (action === "frame") {
+      if (options.at === undefined) throw new CliUsageError("nle frame requires --at <seconds|f:frame,...>.");
+      if (options.to === undefined) throw new CliUsageError("nle frame requires --to <output.png|directory>.");
+      const frames = parseAtSpec(options.at, value.timeline.scene.editRate);
+      const width = options.width === undefined ? undefined : Number(options.width);
+      const height = options.height === undefined ? undefined : Number(options.height);
+      if (width !== undefined && (!Number.isSafeInteger(width) || width < 2)) throw new CliUsageError("nle frame --width must be an integer >= 2.");
+      if (height !== undefined && (!Number.isSafeInteger(height) || height < 2)) throw new CliUsageError("nle frame --height must be an integer >= 2.");
+      const rendered = await host.request<{
+        readonly document: string;
+        readonly revision: number;
+        readonly composition: string;
+        readonly width: number;
+        readonly height: number;
+        readonly editRate: { readonly numerator: number; readonly denominator: number };
+        readonly frames: readonly {
+          readonly frame: number;
+          readonly seconds: number;
+          readonly bytes: number;
+          readonly pngBase64: string;
+        }[];
+      }>(routes + "frames", {
+        method: "POST",
+        body: {
+          frames,
+          ...(options.composition === undefined ? {} : { composition: options.composition }),
+          ...(width === undefined ? {} : { width }),
+          ...(height === undefined ? {} : { height }),
+          ...(options.background === undefined ? {} : { background: options.background }),
+        },
+        signal,
+      });
+      const destination = resolve(options.to);
+      const singlePngFile = rendered.frames.length === 1 && destination.toLowerCase().endsWith(".png");
+      await mkdir(singlePngFile ? dirname(destination) : destination, { recursive: true });
+      const written: Array<{ readonly frame: number; readonly seconds: number; readonly path: string; readonly width: number; readonly height: number; readonly bytes: number }> = [];
+      for (const item of rendered.frames) {
+        const outPath = singlePngFile
+          ? destination
+          : join(destination, `frame-${String(item.frame).padStart(6, "0")}.png`);
+        await writeFile(outPath, Buffer.from(item.pngBase64, "base64"));
+        written.push({
+          frame: item.frame,
+          seconds: Number(item.seconds.toFixed(4)),
+          path: outPath,
+          width: rendered.width,
+          height: rendered.height,
+          bytes: item.bytes,
+        });
+      }
+      return {
+        value: {
+          document: rendered.document,
+          composition: rendered.composition,
+          revision: rendered.revision,
+          width: rendered.width,
+          height: rendered.height,
+          frames: written,
+        },
+        text: written.map(item =>
+          `frame ${item.frame} (${item.seconds.toFixed(2)}s) -> ${item.path}  (${item.width}x${item.height} · ${item.bytes} bytes)`).join("\n"),
+      };
+    }
+
     if (options.to === undefined) throw new CliUsageError("nle export requires --to.");
     const { width, height } = value.canvas.canvas;
     const profile = options.profile === undefined ? {

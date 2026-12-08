@@ -27,8 +27,10 @@ import {
   type ProjectWorkspaceMode,
 } from "@hypit/project";
 import { readNodeProjectManifest, writeNodeProjectManifest, type NodeProjectHost } from "@hypit/project/node";
+import { openNodeFeedback } from "@hypit/project/comments/node";
 import { serveApplicationEventStream } from "./event-stream.js";
 import type { NodeGlobalLibrary } from "./library.js";
+import { importProjectAssetFile, inspectProjectAsset, inspectProjectComponents } from "./project-inspect.js";
 import { materializeProjectTemplate } from "./templates.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
@@ -1077,6 +1079,146 @@ export class NodeApplicationServer {
       await writeNodeProjectManifest(entry.root, updated);
       this.application.notifyProjectsChanged(projectId);
       sendJson(response, 200, { id: projectId, name: updated.name, manifest: updated });
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const catalog = refresh ? await lease.host.assets.refresh() : await lease.host.assets.observe();
+        const kindFilter = url.searchParams.get("kind")?.trim();
+        const entries = kindFilter
+          ? catalog.entries.filter(item => item.state !== "invalid" && item.kind === kindFilter)
+          : catalog.entries;
+        sendJson(response, 200, {
+          id: projectId,
+          root: lease.host.boundary.root,
+          generation: catalog.generation,
+          entries,
+        });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/inspect" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const assetPath = url.searchParams.get("path")?.trim();
+      if (!assetPath) {
+        fail(response, "invalid-request", "invalid-asset-path", "Asset inspect requires a path query parameter.");
+        return true;
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const inspected = await inspectProjectAsset(lease.host, assetPath);
+        sendJson(response, 200, {
+          id: projectId,
+          root: lease.host.boundary.root,
+          ...inspected,
+        });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/import" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Asset import request");
+      if (typeof body.sourcePath !== "string" || body.sourcePath.trim().length === 0) {
+        throw new Error("Asset import requires sourcePath.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const imported = await importProjectAssetFile(nodeHost, {
+          sourcePath: body.sourcePath.trim(),
+          ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
+          ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
+          ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
+          ...(body.link === true ? { link: true } : {}),
+        });
+        sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "components" && rest === "" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+        const role = url.searchParams.get("role")?.trim() || undefined;
+        const rawScope = url.searchParams.get("scope")?.trim();
+        const scope = rawScope === "local" || rawScope === "official" ? rawScope : "all";
+        const query = url.searchParams.get("symbol")?.trim() || undefined;
+        const locale = url.searchParams.get("locale")?.trim() || undefined;
+        const inspected = await inspectProjectComponents(nodeHost, {
+          refresh,
+          scope,
+          ...(role === undefined ? {} : { role }),
+          ...(query === undefined ? {} : { query }),
+          ...(locale === undefined ? {} : { locale }),
+        });
+        sendJson(response, 200, { id: projectId, ...inspected });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "comments" && rest === "" && (request.method === "GET" || request.method === "POST")) {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const feedback = await openNodeFeedback(lease.host);
+        try {
+          if (request.method === "GET") {
+            const doc = url.searchParams.get("document")?.trim() || undefined;
+            const comp = url.searchParams.get("composition")?.trim() || undefined;
+            const status = url.searchParams.get("status")?.trim() || "all";
+            let comments = doc !== undefined && comp !== undefined
+              ? feedback.service.observe({ document: doc, composition: comp })
+              : feedback.service.observeAll();
+            if (doc !== undefined) comments = comments.filter(c => c.document === doc);
+            if (comp !== undefined) comments = comments.filter(c => c.composition === comp);
+            if (status === "open") comments = comments.filter(c => !c.resolved);
+            else if (status === "resolved") comments = comments.filter(c => c.resolved);
+            sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, comments });
+          } else {
+            const body = record(await jsonBody(request), "Project comments edit request");
+            const document = typeof body.document === "string" && body.document.trim().length > 0 ? body.document.trim() : "timeline.svml";
+            const composition = typeof body.composition === "string" && body.composition.trim().length > 0 ? body.composition.trim() : "main";
+            const comments = await feedback.service.edit({ document, composition }, body.edit);
+            sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, document, composition, comments });
+          }
+        } finally {
+          feedback.close();
+        }
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
       return true;
     }
 

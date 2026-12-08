@@ -11,8 +11,11 @@ import {
 import { ExecutionHostError, NodeExecutionHostClient } from "@hypit/execution/node";
 import { defaultProjectWorkspaceMode, exitStatus, hypitError, type ProjectWorkspaceMode } from "@hypit/project";
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
+import { assetCommand } from "./cli/asset.js";
 import { canvasCommand } from "./cli/canvas.js";
-import { LocalHostError, connectLocalHost, stopLocalHost } from "./cli/client.js";
+import { LocalHostError, connectLocalHost, stopLocalHost, type LocalHostClient } from "./cli/client.js";
+import { commentsCommand } from "./cli/comments.js";
+import { componentCommand } from "./cli/component.js";
 import { authCommand, executionCommand } from "./cli/execution.js";
 import { CliUsageError, type CliResult } from "./cli/io.js";
 import { nleCommand, projectRoot } from "./cli/nle.js";
@@ -28,24 +31,35 @@ const usage = `Usage: hypit <command> [options]
   project create <name> [--dir <parent>] [--root <directory>]
   project init [directory] [--name <name>]
   project inspect [directory]
+  asset list [--project <directory>] [--kind <kind>]
+  asset inspect <asset-path> [--project <directory>]
+  asset import <source-file> [--to <assets-path>] [--name <label>] [--link] [--project <directory>]
+  component list [--project <directory>] [--role <role>] [--scope all|local|official]
+  component inspect <package#symbol> [--project <directory>]
+  component check [<slug>] [--project <directory>]
+  component eject <package[#symbol]> [--as <slug>] [--project <directory>]
+  comments list [--status open|resolved|all] [--document <file.svml>] [--composition <id>] [--project <directory>]
+  comments add --at <seconds> --text <message> [--document <file.svml>] [--composition <id>] [--project <directory>]
+  comments resolve|reopen|remove <comment-id> [--text <message>] [--project <directory>]
   auth status|login|logout [--environment <id>]
   execution start|status
   execution start accepts --data-root <directory>
   execution capabilities|doctor [capability]
-  execution quote|submit <capability> --input <file|-> [--resources <file>]
-  execution submit accepts --invocation-id <uuid>
+  execution quote|submit|run <capability> --input <file|-> [--resources <file>]
+  execution submit|run accept --invocation-id <uuid>; run also accepts --to <path> [--adopt] [--output <name>] [--resource <name>] [--name <label>] [--project <directory>]
   execution inspect|wait|cancel|publication <invocation>
   execution resource <invocation> --output <name> --resource <name> --to <file>
   transcript align <transcript.json|-> --words <words.json|-> --end <seconds> [--start <seconds>] --to <file>
-  nle open|inspect <file.svml> [--project <directory>]
-  nle export <file.svml> --to <project-relative.mp4> [--profile <file>] [--renderer chromium]
+  nle open|inspect|validate [file.svml] [--project <directory>] [--composition <id>]
+  nle frame [file.svml] --at <seconds|f:frame,...> --to <file.png|dir> [--width <px>] [--height <px>] [--background <#rrggbb>]
+  nle export [file.svml] --to <project-relative.mp4> [--profile <file>] [--renderer chromium]
   canvas create <file.canvas.json> --name <name>
-  canvas open|inspect|catalog <file.canvas.json> [--project <directory>]
-  canvas node|history <file.canvas.json> <node>
-  canvas apply <file.canvas.json> --input <file|->
-  canvas quote|invoke <file.canvas.json> <node> [--environment <id>] [--endpoint <id>]
+  canvas open|inspect|catalog [file.canvas.json] [--project <directory>]
+  canvas node|history [file.canvas.json] <node>
+  canvas apply [file.canvas.json] --input <file|->
+  canvas quote|invoke [file.canvas.json] <node> [--environment <id>] [--endpoint <id>]
   canvas invoke also requires --if-revision <revision> and accepts --invocation-id <uuid>
-  canvas adopt <file.canvas.json> <node> --input <file|->
+  canvas adopt [file.canvas.json] <node> --input <file|->
 
 Use --json for structured output and --endpoint-file for an explicitly selected local Host.
 Use --help or --version without starting the Host.
@@ -86,11 +100,23 @@ function argumentsFor(raw: string[], group: string, action: string) {
     } as const : {}),
     ...(group === "execution" || group === "auth" || group === "canvas" && ["quote", "invoke"].includes(action) ? { environment: { type: "string" } } as const : {}),
     ...(group === "auth" && action === "login" ? { manual: { type: "boolean" }, "no-open": { type: "boolean" } } as const : {}),
-    ...(group === "nle" || group === "canvas" ? { project: { type: "string" } } as const : {}),
-    ...(group === "execution" && ["quote", "submit"].includes(action) ? {
+    ...(group === "nle" || group === "canvas" || group === "asset" || group === "component" || group === "comments" || (group === "execution" && action === "run") ? { project: { type: "string" } } as const : {}),
+    ...(group === "comments" && action === "list" ? { status: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
+    ...(group === "comments" && action === "add" ? { at: { type: "string" }, text: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
+    ...(group === "comments" && (action === "resolve" || action === "reopen") ? { text: { type: "string" } } as const : {}),
+    ...(group === "asset" && action === "list" ? { kind: { type: "string" } } as const : {}),
+    ...(group === "asset" && action === "import" ? {
+      to: { type: "string" }, name: { type: "string" }, folder: { type: "string" }, link: { type: "boolean" },
+    } as const : {}),
+    ...(group === "component" && action === "list" ? { role: { type: "string" }, scope: { type: "string" } } as const : {}),
+    ...(group === "component" && action === "eject" ? { as: { type: "string" } } as const : {}),
+    ...(group === "execution" && ["quote", "submit", "run"].includes(action) ? {
       endpoint: { type: "string" }, input: { type: "string" }, resources: { type: "string" },
     } as const : {}),
-    ...(group === "execution" && action === "submit" ? { "invocation-id": { type: "string" } } as const : {}),
+    ...(group === "execution" && ["submit", "run"].includes(action) ? { "invocation-id": { type: "string" } } as const : {}),
+    ...(group === "execution" && action === "run" ? {
+      output: { type: "string" }, resource: { type: "string" }, to: { type: "string" }, adopt: { type: "boolean" }, name: { type: "string" },
+    } as const : {}),
     ...(group === "execution" && action === "resource" ? { output: { type: "string" }, resource: { type: "string" }, to: { type: "string" } } as const : {}),
     ...((group === "nle" || group === "canvas") && action === "open" ? { "no-open": { type: "boolean" } } as const : {}),
     ...(group === "canvas" && action === "create" ? { name: { type: "string" } } as const : {}),
@@ -98,6 +124,10 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
+    ...(group === "nle" && ["validate", "frame"].includes(action) ? { composition: { type: "string" } } as const : {}),
+    ...(group === "nle" && action === "frame" ? {
+      at: { type: "string" }, to: { type: "string" }, width: { type: "string" }, height: { type: "string" }, background: { type: "string" },
+    } as const : {}),
     ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" } } as const : {}),
   };
   return parseArgs({ args: raw, options, allowPositionals: true, strict: true });
@@ -130,10 +160,13 @@ async function command(args: string[]): Promise<void> {
     inbox: ["list", "claim", "dismiss"],
     host: ["start", "status", "stop"],
     project: ["list", "create", "init", "inspect"],
+    asset: ["list", "inspect", "import"],
+    component: ["list", "inspect", "check", "eject"],
+    comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
-    execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "resource"],
+    execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
     transcript: ["align"],
-    nle: ["open", "inspect", "export"],
+    nle: ["open", "inspect", "validate", "frame", "export"],
     canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
@@ -149,12 +182,15 @@ async function command(args: string[]): Promise<void> {
     || (group === "inbox" && (action === "claim" || action === "dismiss"))
     || group === "canvas"
     || group === "nle"
+    || (group === "asset" && action !== "list")
+    || (group === "component" && action !== "list")
+    || (group === "comments" && !["list", "add"].includes(action))
     || (group === "project" && action !== "list")
     || group === "transcript"
     || group === "execution" && !["start", "status", "capabilities"].includes(action);
   const takesNode = group === "canvas" && ["node", "history", "quote", "invoke", "adopt"].includes(action);
   if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
-  if ((group === "nle" || group === "canvas") && subject === undefined) throw new CliUsageError(group + " requires a document path.");
+  if (group === "canvas" && action === "create" && subject === undefined) throw new CliUsageError("canvas create requires a document path.");
   if (group === "inbox" && (action === "claim" || action === "dismiss") && subject === undefined) {
     throw new CliUsageError(`inbox ${action} requires a handoff id.`);
   }
@@ -308,6 +344,7 @@ async function command(args: string[]): Promise<void> {
       const targetStandaloneExecution = explicitExecutionEndpoint !== undefined
         || (endpoint.path !== undefined && await readLocalServiceEndpoint("execution", endpoint) !== undefined);
       let host: NodeExecutionHostClient;
+      let localHost: LocalHostClient | undefined;
       if (targetStandaloneExecution) {
         const { connectLocalExecution } = await import("./local-execution.js");
         host = await connectLocalExecution(
@@ -315,7 +352,7 @@ async function command(args: string[]): Promise<void> {
           signal,
         );
       } else {
-        const localHost = await connectLocalHost(endpoint, signal);
+        localHost = await connectLocalHost(endpoint, signal);
         host = new NodeExecutionHostClient({
           origin: localHost.endpoint.origin,
           token: localHost.endpoint.token,
@@ -325,13 +362,15 @@ async function command(args: string[]): Promise<void> {
       if (group === "auth") {
         output(await authCommand(host, action, { ...environmentOption, manual: values.manual === true, noOpen: values["no-open"] === true }, signal));
       } else {
-        const picked = (["endpoint", "input", "resources", "output", "resource", "to"] as const).flatMap(name => {
+        const picked = (["endpoint", "input", "resources", "output", "resource", "to", "project", "name"] as const).flatMap(name => {
           const value = text(name);
           return value === undefined ? [] : [[name, value] as const];
         });
         const invocation = text("invocation-id");
         output(await executionCommand(host, action, subject, {
           ...Object.fromEntries(picked), ...environmentOption, progress: !values.json && process.stderr.isTTY === true,
+          adopt: values.adopt === true,
+          ...(localHost === undefined ? {} : { localHost }),
           ...(invocation === undefined ? {} : { invocation }),
         }, signal));
       }
@@ -433,9 +472,12 @@ async function command(args: string[]): Promise<void> {
       const expectedRevision = text("if-revision");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
-      output(await canvasCommand(host, action, subject!, {
+      const singleNodeShorthand = takesNode && subject !== undefined && canvasNode === undefined && !subject.toLowerCase().endsWith(".json");
+      const canvasDoc = singleNodeShorthand ? undefined : subject;
+      const nodeId = singleNodeShorthand ? subject : canvasNode;
+      output(await canvasCommand(host, action, canvasDoc, {
         ...project, ...environmentOption, noOpen: values["no-open"] === true,
-        ...(canvasNode === undefined ? {} : { node: canvasNode }),
+        ...(nodeId === undefined ? {} : { node: nodeId }),
         ...(name === undefined ? {} : { name }),
         ...(input === undefined ? {} : { input }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
@@ -446,12 +488,59 @@ async function command(args: string[]): Promise<void> {
       const to = text("to");
       const profile = text("profile");
       const renderer = text("renderer");
-      output(await nleCommand(host, action, subject!, {
+      const composition = text("composition");
+      const at = text("at");
+      const width = text("width");
+      const height = text("height");
+      const background = text("background");
+      output(await nleCommand(host, action, subject, {
         ...project, progress: !values.json && process.stderr.isTTY === true,
         ...(to === undefined ? {} : { to }),
         ...(profile === undefined ? {} : { profile }),
         ...(renderer === undefined ? {} : { renderer }),
+        ...(composition === undefined ? {} : { composition }),
+        ...(at === undefined ? {} : { at }),
+        ...(width === undefined ? {} : { width }),
+        ...(height === undefined ? {} : { height }),
+        ...(background === undefined ? {} : { background }),
         noOpen: values["no-open"] === true,
+      }, signal));
+    } else if (group === "asset") {
+      const kind = text("kind");
+      const to = text("to");
+      const name = text("name");
+      const folder = text("folder");
+      output(await assetCommand(host, action, subject, {
+        ...project,
+        ...(kind === undefined ? {} : { kind }),
+        ...(to === undefined ? {} : { to }),
+        ...(name === undefined ? {} : { name }),
+        ...(folder === undefined ? {} : { folder }),
+        link: values.link === true,
+      }, signal));
+    } else if (group === "component") {
+      const role = text("role");
+      const scope = text("scope");
+      const as = text("as");
+      output(await componentCommand(host, action, subject, {
+        ...project,
+        ...(role === undefined ? {} : { role }),
+        ...(scope === undefined ? {} : { scope }),
+        ...(as === undefined ? {} : { as }),
+      }, signal));
+    } else if (group === "comments") {
+      const status = text("status");
+      const document = text("document");
+      const composition = text("composition");
+      const at = text("at");
+      const message = text("text");
+      output(await commentsCommand(host, action, subject, {
+        ...project,
+        ...(status === undefined ? {} : { status }),
+        ...(document === undefined ? {} : { document }),
+        ...(composition === undefined ? {} : { composition }),
+        ...(at === undefined ? {} : { at }),
+        ...(message === undefined ? {} : { text: message }),
       }, signal));
     } else if (group === "project") {
       if (action === "list") {

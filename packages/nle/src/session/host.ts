@@ -17,6 +17,7 @@ import {
 } from "@hypit/render-local/media";
 import {
   openNleDeliveryService,
+  prepareNleCompilation,
   type NleDeliveryActionHandle,
   type NleDeliveryActionObservation,
   type NleDeliveryService,
@@ -28,6 +29,7 @@ import {
   createComponentMaterialization,
   createCompositionMaterialization,
   createMediaAssetMaterialization,
+  findNleComposition,
   isNlePicturePresent,
   indexNleComposition,
   indexNleProject,
@@ -212,6 +214,7 @@ export class NleStudioProductSession {
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
   readonly #autoSave: NleAutoSaveLease | undefined;
+  readonly #frameExecutor: HtmlFrameExecutor | undefined;
   #packages: NleStudioPackageBridge;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
@@ -271,6 +274,7 @@ export class NleStudioProductSession {
     this.#editing = value.editing;
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
+    this.#frameExecutor = value.frameExecutor;
     this.#packages = value.packages;
     this.programme = value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
@@ -402,6 +406,144 @@ export class NleStudioProductSession {
 
   #assertOpen(): void {
     if (this.closed.aborted) throw new Error("NLE Studio Product Session is closed.");
+  }
+
+  async validate(options: { readonly composition?: string; readonly signal?: AbortSignal } = {}) {
+    this.#assertOpen();
+    await Promise.all([
+      this.#project.components?.refresh(),
+      this.#project.assets.refresh(),
+    ]);
+    const snapshot = this.#projectLease.service.snapshot();
+    const compositionId = options.composition ?? this.#editing.activeComposition;
+    const composition = findNleComposition(snapshot.project, compositionId);
+    const rate = snapshot.project.editRate;
+    const duration = nleCompositionDuration(snapshot.project, composition);
+    const durationRational = exactTemporalRational(duration);
+    const durationSeconds = Number(durationRational.numerator) / Number(durationRational.denominator);
+    const totalFrames = Number((durationRational.numerator * BigInt(rate.numerator) + durationRational.denominator * BigInt(rate.denominator) - 1n)
+      / (durationRational.denominator * BigInt(rate.denominator)));
+    const diagnostics: Array<{ readonly owner: string; readonly message: string; readonly path?: string }> = [];
+    for (const diag of this.#project.components?.diagnostics() ?? []) {
+      diagnostics.push({ owner: "components", message: diag.message, path: diag.path });
+    }
+    const signal = options.signal ?? AbortSignal.timeout(30_000);
+    try {
+      const compilation = await prepareNleCompilation({
+        host: this.#project,
+        document: this.#projectDocument,
+        snapshot: snapshot.project,
+        composition: composition.id,
+        signal,
+        measurePictures: this.programme?.measurePictures ?? this.#frameExecutor?.measurePictures?.bind(this.#frameExecutor),
+      });
+      if (totalFrames > 0) {
+        compilation.compilePicture({
+          frameRate: rate,
+          frames: [0],
+          canvas: { width: composition.canvas.width, height: composition.canvas.height, background: "#000000" },
+        });
+      }
+    } catch (error) {
+      diagnostics.push({
+        owner: "nle",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    const itemCount = composition.tracks.reduce((sum, track) => sum + track.items.length, 0);
+    return {
+      ok: diagnostics.length === 0,
+      document: this.#projectDocument,
+      revision: snapshot.revision,
+      dirty: snapshot.dirty,
+      composition: composition.id,
+      canvas: composition.canvas,
+      editRate: rate,
+      tracks: composition.tracks.length,
+      items: itemCount,
+      transitions: composition.transitions.length,
+      durationSeconds,
+      totalFrames,
+      diagnostics,
+    };
+  }
+
+  async renderFrames(options: {
+    readonly frames: readonly number[];
+    readonly composition?: string;
+    readonly width?: number;
+    readonly height?: number;
+    readonly background?: string;
+    readonly alpha?: "opaque" | "straight";
+    readonly signal?: AbortSignal;
+  }) {
+    this.#assertOpen();
+    if (this.#frameExecutor?.openCapture === undefined) {
+      throw new Error("Picture frame capture is unavailable on this Host.");
+    }
+    const uniqueFrames = [...new Set(options.frames)].sort((a, b) => a - b);
+    if (uniqueFrames.length === 0 || uniqueFrames.length > 64) {
+      throw new Error("Frame capture requires between 1 and 64 frames per request.");
+    }
+    for (const frame of uniqueFrames) {
+      if (!Number.isSafeInteger(frame) || frame < 0) {
+        throw new Error(`Invalid frame index ${frame}.`);
+      }
+    }
+    await Promise.all([
+      this.#project.components?.refresh(),
+      this.#project.assets.refresh(),
+    ]);
+    const snapshot = this.#projectLease.service.snapshot();
+    const compositionId = options.composition ?? this.#editing.activeComposition;
+    const composition = findNleComposition(snapshot.project, compositionId);
+    const rate = snapshot.project.editRate;
+    const width = options.width ?? composition.canvas.width;
+    const height = options.height ?? composition.canvas.height;
+    const background = options.background ?? "#000000";
+    const alpha = options.alpha ?? "opaque";
+    const signal = options.signal ?? AbortSignal.timeout(120_000);
+    const compilation = await prepareNleCompilation({
+      host: this.#project,
+      document: this.#projectDocument,
+      snapshot: snapshot.project,
+      composition: composition.id,
+      pictureOnly: true,
+      signal,
+      measurePictures: this.programme?.measurePictures ?? this.#frameExecutor.measurePictures?.bind(this.#frameExecutor),
+    });
+    const program = compilation.compilePicture({
+      frameRate: rate,
+      frames: uniqueFrames,
+      canvas: { width, height, background, alpha },
+    });
+    const capture = await this.#frameExecutor.openCapture({ program, picture: { alpha } }, signal);
+    try {
+      const ordinals = uniqueFrames.map((_, index) => index);
+      const images = await capture.captureFrames(ordinals, signal);
+      if (images.length !== uniqueFrames.length) {
+        throw new Error("Frame capture returned an incomplete batch.");
+      }
+      return {
+        document: this.#projectDocument,
+        revision: snapshot.revision,
+        composition: composition.id,
+        width,
+        height,
+        editRate: rate,
+        frames: uniqueFrames.map((frame, index) => {
+          const bytes = images[index]!;
+          return {
+            frame,
+            seconds: (frame * rate.denominator) / rate.numerator,
+            bytes: bytes.byteLength,
+            pngBase64: Buffer.from(bytes).toString("base64"),
+          };
+        }),
+      };
+    } finally {
+      await capture.close().catch(() => undefined);
+    }
   }
 
   async reviewComments(composition: string, edit?: unknown) {

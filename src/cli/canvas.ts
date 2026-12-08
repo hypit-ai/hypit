@@ -30,20 +30,23 @@ async function existingParent(path: string): Promise<string> {
 }
 
 export async function canvasCommand(
-  host: LocalHostClient, action: string, document: string, options: Options, signal: AbortSignal,
+  host: LocalHostClient, action: string, document: string | undefined, options: Options, signal: AbortSignal,
 ): Promise<CliResult> {
   if (action === "create" && options.name === undefined) throw new CliUsageError("canvas create requires --name.");
+  if (action === "create" && document === undefined) throw new CliUsageError("canvas create requires a document path.");
   if (["history", "node", "quote", "invoke", "adopt"].includes(action) && options.node === undefined) {
-    throw new CliUsageError("canvas " + action + " requires a node ID after the document.");
+    throw new CliUsageError("canvas " + action + " requires a node ID.");
   }
   if (["apply", "adopt"].includes(action) && options.input === undefined) throw new CliUsageError("canvas " + action + " requires --input.");
   if (action === "invoke" && options.expectedRevision === undefined) throw new CliUsageError("canvas invoke requires --if-revision.");
 
-  const candidate = resolve(options.project ?? process.cwd(), document);
-  const parent = await existingParent(dirname(candidate));
-  const absolute = action === "create" ? resolve(await realpath(parent), relative(parent, candidate)) : await realpath(candidate);
-  const root = options.project === undefined
-    ? await projectRoot(action === "create" ? parent : dirname(absolute)) : await realpath(options.project);
+  const explicitRoot = options.project === undefined ? undefined : await projectRoot(await realpath(resolve(options.project)));
+  const resolvedDoc = document === undefined
+    ? resolve(explicitRoot ?? await projectRoot(process.cwd()), "canvas.json")
+    : resolve(explicitRoot ?? process.cwd(), document);
+  const parent = await existingParent(dirname(resolvedDoc));
+  const absolute = action === "create" ? resolve(await realpath(parent), relative(parent, resolvedDoc)) : await realpath(resolvedDoc);
+  const root = explicitRoot ?? await projectRoot(action === "create" ? parent : dirname(absolute));
   const local = relative(root, absolute);
   if (local === "" || local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) {
     throw new CliUsageError("Choose a Canvas inside the selected Project Boundary.");

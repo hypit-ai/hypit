@@ -865,6 +865,49 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         sendJson(response, 200, await studio.reload());
         return true;
       }
+      if (request.method === "POST" && pathname === "/api/validate") {
+        const raw = await jsonBody(request).catch(() => ({}));
+        const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+          ? raw as { readonly composition?: unknown }
+          : {};
+        sendJson(response, 200, await studio.validate({
+          ...(typeof body.composition === "string" && body.composition.trim().length > 0 ? { composition: body.composition.trim() } : {}),
+          signal,
+        }));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/frames") {
+        const body = record(await jsonBody(request), "NLE frame capture request");
+        if (!Array.isArray(body.frames) || !body.frames.every(frame => typeof frame === "number" && Number.isSafeInteger(frame) && frame >= 0)) {
+          throw new Error("NLE frame capture requires an array of non-negative integer frame indices.");
+        }
+        const width = body.width === undefined ? undefined : body.width;
+        const height = body.height === undefined ? undefined : body.height;
+        if (width !== undefined && (typeof width !== "number" || !Number.isSafeInteger(width) || width < 2)) {
+          throw new Error("Frame width must be an integer >= 2.");
+        }
+        if (height !== undefined && (typeof height !== "number" || !Number.isSafeInteger(height) || height < 2)) {
+          throw new Error("Frame height must be an integer >= 2.");
+        }
+        const background = body.background === undefined ? undefined : body.background;
+        if (background !== undefined && (typeof background !== "string" || !/^#[a-f0-9]{6}$/iu.test(background))) {
+          throw new Error("Frame background must be a 6-digit hex color like #000000.");
+        }
+        const alpha = body.alpha === undefined ? undefined : body.alpha;
+        if (alpha !== undefined && alpha !== "opaque" && alpha !== "straight") {
+          throw new Error("Frame alpha must be opaque or straight.");
+        }
+        sendJson(response, 200, await studio.renderFrames({
+          frames: body.frames as readonly number[],
+          ...(typeof body.composition === "string" && body.composition.trim().length > 0 ? { composition: body.composition.trim() } : {}),
+          ...(width === undefined ? {} : { width: width as number }),
+          ...(height === undefined ? {} : { height: height as number }),
+          ...(background === undefined ? {} : { background: background as string }),
+          ...(alpha === undefined ? {} : { alpha }),
+          signal,
+        }));
+        return true;
+      }
       if ((request.method === "GET" || request.method === "HEAD") && pathname.startsWith("/api/resources/")) {
         const token = decodeURIComponent(pathname.slice("/api/resources/".length));
         if (token.length === 0 || token.includes("/")) throw new Error("NLE Studio resource token is invalid.");

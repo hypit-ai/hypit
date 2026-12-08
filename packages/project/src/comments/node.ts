@@ -27,6 +27,10 @@ class NodeFeedbackService {
     }
   }
 
+  observeAll(): readonly FeedbackComment[] {
+    return this.#read().comments;
+  }
+
   observe(subject: FeedbackSubject): readonly FeedbackComment[] {
     return this.#read().comments.filter(comment => comment.document === subject.document && comment.composition === subject.composition);
   }
