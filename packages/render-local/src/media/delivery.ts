@@ -571,29 +571,3 @@ export async function muxLocalVideo(input: {
   const information = await stat(input.destination);
   return { address: input.destination, mediaType: "video/mp4", size: information.size };
 }
-
-/** Stream-copy concatenate compatible full-resolution closed-GOP video segments without re-encoding. */
-export async function concatLocalVideoSegments(input: {
-  readonly segments: readonly string[];
-  readonly destination: string;
-  readonly ffmpegPath?: string;
-  readonly signal?: AbortSignal;
-}): Promise<import("@hypit/media").MediaResource> {
-  if (input.segments.length === 0) throw new Error("Cannot concatenate zero video segments.");
-  const workDir = await mkdtemp(join(tmpdir(), "hypit-concat-"));
-  const listPath = join(workDir, "segments.txt");
-  try {
-    const manifest = input.segments.map(file => `file '${file.replaceAll("'", "'\\''")}'`).join("\n") + "\n";
-    await writeFile(listPath, manifest, "utf8");
-    await run(input.ffmpegPath ?? "ffmpeg", [
-      "-hide_banner", "-loglevel", "error", "-y",
-      "-f", "concat", "-safe", "0", "-i", listPath,
-      "-c", "copy", "-movflags", "+faststart",
-      input.destination,
-    ], input.signal);
-    const information = await stat(input.destination);
-    return { address: input.destination, mediaType: "video/mp4", size: information.size };
-  } finally {
-    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-  }
-}

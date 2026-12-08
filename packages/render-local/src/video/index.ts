@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { chromiumHtmlBackend, inspectChromiumExecutable } from "../chromium/index.js";
-import { ElectronAccelerationError, electronHtmlBackend, inspectElectronExecutable } from "../electron/index.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
@@ -37,7 +36,6 @@ import {
 } from "../media/index.js";
 export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
-  readonly electronPath?: string;
   readonly onExportStart?: () => void;
   readonly onExportEnd?: () => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
@@ -50,7 +48,6 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
   #capabilities: Promise<HtmlVideoCapabilities> | undefined;
   #observedGpu: GpuRendererInfo | undefined;
   readonly #chromium: HtmlCaptureBackend | undefined;
-  readonly #electron: HtmlCaptureBackend | undefined;
   readonly #indexVideoFrames = createHtmlSourceFrameIndexReader();
   readonly #pictureMeasurements = new Map<string, { readonly width: number; readonly height: number }>();
   #sharedMeasurement: ReturnType<typeof openHtmlPictureMeasurementsLocally> | undefined;
@@ -62,7 +59,6 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     this.#tools = { ...tools };
     this.#media = resolveLocalMediaToolchain(tools);
     this.#chromium = tools.chromePath === undefined ? undefined : chromiumHtmlBackend(tools.chromePath);
-    this.#electron = tools.electronPath === undefined ? undefined : electronHtmlBackend(tools.electronPath);
   }
 
   #frameBackend(): HtmlCaptureBackend {
@@ -184,16 +180,11 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         return { renderer, state: "unavailable", diagnostic: error instanceof Error ? error.message : String(error) };
       }
     };
-    const [electronAvailability, chromiumAvailability, probedEncoder] = await Promise.all([
-      check("electron", async () => {
-        if (this.#tools.electronPath === undefined) throw new Error("Electron executable is not configured on this Host.");
-        await inspectElectronExecutable(this.#tools.electronPath);
-      }),
+    const [chromiumAvailability, probedEncoder] = await Promise.all([
       check("chromium", () => inspectChromiumExecutable(this.#tools.chromePath)),
       this.#checkMedia().then(() => probeLocalVideoEncoder(this.#media.ffmpegPath), () => undefined),
     ]);
-    // Prefer Electron shared-texture + WebCodecs hardware pipeline when available; fall back to Chromium raw-rgba + FFmpeg.
-    const renderers = [electronAvailability, chromiumAvailability];
+    const renderers = [chromiumAvailability];
     const defaultRenderer = renderers.find(option => option.state === "available")?.renderer;
     const hardware = probedEncoder === undefined ? undefined : {
       platform: process.platform,
@@ -330,54 +321,26 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         onExecutionDetail: (next: HtmlVisualExecutionTelemetry) => { detail = next; },
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       };
-      const capture = (captureBackend: HtmlCaptureBackend, attempt: "initial" | "retry") => {
+      const capture = (captureBackend: HtmlCaptureBackend) => {
         const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
-          options.onProgress?.({ phase: "visual", attempt, ...frames });
+          options.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
         onProgress({ completedFrames: 0, totalFrames });
         return renderHtmlVisualLocally({ backend: captureBackend, request: plan.visual, destination: visualPath,
           options: { ...renderOptions, onProgress } });
       };
-      let electronFallbackReason: string | undefined;
-      if (renderer === "electron") {
-        try {
-          const visual = await capture(this.#electron!, "initial");
-          const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
-          return {
-            visual,
-            execution: {
-              renderer,
-              capture: "shared-texture",
-              encoder: "webcodecs",
-              hardwareEncoder: true,
-              throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
-            } as HtmlVideoExecutionReport,
-          };
-        } catch (error) {
-          if (options.signal?.aborted || !(error instanceof ElectronAccelerationError)) throw error;
-          await rm(visualPath, { force: true });
-          electronFallbackReason = error.message;
-        }
-      }
-      try {
-        const visual = await capture(backend, electronFallbackReason !== undefined ? "retry" : "initial");
-        const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
-        const fallbackReason = [electronFallbackReason, detail?.fallbackReason].filter(Boolean).join(" | ") || undefined;
-        const execution: HtmlVideoExecutionReport = {
-          renderer,
-          capture: detail?.capture ?? "frame-buffer",
-          encoder: detail?.encoder ?? "libx264",
-          hardwareEncoder: detail?.hardwareEncoder ?? false,
-          ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
-          ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
-          throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
-          ...(fallbackReason === undefined ? {} : { fallbackReason }),
-        };
-        return { visual, execution };
-      } catch (error) {
-        if (electronFallbackReason === undefined || options.signal?.aborted) throw error;
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(`${electronFallbackReason}\nElectron frame-buffer retry failed: ${reason}`, { cause: error });
-      }
+      const visual = await capture(backend);
+      const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
+      const execution: HtmlVideoExecutionReport = {
+        renderer,
+        capture: detail?.capture ?? "webcodecs",
+        encoder: detail?.encoder ?? "webcodecs",
+        hardwareEncoder: detail?.hardwareEncoder ?? false,
+        ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
+        ...(detail?.hardwareGpu === undefined ? {} : { hardwareGpu: detail.hardwareGpu }),
+        throughputFps: Number((totalFrames / elapsedSec).toFixed(2)),
+        ...(detail?.fallbackReason === undefined ? {} : { fallbackReason: detail.fallbackReason }),
+      };
+      return { visual, execution };
     };
     try {
       let audioPending = plan.audio !== undefined;

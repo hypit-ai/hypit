@@ -1,7 +1,7 @@
 {
   "name": "@hypit/render-local",
   "version": "0.1.0",
-  "description": "Local picture rendering, Chromium/Electron capture, FFmpeg delivery, and media probing",
+  "description": "Local picture rendering, Chromium WebCodecs zero-copy delivery, FFmpeg muxing, and media probing",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "exports": {
@@ -14,11 +14,6 @@
       "hypit-source": "./src/chromium/index.ts",
       "types": "./dist/chromium/index.d.ts",
       "import": "./dist/chromium/index.js"
-    },
-    "./electron": {
-      "hypit-source": "./src/electron/index.ts",
-      "types": "./dist/electron/index.d.ts",
-      "import": "./dist/electron/index.js"
     },
     "./video": {
       "hypit-source": "./src/video/index.ts",
@@ -38,7 +33,6 @@
   },
   "files": [
     "dist",
-    "runtime",
     "README.md",
     "LICENSE"
   ],
@@ -51,7 +45,6 @@
     "@hypit/temporal": "workspace:^0.1.0"
   },
   "devDependencies": {
-    "@types/node": "24.10.1",
-    "electron": "45.0.0"
+    "@types/node": "24.10.1"
   }
 }

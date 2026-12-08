@@ -105,12 +105,13 @@ export type PictureCompositorNode =
       readonly kind: "html-leaf";
       readonly reference: HtmlPictureRect;
       readonly hasSetup: boolean;
-      readonly slots?: Readonly<Record<string, string>>;
-      readonly spatial?: HtmlPictureSpatialEffect;
+      readonly outset?: HtmlPictureOutset;
       readonly temporal?: PictureTemporalSemantics;
     }
   | {
       readonly kind: "canvas-leaf";
+      readonly inputs?: Readonly<Record<string, string>>;
+      readonly controls?: Readonly<Record<string, number>>;
       readonly reference: HtmlPictureRect;
       readonly temporal?: PictureTemporalSemantics;
     }
@@ -188,10 +189,10 @@ export type PictureCompositorDocument = {
   readonly evaluators: readonly string[];
 };
 
-function assertOutset(outset: HtmlPictureOutset): void {
+export function assertHtmlPictureOutset(outset: HtmlPictureOutset, label = "Picture outset"): void {
   if (outset === null || typeof outset !== "object" || Array.isArray(outset)
     || ![outset.top, outset.right, outset.bottom, outset.left].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0)) {
-    throw new Error("Picture shader outset requires four finite nonnegative lengths.");
+    throw new Error(`${label} requires four finite nonnegative lengths.`);
   }
 }
 
@@ -255,7 +256,7 @@ export function assertHtmlPictureShaderProgram(value: HtmlPictureShaderProgram):
     if (pass.scale !== undefined && (typeof pass.scale !== "number" || !Number.isFinite(pass.scale) || pass.scale <= 0 || pass.scale > 4)) {
       throw new Error(`Picture shader pass ${pass.id} scale must be in (0, 4].`);
     }
-    if (pass.outset !== undefined) assertOutset(pass.outset);
+    if (pass.outset !== undefined) assertHtmlPictureOutset(pass.outset, "Picture shader outset");
   }
   if (value.uniforms !== undefined) {
     if (value.uniforms === null || typeof value.uniforms !== "object" || Array.isArray(value.uniforms)) {

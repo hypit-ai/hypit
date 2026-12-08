@@ -17,6 +17,7 @@ export type PictureCompositorHandle = {
   clearTables(): void;
   invalidateLeaf(nodeId: string): void;
   invalidateAllLeaves(): void;
+  precompileShaders?(): void;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
@@ -27,11 +28,6 @@ export type PictureCompositorHandle = {
     policy?: unknown,
     presentToScreen?: boolean,
   ): Promise<unknown>;
-  renderFrameRgba(
-    frame: number,
-    signal: AbortSignal,
-    transparent: boolean,
-  ): Promise<{ readonly pixels: Uint8Array; readonly width: number; readonly height: number }>;
 };
 
 export type DisplaySurfaceDeps = {

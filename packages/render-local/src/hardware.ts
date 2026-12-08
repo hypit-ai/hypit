@@ -84,16 +84,21 @@ export async function resolveDefaultChromiumPath(explicitPath?: string): Promise
   return await cachedDefaultChromium;
 }
 
-/** Platform-tuned GPU acceleration flags for headless Chromium rendering. */
+/** Platform-tuned GPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
 export function chromiumGpuLaunchArgs(): readonly string[] {
-  const base = ["--disable-gpu-vsync", "--disable-frame-rate-limit"];
+  const base = [
+    "--enable-accelerated-video-decode",
+    "--enable-accelerated-video-encode",
+    "--disable-gpu-vsync",
+    "--disable-frame-rate-limit",
+  ];
   if (process.platform === "darwin") {
     return ["--use-gl=angle", "--use-angle=metal", ...base];
   }
   if (process.platform === "win32") {
     return ["--use-gl=angle", "--use-angle=d3d11", ...base];
   }
-  return base;
+  return ["--enable-features=VaapiVideoDecoder,VaapiVideoEncoder", ...base];
 }
 
 function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {
@@ -156,6 +161,17 @@ export type BuiltH264EncoderArgs = {
   readonly outputArgs: readonly string[];
 };
 
+/** Compute resolution- and frame-rate-scaled H.264 target bitrate in bits/sec. */
+export function computeH264TargetBitrate(
+  quality: HtmlRasterRequest["quality"],
+  width: number,
+  height: number,
+  fps: number,
+): number {
+  const scaleFactor = Math.max(0.25, (width * height) / (1920 * 1080) * (Math.max(1, fps) / 30));
+  return Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[quality] * scaleFactor)));
+}
+
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
 export function buildLocalH264EncoderArgs(input: {
   readonly encoder: HtmlVideoEncoder;
@@ -164,9 +180,9 @@ export function buildLocalH264EncoderArgs(input: {
   readonly height: number;
   readonly fps: number;
   readonly gopFrames?: number;
+  readonly vfPrefix?: string;
 }): BuiltH264EncoderArgs {
-  const scaleFactor = Math.max(0.25, (input.width * input.height) / (1920 * 1080) * (Math.max(1, input.fps) / 30));
-  const bitrate = Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[input.quality] * scaleFactor)));
+  const bitrate = computeH264TargetBitrate(input.quality, input.width, input.height, input.fps);
   const gopArgs = input.gopFrames === undefined
     ? []
     : ["-g", String(Math.max(1, Math.round(input.gopFrames))), "-bf", "0", "-video_track_timescale", "90000"];
@@ -174,11 +190,13 @@ export function buildLocalH264EncoderArgs(input: {
     ...gopArgs,
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
-    "-color_trc", "iec61966-2-1",
+    "-color_trc", "bt709",
     "-color_range", "tv",
     "-movflags", "+faststart",
   ];
-  const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709";
+  const colorFilter = input.vfPrefix === undefined
+    ? "scale=in_range=pc:out_range=tv:out_color_matrix=bt709"
+    : input.vfPrefix;
 
   switch (input.encoder) {
     case "h264_videotoolbox":
@@ -249,7 +267,7 @@ export function buildLocalH264EncoderArgs(input: {
         outputArgs: [
           "-vf", colorFilter, "-pix_fmt", "yuv420p",
           "-c:v", "libx264", "-preset", "fast", "-crf", String(h264Crf[input.quality]),
-          "-x264-params", "colorprim=bt709:transfer=iec61966-2-1:colormatrix=bt709:fullrange=off",
+          "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
           ...colorTags,
         ],
       };

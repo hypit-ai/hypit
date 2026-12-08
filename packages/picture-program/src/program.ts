@@ -143,7 +143,11 @@ export type HtmlProgramState = {
   readonly frameCount: number;
   readonly canvas: HtmlProgram["canvas"];
   readonly document: HtmlPictureDocument;
-  readonly sources: readonly { readonly id: string; readonly frames: HtmlVideoSource["sourceFrames"] }[];
+  readonly sources: readonly {
+    readonly id: string;
+    readonly frames: HtmlVideoSource["sourceFrames"];
+    readonly reconstruction?: "sided" | "nearest";
+  }[];
 };
 
 export type HtmlProgramUpdate = {
@@ -265,7 +269,11 @@ export class HtmlProgramMaterializer {
     };
     let sources = this.#sources.get(program.videoSources);
     if (sources === undefined) {
-      sources = program.videoSources.map(source => ({ id: source.id, frames: source.sourceFrames }));
+      sources = program.videoSources.map(source => ({
+        id: source.id,
+        frames: source.sourceFrames,
+        ...(source.reconstruction === undefined ? {} : { reconstruction: source.reconstruction.kind }),
+      }));
       this.#sources.set(program.videoSources, sources);
     }
     return {

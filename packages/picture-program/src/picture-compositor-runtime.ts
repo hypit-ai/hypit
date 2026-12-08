@@ -387,10 +387,11 @@ function createContextLostError(stage) {
 function createPictureCompositor(canvas, epoch = 0) {
   const gl = canvas.getContext('webgl2', {
     alpha: true, premultipliedAlpha: true, depth: false, stencil: false,
-    antialias: false, preserveDrawingBuffer: true,
+    antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance',
   });
   if (!gl) throw new Error('WebGL2 is required for Picture compositing.');
   if (gl.isContextLost()) throw createContextLostError('init');
+  gl.getExtension('KHR_parallel_shader_compile');
 
   let disposed = false;
   function isAlive() {
@@ -677,8 +678,8 @@ function createPictureCompositor(canvas, epoch = 0) {
     if (!videoEntry) return null;
     const src = videoEntry.currentFrameSource;
     if (!src) return null;
-    const w = src.videoWidth || src.naturalWidth || src.width || 0;
-    const h = src.videoHeight || src.naturalHeight || src.height || 0;
+    const w = src.displayWidth || src.codedWidth || src.videoWidth || src.naturalWidth || src.width || 0;
+    const h = src.displayHeight || src.codedHeight || src.videoHeight || src.naturalHeight || src.height || 0;
     if (w <= 0 || h <= 0) return null;
     let tex = videoTextures.get(node.sourceId);
     if (!tex) { tex = gl.createTexture(); videoTextures.set(node.sourceId, tex); }
@@ -911,24 +912,38 @@ function createPictureCompositor(canvas, epoch = 0) {
     });
   }
 
-  const readbackCanvas = document.createElement('canvas');
-  let readbackFbo = null;
-  function surfaceToDataUrl(surface) {
-    assertAlive('surfaceToDataUrl-enter');
+  const rgbaScratchCanvases = new Map();
+  function rgbaToCanvas(key, src) {
+    let entry = rgbaScratchCanvases.get(key);
+    if (!entry) {
+      const c = document.createElement('canvas');
+      entry = { canvas: c, ctx: c.getContext('2d') };
+      rgbaScratchCanvases.set(key, entry);
+    }
+    if (entry.canvas.width !== src.width) entry.canvas.width = src.width;
+    if (entry.canvas.height !== src.height) entry.canvas.height = src.height;
+    entry.ctx.putImageData(new ImageData(new Uint8ClampedArray(src.pixels.buffer, src.pixels.byteOffset, src.pixels.byteLength), src.width, src.height), 0, 0);
+    return entry.canvas;
+  }
+
+  let canvasSurfaceFbo = null;
+  const canvasInputCanvases = new Map();
+  function surfaceToInputCanvas(key, surface) {
+    assertAlive('surfaceToInputCanvas-enter');
     const { width, height, fbo, tex } = surface;
     const pixels = new Uint8Array(width * height * 4);
     if (fbo) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
     } else {
-      if (!readbackFbo) readbackFbo = gl.createFramebuffer();
-      if (!readbackFbo) throw createContextLostError('surfaceToDataUrl-fbo');
-      gl.bindFramebuffer(gl.FRAMEBUFFER, readbackFbo);
+      if (!canvasSurfaceFbo) canvasSurfaceFbo = gl.createFramebuffer();
+      if (!canvasSurfaceFbo) throw createContextLostError('surfaceToInputCanvas-fbo');
+      gl.bindFramebuffer(gl.FRAMEBUFFER, canvasSurfaceFbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
     }
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     if (!fbo) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    assertAlive('surfaceToDataUrl-readback');
+    assertAlive('surfaceToInputCanvas-readback');
     for (let i = 0; i < pixels.length; i += 4) {
       const a = pixels[i + 3];
       if (a > 0 && a < 255) {
@@ -938,19 +953,46 @@ function createPictureCompositor(canvas, epoch = 0) {
         pixels[i + 2] = Math.min(255, Math.round(pixels[i + 2] * inv));
       }
     }
-    if (readbackCanvas.width !== width) readbackCanvas.width = width;
-    if (readbackCanvas.height !== height) readbackCanvas.height = height;
-    const ctx = readbackCanvas.getContext('2d');
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height), 0, 0);
-    return readbackCanvas.toDataURL('image/png');
+    let entry = canvasInputCanvases.get(key);
+    if (!entry) {
+      const c = document.createElement('canvas');
+      entry = { canvas: c, ctx: c.getContext('2d') };
+      canvasInputCanvases.set(key, entry);
+    }
+    if (entry.canvas.width !== width) entry.canvas.width = width;
+    if (entry.canvas.height !== height) entry.canvas.height = height;
+    entry.ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height), 0, 0);
+    return entry.canvas;
   }
 
-  async function rasterizeHtmlLeaf(nodeId, node, targetW, targetH, slotSurfaces, signal) {
+  async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
     const refW = node.reference.width, refH = node.reference.height;
-    let pw = Math.max(1, Math.round(targetW));
-    let ph = Math.max(1, Math.round(targetH));
+    let padL = Math.max(0, Math.ceil(node.outset?.left ?? 0));
+    let padR = Math.max(0, Math.ceil(node.outset?.right ?? 0));
+    let padT = Math.max(0, Math.ceil(node.outset?.top ?? 0));
+    let padB = Math.max(0, Math.ceil(node.outset?.bottom ?? 0));
+    if (el.querySelector('svg') !== null) {
+      try {
+        for (const svgEl of el.querySelectorAll('svg')) {
+          const b = svgEl.getBBox();
+          if (b.width > 0 && b.height > 0) {
+            if (b.x < 0) padL = Math.max(padL, Math.ceil(-b.x));
+            if (b.y < 0) padT = Math.max(padT, Math.ceil(-b.y));
+            if (b.x + b.width > refW) padR = Math.max(padR, Math.ceil(b.x + b.width - refW));
+            if (b.y + b.height > refH) padB = Math.max(padB, Math.ceil(b.y + b.height - refH));
+          }
+        }
+      } catch {}
+    }
+    const totalW = refW + padL + padR;
+    const totalH = refH + padT + padB;
+    const region = (padL || padR || padT || padB)
+      ? { x: node.reference.x - padL, y: node.reference.y - padT, width: totalW, height: totalH }
+      : node.reference;
+    let pw = Math.max(1, Math.round(totalW * density));
+    let ph = Math.max(1, Math.round(totalH * density));
     if (pw > maxTexSize || ph > maxTexSize) {
       const k = Math.min(maxTexSize / pw, maxTexSize / ph);
       pw = Math.max(1, Math.floor(pw * k));
@@ -958,16 +1000,16 @@ function createPictureCompositor(canvas, epoch = 0) {
     }
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
-    const hasSlots = Boolean(slotSurfaces && slotSurfaces.size > 0);
+    const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
     const hasNestedCanvas = el.querySelector('canvas') !== null;
-    const fastKey = !hasSlots && !hasNestedCanvas
-      ? nodeId + '|' + refW + 'x' + refH + '|' + fontKey + '|' + rawLeafCss + '|'
+    const fastKey = !hasNestedCanvas
+      ? nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss + '|'
         + (!node.hasSetup ? (state.document.nodes[nodeId]?.html || '') : (el.getAttribute('style') || '') + '|' + el.innerHTML)
       : null;
     if (fastKey !== null) {
       const hit = touchLeafCache(fastKey, pw, ph);
       if (hit) {
-        return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region: node.reference, pooled: false };
+        return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false };
       }
     }
     const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
@@ -980,17 +1022,6 @@ function createPictureCompositor(canvas, epoch = 0) {
     clone.style.top = '0';
     clone.style.width = refW + 'px';
     clone.style.height = refH + 'px';
-
-    if (hasSlots) {
-      for (const [childId, surf] of slotSurfaces) {
-        const slotEl = clone.querySelector('#' + CSS.escape(childId));
-        if (!slotEl) continue;
-        const img = document.createElement('img');
-        img.src = surfaceToDataUrl(surf);
-        img.style.cssText = 'position:absolute;left:' + surf.region.x + 'px;top:' + surf.region.y + 'px;width:' + surf.region.width + 'px;height:' + surf.region.height + 'px;display:block;pointer-events:none';
-        slotEl.replaceChildren(img);
-      }
-    }
 
     // Inline any nested canvases from component DOM
     if (hasNestedCanvas) {
@@ -1011,8 +1042,8 @@ function createPictureCompositor(canvas, epoch = 0) {
     // Inline external <img> src (skip hidden images; downscale oversized images to display-bucket WebP) and inline style url(...)
     const origImgs = [...el.querySelectorAll('img[src]')];
     const cloneImgs = [...clone.querySelectorAll('img[src]')];
-    const scaleX = pw / Math.max(1, refW);
-    const scaleY = ph / Math.max(1, refH);
+    const scaleX = pw / Math.max(1, totalW);
+    const scaleY = ph / Math.max(1, totalH);
     await Promise.all(cloneImgs.map(async (img, idx) => {
       const raw = img.getAttribute('src');
       if (!raw || raw.startsWith('data:')) return;
@@ -1049,16 +1080,16 @@ function createPictureCompositor(canvas, epoch = 0) {
 
     const leafCss = await inlineCssUrls(rawLeafCss, signal);
     const xhtml = xmlSerializer.serializeToString(clone);
-    const cacheKey = fastKey ?? (nodeId + '|' + refW + 'x' + refH + '|' + fontKey + '|' + leafCss + '|' + xhtml);
+    const cacheKey = fastKey ?? (nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + leafCss + '|' + xhtml);
     const slowHit = fastKey === null ? touchLeafCache(cacheKey, pw, ph) : null;
     if (slowHit) {
-      return { fbo: null, tex: slowHit.tex, width: slowHit.width, height: slowHit.height, region: node.reference, pooled: false };
+      return { fbo: null, tex: slowHit.tex, width: slowHit.width, height: slowHit.height, region, pooled: false };
     }
 
     const safeCss = ('*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}' + fontCss + '\n' + leafCss).replaceAll(']]>', ']]]]><![CDATA[>');
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + refW + ' ' + refH + '">'
-      + '<foreignObject x="0" y="0" width="' + refW + '" height="' + refH + '">'
-      + '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + refW + 'px;height:' + refH + 'px;margin:0;padding:0;position:relative;overflow:visible">'
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + totalW + ' ' + totalH + '">'
+      + '<foreignObject x="0" y="0" width="' + totalW + '" height="' + totalH + '">'
+      + '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + totalW + 'px;height:' + totalH + 'px;padding:' + padT + 'px ' + padR + 'px ' + padB + 'px ' + padL + 'px;margin:0;position:relative;overflow:visible">'
       + '<style><![CDATA[' + safeCss + ']]></style>'
       + xhtml
       + '</div></foreignObject></svg>';
@@ -1073,7 +1104,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     if (!tex) throw createContextLostError('rasterize-tex');
     uploadDomTexture(tex, img);
     putLeafCache(cacheKey, nodeId, tex, pw, ph);
-    return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
+    return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
   }
 
   function exactTimeFromSeconds(sec) {
@@ -1081,7 +1112,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     return Object.freeze({ ticks: String(Math.round(Math.max(0, sec) * base)), timeBase: Object.freeze({ numerator: 1, denominator: base }) });
   }
 
-  function renderCanvasLeaf(nodeId, node, frame, density, signal) {
+  function renderCanvasLeaf(nodeId, node, frame, density, signal, resolvedInputs) {
     const leaf = rendersById.get(nodeId);
     const cached = canvasTextures.get(nodeId);
     if (!leaf || !leaf.ready) {
@@ -1110,40 +1141,61 @@ function createPictureCompositor(canvas, epoch = 0) {
     const tSec = seconds(rawTime);
     const timeKey = rawTime.ticks + '/' + rawTime.timeBase.numerator + '/' + rawTime.timeBase.denominator;
     const temporal = leaf.temporal ?? node.temporal ?? { mode: 'pure' };
+    const hasLiveInputs = Boolean(resolvedInputs && resolvedInputs.size > 0);
     const cacheKey = timeKey + '|' + pw + 'x' + ph;
-    if (temporal.mode === 'pure' && cached && cached.key === cacheKey) {
+    if (!hasLiveInputs && temporal.mode === 'pure' && cached && cached.key === cacheKey) {
       return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
     }
     const c = leaf.canvas;
     if (c.width !== pw) c.width = pw;
     if (c.height !== ph) c.height = ph;
-    if (temporal.mode === 'seekable') {
-      if (leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5) {
-        leaf.seek?.(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }));
-      }
-      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
-    } else if (temporal.mode === 'sequential') {
-      const needsPreroll = leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5;
-      if (needsPreroll) {
-        const prerollSec = Math.max(0, seconds(temporal.preroll));
-        const startSec = Math.max(0, tSec - prerollSec);
-        leaf.seek?.(exactTimeFromSeconds(startSec));
-        const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
-        for (let i = 0; i < steps; i++) {
-          signal?.throwIfAborted();
-          leaf.render(exactTimeFromSeconds(startSec + i * dt), effectiveDensity);
+    leaf.currentInputs = resolvedInputs ?? null;
+    leaf.currentFrame = programmeFrameAt(df);
+    const renderCtx = {
+      frame: programmeFrameAt(df),
+      density: effectiveDensity,
+      input: name => resolvedInputs?.get(name) ?? null,
+    };
+    try {
+      if (temporal.mode === 'seekable') {
+        if (leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5) {
+          leaf.seek?.(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }));
         }
+        leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
+      } else if (temporal.mode === 'sequential') {
+        const needsPreroll = leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5;
+        if (needsPreroll) {
+          const prerollSec = Math.max(0, seconds(temporal.preroll));
+          const startSec = Math.max(0, tSec - prerollSec);
+          leaf.seek?.(exactTimeFromSeconds(startSec));
+          const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
+          for (let i = 0; i < steps; i++) {
+            signal?.throwIfAborted();
+            leaf.render(exactTimeFromSeconds(startSec + i * dt), effectiveDensity, renderCtx);
+          }
+        }
+        signal?.throwIfAborted();
+        leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
+      } else {
+        leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
       }
-      signal?.throwIfAborted();
-      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
-    } else {
-      leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity);
+    } finally {
+      leaf.currentInputs = null;
     }
     leaf.lastTimeSec = tSec;
     const tex = cached ? cached.tex : gl.createTexture();
     uploadDomTexture(tex, c);
     canvasTextures.set(nodeId, { tex, key: cacheKey, width: pw, height: ph });
     return { fbo: null, tex, width: pw, height: ph, region: node.reference, pooled: false };
+  }
+
+  function precompileShaders() {
+    if (!isAlive()) return;
+    const list = state.document.compositor?.shaders;
+    if (!Array.isArray(list)) return;
+    for (let i = 0; i < list.length; i++) {
+      try { getCustomProgram(i); } catch { /* defer diagnostics to actual draw */ }
+    }
   }
 
   function getCustomProgram(shaderIndex) {
@@ -1489,16 +1541,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       if (node.kind === 'image' || node.kind === 'video' || node.kind === 'canvas-leaf') {
         rect = node.reference;
       } else if (node.kind === 'html-leaf') {
-        if (node.slots && Object.keys(node.slots).length > 0) {
-          rect = rectUnion(Object.values(node.slots).map(cid => nodeSupport(cid, f)));
-          const sp = node.spatial === 'render' ? evalDynamic(nodeId, node, f) : (node.spatial ?? {});
-          if (sp?.includeReference) rect = rectUnion([rect, node.reference]);
-          if (sp?.outset) rect = rectExpand(rect, sp.outset);
-          if (sp?.clip === 'reference') rect = rectIntersect(rect, node.reference);
-          if (sp?.transform) rect = projectPicture(rect, sp.transform);
-        } else {
-          rect = node.reference;
-        }
+        rect = node.outset ? rectExpand(node.reference, node.outset) : node.reference;
       } else if (node.kind === 'raster-reference') {
         const mix = comp.nodes[node.snapshot];
         rect = mix && mix.kind === 'alpha-mix' ? nodeSupport(mix.content, f) : rectEmpty();
@@ -1580,9 +1623,50 @@ function createPictureCompositor(canvas, epoch = 0) {
       const target = requestedRegion ? rectIntersect(sup, requestedRegion) : sup;
       if (target.width <= 0 || target.height <= 0) return null;
 
+      async function resolveCanvasInputSource(childId, inputKey, inputDensity, sampleFrame) {
+        let curId = childId;
+        let curNode = comp.nodes[curId];
+        // Unwrap pass-through single-child boxes so direct image/video inputs stay 100% zero-copy.
+        while (curNode && curNode.kind === 'box' && curNode.children.length === 1
+          && curNode.opacity === undefined && (curNode.blendMode === undefined || curNode.blendMode === 'normal')
+          && !curNode.clip && !curNode.matrix && curNode.scale === undefined && curNode.offset === undefined) {
+          curId = curNode.children[0];
+          curNode = comp.nodes[curId];
+        }
+        if (!curNode || !isNodeActive(curId, nearestDiscrete(sampleFrame))) return null;
+        if (curNode.kind === 'image') {
+          const img = document.getElementById(curId);
+          return img && img.complete && img.naturalWidth > 0 ? img : null;
+        }
+        if (curNode.kind === 'video') {
+          const videoEntry = videosById.get(curNode.sourceId);
+          const src = videoEntry?.currentFrameSource ?? null;
+          if (!src) return null;
+          if (src.kind === 'rgba' && src.pixels instanceof Uint8Array) return rgbaToCanvas(inputKey, src);
+          return src;
+        }
+        const surf = await evalToSurface(childId, inputDensity, null, sampleFrame);
+        if (!surf) return null;
+        try {
+          return surfaceToInputCanvas(inputKey, surf);
+        } finally {
+          releaseSurface(surf);
+        }
+      }
+
       if (node.kind === 'image') return getImageSurface(nodeId, node);
       if (node.kind === 'video') return getVideoSurface(nodeId, node);
-      if (node.kind === 'canvas-leaf') return renderCanvasLeaf(nodeId, node, f, density, signal);
+      if (node.kind === 'canvas-leaf') {
+        let resolvedInputs = null;
+        if (node.inputs && Object.keys(node.inputs).length > 0) {
+          resolvedInputs = new Map();
+          for (const [name, childId] of Object.entries(node.inputs)) {
+            const src = await resolveCanvasInputSource(childId, nodeId + ':' + name, density, f);
+            if (src !== null) resolvedInputs.set(name, src);
+          }
+        }
+        return renderCanvasLeaf(nodeId, node, f, density, signal, resolvedInputs);
+      }
       if (node.kind === 'raster-reference') return activeSnapshots.get(node.snapshot) ?? null;
       if (node.kind === 'temporal') {
         const schedule = temporalSampleSchedule(node, f);
@@ -1598,6 +1682,8 @@ function createPictureCompositor(canvas, epoch = 0) {
             clearTarget(sampleSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
             await renderIntoTarget(node.input, sampleSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, sampleFrame);
             drawQuad(acc.fbo, q.region, q.width, q.height, sampleSurf.tex, q.region, mat4Identity(), node.mode === 'max' ? 1 : weight, null, false, blend);
+            // Submit intermediate work so heavy multi-sample temporal nodes never hit Windows WDDM 2s TDR on iGPUs.
+            gl.flush();
           }
           return acc;
         } catch (err) {
@@ -1608,21 +1694,7 @@ function createPictureCompositor(canvas, epoch = 0) {
         }
       }
       if (node.kind === 'html-leaf') {
-        let slotSurfaces = null;
-        if (node.slots && Object.keys(node.slots).length > 0) {
-          slotSurfaces = new Map();
-          for (const [, childId] of Object.entries(node.slots)) {
-            const s = await evalToSurface(childId, density, null, f);
-            if (s) slotSurfaces.set(childId, s);
-          }
-        }
-        try {
-          const pw = Math.max(1, Math.round(node.reference.width * density));
-          const ph = Math.max(1, Math.round(node.reference.height * density));
-          return await rasterizeHtmlLeaf(nodeId, node, pw, ph, slotSurfaces, signal);
-        } finally {
-          if (slotSurfaces) for (const s of slotSurfaces.values()) releaseSurface(s);
-        }
+        return await rasterizeHtmlLeaf(nodeId, node, density, signal);
       }
       if (node.kind === 'rgb-transfer') {
         const q = quantizeRegion(target, density);
@@ -1767,6 +1839,7 @@ function createPictureCompositor(canvas, epoch = 0) {
               for (const [name, value] of Object.entries(ev.uniforms)) applyUniform(entry, name, value);
             }
             gl.drawArrays(gl.TRIANGLES, 0, 3);
+            if (node.passes.length > 1) gl.flush();
             buffers.set(pass.id, outSurf);
             ownedBuffers.push(outSurf);
             lastSurf = outSurf;
@@ -2097,51 +2170,6 @@ function createPictureCompositor(canvas, epoch = 0) {
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
   }
 
-  let rawReadbackBuffer = null;
-
-  async function renderFrameRgba(frame, signal, transparent) {
-    assertAlive('renderFrameRgba-enter');
-    const comp = state.document.compositor;
-    if (!comp || !comp.root) throw new Error('Picture compositor document is missing.');
-    const canvasW = state.canvas.width;
-    const canvasH = state.canvas.height;
-    const pixelW = Math.max(1, Math.round(canvasW));
-    const pixelH = Math.max(1, Math.round(canvasH));
-    const bgRgba = transparent ? [0, 0, 0, 0] : parseCssColor(state.canvas.background);
-    const expectOpaque = !transparent && bgRgba[3] >= 0.999;
-    const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
-    try {
-      await renderFrame(frame, signal, 1, null, false, rootSurf, bgRgba);
-      const byteLength = pixelW * pixelH * 4;
-      if (!rawReadbackBuffer || rawReadbackBuffer.byteLength !== byteLength) {
-        rawReadbackBuffer = new Uint8Array(byteLength);
-      }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, rootSurf.fbo);
-      gl.readPixels(0, 0, pixelW, pixelH, gl.RGBA, gl.UNSIGNED_BYTE, rawReadbackBuffer);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      assertAlive('renderFrameRgba-readback');
-      if (expectOpaque) {
-        const check = checkPixelsOpaque(rawReadbackBuffer, pixelW, pixelH);
-        if (!check.anyNonZeroAlpha) throw createContextLostError('capture-readback-zero');
-      }
-      if (transparent) {
-        for (let i = 0; i < byteLength; i += 4) {
-          const a = rawReadbackBuffer[i + 3];
-          if (a > 0 && a < 255) {
-            const inv = 255 / a;
-            rawReadbackBuffer[i] = Math.min(255, Math.round(rawReadbackBuffer[i] * inv));
-            rawReadbackBuffer[i + 1] = Math.min(255, Math.round(rawReadbackBuffer[i + 1] * inv));
-            rawReadbackBuffer[i + 2] = Math.min(255, Math.round(rawReadbackBuffer[i + 2] * inv));
-          }
-        }
-      }
-      return { pixels: rawReadbackBuffer, width: pixelW, height: pixelH };
-    } finally {
-      releaseSurface(rootSurf);
-    }
-  }
-
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -2155,7 +2183,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       for (const tex of lutTexCache.values()) gl.deleteTexture(tex);
       for (const s of fboLru) { gl.deleteFramebuffer(s.fbo); gl.deleteTexture(s.tex); }
       for (const entry of customPrograms.values()) gl.deleteProgram(entry.program);
-      if (readbackFbo) gl.deleteFramebuffer(readbackFbo);
+      if (canvasSurfaceFbo) gl.deleteFramebuffer(canvasSurfaceFbo);
       if (emptyLut) gl.deleteTexture(emptyLut);
       for (const p of [blitProg, blendProg, matteProg, alphaMixProg, rgbProg, blurProg, detailProg]) {
         if (p) gl.deleteProgram(p);
@@ -2173,14 +2201,15 @@ function createPictureCompositor(canvas, epoch = 0) {
     fboBuckets.clear();
     customPrograms.clear();
     evaluatorCache.clear();
-    readbackFbo = null;
-    rawReadbackBuffer = null;
+    canvasSurfaceFbo = null;
+    canvasInputCanvases.clear();
+    rgbaScratchCanvases.clear();
   }
 
   return {
     epoch, isAlive, dispose,
-    renderFrame, renderFrameRgba, getGpuInfo, staticSignatureAt,
-    presentExternalSource,
+    renderFrame, getGpuInfo, staticSignatureAt,
+    presentExternalSource, precompileShaders,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
   };
 }

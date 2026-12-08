@@ -1,9 +1,10 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
   defaultMediaSelection, interpretMedia, mediaProxyExtent, selectMediaStreams,
   type MediaInterpretation, type MediaProxyGeneration,
 } from "@hypit/media";
+import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "../hardware.js";
 import { inspectMediaFileFromContainerIndex } from "./inspection.js";
 import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
@@ -11,8 +12,9 @@ import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./t
 const ffmpegPrefix = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
 
 /**
- * Encode one opaque H.264 proxy at the profile's displayed extent and interpret the result.
- * The accepted source keeps its own interpretation; this file is a rebuildable derived rendition.
+ * Encode one opaque closed-GOP H.264 proxy at the profile's displayed extent and interpret the result.
+ * Uses the probed platform hardware H.264 encoder when available (falling back cleanly to libx264),
+ * writes atomically via a temporary file so preemption never leaves a corrupt proxy on disk.
  */
 export async function generateLocalMediaProxy(
   generation: MediaProxyGeneration,
@@ -33,26 +35,54 @@ export async function generateLocalMediaProxy(
     "out_color_matrix=bt709",
     "out_range=tv",
   ].join(":");
+  const vfPrefix = `scale=${scaleArgs},setsar=1`;
+  const probed = await probeLocalVideoEncoder(tools.ffmpegPath);
   await mkdir(dirname(generation.address), { recursive: true });
-  await runBoundedMediaProcess({
-    executable: tools.ffmpegPath,
-    argv: [
-      ...ffmpegPrefix,
-      "-i", generation.media.resource.address,
-      "-map", `0:${picture.streamIndex}`,
-      "-vf", `scale=${scaleArgs},setsar=1,format=yuv420p`,
-      "-fps_mode", "passthrough",
-      "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-profile:v", "high", "-pix_fmt", "yuv420p",
-      "-g", "15", "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0",
-      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-      "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
-      "-an", "-map_metadata", "-1", "-movflags", "+faststart",
-      generation.address,
-    ],
-    timeoutMs: 30 * 60_000,
-    maxStdoutBytes: 1024 * 1024,
-    ...(generation.signal === undefined ? {} : { signal: generation.signal }),
-  });
+  const tempAddress = `${generation.address}.tmp-${process.pid}-${Date.now()}.mp4`;
+
+  const encodeWith = async (encoder: typeof probed.encoder) => {
+    const built = buildLocalH264EncoderArgs({
+      encoder,
+      quality: "standard",
+      width: extent.width,
+      height: extent.height,
+      fps: 30,
+      gopFrames: 15,
+      vfPrefix,
+    });
+    await runBoundedMediaProcess({
+      executable: tools.ffmpegPath,
+      argv: [
+        ...ffmpegPrefix,
+        ...built.inputArgs,
+        "-i", generation.media.resource.address,
+        "-map", `0:${picture.streamIndex}`,
+        "-fps_mode", "passthrough",
+        ...built.outputArgs,
+        "-an", "-map_metadata", "-1",
+        tempAddress,
+      ],
+      timeoutMs: 30 * 60_000,
+      maxStdoutBytes: 1024 * 1024,
+      ...(generation.signal === undefined ? {} : { signal: generation.signal }),
+    });
+  };
+
+  try {
+    try {
+      await encodeWith(probed.encoder);
+    } catch (error) {
+      if (generation.signal?.aborted || !probed.hardware) throw error;
+      await rm(tempAddress, { force: true }).catch(() => undefined);
+      await encodeWith("libx264");
+    }
+    generation.signal?.throwIfAborted();
+    await rename(tempAddress, generation.address);
+  } catch (error) {
+    await rm(tempAddress, { force: true }).catch(() => undefined);
+    throw error;
+  }
+
   const inspection = await inspectMediaFileFromContainerIndex(generation.address, {
     ffprobePath: tools.ffprobePath,
     ...(generation.signal === undefined ? {} : { signal: generation.signal }),

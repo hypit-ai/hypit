@@ -86,11 +86,13 @@ export class LocalRenderRuntime {
   ): ReturnType<typeof generateLocalMediaProxy> {
     const effectiveSignal = signal ?? generation.signal;
     return await this.gate.runBackgroundProxy(
-      () => generateLocalMediaProxy(generation, {
-        ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
-        ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
-        ...(effectiveSignal === undefined ? {} : { signal: effectiveSignal }),
-      }),
+      (preemptSignal) => generateLocalMediaProxy(
+        { ...generation, signal: preemptSignal },
+        {
+          ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
+          ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
+        },
+      ),
       effectiveSignal,
     );
   }

@@ -86,29 +86,24 @@ export type PictureTemporalSemantics =
   | { readonly mode: "sequential"; readonly preroll: ExactTemporalValue };
 
 export type HtmlVisual = {
-  /** Processing only. A render spatial result is applied and measured by the same executor. */
-  readonly spatial?: import("./picture-space.js").HtmlPictureSpatialEffect;
-  /** Fragment placed inside one compiler-owned root. Named Picture inputs use `{{input:name}}`. */
+  /** Static/discrete HTML fragment placed inside one compiler-owned root. */
   readonly html: string;
   /** Rules scoped to the compiler-owned root. `:scope` addresses that root. */
   readonly css?: string;
-  /** Function body receiving `(root, data, context)` and returning a synchronous render function.
-   * Source elements return render(sourceTime: ExactTemporalValue); processing elements return render(outputFrame: number).
-   * Source setup context exposes resource(id), signal and onDispose(callback). Processing context also exposes
-   * a frozen reference rectangle, output frameRate and declared controlPosition(name, outputFrame).
-   * A processing visual with spatial="render" returns HtmlPictureSpatialState; the executor applies its
-   * matrix and derives support from that same value. Source callbacks never receive this processing context.
-   * context.signal ends the instance lifetime; context.onDispose(callback) registers owned-resource cleanup.
-   * Data, code or enclosing style changes may recreate the instance. Render must not depend on frame request order.
-   */
+  /** Optional function body receiving `(root, data, context)` and returning a synchronous render function.
+   *  Source elements return `render(sourceTime: ExactTemporalValue)` for discrete cue updates;
+   *  new animated components should prefer `scene` layers or `canvas` leaves instead of per-frame DOM mutation.
+   *  `context` exposes `resource(id)`, `signal`, `onDispose(callback)`, `reference`, and `frameRate`. */
   readonly setup?: string;
   readonly data?: unknown;
-  /** Package-owned bytes and stills. Timed media arrives only through named Picture inputs. */
+  /** Package-owned static bytes, fonts, and stills. Timed media arrives through declared `inputs`. */
   readonly dependencies?: readonly HtmlVisualDependency[];
+  /** Optional visual bleed outside the logical reference box (word boxes, strokes, shadows, overshoot animations). */
+  readonly outset?: import("./gpu-compositor.js").HtmlPictureOutset;
   readonly temporal?: PictureTemporalSemantics;
 };
 
-/** Canvas-backed component content leaf (2D canvas, WebGL, three.js, Lottie, p5) uploaded directly as a GPU texture. */
+/** Canvas-backed component or operator leaf (2D canvas, WebGL, three.js, Lottie) uploaded directly as a GPU texture. */
 export type HtmlCanvasVisual = {
   readonly kind: "canvas";
   /** Optional HTML fragment containing a `<canvas>` element. If omitted, the runtime creates a `<canvas>` root. */
@@ -116,15 +111,16 @@ export type HtmlCanvasVisual = {
   /** Optional async function body `(data, context) => Promise<unknown>` executed once per leaf before first render.
    *  Receives closed `context.resource(id)`, `context.signal`, and `context.onDispose(callback)`. */
   readonly prepare?: string;
-  /** Synchronous function body `(canvas, data, context) => renderFn | { render(sourceTime, density?), seek?(sourceTime), dispose?() }`.
-   *  `context` exposes `resource(id)`, `signal`, `onDispose(callback)`, `reference`, `frameRate`, and `prepared` (from `prepare`). */
+  /** Synchronous function body `(canvas, data, context) => renderFn | { render(sourceTime, density?, ctx?), seek?(sourceTime), dispose?() }`.
+   *  `context` exposes `resource(id)`, `input(name)` (live `CanvasImageSource | null` for declared image/video/signal inputs),
+   *  `controlPosition(name, frame)`, `signal`, `onDispose(callback)`, `reference`, `frameRate`, and `prepared` (from `prepare`). */
   readonly setup: string;
   readonly data?: unknown;
   readonly dependencies?: readonly HtmlVisualDependency[];
   readonly temporal?: PictureTemporalSemantics;
 };
 
-/** Procedural GPU content leaf authored as one or more GLSL ES 3.00 passes with zero upstream picture inputs. */
+/** GPU content leaf authored as one or more GLSL ES 3.00 passes, optionally sampling declared media `inputs`. */
 export type HtmlShaderVisual = {
   readonly kind: "shader";
   readonly shader: import("./gpu-compositor.js").HtmlPictureShaderProgram;

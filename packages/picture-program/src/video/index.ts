@@ -49,9 +49,9 @@ export interface HtmlSourceFrames {
   close(): Promise<void>;
 }
 
-export type HtmlVideoRenderer = "chromium" | "electron";
+export type HtmlVideoRenderer = "chromium";
 
-export type HtmlVideoCaptureMode = "shared-texture" | "raw-rgba" | "frame-buffer";
+export type HtmlVideoCaptureMode = "webcodecs" | "frame-buffer";
 
 export type HtmlVideoEncoder =
   | "webcodecs"

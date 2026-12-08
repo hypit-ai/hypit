@@ -114,8 +114,15 @@ export class HardwareGate {
     }
   }
 
-  /** Run a background proxy transcode serially when the gate is idle (yields to export and foreground playback). */
-  async runBackgroundProxy<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  /**
+   * Run a background proxy transcode serially when the gate is idle.
+   * Immediately preempts active work when foreground playback or export begins,
+   * and automatically resumes once the hardware gate returns to idle.
+   */
+  async runBackgroundProxy<T>(
+    operation: (preemptSignal: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     signal?.throwIfAborted();
     if (this.#proxyActive) {
       await new Promise<void>((resolve, reject) => {
@@ -134,9 +141,29 @@ export class HardwareGate {
     }
     this.#proxyActive = true;
     try {
-      await this.waitForBackgroundWindow(signal);
-      signal?.throwIfAborted();
-      return await operation();
+      while (true) {
+        await this.waitForBackgroundWindow(signal);
+        signal?.throwIfAborted();
+        const preemptController = new AbortController();
+        let preempted = false;
+        const unsubscribe = this.onPreempt((reason) => {
+          preempted = true;
+          preemptController.abort(new DOMException(reason, "AbortError"));
+        });
+        const combinedSignal = signal === undefined
+          ? preemptController.signal
+          : AbortSignal.any([signal, preemptController.signal]);
+        try {
+          return await operation(combinedSignal);
+        } catch (error) {
+          if (preempted && !signal?.aborted && !this.#closed) {
+            continue;
+          }
+          throw error;
+        } finally {
+          unsubscribe();
+        }
+      }
     } finally {
       this.#proxyActive = false;
       const next = this.#proxyQueue.shift();

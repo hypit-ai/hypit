@@ -1,7 +1,8 @@
-import type { HtmlFrameRequest, HtmlRasterRequest, RenderedVisual } from "@hypit/picture-program";
+import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/picture-program";
 import type { HtmlVideoCaptureMode, HtmlVideoEncoder } from "@hypit/picture-program/video";
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
+import type { ExportStreamHandle } from "./server.js";
 
 export type HtmlRenderProgress = {
   readonly completedFrames: number;
@@ -21,6 +22,25 @@ export type HtmlVisualExecutionTelemetry = {
   readonly fallbackReason?: string;
 };
 
+export type WebCodecsWorkerExportRequest = {
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly bitrate: number;
+  readonly gopFrames: number;
+  readonly uploadChunkUrl: string;
+  readonly progressUrl?: string;
+};
+
+export type WebCodecsWorkerExportResult = {
+  readonly encodedFrames: number;
+  readonly codec: string;
+  readonly hardwareEncoder: boolean;
+  readonly bytesWritten: number;
+};
+
 export type LocalHtmlRenderOptions = {
   readonly ffmpegPath?: string;
   readonly ffprobePath?: string;
@@ -32,7 +52,6 @@ export type LocalHtmlRenderOptions = {
   readonly previewOperationTimeoutMs?: number;
   /** Release the heavy Chromium/WebGL preview worker after this many ms of inactivity (0 disables). */
   readonly previewIdleTimeoutMs?: number;
-  readonly sourceFormat?: "png" | "rgba";
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
@@ -54,43 +73,33 @@ export type StagedHtmlFiles = {
 
 export type StagedHtmlProgram = StagedHtmlFiles & {
   readonly url: string;
-  readonly sourceFormat?: "png" | "rgba";
-  /** Register an expected raw RGBA frame upload over local loopback HTTP and resolve its binary payload. */
-  readonly awaitRawFrame?: (token: string, signal?: AbortSignal) => Promise<Buffer>;
+  readonly registerExportStream: (
+    token: string,
+    destinationFile: string,
+    onProgress?: (progress: HtmlRenderProgress) => void,
+  ) => ExportStreamHandle;
 };
 
 export type HtmlFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
   readonly update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => Promise<void>;
   readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
-  /** Zero-PNG fast path: render into WebGL2 FBO and upload raw RGBA binary directly over local HTTP. */
-  readonly captureRaw?: (
-    frame: number,
-    transparent: boolean,
-    uploadUrl: string,
+  /** Zero-copy GPU WebCodecs export directly from the unified WebGL2 presentation canvas. */
+  readonly exportWebCodecs: (
+    request: WebCodecsWorkerExportRequest,
     signal?: AbortSignal,
-  ) => Promise<{ readonly repeated: boolean }>;
+  ) => Promise<WebCodecsWorkerExportResult>;
   readonly gpuInfo?: GpuRendererInfo;
   readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;
 };
 
-type HtmlCaptureBackendBase = { readonly id: string };
-
-export type HtmlCaptureBackend = HtmlCaptureBackendBase & ({
+export type HtmlCaptureBackend = {
+  readonly id: string;
   readonly mode: "frame-buffer";
   createWorker(
     request: HtmlRasterRequest | HtmlFrameRequest,
     staged: StagedHtmlProgram,
     options: LocalHtmlRenderOptions,
   ): Promise<HtmlFrameCaptureWorker>;
-} | {
-  readonly mode: "encoded-stream";
-  readonly id: string;
-  renderVisual(
-    request: HtmlRasterRequest,
-    staged: StagedHtmlProgram,
-    destination: string,
-    options: Required<Pick<LocalHtmlRenderOptions, "ffmpegPath">> & LocalHtmlRenderOptions,
-  ): Promise<RenderedVisual>;
-});
+};

@@ -14,9 +14,10 @@ import type {
 } from "@hypit/picture-program/video";
 import { chromiumHtmlBackend } from "./chromium/index.js";
 import { HardwareGate } from "./hardware-gate.js";
-import { buildLocalH264EncoderArgs, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { openLiveStage } from "./live-stage.js";
 import { PreviewSourceCache } from "./preview-sources.js";
-import { openPreviewStage } from "./preview-stage.js";
+import { remuxAnnexBToMp4 } from "./render.js";
 import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
 
@@ -70,7 +71,7 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-type PreviewStage = Awaited<ReturnType<typeof openPreviewStage>>;
+type LiveStage = Awaited<ReturnType<typeof openLiveStage>>;
 
 export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
   readonly directory: string;
@@ -110,7 +111,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #unsubscribeIdle: () => void;
 
   readonly #sourceCache = new PreviewSourceCache(64 * 1024 * 1024);
-  #stage: PreviewStage | undefined;
+  #stage: LiveStage | undefined;
   #worker: HtmlFrameCaptureWorker | undefined;
   #workerController: AbortController | undefined;
   #installedState: HtmlProgramState | undefined;
@@ -482,7 +483,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   async #ensureWarmWorker(
     program: Awaited<ReturnType<HtmlRenderSegmentJob["compileProgram"]>>,
     signal: AbortSignal,
-  ): Promise<{ readonly worker: HtmlFrameCaptureWorker; readonly stage: PreviewStage }> {
+  ): Promise<{ readonly worker: HtmlFrameCaptureWorker; readonly stage: LiveStage }> {
     signal.throwIfAborted();
     if (this.#backend.mode !== "frame-buffer") {
       throw new Error("Render segment store requires a frame-buffer capture backend.");
@@ -491,7 +492,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const request = { program, picture, frames: [] };
     if (this.#workerDirty || this.#worker === undefined || this.#stage === undefined || this.#installedState === undefined) {
       await this.#resetWorker();
-      this.#stage = await openPreviewStage(program, { ...this.#options, signal }, this.#sourceCache);
+      this.#stage = await openLiveStage(program, { ...this.#options, signal }, this.#sourceCache);
       signal.throwIfAborted();
       this.#workerController = new AbortController();
       this.#worker = await this.#backend.createWorker(request, this.#stage, {
@@ -546,10 +547,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       await mkdir(targetDir, { recursive: true });
       return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, options);
     } catch (error) {
-      if (isAbortError(error)) {
-        // Mark worker dirty if aborted mid-capture so the next job resets cleanly if needed.
-        this.#workerDirty = true;
-      } else {
+      if (!isAbortError(error)) {
         await this.#resetWorker().catch(() => undefined);
       }
       throw error;
@@ -563,55 +561,39 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     targetDir: string,
     program: Awaited<ReturnType<HtmlRenderSegmentJob["compileProgram"]>>,
     worker: HtmlFrameCaptureWorker,
-    stage: PreviewStage,
+    stage: LiveStage,
     signal: AbortSignal,
     options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
   ): Promise<HtmlRenderSegmentArtifact> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
-    const probed = await probeLocalVideoEncoder(ffmpegPath);
-    signal.throwIfAborted();
-
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const fileName = `${sanitizeSegment(job.signature)}.mp4`;
     const finalPath = isEphemeral ? options!.ephemeralDestination! : join(targetDir, fileName);
     const metaPath = isEphemeral ? undefined : this.#metaPath(job.scope, job.signature);
     const nonce = randomUUID();
     const tmpMedia = join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.mp4`);
+    const tmpH264 = join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.h264`);
     const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.json`);
 
-    // For still segments, capture frame 0 once and repeat its raw buffer for every frame.
-    let cachedStillBytes: Uint8Array | undefined;
+    const { width, height } = program.canvas;
+    const fps = program.frameRate.numerator / program.frameRate.denominator;
+    const gopFrames = Math.min(15, Math.max(1, job.frameCount));
 
-    const encodeWith = async (encoder: HtmlVideoEncoder): Promise<void> => {
-      const { width, height } = program.canvas;
-      const fps = program.frameRate.numerator / program.frameRate.denominator;
+    const encodeWithFfmpegFallback = async (encoder: HtmlVideoEncoder): Promise<void> => {
       const encoderArgs = buildLocalH264EncoderArgs({
         encoder,
         quality: job.quality,
         width,
         height,
         fps,
-        gopFrames: Math.min(15, Math.max(1, job.frameCount)),
+        gopFrames,
       });
-      const useRawRgba = worker.captureRaw !== undefined && stage.awaitRawFrame !== undefined;
-      const inputArgs = useRawRgba
-        ? [
-            "-f", "rawvideo",
-            "-pix_fmt", "rgba",
-            "-s", `${width}x${height}`,
-            "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
-            "-i", "pipe:0",
-          ]
-        : [
-            "-f", "image2pipe",
-            "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
-            "-i", "pipe:0",
-          ];
-
       const ffmpeg = spawn(ffmpegPath, [
         "-hide_banner", "-loglevel", "error", "-y",
         ...encoderArgs.inputArgs,
-        ...inputArgs,
+        "-f", "image2pipe",
+        "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
+        "-i", "pipe:0",
         "-frames:v", String(job.frameCount), "-an",
         ...encoderArgs.outputArgs,
         tmpMedia,
@@ -624,27 +606,13 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       signal.addEventListener("abort", abort, { once: true });
 
       try {
-        let lastBytes: Uint8Array | undefined;
+        let cachedStillBytes: Uint8Array | undefined;
         for (let frame = 0; frame < job.frameCount; frame += 1) {
           signal.throwIfAborted();
-          let bytes: Uint8Array;
-          if (job.kind === "still" && cachedStillBytes !== undefined) {
-            bytes = cachedStillBytes;
-          } else if (useRawRgba && worker.captureRaw !== undefined && stage.awaitRawFrame !== undefined) {
-            const token = randomUUID();
-            const uploadUrl = new URL(`/__hypit_capture/${token}`, stage.url).href;
-            const result = await worker.captureRaw(frame, false, uploadUrl, signal);
-            if (result.repeated && lastBytes !== undefined) {
-              bytes = lastBytes;
-            } else {
-              bytes = await stage.awaitRawFrame(token, signal);
-              lastBytes = bytes;
-            }
-            if (job.kind === "still") cachedStillBytes = bytes;
-          } else {
-            bytes = await worker.capture(frame, false, signal);
-            if (job.kind === "still") cachedStillBytes = bytes;
-          }
+          const bytes = job.kind === "still" && cachedStillBytes !== undefined
+            ? cachedStillBytes
+            : await worker.capture(frame, false, signal);
+          if (job.kind === "still" && cachedStillBytes === undefined) cachedStillBytes = bytes;
           signal.throwIfAborted();
           if (!ffmpeg.stdin.write(bytes)) {
             await once(ffmpeg.stdin, "drain");
@@ -667,17 +635,55 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       }
     };
 
-    let usedEncoder: HtmlVideoEncoder = probed.encoder;
-    let usedHardwareEncoder = probed.hardware;
+    let usedEncoder: HtmlVideoEncoder = "webcodecs";
+    let usedHardwareEncoder = true;
     try {
+      const token = randomUUID();
+      const exportStream = stage.registerExportStream(token, tmpH264, (progress) => {
+        options?.onProgress?.(progress.completedFrames);
+      });
       try {
-        await encodeWith(probed.encoder);
+        const summary = await worker.exportWebCodecs({
+          startFrame: 0,
+          endFrameExclusive: job.frameCount,
+          width,
+          height,
+          fps,
+          bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
+          gopFrames,
+          uploadChunkUrl: exportStream.uploadChunkUrl,
+          progressUrl: exportStream.progressUrl,
+        }, signal);
+        await exportStream.close();
+        signal.throwIfAborted();
+        await remuxAnnexBToMp4({
+          h264Path: tmpH264,
+          destination: tmpMedia,
+          frameRate: program.frameRate,
+          ffmpegPath,
+          signal,
+        });
+        usedEncoder = "webcodecs";
+        usedHardwareEncoder = summary.hardwareEncoder;
       } catch (error) {
-        if (signal.aborted || isAbortError(error) || probed.encoder === "libx264") throw error;
+        exportStream.abort();
+        await unlink(tmpH264).catch(() => undefined);
         await unlink(tmpMedia).catch(() => undefined);
-        usedEncoder = "libx264";
-        usedHardwareEncoder = false;
-        await encodeWith("libx264");
+        if (signal.aborted || isAbortError(error)) throw error;
+        const probed = await probeLocalVideoEncoder(ffmpegPath);
+        usedEncoder = probed.encoder;
+        usedHardwareEncoder = probed.hardware;
+        try {
+          await encodeWithFfmpegFallback(probed.encoder);
+        } catch (fallbackError) {
+          if (signal.aborted || isAbortError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
+          await unlink(tmpMedia).catch(() => undefined);
+          usedEncoder = "libx264";
+          usedHardwareEncoder = false;
+          await encodeWithFfmpegFallback("libx264");
+        }
+      } finally {
+        await unlink(tmpH264).catch(() => undefined);
       }
 
       const info = await stat(tmpMedia);

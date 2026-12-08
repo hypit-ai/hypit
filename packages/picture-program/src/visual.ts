@@ -1,6 +1,5 @@
 import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalZero } from "@hypit/temporal/algebra";
-import { assertHtmlPictureShaderProgram } from "./gpu-compositor.js";
-import { assertHtmlPictureSpatialState } from "./picture-space.js";
+import { assertHtmlPictureOutset, assertHtmlPictureShaderProgram } from "./gpu-compositor.js";
 import type {
   HtmlCanvasVisual,
   HtmlContentVisual,
@@ -106,8 +105,7 @@ export function assertHtmlVisual(value: HtmlVisual): void {
   if (value.css !== undefined && typeof value.css !== "string") throw new Error("HTML visual css must be a string.");
   if (value.setup !== undefined && typeof value.setup !== "string") throw new Error("HTML visual setup must be a string.");
   if (value.data !== undefined) closed(value.data, "HTML visual data", new Set());
-  if (value.spatial !== undefined && value.spatial !== "render") assertHtmlPictureSpatialState(value.spatial);
-  if (value.spatial === "render" && value.setup === undefined) throw new Error("Dynamic Picture geometry requires setup.");
+  if (value.outset !== undefined) assertHtmlPictureOutset(value.outset, "HTML visual outset");
   if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "HTML visual temporal semantics");
   assertDependencies(value.dependencies);
 }
@@ -162,16 +160,4 @@ export function defineHtmlShaderVisual(
   const closed: HtmlShaderVisual = { ...value, kind: "shader" };
   assertHtmlShaderVisual(closed);
   return structuredClone(closed);
-}
-
-export function placeHtmlVisualInputs(value: HtmlVisual, inputs: Readonly<Record<string, string>>): string {
-  const used = new Set<string>();
-  const html = value.html.replace(/\{\{input:([^{}]+)\}\}/gu, (_match, name: string) => {
-    const input = inputs[name];
-    if (input === undefined || used.has(name)) throw new Error(`HTML visual input ${name} is missing or repeated.`);
-    used.add(name);
-    return input;
-  });
-  for (const name of Object.keys(inputs)) if (!used.has(name)) throw new Error(`HTML visual does not place input ${name}.`);
-  return html;
 }

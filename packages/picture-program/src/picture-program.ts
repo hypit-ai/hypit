@@ -16,7 +16,7 @@ import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
 import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
 import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
-import { assertHtmlCanvasVisual, assertHtmlVisual, placeHtmlVisualInputs } from "./visual.js";
+import { assertHtmlCanvasVisual, assertHtmlVisual } from "./visual.js";
 import type {
   HtmlArtifact,
   HtmlCanvas,
@@ -97,15 +97,15 @@ export type HtmlPictureElement =
   | (HtmlPictureElementBase & {
       readonly kind: "canvas";
       readonly program: HtmlCanvasVisual;
+      readonly inputs?: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
       /** Source visuals receive only this exact time. Keys use local sample indices. */
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "program";
       readonly program: HtmlVisual;
-      readonly slots: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
-      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
-      /** Source visuals receive only this exact time; absent for processing visuals. Keys use local sample indices. */
+      /** Source visuals receive only this exact time. Keys use local sample indices. */
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     })
   | (HtmlPictureElementBase & {
@@ -342,14 +342,11 @@ export function computeHtmlPictureSegments(input: {
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
           ]));
         activeParts.push([
-          "html-leaf", nodeId, node.reference, node.hasSetup, node.spatial,
+          "html-leaf", nodeId, node.reference, node.hasSetup, node.outset,
           doc.nodes[nodeId]?.html, doc.styles[nodeId], doc.transforms[nodeId],
           entry?.setup === undefined ? undefined : doc.setups[entry.setup],
           entry?.data, entryResources, motionKey, controlKeys,
         ]);
-        if (node.slots !== undefined) {
-          for (const childId of Object.values(node.slots)) visit(childId);
-        }
         return;
       }
       if (node.kind === "canvas-leaf") {
@@ -359,12 +356,19 @@ export function computeHtmlPictureSegments(input: {
           : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
         const entryResources = entry === undefined ? undefined
           : Object.fromEntries(Object.entries(entry.resources).map(([k, u]) => [k, artifactByUrl.get(u) ?? u]));
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
         activeParts.push([
           "canvas-leaf", nodeId, node.reference, node.temporal,
           entry?.prepare === undefined ? undefined : doc.setups[entry.prepare],
           entry?.setup === undefined ? undefined : doc.setups[entry.setup],
-          entry?.data, entryResources, motion.key,
+          entry?.data, entryResources, motion.key, controlKeys,
         ]);
+        if (node.inputs !== undefined) {
+          for (const childId of Object.values(node.inputs)) visit(childId);
+        }
         return;
       }
       if (node.kind === "rgb-transfer") {
@@ -564,12 +568,12 @@ function collectArtifacts(root: HtmlPictureElement): {
       for (const dependency of element.program.dependencies ?? []) {
         add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
       }
+      (element.inputs ?? []).forEach(entry => visit(entry.element));
     } else if (element.kind === "program") {
       assertHtmlVisual(element.program);
       for (const dependency of element.program.dependencies ?? []) {
         add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
       }
-      element.slots.forEach((slot) => visit(slot.element));
     } else if (element.kind === "image") add(element.resource, element.spans, element.picture);
     else if (element.kind === "video") add(element.resource, element.spans);
   };
@@ -668,23 +672,20 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       validateControls(element.id, element.controlPositions);
     } else if (element.kind === "canvas") {
       assertHtmlCanvasVisual(element.program);
-      for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
-        assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
-          `HTML Picture ${element.id} source sampling index is invalid.`);
-        assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
-      }
-    } else if (element.kind === "program") {
-      assertHtmlVisual(element.program);
-      if (element.program.spatial !== undefined) assert(element.sourceTimes === undefined && element.geometry?.kind === "effect"
-        && JSON.stringify(element.geometry.spatial) === JSON.stringify(element.program.spatial),
-      `HTML Picture ${element.id} spatial processing requires matching input geometry.`);
-      element.slots.forEach((slot) => validate(slot.element));
+      (element.inputs ?? []).forEach(entry => validate(entry.element));
       for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
         assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
           `HTML Picture ${element.id} source sampling index is invalid.`);
         assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
       }
       validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "program") {
+      assertHtmlVisual(element.program);
+      for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
+        assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
+          `HTML Picture ${element.id} source sampling index is invalid.`);
+        assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
+      }
     } else if (element.kind === "video") {
       assert(Number.isSafeInteger(element.streamIndex) && element.streamIndex >= 0
         && element.sourceFrames.length === input.frameCount,
@@ -909,6 +910,9 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       return `<div ${common}>${childMarkup}</div>`;
     }
     if (element.kind === "canvas") {
+      const childInputs = element.inputs ?? [];
+      const childMarkup = childInputs.map(entry => render(entry.element)).join("");
+      const controls = internControls(element.controlPositions);
       const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
         [dependency.id, artifactUrl(dependency.resource)]));
       for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
@@ -919,6 +923,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         kind: "canvas",
         reference,
         ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
+        ...(controls === undefined ? {} : { controls }),
         ...(element.program.data === undefined ? {} : { data: element.program.data }),
         ...(element.program.prepare === undefined ? {} : { prepare: intern(setups, element.program.prepare) }),
         setup: intern(setups, element.program.setup),
@@ -928,6 +933,10 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       compositorNodes[domId] = {
         kind: "canvas-leaf",
         reference,
+        ...(childInputs.length > 0 ? {
+          inputs: Object.fromEntries(childInputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
+        } : {}),
+        ...(controls === undefined ? {} : { controls }),
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
       };
       const fragment = (element.program.html ?? "<canvas></canvas>").replace(
@@ -938,10 +947,9 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           return artifactUrl(dependency.resource);
         },
       );
-      return `<div ${common}>${fragment}</div>`;
+      return `<div ${common}>${fragment}${childMarkup}</div>`;
     }
     if (element.kind === "program") {
-      const slots = Object.fromEntries(element.slots.map((slot) => [slot.name, render(slot.element)]));
       if (element.program.css !== undefined) styles[domId] = `@scope (#${domId}) {${element.program.css}}`;
       const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
         [dependency.id, artifactUrl(dependency.resource)]));
@@ -954,12 +962,10 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         fontRules.add(fontRule(dependency, artifactUrl(dependency.resource)));
       }
       if (element.program.setup !== undefined) {
-        const controls = internControls(element.controlPositions);
         programs.push({
           id: domId,
           ...(element.geometry === undefined ? {} : { reference: element.geometry.reference }),
           ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
-          ...(controls === undefined ? {} : { controls }),
           ...(element.program.data === undefined ? {} : { data: element.program.data }),
           setup: intern(setups, element.program.setup),
           resources,
@@ -969,13 +975,10 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         kind: "html-leaf",
         reference,
         hasSetup: element.program.setup !== undefined,
-        ...(element.slots.length > 0 ? {
-          slots: Object.fromEntries(element.slots.map(slot => [slot.name, htmlPictureElementId(slot.element.id)])),
-        } : {}),
-        ...(element.program.spatial !== undefined ? { spatial: element.program.spatial } : {}),
-        ...(element.program.temporal !== undefined ? { temporal: element.program.temporal } : {}),
+        ...(element.program.outset === undefined ? {} : { outset: element.program.outset }),
+        ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
       };
-      const fragment = placeHtmlVisualInputs(element.program, slots).replace(
+      const fragment = element.program.html.replace(
         /hypit-dependency:\/\/([^\s"'<>]+)/gu,
         (_value, dependencyId: string) => {
           const dependency = (element.program.dependencies ?? []).find((entry) => entry.id === decodeURIComponent(dependencyId));
@@ -1043,11 +1046,11 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
 
 function elementChildren(element: HtmlPictureElement): readonly HtmlPictureElement[] {
   if (element.kind === "box") return element.children;
-  if (element.kind === "program") return element.slots.map(slot => slot.element);
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
   if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
+  if (element.kind === "canvas") return (element.inputs ?? []).map(entry => entry.element);
   return [];
 }
 
@@ -1055,9 +1058,11 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
 function ownElement(element: HtmlPictureElement): HtmlPictureElement {
   const placeholder = (child: HtmlPictureElement): HtmlPictureElement => ({ kind: "box", id: child.id, spans: [], style: [], children: [] });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
-  if (element.kind === "program") return { ...element, slots: element.slots.map(slot => ({ ...slot, element: placeholder(slot.element) })) };
   if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
   if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
+  if (element.kind === "canvas" && element.inputs !== undefined) {
+    return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
+  }
   return element;
 }
 
@@ -1138,13 +1143,13 @@ export class HtmlPictureCompilation {
         || record.element.kind !== element.kind
         || JSON.stringify(elementChildren(record.element).map(child => child.id)) !== JSON.stringify(elementChildren(element).map(child => child.id))) return this.#reset(input);
       if (element.kind === "program" && record.element.kind === "program"
-        && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes
-          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+        && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes)) return this.#reset(input);
       if (element.kind === "canvas" && record.element.kind === "canvas"
         && (element.program.setup !== record.element.program.setup
           || element.program.prepare !== record.element.program.prepare
           || JSON.stringify(element.program.temporal) !== JSON.stringify(record.element.program.temporal)
-          || element.sourceTimes !== record.element.sourceTimes)) return this.#reset(input);
+          || element.sourceTimes !== record.element.sourceTimes
+          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
       if (element.kind === "rgb-transfer" && record.element.kind === "rgb-transfer"
         && (element.evaluate !== record.element.evaluate
           || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);

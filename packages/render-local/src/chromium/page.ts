@@ -80,7 +80,6 @@ export class ChromiumHtmlPage {
   }
 
   static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
-    readonly sourceFormat?: "png" | "rgba";
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
     input.signal?.throwIfAborted();
@@ -137,8 +136,7 @@ export class ChromiumHtmlPage {
       });
       await Promise.all([page.#event("Page.loadEventFired"), navigation]);
       stage = "preparing the HTML program";
-      const sourceFormat = input.sourceFormat === "rgba" ? "rgba" : "png";
-      await page.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', ${JSON.stringify(sourceFormat)})`, true);
+      await page.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', 'rgba')`, true);
       await page.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(input.selection)})`, true);
       const rawGpuInfo = await page.#evaluate("window.__hypitFrameProgram.getGpuInfo?.()", true).catch(() => undefined);
       const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
@@ -190,18 +188,24 @@ export class ChromiumHtmlPage {
     return Buffer.from(result.data, "base64");
   }
 
-  async captureRaw(frame: number, transparent: boolean, uploadUrl: string, signal?: AbortSignal): Promise<{ readonly repeated: boolean }> {
+  async exportWebCodecs(
+    request: import("../types.js").WebCodecsWorkerExportRequest,
+    signal?: AbortSignal,
+  ): Promise<import("../types.js").WebCodecsWorkerExportResult> {
     signal?.throwIfAborted();
-    const captured = this.#evaluate(
-      `window.__hypitFrameProgram.captureFrameTo(${frame}, ${JSON.stringify(uploadUrl)}, ${transparent ? "true" : "false"})`,
+    const exported = this.#evaluate(
+      `window.__hypitFrameProgram.exportWebCodecs(${JSON.stringify(request)})`,
       true,
     );
     const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const value = await captured as { repeated?: unknown } | undefined;
+      const value = await exported as import("../types.js").WebCodecsWorkerExportResult | undefined;
       signal?.throwIfAborted();
-      return { repeated: value?.repeated === true };
+      if (value === undefined || typeof value.encodedFrames !== "number") {
+        throw new Error("Chromium WebCodecs export returned no summary.");
+      }
+      return value;
     } finally {
       signal?.removeEventListener("abort", abort);
     }

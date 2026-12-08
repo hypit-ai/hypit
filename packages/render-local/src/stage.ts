@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { HtmlProgramMaterializer, htmlProgramDocument, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/picture-program";
-import { localVideoSourceVersion } from "./source-frames.js";
+import { localVideoSourceVersion, maybeRemuxVideoSourceToMp4 } from "./source-frames.js";
 import type { StagedHtmlFiles } from "./types.js";
 
 const extensions: Readonly<Record<string, string>> = {
@@ -24,12 +24,13 @@ export async function stageHtmlProgram(
   resources: "copy" | "reference" = "copy",
   writeDocument = true,
   materializer = new HtmlProgramMaterializer(),
+  remux?: { readonly ffmpegPath: string; readonly signal?: AbortSignal },
 ): Promise<StagedHtmlFiles> {
   await mkdir(join(directory, "artifacts"), { recursive: true });
   const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
   const paths = new Map<string, string>();
   const artifactPaths = new Map<string, string>();
-  const videoPaths = new Set(program.videoSources.map(source => source.resource.address));
+  const videoStreamByPath = new Map(program.videoSources.map(source => [source.resource.address, source.streamIndex]));
   const videoVersions = new Map<string, string>();
   const referencedArtifacts = new Map<string, string>();
   for (const artifact of program.artifacts) {
@@ -37,7 +38,24 @@ export async function stageHtmlProgram(
     const resourceVersion = information === undefined ? "" : "-" + createHash("sha256").update(JSON.stringify([
       information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
     ])).digest("hex").slice(0, 24);
-    const relative = `artifacts/${artifact.id}${resourceVersion}${extension(artifact.resource.address, artifact.resource.mediaType)}`;
+    const streamIndex = videoStreamByPath.get(artifact.resource.address);
+    let servedPath = artifact.resource.address;
+    let ext = extension(artifact.resource.address, artifact.resource.mediaType);
+    if (selected.has(artifact.id) && streamIndex !== undefined && remux !== undefined) {
+      const remuxTarget = join(directory, "artifacts", `${artifact.id}${resourceVersion}.remux.mp4`);
+      const remuxed = await maybeRemuxVideoSourceToMp4({
+        sourcePath: artifact.resource.address,
+        streamIndex,
+        destinationPath: remuxTarget,
+        ffmpegPath: remux.ffmpegPath,
+        ...(remux.signal === undefined ? {} : { signal: remux.signal }),
+      });
+      if (remuxed !== undefined) {
+        servedPath = remuxed;
+        ext = ".mp4";
+      }
+    }
+    const relative = `artifacts/${artifact.id}${resourceVersion}${ext}`;
     paths.set(artifact.id, `./${relative}`);
     if (!selected.has(artifact.id)) continue;
     if (resources === "reference") {
@@ -45,14 +63,18 @@ export async function stageHtmlProgram(
         throw new Error(`HTML Programme Artifact ${artifact.id} differs from its declared resource.`);
       }
       artifactPaths.set(artifact.resource.address, artifact.resource.address);
-      referencedArtifacts.set(`/${relative}`, artifact.resource.address);
+      referencedArtifacts.set(`/${relative}`, servedPath);
       continue;
     }
     const destination = join(directory, relative);
     artifactPaths.set(artifact.resource.address, destination);
-    const version = videoPaths.has(artifact.resource.address) ? await localVideoSourceVersion(artifact.resource.address) : undefined;
-    await copyFile(artifact.resource.address, destination, constants.COPYFILE_FICLONE);
-    if (artifact.resource.size !== undefined && (await stat(destination)).size !== artifact.resource.size) {
+    const version = streamIndex !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
+    if (servedPath !== artifact.resource.address) {
+      await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
+    } else {
+      await copyFile(artifact.resource.address, destination, constants.COPYFILE_FICLONE);
+    }
+    if (servedPath === artifact.resource.address && artifact.resource.size !== undefined && (await stat(destination)).size !== artifact.resource.size) {
       throw new Error(`HTML Programme Artifact ${artifact.id} size differs from its declared resource.`);
     }
     if (version !== undefined && version === await localVideoSourceVersion(artifact.resource.address)) {

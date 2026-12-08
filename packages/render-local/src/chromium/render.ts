@@ -24,7 +24,6 @@ export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
         url: staged.url,
         width: request.program.canvas.width,
         height: request.program.canvas.height,
-        ...(staged.sourceFormat === undefined ? {} : { sourceFormat: staged.sourceFormat }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         selection: "frames" in request
           ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
@@ -42,7 +41,7 @@ export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
       return {
         update: update => page.update(update),
         capture: (frame, transparent, signal) => page.capture(frame, transparent, signal),
-        captureRaw: (frame, transparent, uploadUrl, signal) => page.captureRaw(frame, transparent, uploadUrl, signal),
+        exportWebCodecs: (exportReq, signal) => page.exportWebCodecs(exportReq, signal),
         ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
         measure: elements => page.measure(htmlPictureMeasurementScript(elements)),
         close: () => {
