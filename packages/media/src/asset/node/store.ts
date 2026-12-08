@@ -2,14 +2,12 @@ import { link, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/pro
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   parseMediaAssetDocument,
-  resolveMediaAssetDocument,
   resolveMediaAssetMedia,
   serializeMediaAssetDocument,
 } from "../index.js";
 import type {
   MediaAssetDocument,
   MediaAssetFileResolution,
-  ResolvedMediaAsset,
 } from "../index.js";
 import type { MediaResource, ResolvedMedia } from "../../index.js";
 
@@ -51,18 +49,6 @@ function resolveDeclaredFile(base: string, declared: string): string {
   return target;
 }
 
-export async function resolveMediaAssetDocumentFile(
-  path: string,
-  resolver: NodeMediaAssetFileResolver,
-): Promise<ResolvedMediaAsset> {
-  const manifest = resolve(path);
-  const base = dirname(manifest);
-  const document = await readMediaAssetDocumentFile(manifest);
-  return await resolveMediaAssetDocument(document, async (file, resolution) =>
-    await resolver(resolveDeclaredFile(base, file.path), file.mediaType, resolution));
-}
-
-/** Open only the primary media; optional Representations remain cold. */
 export async function resolveMediaAssetMediaFile(
   path: string,
   resolver: NodeMediaAssetFileResolver,

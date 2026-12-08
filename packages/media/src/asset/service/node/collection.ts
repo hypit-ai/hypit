@@ -96,13 +96,7 @@ function primaryPath(manifest: string, document: MediaAssetDocument): string {
 }
 
 function claimedMediaAssetFiles(manifest: string, document: MediaAssetDocument): string[] {
-  const dir = posix.dirname(manifest);
-  const paths = [posix.join(dir, document.media.file.path)];
-  for (const rep of document.representations) {
-    paths.push(posix.join(dir, rep.document.path));
-    for (const resource of Object.values(rep.resources)) paths.push(posix.join(dir, resource.path));
-  }
-  return paths;
+  return [primaryPath(manifest, document)];
 }
 
 async function mediaCatalogEntry(

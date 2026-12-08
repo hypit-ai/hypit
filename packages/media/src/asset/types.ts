@@ -3,9 +3,7 @@ import type {
   MediaInterpretation,
   MediaResource,
   MediaSelectionRequest,
-  ResolvedMedia,
 } from "../index.js";
-import type { TemporalMap } from "@hypit/temporal/algebra";
 
 export const mediaAssetDocumentFormat = "hypit.media-asset";
 
@@ -25,25 +23,6 @@ export type MediaAssetFile = {
   readonly mediaType: string;
 };
 
-export type MediaRepresentationType = {
-  readonly package: string;
-  readonly name: string;
-};
-
-export type MediaRepresentationBinding = {
-  readonly temporal?: { readonly mapToMedia: TemporalMap };
-  readonly picture?: { readonly member: "picture"; readonly space: "media-display-normalized" };
-  readonly audio?: { readonly member: "audio" };
-};
-
-export type MediaRepresentationDeclaration = {
-  readonly id: string;
-  readonly type: MediaRepresentationType;
-  readonly document: MediaAssetFile;
-  readonly resources: Readonly<Record<string, MediaAssetFile>>;
-  readonly binding: MediaRepresentationBinding;
-};
-
 export type MediaAssetDocument = {
   readonly format: typeof mediaAssetDocumentFormat;
   readonly media: {
@@ -52,28 +31,9 @@ export type MediaAssetDocument = {
     readonly adoptedAt: string;
     readonly displayName?: string;
   };
-  readonly representations: readonly MediaRepresentationDeclaration[];
 };
 
-export type ResolvedMediaRepresentation = Omit<MediaRepresentationDeclaration, "document" | "resources"> & {
-  readonly document: MediaResource;
-  readonly resources: Readonly<Record<string, MediaResource>>;
-};
-
-export type ResolvedMediaAsset = {
-  readonly media: ResolvedMedia;
-  readonly representations: readonly ResolvedMediaRepresentation[];
-};
-
-export type MediaAssetFileResolution =
-  | { readonly kind: "media" }
-  | { readonly kind: "representation"; readonly representation: string; readonly type: MediaRepresentationType }
-  | {
-      readonly kind: "representation-resource";
-      readonly representation: string;
-      readonly type: MediaRepresentationType;
-      readonly resource: string;
-    };
+export type MediaAssetFileResolution = { readonly kind: "media" };
 
 export type MediaAssetFileResolver = (
   file: MediaAssetFile,
