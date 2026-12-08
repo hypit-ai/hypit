@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as Reac
 import { IconButton } from "./common.js";
 import { useExactTimeRange } from "./ExactTimeField.js";
 import { MultilineField } from "./controls.js";
+import { useNleT } from "./i18n.js";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { useVerticalListDrag } from "./useVerticalListDrag.js";
 
@@ -58,6 +59,7 @@ function SpacingButton({ field, disabled, onEdit }: {
   readonly disabled: boolean;
   readonly onEdit: (value: string) => void;
 }) {
+  const t = useNleT();
   const value = String(field.value);
   const unavailable = disabled || field.editable !== true;
   const hasSpace = value !== "";
@@ -70,18 +72,18 @@ function SpacingButton({ field, disabled, onEdit }: {
     aria-pressed={value === " "} label={field.label} disabled={unavailable}
     onClick={() => onEdit(value === "" ? " " : "")}>{icon}</IconButton>;
 
-  const description = /^ {2,}$/u.test(value) ? `${value.length} 个空格`
-    : /[\r\n\v\f\u0085\u2028\u2029]/u.test(value) ? "含换行" : "自定义空白";
+  const description = /^ {2,}$/u.test(value) ? t("inspector.timedText.spacesCount", { count: value.length })
+    : /[\r\n\v\f\u0085\u2028\u2029]/u.test(value) ? t("inspector.timedText.hasNewline") : t("inspector.timedText.customWhitespace");
   return <Menu.Root modal={false}>
     <Menu.Trigger className="icon-button nle-timed-text-space" data-special
-      aria-label={`${field.label}（${description}）`} title={description} disabled={unavailable}>
+      aria-label={`${field.label} (${description})`} title={description} disabled={unavailable}>
       {icon}
     </Menu.Trigger>
     <Menu.Portal><Menu.Positioner className="dropdown-positioner" sideOffset={6} align="start">
       <Menu.Popup className="dropdown-content dropdown-menu">
-        <Menu.Item className="dropdown-item" onClick={() => onEdit("")}>无空格</Menu.Item>
-        <Menu.Item className="dropdown-item" onClick={() => onEdit(" ")}>一个空格</Menu.Item>
-        <Menu.Item className="dropdown-item" onClick={() => onEdit("\n")}>换行</Menu.Item>
+        <Menu.Item className="dropdown-item" onClick={() => onEdit("")}>{t("inspector.timedText.noSpace")}</Menu.Item>
+        <Menu.Item className="dropdown-item" onClick={() => onEdit(" ")}>{t("inspector.timedText.oneSpace")}</Menu.Item>
+        <Menu.Item className="dropdown-item" onClick={() => onEdit("\n")}>{t("inspector.timedText.newline")}</Menu.Item>
       </Menu.Popup>
     </Menu.Positioner></Menu.Portal>
   </Menu.Root>;
@@ -95,6 +97,7 @@ function TimedTextRow({ row, slot, section, disabled, onEdit, onTextEdit, onDrag
   readonly onInvoke: ((row: string, action: string) => void) | undefined;
   readonly canMove: boolean;
 }) {
+  const t = useNleT();
   const { text, range, moveBefore } = row.timedText!;
   const field = (id: string) => row.fields.find(field => field.id === id)!;
   const content = field(text);
@@ -118,7 +121,7 @@ function TimedTextRow({ row, slot, section, disabled, onEdit, onTextEdit, onDrag
     <td data-timed-text-content><MultilineField label={content.label} value={String(content.value)} compact
       disabled={disabled || !content.editable} onCommit={onTextEdit === undefined ? undefined : edit => onTextEdit(section, text, edit)}/></td>
     {(["start", "end"] as const).map(edge => <td key={edge} data-timed-text-content data-exact-time-edge="">
-      <div className="nle-row-content">{timing.input(edge, `${interval.label} ${edge === "start" ? "开始" : "结束"}`)}</div>
+      <div className="nle-row-content">{timing.input(edge, `${interval.label} ${t(edge === "start" ? "inspector.timedText.start" : "inspector.timedText.end")}`)}</div>
     </td>)}
     <td>{remove !== undefined && <IconButton label={remove.label} disabled={disabled || !remove.enabled || onInvoke === undefined}
       onClick={() => onInvoke?.(slot.id, remove.id)}><Trash2 size={14}/></IconButton>}</td>
@@ -131,6 +134,7 @@ function TimedTextAppend({ disabled, submitting, onAdd, onCancel }: {
   readonly onAdd: (content: string) => void;
   readonly onCancel: () => void;
 }) {
+  const t = useNleT();
   const input = useRef<HTMLTextAreaElement>(null);
   const [content, setContent] = useState("");
   useLayoutEffect(() => { input.current?.focus(); }, []);
@@ -138,15 +142,15 @@ function TimedTextAppend({ disabled, submitting, onAdd, onCancel }: {
   const add = () => { if (canAdd) onAdd(content); };
   return <tr><td colSpan={6}><div className="nle-timed-text-append">
     <label className="nle-multiline-field" data-compact>
-      <textarea className="nle-multiline-input" ref={input} rows={1} aria-label="新字幕段内容" placeholder="输入正文" value={content}
+      <textarea className="nle-multiline-input" ref={input} rows={1} aria-label={t("inspector.timedText.newSegmentAria")} placeholder={t("inspector.timedText.placeholder")} value={content}
         disabled={disabled} onChange={event => setContent(event.target.value)} onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") { event.stopPropagation(); onCancel(); }
           else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); add(); }
         }}/>
     </label>
-    <IconButton label="确认添加字幕段" disabled={!canAdd} onClick={add}><Check size={15}/></IconButton>
-    <IconButton label="取消添加字幕段" disabled={submitting} onClick={onCancel}><X size={15}/></IconButton>
+    <IconButton label={t("inspector.timedText.confirmAdd")} disabled={!canAdd} onClick={add}><Check size={15}/></IconButton>
+    <IconButton label={t("inspector.timedText.cancelAdd")} disabled={submitting} onClick={onCancel}><X size={15}/></IconButton>
   </div></td></tr>;
 }
 
@@ -154,6 +158,7 @@ export function TimedTextCollection({ collection, onInvoke, ...edits }: TimedTex
   readonly collection: NleInspectorCollection;
   readonly onInvoke?: ((row: string, action: string) => void) | undefined;
 }) {
+  const t = useNleT();
   const [appending, setAppending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const beforeAdd = useRef<ReadonlySet<string>>(undefined);
@@ -203,8 +208,8 @@ export function TimedTextCollection({ collection, onInvoke, ...edits }: TimedTex
     <table aria-label={collection.label}>
       <colgroup><col className="nle-timed-text-action-col"/><col className="nle-timed-text-grip-col"/><col/>
         <col className="nle-timed-text-time"/><col className="nle-timed-text-time"/><col className="nle-timed-text-action-col"/></colgroup>
-      <thead><tr><th scope="col" aria-label="段前空格"/><th scope="col" aria-label="顺序"/><th scope="col">正文</th>
-        <th scope="col">开始</th><th scope="col">结束</th><th scope="col" aria-label="删除"/></tr></thead>
+      <thead><tr><th scope="col" aria-label={t("inspector.timedText.colSpace")}/><th scope="col" aria-label={t("inspector.timedText.colOrder")}/><th scope="col">{t("inspector.timedText.colText")}</th>
+        <th scope="col">{t("inspector.timedText.start")}</th><th scope="col">{t("inspector.timedText.end")}</th><th scope="col" aria-label={t("inspector.timedText.colDelete")}/></tr></thead>
       <tbody ref={tbody}>{ordered.map((row, index) => <TimedTextRow key={row.id} row={row} slot={collection.rows[index]!} {...edits}
         disabled={locked} canMove={ordered.length > 1} onDrag={event => startDrag(event, index)}
         onKeyMove={direction => move(index, index + direction, true)} onInvoke={onInvoke}/>)}

@@ -5,6 +5,7 @@ import {
 import type { NleInspectorTimeRange } from "@hypit/nle/surface";
 import { useId, useRef, useState, type FocusEvent } from "react";
 import { Row, TextField } from "./controls.js";
+import { useNleT } from "./i18n.js";
 
 function displayTime({ numerator, denominator }: Rational, places: number): string {
   const scale = 10n ** BigInt(places);
@@ -46,9 +47,10 @@ type TimeInputProps = {
 };
 
 function ExactTimeInput({ value, text, errorId, places = 3, rate, ...input }: TimeInputProps) {
+  const t = useNleT();
   const display = value === null ? "" : displayTime(displayAmount(value, rate), places);
   return <TextField {...input} size="short" value={text ?? display} commitEqualInput
-    title={value === null ? undefined : `精确值 ${fractionTime(value)} s`}
+    title={value === null ? undefined : t("inspector.time.exactTooltip", { fraction: fractionTime(value) })}
     invalid={errorId === undefined ? undefined : true} describedBy={errorId}/>;
 }
 
@@ -60,15 +62,16 @@ export function ExactTimeField({ label, value, disabled, rate, positive, onEdit 
   readonly positive: boolean;
   readonly onEdit: (value: ExactTemporalValue) => void | Promise<void>;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState<{ base: string; text?: string; error?: string; preview?: ExactTemporalValue }>();
   const errorId = useId();
   const base = fractionTime(value);
   const current = draft?.base === base ? draft : undefined;
-  const unit = rate === undefined ? "秒" : "帧";
+  const unit = rate === undefined ? t("inspector.time.unit.seconds") : t("inspector.time.unit.frames");
   function submit(text: string) {
     const next = parseTime(text, rate);
     if (next === undefined || positive && BigInt(next.ticks) === 0n) {
-      setDraft({ base, text, error: `请输入有效的${positive ? "正" : "非负"}${unit}数，例如 0.125 或 1/8。` });
+      setDraft({ base, text, error: t(positive ? "inspector.time.invalidPositive" : "inspector.time.invalidNonnegative", { unit }) });
       return;
     }
     if (compareExactTemporalValues(value, next) === 0) { setDraft(undefined); return; }
@@ -78,7 +81,7 @@ export function ExactTimeField({ label, value, disabled, rate, positive, onEdit 
     void Promise.resolve(onEdit(next)).then(settle, settle);
   }
   return <Row label={label}>
-    <ExactTimeInput label={`${label}（${unit}）`} value={current?.preview ?? value} text={current?.text} rate={rate}
+    <ExactTimeInput label={t("inspector.time.withUnit", { label, unit })} value={current?.preview ?? value} text={current?.text} rate={rate}
       unit={rate === undefined ? "s" : "f"}
       disabled={disabled || current?.preview !== undefined} errorId={current?.error === undefined ? undefined : errorId}
       onCancel={() => setDraft(undefined)} onCommit={submit}/>
@@ -88,6 +91,7 @@ export function ExactTimeField({ label, value, disabled, rate, positive, onEdit 
 
 export function useExactTimeRange(value: NleInspectorTimeRange | null, disabled: boolean,
   onEdit: (value: NleInspectorTimeRange | null) => void | Promise<void>) {
+  const t = useNleT();
   const base = value === null ? "" : `${fractionTime(value.start)} ${fractionTime(value.end)}`;
   const draft = useRef<{ base: string; start?: string; end?: string; error?: string | undefined; preview?: NleInspectorTimeRange | null }>(undefined);
   const [, redraw] = useState(0);
@@ -113,10 +117,10 @@ export function useExactTimeRange(value: NleInspectorTimeRange | null, disabled:
     let next: NleInspectorTimeRange | null;
     if (startBlank && endBlank) next = null;
     else if (startBlank || endBlank || start === undefined || end === undefined) {
-      setDraft({ ...edit, error: "请填齐有效的开始和结束，或将两格都留空。" });
+      setDraft({ ...edit, error: t("inspector.time.rangeIncomplete") });
       return;
     } else if (compareExactTemporalValues(start, end) >= 0) {
-      setDraft({ ...edit, error: "结束必须晚于开始。" });
+      setDraft({ ...edit, error: t("inspector.time.rangeOrder") });
       return;
     } else next = { start, end };
     if (next === null ? value === null : value !== null
@@ -157,11 +161,12 @@ export function ExactTimeRangeField({ label, value, disabled, onEdit }: {
   readonly disabled: boolean;
   readonly onEdit: (value: NleInspectorTimeRange | null) => void | Promise<void>;
 }) {
+  const t = useNleT();
   const range = useExactTimeRange(value, disabled, onEdit);
   return <Row label={label}>
     <div className="nle-field-pair" role="group" aria-label={label} onBlur={range.onBlur}>
-      <div data-exact-time-edge="">{range.input("start", `${label} 开始`)}</div>
-      <div data-exact-time-edge="">{range.input("end", `${label} 结束`)}</div>
+      <div data-exact-time-edge="">{range.input("start", t("inspector.time.startEdge", { label }))}</div>
+      <div data-exact-time-edge="">{range.input("end", t("inspector.time.endEdge", { label }))}</div>
     </div>
     {range.error !== undefined && <span id={range.errorId} className="nle-exact-time-error" role="alert">{range.error}</span>}
   </Row>;

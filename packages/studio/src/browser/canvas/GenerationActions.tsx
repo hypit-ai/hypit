@@ -2,34 +2,41 @@ import { useEffect, useState } from "react";
 import { ArrowUp, Coins, LoaderCircle, LogIn } from "lucide-react";
 import type { Money, PriceRate } from "@hypit/execution";
 import type { CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
+import { getActiveLocale } from "../shared/i18n.js";
 import { matchingByokOverride, useCanvasAppContext } from "./appContext.js";
+import { canvasT, useCanvasT, type CanvasMessageKey } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
 import { invoke, notify, quote, refreshCatalog, report, requestEpoch, requestedTarget, setTarget, useCanvasSession, type Recipe } from "./session.js";
-import { IconButton, Picker, t } from "./ui.js";
+import { IconButton, Picker } from "./ui.js";
 import type { Catalog } from "./wiring.js";
 
 function formatNumber(value: number) {
-  return new Intl.NumberFormat(navigator.language, { maximumFractionDigits: 2 }).format(value);
+  return new Intl.NumberFormat(getActiveLocale(), { maximumFractionDigits: 2 }).format(value);
 }
 
-const unitLabels: Readonly<Record<string, readonly [string, string]>> = {
-  second: ["/s", "/秒"], "audio-second": ["/s", "/秒"], image: ["/img", "/张"], request: ["/run", "/次"],
-  "1000 characters": ["/1k chars", "/千字"], "1000 utf8-bytes": ["/1k bytes", "/千字节"],
+const unitLabelKeys: Readonly<Record<string, CanvasMessageKey>> = {
+  second: "pricing.unit.second",
+  "audio-second": "pricing.unit.second",
+  image: "pricing.unit.image",
+  request: "pricing.unit.request",
+  "1000 characters": "pricing.unit.1kChars",
+  "1000 utf8-bytes": "pricing.unit.1kBytes",
 };
 
 /** An amount as its currency reads: ISO currencies through Intl, a service's own unit as a plain number beside a coin. */
 function moneyDisplay(money: Money): { readonly coin: boolean; readonly value: string } {
   if (/^[A-Z]{3}$/u.test(money.currency)) {
-    return { coin: false, value: new Intl.NumberFormat(navigator.language, { style: "currency", currency: money.currency,
+    return { coin: false, value: new Intl.NumberFormat(getActiveLocale(), { style: "currency", currency: money.currency,
       maximumSignificantDigits: 3 }).format(money.amount) };
   }
   return { coin: true, value: formatNumber(money.amount) };
 }
 
 function rateDisplay(rate: PriceRate) {
-  const [en, zh] = unitLabels[rate.per] ?? [`/${rate.per}`, `/${rate.per}`];
+  const unitKey = unitLabelKeys[rate.per];
+  const unit = unitKey !== undefined ? canvasT(unitKey) : `/${rate.per}`;
   const money = moneyDisplay(rate);
-  return { ...money, value: money.value + t(en, zh) };
+  return { ...money, value: money.value + unit };
 }
 
 /** The price in the currency the Endpoint bills the account in: an amount, or a rate per unit. No price, no display. */
@@ -70,14 +77,14 @@ function priceTooltip(receipt: CanvasQuoteReceipt, balanceCredits?: number): str
   if (quote === undefined || quote.kind === "unavailable") return undefined;
   const parts: string[] = [];
   if (quote.kind === "estimate") {
-    if (quote.rates.length > 0) parts.push(`${t("Rate", "单价")}: ${rateDisplay(quote.rates[0]!).value}`);
+    if (quote.rates.length > 0) parts.push(`${canvasT("pricing.rate")}: ${rateDisplay(quote.rates[0]!).value}`);
     if (quote.cost.length > 1) parts.push(`≈ ${moneyDisplay(quote.cost[1]!).value}`);
   } else if (quote.kind === "rates" && quote.depends.length > 0) {
-    parts.push(`${t("Depends on", "计费依据")}: ${quote.depends.join(", ")}`);
+    parts.push(`${canvasT("pricing.dependsOn")}: ${quote.depends.join(", ")}`);
   }
   for (const note of quote.notes) parts.push(note);
   if (balanceCredits !== undefined && Number.isFinite(balanceCredits)) {
-    parts.push(`${t("Balance", "当前余额")}: ${formatNumber(balanceCredits)}`);
+    parts.push(`${canvasT("pricing.balance")}: ${formatNumber(balanceCredits)}`);
   }
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
@@ -88,6 +95,7 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
   busy: boolean;
   refresh: () => void;
 }) {
+  const t = useCanvasT();
   const { targets, epochs } = useCanvasSession();
   const { account, byok, onSignIn } = useCanvasAppContext();
   const [quoted, setQuoted] = useState<Quote>();
@@ -150,14 +158,14 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
 
   const priced = showHypitPricing && receipt ? priceDisplay(receipt) : undefined;
   const pricingHint = showHypitPricing && receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
-  const submitLabel = working ? t("Submitting…", "提交中…") : t("Generate", "生成");
+  const submitLabel = working ? t("actions.submitting") : t("actions.generate");
 
   return <>
     <div className="generation-run-controls">
-      {environments.length > 1 && target && <Picker label={t("Execution Environment", "执行环境")} value={target.environment} disabled={busy || working}
+      {environments.length > 1 && target && <Picker label={t("actions.environment")} value={target.environment} disabled={busy || working}
         options={environments.map(item => ({ value: item.id, label: item.id }))}
         onChange={id => choose(id)}/>}
-      {endpoints.length > 1 && target && <Picker label={t("Endpoint", "执行端点")} value={target.endpoint} disabled={busy || working}
+      {endpoints.length > 1 && target && <Picker label={t("actions.endpoint")} value={target.endpoint} disabled={busy || working}
         options={endpoints.map(item => ({ value: item.id, label: item.title }))}
         onChange={id => choose(target.environment, id)}/>}
       {byokOverride && (
@@ -165,7 +173,7 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
       )}
       {priced !== undefined && <span className={`generation-cost${priced.coin ? " is-credits" : ""}`} role="status" title={pricingHint}>
         {priced.coin && <Coins size={13} aria-hidden="true"/>}
-        <span>{priced.free ? t("Free", "免费") : priced.value}</span>
+        <span>{priced.free ? t("pricing.free") : priced.value}</span>
       </span>}
       {signInRequired && onSignIn ? (
         <button
@@ -173,10 +181,10 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
           className="button primary generation-signin-submit"
           disabled={busy || working}
           onClick={onSignIn}
-          title={t("Sign in to Hypit to run AI generation", "登录 Hypit 账号以开始 AI 生成")}
+          title={t("actions.signInTitle")}
         >
           <LogIn size={13} aria-hidden="true" />
-          <span>{t("Sign in to generate", "登录并生成")}</span>
+          <span>{t("actions.signInToGenerate")}</span>
         </button>
       ) : (
         <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !submittable}

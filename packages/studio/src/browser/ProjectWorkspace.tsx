@@ -11,6 +11,7 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
+import { useI18n } from "./shared/i18n.js";
 import { Topbar } from "./Topbar.js";
 
 const LazyCanvasWorkspace = lazy(() => import("./canvas/CanvasWorkspace.js"));
@@ -20,11 +21,9 @@ export type ProjectWorkspaceProps = {
   readonly app: ApplicationProjection;
   readonly projectId: string;
   readonly mode: WorkspaceMode;
-  readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
 };
 
 type SessionSlot = {
@@ -205,6 +204,7 @@ function KeepAliveWorkspaceStage({
 }
 
 export function ProjectWorkspace(props: ProjectWorkspaceProps) {
+  const { locale, t } = useI18n();
   const project = props.app.projects.find((item) => item.id === props.projectId);
   const [displayName, setDisplayName] = useState(project?.name ?? props.projectId);
   const surfaceId = getTabSurfaceId();
@@ -214,9 +214,13 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [project?.name]);
 
   useEffect(() => {
-    const modeLabel = props.mode === "canvas" ? "Canvas" : props.mode === "comments" ? "Comments" : "Timeline";
+    const modeLabel = props.mode === "canvas"
+      ? t("nav.mode.canvas")
+      : props.mode === "comments"
+        ? t("nav.mode.comments")
+        : t("nav.mode.timeline");
     document.title = `${displayName} / ${modeLabel} - Hypit`;
-  }, [displayName, props.mode]);
+  }, [displayName, props.mode, t]);
 
   const handleModeChange = useCallback((nextMode: WorkspaceMode) => {
     if (nextMode === props.mode) return;
@@ -241,13 +245,11 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           surface="workspace"
           variant="solid"
           themeSetting={props.app.settings.theme}
-          locale={props.locale}
           capabilities={props.app.capabilities}
           account={props.app.account}
           onNavigate={props.onNavigate}
           onRefresh={props.onRefresh}
           onSetTheme={props.onSetTheme}
-          onSetLocale={props.onSetLocale}
           workspace={{
             projectId: props.projectId,
             projectName: props.projectId,
@@ -257,9 +259,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           }}
         />
         <div className="workspace-status-center">
-          <p className="studio-muted">Project “{props.projectId}” is not registered.</p>
+          <p className="studio-muted">{t("workspace.projectNotRegistered", { projectId: props.projectId })}</p>
           <button type="button" className="studio-btn-primary" onClick={() => props.onNavigate("/new-tab")}>
-            Back to Home
+            {t("nav.home")}
           </button>
         </div>
       </div>
@@ -272,13 +274,11 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         surface="workspace"
         variant={props.mode === "canvas" ? "floating" : "solid"}
         themeSetting={props.app.settings.theme}
-        locale={props.locale}
         capabilities={props.app.capabilities}
         account={props.app.account}
         onNavigate={props.onNavigate}
         onRefresh={props.onRefresh}
         onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
         workspace={{
           projectId: props.projectId,
           projectName: displayName,
@@ -295,7 +295,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           projectId={props.projectId}
           surfaceId={surfaceId}
           mode={props.mode}
-          locale={props.locale}
+          locale={locale}
           account={props.app.account}
           byok={props.app.byok}
           onSignIn={handleSignIn}

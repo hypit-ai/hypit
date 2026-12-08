@@ -10,7 +10,7 @@
                      --brand-s, --brand-l-dark, --brand-l-light
    - Black depth   : --dark-l-0 .. --dark-l-5 (lower = deeper obsidian)
    - Surface warmth: --tone-s-dark (7% = hypit.ai warm charcoal, 0% = neutral)
-   - Primary CTA   : --action-primary-* (global) & --nle-action-primary-* (NLE)
+   - Primary CTA   : --action-primary-* (Brand CTA) & .button.neutral-primary (Monochrome confirm)
    - Logo accent   : --brand-logo-symbol (currentColor | var(--brand-fill))
    ========================================================================== */
 
@@ -143,17 +143,27 @@
   --pink-soft: var(--brand-soft);
   --pink-wash: var(--brand-wash);
 
-  /* 2B. Primary Action Tokens (decoupled from Brand so CTA strategy is a 1-block toggle) */
+  /* 2B. Primary Action Tokens (Brand Signature CTA across Home, Settings, Canvas & NLE Export) */
   --action-primary-bg: var(--brand-fill);
   --action-primary-hover: var(--brand-fill-hover);
   --action-primary-ink: #ffffff;
 
-  /* NLE calm-deck overrides: pearl-white primary CTA & chrome, cherry-rose precision indicators */
-  --nle-action-primary-bg: var(--text);
-  --nle-action-primary-hover: color-mix(in srgb, var(--text) 88%, var(--bg));
-  --nle-action-primary-ink: var(--bg-well);
-  --nle-active-ink: var(--text);
+  /* NLE monochrome editing controls & brand-accent navigation/indicator tokens */
+  --nle-control-active-bg: var(--text);
+  --nle-control-active-ink: var(--bg-well);
+  --nle-active-ink: var(--brand-ink);
   --nle-indicator: var(--brand-fill);
+
+  /* High-contrast monochrome text selection inside inputs (inverted polarity: white-on-black in light, black-on-white in dark) */
+  --control-selection-bg: var(--text);
+  --control-selection-ink: var(--bg-well);
+
+  /* Same-polarity tonal ladder for dropdowns & menus (calm over darkroom canvas, no inverted glare) */
+  --menu-selected-bg: color-mix(in srgb, rgb(24 16 20 / 4.2%), rgb(255 245 248 / 5.5%) var(--studio-theme-weight));
+  --menu-highlight-bg: color-mix(in srgb, rgb(24 16 20 / 7.5%), rgb(255 245 248 / 12%) var(--studio-theme-weight));
+  --menu-highlight-pressed: color-mix(in srgb, rgb(24 16 20 / 12%), rgb(255 245 248 / 17%) var(--studio-theme-weight));
+  --menu-highlight-ink: color-mix(in srgb, #000000, #ffffff var(--studio-theme-ink-weight));
+  --menu-highlight-muted: var(--text-secondary);
 
   /* 2C. Surface & Elevation Roles (Physical Height Decoupled from Control Fill)
      - --bg-well          : Recessed wells, media frames, timeline tracks

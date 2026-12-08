@@ -1,46 +1,124 @@
-import { studioText as localize } from "./studio-locale.js";
 import { Dialog } from "@base-ui/react/dialog";
-import type { HtmlVideoDeliveryProfile, HtmlVideoRenderer } from "@hypit/picture-program/video";
+import type { HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
-import { ArrowUpFromLine } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpFromLine, Link2, Unlink2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { cancelAction, readAction, resolveStudioUrl, startAction } from "./api.js";
 import { NumberField, Row, SelectField } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
+import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
 
-const qualities = [
-  { value: "draft", zh: "草稿", en: "Draft" },
-  { value: "standard", zh: "标准", en: "Standard" },
-  { value: "high", zh: "高", en: "High" },
+type ExportQuality = HtmlVideoDeliveryProfile["picture"]["quality"];
+
+const bitrateTiers: readonly { readonly value: ExportQuality; readonly labelKey: NleMessageKey; readonly mbps1080p30: number }[] = [
+  { value: "draft", labelKey: "export.quality.draft", mbps1080p30: 6 },
+  { value: "standard", labelKey: "export.quality.standard", mbps1080p30: 14 },
+  { value: "high", labelKey: "export.quality.high", mbps1080p30: 26 },
+];
+
+const resolutionShortEdges = [
+  { id: "720p", label: "720p", shortEdge: 720 },
+  { id: "1080p", label: "1080p", shortEdge: 1080 },
+  { id: "1440p", label: "2K", shortEdge: 1440 },
+  { id: "2160p", label: "4K", shortEdge: 2160 },
 ] as const;
-const rendererLabels = { chromium: "Chromium", electron: "Electron" } as const;
-const encoderLabels: Readonly<Record<string, { readonly zh: string; readonly en: string }>> = {
-  webcodecs: { zh: "WebCodecs 硬件编码", en: "WebCodecs hardware" },
-  h264_videotoolbox: { zh: "VideoToolbox 硬件编码", en: "VideoToolbox hardware" },
-  h264_nvenc: { zh: "NVENC 硬件编码", en: "NVENC hardware" },
-  h264_amf: { zh: "AMF 硬件编码", en: "AMF hardware" },
-  h264_qsv: { zh: "QuickSync 硬件编码", en: "QuickSync hardware" },
-  h264_vaapi: { zh: "VAAPI 硬件编码", en: "VAAPI hardware" },
-  h264_mf: { zh: "MediaFoundation 硬件编码", en: "MediaFoundation hardware" },
-  libx264: { zh: "libx264 软件编码", en: "libx264 software" },
+
+type ResolutionPresetOption = {
+  readonly id: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
 };
-function formatEncoderLabel(encoder: string): string {
-  const entry = encoderLabels[encoder];
-  return entry ? localize(entry.zh, entry.en) : encoder;
+
+function evenSize(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+function buildResolutionPresets(sourceWidth: number, sourceHeight: number, sourceLabel: string): readonly ResolutionPresetOption[] {
+  const nativeW = Math.max(2, Math.ceil(sourceWidth / 2) * 2);
+  const nativeH = Math.max(2, Math.ceil(sourceHeight / 2) * 2);
+  const ratio = nativeW / nativeH;
+  const presets: ResolutionPresetOption[] = [{
+    id: "source",
+    label: sourceLabel,
+    width: nativeW,
+    height: nativeH,
+  }];
+  const seen = new Set([`${nativeW}x${nativeH}`]);
+  for (const tier of resolutionShortEdges) {
+    const isLandscape = nativeW >= nativeH;
+    const width = isLandscape ? evenSize(tier.shortEdge * ratio) : tier.shortEdge;
+    const height = isLandscape ? tier.shortEdge : evenSize(tier.shortEdge / ratio);
+    const key = `${width}x${height}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    presets.push({ id: tier.id, label: tier.label, width, height });
+  }
+  return presets;
+}
+
+function defaultExportStem(projectName: string): string {
+  const cleaned = projectName
+    .trim()
+    .replace(/\s+/gu, "-")
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/gu, "_")
+    .replace(/\.mp4$/iu, "")
+    .replace(/^-+|-+$/gu, "");
+  return cleaned || "Hypit";
+}
+
+function nextExportStem(stem: string): string {
+  const trimmed = stem.trim().replace(/\.mp4$/iu, "");
+  const match = /^(.*?)(?:-(\d+))?$/u.exec(trimmed);
+  if (match === null) return `${trimmed}-2`;
+  const base = match[1]!;
+  const num = match[2] === undefined ? 2 : Number(match[2]) + 1;
+  return `${base}-${num}`;
+}
+
+function resolveExportDestination(stemInput: string): string {
+  const cleaned = stemInput.trim().replace(/\.mp4$/iu, "");
+  if (cleaned.length === 0) return "";
+  return cleaned.includes("/") ? `${cleaned}.mp4` : `exports/${cleaned}.mp4`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function formatElapsed(seconds: number): string {
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return `${m}m ${s}s`;
+}
+
+function computeVideoBitrateBps(quality: ExportQuality, width: number, height: number, fps: number): number {
+  const tier = bitrateTiers.find(entry => entry.value === quality) ?? bitrateTiers[1]!;
+  const scaleFactor = Math.max(0.25, ((width * height) / (1920 * 1080)) * (Math.max(1, fps) / 30));
+  return Math.max(1_500_000, Math.min(100_000_000, Math.round(tier.mbps1080p30 * 1_000_000 * scaleFactor)));
+}
+
+function formatMbps(bps: number): string {
+  const mbps = bps / 1_000_000;
+  return `${mbps >= 10 ? Math.round(mbps) : mbps.toFixed(1)} Mbps`;
 }
 
 function deliveryAction(action: NleStudioActionObservation): NleStudioDeliveryActionObservation {
-  if (action.kind !== "delivery") throw new Error(localize("Studio 返回了意外的操作类型。", "Studio returned an unexpected action type."));
+  if (action.kind !== "delivery") throw new Error(nleT("export.unexpectedAction"));
   return action;
 }
 
-function destinationError(path: string): string | undefined {
-  try { assertProjectRelativePath(path); }
-  catch { return localize("请输入项目内的相对路径。", "Enter a path relative to the project."); }
-  if (/[<>:"|?*\u0000-\u001f]/u.test(path)) return localize("输出路径含有无效字符。", "The output path contains invalid characters.");
-  if (!/\.mp4$/iu.test(path)) return localize("输出文件名须以 .mp4 结尾。", "The output filename must end in .mp4.");
+function stemValidationError(stemInput: string, destination: string, t: ReturnType<typeof useNleT>): string | undefined {
+  const trimmed = stemInput.trim().replace(/\.mp4$/iu, "");
+  if (trimmed.length === 0) return t("export.enterFilename");
+  if (/[<>:"|?*\u0000-\u001f\\]/u.test(trimmed)) return t("export.invalidFilename");
+  try { assertProjectRelativePath(destination); }
+  catch { return t("export.pathOutsideProject"); }
 }
 
 export function ExportVideo({
@@ -50,17 +128,22 @@ export function ExportVideo({
   session: NleStudioOpenProjection;
   disabled: boolean;
 }) {
+  const t = useNleT();
   const [action, setAction] = useState<NleStudioDeliveryActionObservation>();
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState("");
   const [cancelling, setCancelling] = useState(false);
-  const [path, setPath] = useState<string>();
+  const [stemDraft, setStemDraft] = useState<string>();
   const [submittedPath, setSubmittedPath] = useState<string>();
-  const [outputWidth, setWidth] = useState<number>();
-  const [outputHeight, setHeight] = useState<number>();
+  const [resolutionPreset, setResolutionPreset] = useState<string>("source");
+  const [outputWidth, setOutputWidth] = useState<number>();
+  const [outputHeight, setOutputHeight] = useState<number>();
+  const [lockAspect, setLockAspect] = useState(true);
   const [outputRate, setOutputRate] = useState<TemporalRate>();
-  const [quality, setQuality] = useState<HtmlVideoDeliveryProfile["picture"]["quality"]>("standard");
-  const [requestedRenderer, setRenderer] = useState<HtmlVideoRenderer>();
+  const [quality, setQuality] = useState<ExportQuality>("standard");
+  const [elapsedSec, setElapsedSec] = useState<number>();
+  const startedAtRef = useRef<number>(0);
+
   const pending = action?.state === "queued" || action?.state === "running";
   const pendingHandle = pending ? action?.handle : undefined;
   useEffect(() => {
@@ -68,14 +151,19 @@ export function ExportVideo({
     let active = true;
     const poll = async () => {
       while (active) {
-        await new Promise<void>(resolve => window.setTimeout(resolve, 300));
+        await new Promise<void>(resolve => window.setTimeout(resolve, 250));
         if (!active) return;
         try {
           const value = deliveryAction(await readAction(pendingHandle));
           if (!active) return;
           setFailure("");
           setAction(value);
-          if (value.state !== "queued" && value.state !== "running") return;
+          if (value.state !== "queued" && value.state !== "running") {
+            if (startedAtRef.current > 0) {
+              setElapsedSec(Math.max(0.1, (performance.now() - startedAtRef.current) / 1000));
+            }
+            return;
+          }
         } catch (error) {
           if (active) setFailure(error instanceof Error ? error.message : String(error));
         }
@@ -87,37 +175,92 @@ export function ExportVideo({
 
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
-  const qualityOptions = qualities.map(({ value, zh, en }) => ({ value, label: localize(zh, en) }));
-  const renderer = requestedRenderer ?? delivery.defaultRenderer;
-  const rendererOptions = delivery.renderers.map(option => ({
-    value: option.renderer,
-    label: option.state === "available" ? rendererLabels[option.renderer]
-      : `${rendererLabels[option.renderer]}${localize("（不可用）", " (unavailable)")}`,
-    ...(option.state === "available" ? {} : { disabled: true, title: option.diagnostic }),
-  }));
+
+  const renderer = delivery.defaultRenderer;
   const rendererError = renderer === undefined
-    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" / ") || localize("本机没有可用的导出方式。", "No export renderer is available.")
+    ? delivery.renderers.flatMap(option => option.state === "unavailable" ? [option.diagnostic] : []).join(" / ")
+      || t("export.noEngine")
     : undefined;
-  const filename = (session.project.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "Hypit") + ".mp4";
-  const destination = (path ?? `exports/${filename}`).trim();
-  const width = outputWidth ?? Math.ceil(delivery.width / 2) * 2;
-  const height = outputHeight ?? Math.ceil(delivery.height / 2) * 2;
+
+  const presets = buildResolutionPresets(delivery.width, delivery.height, t("export.source"));
+  const activePreset = resolutionPreset === "custom"
+    ? undefined
+    : presets.find(entry => entry.id === resolutionPreset) ?? presets[0]!;
+  const nativeRatio = delivery.width / Math.max(1, delivery.height);
+  const width = resolutionPreset === "custom" ? (outputWidth ?? presets[0]!.width) : activePreset!.width;
+  const height = resolutionPreset === "custom" ? (outputHeight ?? presets[0]!.height) : activePreset!.height;
   const frameRate = outputRate ?? session.timeline.scene.editRate;
+  const fps = frameRate.numerator / Math.max(1, frameRate.denominator);
+  const editRate = session.timeline.scene.editRate;
+  const durationSec = session.timeline.scene.programmeEndFrame * (editRate.denominator / Math.max(1, editRate.numerator));
+
+  const videoBps = computeVideoBitrateBps(quality, width, height, fps);
+  const estimatedBytes = Math.round(((videoBps + 192_000) / 8) * Math.max(0, durationSec));
+
+  const activeStem = stemDraft ?? defaultExportStem(session.project.name);
+  const destination = resolveExportDestination(activeStem);
   const busy = starting || pending || cancelling;
-  const pathError = destinationError(destination);
-  const validation = rendererError ?? pathError
-    ?? (width % 2 !== 0 || height % 2 !== 0 ? localize("MP4 的宽度和高度须为偶数。", "MP4 requires even width and height.") : undefined);
+  const nameError = stemValidationError(activeStem, destination, t);
+  const validation = rendererError ?? nameError
+    ?? (width % 2 !== 0 || height % 2 !== 0 ? t("export.evenDimensions") : undefined);
+
+  const resolutionOptions = [
+    ...presets.map(entry => ({
+      value: entry.id,
+      label: entry.label,
+      hint: `${entry.width}×${entry.height}`,
+    })),
+    { value: "custom", label: t("export.custom") },
+  ];
+
+  const bitrateOptions = bitrateTiers.map(tier => ({
+    value: tier.value,
+    label: t(tier.labelKey),
+    hint: formatMbps(computeVideoBitrateBps(tier.value, width, height, fps)),
+  }));
+
+  const handleSelectResolution = (value: string) => {
+    if (value === "custom") {
+      setOutputWidth(width);
+      setOutputHeight(height);
+      setResolutionPreset("custom");
+      return;
+    }
+    setResolutionPreset(value);
+  };
+
+  const handleWidthCommit = (next: number) => {
+    const clamped = evenSize(next);
+    setOutputWidth(clamped);
+    if (lockAspect) setOutputHeight(evenSize(clamped / nativeRatio));
+  };
+
+  const handleHeightCommit = (next: number) => {
+    const clamped = evenSize(next);
+    setOutputHeight(clamped);
+    if (lockAspect) setOutputWidth(evenSize(clamped * nativeRatio));
+  };
+
   const begin = async () => {
     if (busy || disabled || !delivery.hasProgramme || validation !== undefined || renderer === undefined) return;
+    let targetStem = activeStem;
+    let targetDestination = destination;
+    if (action?.state === "complete" && submittedPath !== undefined && targetDestination === submittedPath) {
+      targetStem = nextExportStem(activeStem);
+      targetDestination = resolveExportDestination(targetStem);
+      setStemDraft(targetStem);
+    }
     setStarting(true);
     setAction(undefined);
-    setSubmittedPath(destination);
+    setElapsedSec(undefined);
+    setSubmittedPath(targetDestination);
     setFailure("");
+    startedAtRef.current = performance.now();
     try {
       setAction(deliveryAction(await startAction({
         kind: "delivery",
         expectedProjectRevision: session.status.projectRevision,
-        destination,
+        destination: targetDestination,
         renderer,
         profile: {
           picture: { width, height, frameRate, background: "#000000", quality },
@@ -127,6 +270,7 @@ export function ExportVideo({
     } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
     finally { setStarting(false); }
   };
+
   const stop = async () => {
     if (action === undefined) return;
     setCancelling(true);
@@ -134,92 +278,112 @@ export function ExportVideo({
     catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
     finally { setCancelling(false); }
   };
+
   const progress = action?.state === "running" ? action.progress : undefined;
   const visual = progress?.phase === "visual" ? progress : undefined;
   const stageLabel = visual !== undefined
-    ? visual.attempt === "retry" ? localize("正在用 Electron 截图重试", "Retrying with Electron frame capture") : localize("正在渲染画面", "Rendering picture")
-    : progress?.phase === "audio" ? localize("正在处理音频", "Processing audio")
-    : progress?.phase === "mux" ? localize("正在封装 MP4", "Muxing MP4") : localize("正在准备导出", "Preparing export");
+    ? t("export.phase.rendering")
+    : progress?.phase === "audio" ? t("export.phase.audio")
+    : progress?.phase === "mux" ? t("export.phase.mux") : t("export.phase.preparing");
+  const percent = visual && visual.totalFrames > 0
+    ? Math.min(100, Math.round((visual.completedFrames / visual.totalFrames) * 100))
+    : undefined;
+  const progressLabel = visual === undefined ? undefined
+    : `${percent}% · ${visual.completedFrames}/${visual.totalFrames} ${t("export.frames")}`;
+
   const error = failure || (action?.state === "failed" && action.diagnostic);
   const execution = action?.state === "complete" ? action.result.execution : undefined;
-  const hardwareSummary = delivery.hardware === undefined ? undefined : [
-    formatEncoderLabel(delivery.hardware.videoEncoder),
-    delivery.hardware.gpuRenderer
-      ? (delivery.hardware.hardwareGpu === false
-          ? localize(`⚠️ 软件渲染 (${delivery.hardware.gpuRenderer})`, `⚠️ Software GPU (${delivery.hardware.gpuRenderer})`)
-          : delivery.hardware.gpuRenderer)
-      : undefined,
-  ].filter(Boolean).join(" · ");
-  const executionLabel = execution === undefined ? undefined : [
-    rendererLabels[execution.renderer],
-    execution.capture === "shared-texture"
-      ? localize("GPU 共享纹理", "Shared GPU texture")
-      : execution.capture === "raw-rgba"
-        ? localize("原始帧直传", "Raw RGBA stream")
-        : localize("截图帧缓冲", "Frame buffer"),
-    formatEncoderLabel(execution.encoder),
-    execution.hardwareGpu === false
-      ? localize("⚠️ 软件渲染", "⚠️ Software GPU")
-      : execution.gpuRenderer,
+  const softwareWarning = delivery.hardware?.hardwareGpu === false
+    ? t("export.softwareGpuWarning")
+    : undefined;
+
+  const diagnosticTooltip = execution === undefined ? undefined : [
+    execution.capture === "webcodecs" ? "WebCodecs zero-copy" : "Frame buffer fallback",
+    execution.encoder,
+    execution.gpuRenderer,
     execution.throughputFps !== undefined ? `${execution.throughputFps.toFixed(1)} fps` : undefined,
+    "fallbackReason" in execution ? execution.fallbackReason : undefined,
   ].filter(Boolean).join(" · ");
-  const progressLabel = visual === undefined ? undefined
-    : `${visual.completedFrames} / ${visual.totalFrames} ${localize("帧", "frames")}`;
+
   return <Dialog.Root>
     <Dialog.Trigger className="button primary nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
-      <ArrowUpFromLine size={13} strokeWidth={1.9} aria-hidden="true"/><span>{localize("导出", "Export")}</span>
+      <ArrowUpFromLine size={13} strokeWidth={1.9} aria-hidden="true"/><span>{t("export.button")}</span>
     </Dialog.Trigger>
-    <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog nle-export-dialog">
-      <Dialog.Title>{localize("导出 MP4", "Export MP4")}</Dialog.Title>
-      <form onSubmit={event => { event.preventDefault(); void begin(); }}>
-        <Row label={localize("项目内路径", "Project path")}>
-          <input className="nle-text-field" data-field-size="long" aria-label={localize("项目内输出路径", "Project output path")} aria-invalid={pathError !== undefined}
-            spellCheck={false} value={path ?? destination} disabled={busy} onChange={event => setPath(event.target.value)}/>
-        </Row>
-        <Row label={localize("输出尺寸", "Output size")}>
-          <div className="nle-field-pair" role="group" aria-label={localize("输出尺寸", "Output size")}>
-            <NumberField label={localize("输出宽度", "Output width")} prefix="W" min={2} whole value={width} disabled={busy} onCommit={setWidth}/>
-            <NumberField label={localize("输出高度", "Output height")} prefix="H" min={2} whole value={height} disabled={busy} onCommit={setHeight}/>
-          </div>
-        </Row>
-        <Row label={localize("帧率", "Frame rate")}><FrameRateField label={localize("导出帧率", "Export frame rate")} value={frameRate} disabled={busy}
-          onChange={setOutputRate} menuClassName="nle-export-menu"/></Row>
-        <Row label={localize("质量", "Quality")}><SelectField label={localize("画面质量", "Picture quality")} value={quality} options={qualityOptions} disabled={busy}
-          menuClassName="nle-export-menu" onChange={value => {
-            const selected = qualityOptions.find(option => option.value === value);
-            if (selected !== undefined) setQuality(selected.value);
-          }}/></Row>
-        <Row label={localize("导出方式", "Renderer")}><SelectField label={localize("导出方式", "Renderer")} value={renderer ?? ""} options={rendererOptions}
-          size="long" disabled={busy || renderer === undefined} menuClassName="nle-export-menu" onChange={value => {
-            const selected = delivery.renderers.find(option => option.renderer === value && option.state === "available");
-            if (selected !== undefined) setRenderer(selected.renderer);
-          }}/></Row>
-        {hardwareSummary && !executionLabel && <p className="nle-export-hardware" role="note">{localize("硬件加速：", "Acceleration: ")}{hardwareSummary}</p>}
-        {(validation || error) && <p role="alert">{validation || error}</p>}
-        {(starting || pending) && <div className="nle-export-progress">
-          <div className="nle-export-progress-label">
-            <p role="status">{stageLabel}</p>
-            {visual && <span aria-hidden="true">{progressLabel}</span>}
-          </div>
-          {visual && <progress aria-label={localize("画面渲染进度", "Picture rendering progress")}
-            aria-valuetext={progressLabel}
-            value={visual.completedFrames} max={visual.totalFrames}/>}
-        </div>}
-        {action?.state === "cancelled" && <p role="status">{localize("已取消导出", "Export cancelled")}</p>}
-        {action?.state === "complete" && <p role="status">{localize("导出完成，已保存到 ", "Export saved to ")}<code>{submittedPath}</code></p>}
-        {executionLabel && <p title={execution !== undefined && "fallbackReason" in execution ? execution.fallbackReason : undefined}>{executionLabel}</p>}
-        <footer>
-          <Dialog.Close className="button">{localize("关闭", "Close")}</Dialog.Close>
-          {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{localize("取消导出", "Cancel export")}</button>
-            : <>
-              {action?.state === "complete" && <a className="button" href={resolveStudioUrl(action.result.resource)}
-                download={submittedPath?.split("/").at(-1)}>{localize("下载 MP4", "Download MP4")}</a>}
-              <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
-                {action?.state === "complete" ? localize("再次导出", "Export again") : localize("开始导出", "Start export")}
+    <Dialog.Portal>
+      <Dialog.Backdrop className="studio-dialog-backdrop"/>
+      <Dialog.Popup className="studio-dialog nle-editor-dialog nle-export-dialog" initialFocus={false}>
+        <Dialog.Title>{t("export.title")}</Dialog.Title>
+        <form onSubmit={event => { event.preventDefault(); void begin(); }}>
+          <Row label={t("export.filename")}>
+            <div className="nle-export-filename" data-invalid={nameError !== undefined || undefined} title={destination || undefined}>
+              {!activeStem.includes("/") && <span className="nle-export-filename-affix" aria-hidden="true">exports/</span>}
+              <input className="nle-export-filename-input" aria-label={t("export.filenameAria")}
+                aria-invalid={nameError !== undefined} spellCheck={false}
+                value={activeStem} disabled={busy} onChange={event => setStemDraft(event.target.value)}/>
+              <span className="nle-export-filename-affix" aria-hidden="true">.mp4</span>
+            </div>
+          </Row>
+          <Row label={t("export.resolution")}>
+            <SelectField label={t("export.resolutionAria")} value={resolutionPreset} options={resolutionOptions}
+              size="long" showHintInTrigger disabled={busy} onChange={handleSelectResolution}/>
+          </Row>
+          {resolutionPreset === "custom" && <Row label={t("export.size")}>
+            <div className="nle-export-custom-size" role="group" aria-label={t("export.sizeAria")}>
+              <NumberField label={t("export.widthAria")} prefix="W" min={2} whole value={width} disabled={busy} onCommit={handleWidthCommit}/>
+              <button type="button" className="icon-button nle-export-aspect-lock" aria-pressed={lockAspect}
+                title={lockAspect ? t("export.aspectLocked") : t("export.aspectUnlocked")}
+                aria-label={lockAspect ? t("export.unlockAspect") : t("export.lockAspect")}
+                disabled={busy} onClick={() => setLockAspect(value => !value)}>
+                {lockAspect ? <Link2 size={14}/> : <Unlink2 size={14}/>}
               </button>
-            </>}
-        </footer>
-      </form>
-    </Dialog.Popup></Dialog.Portal>
+              <NumberField label={t("export.heightAria")} prefix="H" min={2} whole value={height} disabled={busy} onCommit={handleHeightCommit}/>
+            </div>
+          </Row>}
+          <Row label={t("export.frameRate")}>
+            <FrameRateField label={t("export.frameRateAria")} value={frameRate} timelineRate={editRate} size="long" disabled={busy} onChange={setOutputRate}/>
+          </Row>
+          <Row label={t("export.bitrate")}>
+            <SelectField label={t("export.bitrateAria")} value={quality} options={bitrateOptions}
+              size="long" showHintInTrigger disabled={busy} onChange={value => {
+                const selected = bitrateTiers.find(option => option.value === value);
+                if (selected !== undefined) setQuality(selected.value);
+              }}/>
+          </Row>
+          {softwareWarning && !error && <p className="nle-export-note" role="note">{softwareWarning}</p>}
+          {(validation || error) && <p role="alert">{validation || error}</p>}
+          {(starting || pending) && <div className="nle-export-progress">
+            <div className="nle-export-progress-label">
+              <p role="status">{stageLabel}</p>
+              {progressLabel && <span aria-hidden="true">{progressLabel}</span>}
+            </div>
+            {visual && <progress aria-label={t("export.progressAria")}
+              aria-valuetext={progressLabel}
+              value={visual.completedFrames} max={visual.totalFrames}/>}
+          </div>}
+          {action?.state === "cancelled" && <p role="status">{t("export.cancelled")}</p>}
+          {action?.state === "complete" && <p className="nle-export-complete" role="status" title={diagnosticTooltip}>
+            {t("export.savedTo")}<code>{submittedPath}</code>
+            {elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""}
+            {execution?.throughputFps !== undefined ? ` · ${execution.throughputFps.toFixed(0)} fps` : ""}
+          </p>}
+          <footer className="nle-export-footer">
+            <span className="nle-export-footer-meta">
+              {durationSec > 0 ? t("export.estimatedSize", { size: formatBytes(estimatedBytes) }) : ""}
+            </span>
+            <div className="nle-export-footer-actions">
+              <Dialog.Close className="button">{t("common.close")}</Dialog.Close>
+              {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{t("export.cancel")}</button>
+                : <>
+                  {action?.state === "complete" && <a className="button" href={resolveStudioUrl(action.result.resource)}
+                    download={submittedPath?.split("/").at(-1)}>{t("export.download")}</a>}
+                  <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
+                    {action?.state === "complete" ? t("export.again") : t("export.start")}
+                  </button>
+                </>}
+            </div>
+          </footer>
+        </form>
+      </Dialog.Popup>
+    </Dialog.Portal>
   </Dialog.Root>;
 }

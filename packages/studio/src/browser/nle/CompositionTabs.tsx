@@ -1,4 +1,3 @@
-import { studioText as localize } from "./studio-locale.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleComposition } from "@hypit/nle";
 import { House } from "lucide-react";
@@ -6,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useLayoutEffect, useRef, type PointerEvent } from "react";
 import type { NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { CompositionActions, NewCompositionButton } from "./CompositionActions.js";
+import { useNleT } from "./i18n.js";
 import { fadeMotion } from "./motion.js";
 import { useGestureOrder } from "./useGestureOrder.js";
 
@@ -132,15 +132,16 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
     viewport.addEventListener("scroll", locate);
   };
 
+  const t = useNleT();
   return <div className="nle-timeline-tabbar">
-    <div className="nle-timeline-tabs" ref={list} role="tablist" aria-label={localize("项目时间线", "Project timelines")} data-reorderable={!busy && ordered.length > 1}>
+    <div className="nle-timeline-tabs" ref={list} role="tablist" aria-label={t("comp.projectTimelines")} data-reorderable={!busy && ordered.length > 1}>
       <AnimatePresence initial={false}>{ordered.map(composition => {
         const current = composition.id === active;
         const isRoot = composition.id === root;
         return <motion.div {...fadeMotion(reduced)} className={`nle-timeline-tab${current ? " current" : ""}`}
           key={composition.id} data-composition-tab={composition.id}>
           <button type="button" role="tab" disabled={busy} aria-selected={current} title={composition.name}
-            aria-description={isRoot ? "主时间线" : undefined}
+            aria-description={isRoot ? t("comp.rootTimeline") : undefined}
             onPointerDown={event => start(event, composition.id)}
             onClick={event => {
               if (event.detail !== 0 && suppressClick.current === composition.id) {
@@ -149,7 +150,7 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
               }
               onSelect(composition.id);
             }}>
-            {isRoot && <span className="nle-timeline-tab-root" title="主时间线" aria-hidden="true"><House size={12}/></span>}
+            {isRoot && <span className="nle-timeline-tab-root" title={t("comp.rootTimeline")} aria-hidden="true"><House size={12}/></span>}
             <span className="nle-timeline-tab-name">{composition.name}</span>
           </button>
           <CompositionActions composition={composition} disabled={busy} root={isRoot}

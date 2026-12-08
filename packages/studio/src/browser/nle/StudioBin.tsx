@@ -1,6 +1,5 @@
-import { studioText as localize } from "./studio-locale.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import { catalogSubcategories } from "@hypit/nle/session/shared";
+import { catalogSubcategories, catalogSubcategoryLabel } from "@hypit/nle/session/shared";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
@@ -14,8 +13,10 @@ import type {
   NleStudioMediaLibraryProjection,
   NleStudioMediaProjection,
 } from "@hypit/nle/session/protocol";
+import { useLocale } from "../shared/i18n.js";
 import { catalogDragId } from "./catalogDrag.js";
 import { IconButton } from "./common.js";
+import { useNleT, type NleMessageKey } from "./i18n.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import type { BinTab } from "./StudioBinTabs.js";
 import { EditorDialog } from "./EditorDialog.js";
@@ -62,7 +63,8 @@ function BinCategories({ choices, current, onSelect }: {
   readonly current: string;
   readonly onSelect?: ((id: string) => void) | undefined;
 }) {
-  return <nav className="nle-bin-categories" aria-label={document.documentElement.lang.startsWith("en") ? "Categories" : "栏目分类"}>
+  const t = useNleT();
+  return <nav className="nle-bin-categories" aria-label={t("bin.categoriesAria")}>
     {choices.map(({ id, label }) => onSelect === undefined
       ? <span key={id} aria-current={id === current ? "page" : undefined} title={label}>{label}</span>
       : <button key={id} type="button" aria-current={id === current ? "page" : undefined} title={label}
@@ -70,17 +72,17 @@ function BinCategories({ choices, current, onSelect }: {
   </nav>;
 }
 
-const defaultCategoryLabels: Readonly<Record<NleStudioCatalogEntry["category"], readonly [string, string]>> = {
-  text: ["文字", "Text"],
-  subtitle: ["字幕", "Captions"],
-  sticker: ["贴纸", "Stickers"],
-  shape: ["形状", "Shapes"],
-  component: ["组件", "Components"],
-  filter: ["滤镜", "Filters"],
-  effect: ["特效", "Effects"],
-  style: ["样式", "Styles"],
-  animation: ["动画", "Animation"],
-  transition: ["转场", "Transitions"],
+const defaultCategoryLabelKeys: Readonly<Record<NleStudioCatalogEntry["category"], NleMessageKey>> = {
+  text: "bin.tab.text",
+  subtitle: "bin.tab.subtitle",
+  sticker: "bin.tab.sticker",
+  shape: "bin.tab.shape",
+  component: "bin.tab.component",
+  filter: "bin.tab.filter",
+  effect: "bin.tab.effect",
+  style: "bin.tab.style",
+  animation: "bin.tab.animation",
+  transition: "bin.tab.transition",
 };
 
 function useSectionScrollSpy(
@@ -177,6 +179,7 @@ function CatalogCard({ item, disabled, unavailable, loading, onBeginDrag, onActi
   readonly onActivate: (entry: NleStudioCatalogEntry) => void;
   readonly onEnsure?: ((entry: StudioGlobalLibraryComponent) => void) | undefined;
 }) {
+  const t = useNleT();
   const Icon = studioIcons[item.category] ?? studioIcons.component;
   const [readyPoster, setReadyPoster] = useState<string>();
   const [hovered, setHovered] = useState(false);
@@ -214,7 +217,7 @@ function CatalogCard({ item, disabled, unavailable, loading, onBeginDrag, onActi
         src={resolveStudioUrl(poster)} alt="" loading="lazy" decoding="async"
         onLoad={() => setReadyPoster(poster)} onError={() => setReadyPoster(undefined)}/>}
       {playMotion && motion !== undefined && <CatalogMotionPreview key={motion} source={motion}/>}
-      {!item.resident && !loading && <span className="nle-preset-download" title={localize("点击按需下载并使用", "Download on demand")}>
+      {!item.resident && !loading && <span className="nle-preset-download" title={t("bin.downloadOnDemand")}>
         <ArrowDownToLine size={12}/>
       </span>}
       {loading && <span className="nle-preset-download is-loading">
@@ -247,10 +250,11 @@ function Browser({
   readonly onEnsureComponent?: ((entry: StudioGlobalLibraryComponent) => void) | undefined;
   readonly onEjectComponent?: ((packageName: string) => void) | undefined;
 }) {
+  const t = useNleT();
+  const locale = useLocale();
   const [query, setQuery] = useState("");
   const [residentOnly, setResidentOnly] = useState(false);
   const mainRef = useRef<HTMLDivElement>(null);
-  const english = document.documentElement.lang.startsWith("en");
 
   const globalForCategory = useMemo(
     () => (globalLibrary?.components ?? []).filter(item => item.category === category),
@@ -321,7 +325,7 @@ function Browser({
     if (showLocal) {
       const filteredLocal = localItems.filter(item => matchItem(item, true));
       if (filteredLocal.length > 0 || (search === "" && (componentDiagnostics?.length ?? 0) > 0)) {
-        built.push({ id: "local", label: english ? "Local" : "本地", isLocal: true, items: filteredLocal });
+        built.push({ id: "local", label: t("bin.local"), isLocal: true, items: filteredLocal });
       }
     }
 
@@ -331,14 +335,14 @@ function Browser({
       const groupItems = libraryList.filter(item => item.subcategory === choice.id && matchItem(item, false));
       if (groupItems.length > 0) {
         for (const item of groupItems) assigned.add(item.key);
-        built.push({ id: `sub:${choice.id}`, label: english ? choice.en : choice.zh, isLocal: false, items: groupItems });
+        built.push({ id: `sub:${choice.id}`, label: catalogSubcategoryLabel(choice, locale), isLocal: false, items: groupItems });
       }
     }
 
     const remaining = libraryList.filter(item => !assigned.has(item.key) && matchItem(item, false));
     if (remaining.length > 0) {
-      const [zhDefault, enDefault] = defaultCategoryLabels[category] ?? ["基础", "General"];
-      const fallbackLabel = declaredSubs.length > 0 ? (english ? "Other" : "其他") : (english ? enDefault : zhDefault);
+      const defaultLabel = t(defaultCategoryLabelKeys[category] ?? "bin.general");
+      const fallbackLabel = declaredSubs.length > 0 ? t("bin.other") : defaultLabel;
       built.push({ id: "default", label: fallbackLabel, isLocal: false, items: remaining });
     }
 
@@ -346,13 +350,12 @@ function Browser({
       sections: built,
       hasUnresident: libraryList.some(item => !item.resident),
     };
-  }, [entries, globalForCategory, globalPackageSet, category, componentDiagnostics, query, residentOnly, english]);
+  }, [entries, globalForCategory, globalPackageSet, category, componentDiagnostics, query, residentOnly, locale, t]);
 
   const navChoices = useMemo(() => {
     if (sections.length > 0) return sections.map(({ id, label }) => ({ id, label }));
-    const [zhDefault, enDefault] = defaultCategoryLabels[category] ?? ["基础", "General"];
-    return [{ id: "default", label: english ? enDefault : zhDefault }];
-  }, [sections, category, english]);
+    return [{ id: "default", label: t(defaultCategoryLabelKeys[category] ?? "bin.general") }];
+  }, [sections, category, t]);
 
   const sectionIds = useMemo(() => navChoices.map(c => c.id), [navChoices]);
   const { activeId, registerSection, jumpTo } = useSectionScrollSpy(mainRef, sectionIds);
@@ -368,22 +371,22 @@ function Browser({
       <div className="nle-bin-toolbar">
         <label className="nle-preset-search">
           <Search size={14} aria-hidden="true"/>
-          <input value={query} aria-label={english ? "Search offerings" : "搜索条目"}
-            placeholder={english ? "Search" : "搜索"} onChange={event => setQuery(event.target.value)}/>
+          <input value={query} aria-label={t("bin.searchOfferings")}
+            placeholder={t("bin.search")} onChange={event => setQuery(event.target.value)}/>
         </label>
         {hasUnresident && (
-          <div className="nle-bin-resident-filter" role="group" aria-label={english ? "Filter resident items" : "筛选下载状态"}>
+          <div className="nle-bin-resident-filter" role="group" aria-label={t("bin.filterResidentAria")}>
             <button type="button" aria-pressed={!residentOnly} onClick={() => setResidentOnly(false)}>
-              {english ? "All" : "全部"}
+              {t("bin.all")}
             </button>
             <button type="button" aria-pressed={residentOnly} onClick={() => setResidentOnly(true)}>
-              {english ? "Downloaded" : "已下载"}
+              {t("bin.downloaded")}
             </button>
           </div>
         )}
       </div>
       {sections.length === 0 ? <p className="nle-preset-empty">{search
-        ? (english ? "No matching offerings" : "没有匹配的条目") : (english ? "No offerings" : "暂无条目")}</p>
+        ? t("bin.noMatchingOfferings") : t("bin.noOfferings")}</p>
         : sections.map(section => (
           <section key={section.id} ref={registerSection(section.id)} className="nle-bin-section">
             {showSectionHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
@@ -393,11 +396,11 @@ function Browser({
               const unavailable = disabled || (isProcess && !processSignals?.[medium]);
               const loading = ensuringKey === item.key;
               const actionLabel = !item.resident
-                ? (english ? "Download and apply" : "下载并应用")
-                : isProcess ? (english ? "Apply to selected clips" : "应用到选中片段")
+                ? t("bin.downloadAndApply")
+                : isProcess ? t("bin.applyToSelected")
                   : (item.active?.kind === "transition" || item.global?.kind === "transition")
-                    ? (english ? "Apply transition" : "应用转场")
-                    : (english ? "Add to timeline" : "添加到时间线");
+                    ? t("bin.applyTransition")
+                    : t("bin.addToTimeline");
               const canEject = !section.isLocal && onEjectComponent !== undefined && !item.package.startsWith("local/");
               const cardArticle = <article className="nle-preset" key={item.key}>
                 <CatalogCard item={item} disabled={disabled} unavailable={unavailable} loading={loading}
@@ -416,7 +419,7 @@ function Browser({
                 <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
                   <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
                     <ContextMenu.Item className="dropdown-item" onClick={() => onEjectComponent(item.package)}>
-                      <Copy size={13} aria-hidden="true"/> {english ? "Copy to Local (Eject)" : "复制到本地修改"}
+                      <Copy size={13} aria-hidden="true"/> {t("bin.copyToLocal")}
                     </ContextMenu.Item>
                   </ContextMenu.Popup>
                 </ContextMenu.Positioner></ContextMenu.Portal>
@@ -454,9 +457,9 @@ function AudioBin({
   readonly onActivateProcess: (entry: NleStudioCatalogEntry) => void;
   readonly processSignals: ProcessSignals | undefined;
 }) {
+  const t = useNleT();
   const [query, setQuery] = useState("");
   const mainRef = useRef<HTMLDivElement>(null);
-  const english = document.documentElement.lang.startsWith("en");
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
   const search = query.trim().toLocaleLowerCase();
 
@@ -477,15 +480,15 @@ function AudioBin({
 
   const audioSections = useMemo(() => {
     const list: { readonly id: string; readonly label: string }[] = [];
-    if (projectAudio.length > 0) list.push({ id: "local", label: english ? "Local" : "本地" });
-    if (globalAudioAssets.length > 0) list.push({ id: "stock", label: english ? "Music & SFX" : "音乐音效" });
-    if (audioProcesses.length > 0) list.push({ id: "fx", label: english ? "Audio FX" : "音频效果" });
+    if (projectAudio.length > 0) list.push({ id: "local", label: t("bin.local") });
+    if (globalAudioAssets.length > 0) list.push({ id: "stock", label: t("bin.audio.stock") });
+    if (audioProcesses.length > 0) list.push({ id: "fx", label: t("bin.audio.fx") });
     return list;
-  }, [projectAudio.length, globalAudioAssets.length, audioProcesses.length, english]);
+  }, [projectAudio.length, globalAudioAssets.length, audioProcesses.length, t]);
 
   const navChoices = useMemo(
-    () => (audioSections.length > 0 ? audioSections : [{ id: "local", label: english ? "Local" : "本地" }]),
-    [audioSections, english],
+    () => (audioSections.length > 0 ? audioSections : [{ id: "local", label: t("bin.local") }]),
+    [audioSections, t],
   );
   const sectionIds = useMemo(() => navChoices.map(c => c.id), [navChoices]);
   const { activeId, registerSection, jumpTo } = useSectionScrollSpy(mainRef, sectionIds);
@@ -500,19 +503,19 @@ function AudioBin({
       <div className="nle-bin-toolbar">
         <label className="nle-preset-search">
           <Search size={14} aria-hidden="true"/>
-          <input value={query} aria-label={english ? "Search audio" : "搜索音频"}
-            placeholder={english ? "Search audio" : "搜索音频"} onChange={event => setQuery(event.target.value)}/>
+          <input value={query} aria-label={t("bin.audio.search")}
+            placeholder={t("bin.audio.search")} onChange={event => setQuery(event.target.value)}/>
         </label>
       </div>
       {audioSections.length === 0 ? (
         <p className="nle-preset-empty">{search
-          ? (english ? "No matching audio" : "没有匹配的音频")
-          : (english ? "No audio yet — import audio in Media" : "暂无音频，可在素材栏导入音频文件")}</p>
+          ? t("bin.audio.noMatch")
+          : t("bin.audio.empty")}</p>
       ) : (
         <>
           {projectAudio.length > 0 && (
             <section ref={registerSection("local")} className="nle-bin-section">
-              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Local" : "本地"}</h4>}
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{t("bin.local")}</h4>}
               <div className="nle-preset-grid">{projectAudio.map(entry => {
                 const label = mediaFileLabel(entry);
                 const duration = entry.state === "available" && entry.duration !== undefined ? mediaDuration(entry.duration) : undefined;
@@ -525,13 +528,13 @@ function AudioBin({
                     }}
                     onDoubleClick={() => onPlaceMedia(entry)}>
                     <MediaThumbnail entry={entry} mediaGeneration={media.derivedViews ? media.generation : undefined}>
-                      {used && <span className="library-added">{localize("已添加", "Added")}</span>}
+                      {used && <span className="library-added">{t("bin.audio.added")}</span>}
                       {duration !== undefined && <span className="library-duration">{duration}</span>}
                     </MediaThumbnail>
                     <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
                   </button>
                   {entry.state === "available" && <span className="library-card-actions">
-                    <IconButton label={localize("添加到播放头", "Add at playhead")} disabled={disabled} onClick={() => onPlaceMedia(entry)}>
+                    <IconButton label={t("bin.audio.addAtPlayhead")} disabled={disabled} onClick={() => onPlaceMedia(entry)}>
                       <Plus size={14}/>
                     </IconButton>
                   </span>}
@@ -541,7 +544,7 @@ function AudioBin({
           )}
           {globalAudioAssets.length > 0 && (
             <section ref={registerSection("stock")} className="nle-bin-section">
-              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Music & SFX" : "音乐音效"}</h4>}
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{t("bin.audio.stock")}</h4>}
               <div className="nle-preset-grid">{globalAudioAssets.map(asset => {
                 const loading = ensuringKey === `asset:${asset.id}`;
                 return <article className="nle-preset" key={`asset:${asset.id}`}>
@@ -555,7 +558,7 @@ function AudioBin({
                     </span>
                     <span className="nle-preset-name" title={asset.title}>{asset.title}</span>
                   </button>
-                  <IconButton className="nle-preset-add" label={asset.resident ? localize("添加到时间线", "Add to timeline") : localize("下载并添加", "Download and add")}
+                  <IconButton className="nle-preset-add" label={asset.resident ? t("bin.addToTimeline") : t("bin.audio.downloadAndAdd")}
                     disabled={disabled || loading} onClick={() => onEnsureAsset?.(asset)}>
                     {loading ? <LoaderCircle size={13} className="nle-spin"/> : asset.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
                   </IconButton>
@@ -565,7 +568,7 @@ function AudioBin({
           )}
           {audioProcesses.length > 0 && (
             <section ref={registerSection("fx")} className="nle-bin-section">
-              {showSectionHeaders && <h4 className="nle-bin-section-title">{english ? "Audio FX" : "音频效果"}</h4>}
+              {showSectionHeaders && <h4 className="nle-bin-section-title">{t("bin.audio.fx")}</h4>}
               <div className="nle-preset-grid">{audioProcesses.map(entry => {
                 const unavailable = disabled || !processSignals?.audio;
                 return <article className="nle-preset" key={catalogDragId(entry)}>
@@ -574,7 +577,7 @@ function AudioBin({
                     <span className="nle-preset-preview" aria-hidden="true"><studioIcons.audio size={22}/></span>
                     <span className="nle-preset-name" title={entry.title}>{entry.title}</span>
                   </button>
-                  <IconButton className="nle-preset-add" label={localize("应用到选中音频片段", "Apply to selected audio")}
+                  <IconButton className="nle-preset-add" label={t("bin.audio.applyToSelected")}
                     disabled={unavailable} onClick={() => onActivateProcess(entry)}><Plus size={14}/></IconButton>
                 </article>;
               })}</div>
@@ -609,22 +612,23 @@ function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect 
   readonly canRemove?: boolean;
   readonly onSelect: (dialog: LibraryDialog) => void;
 }) {
+  const t = useNleT();
   return <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
     <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
       <ContextMenu.Item className="dropdown-item" disabled={!canRename}
-        onClick={() => onSelect({ kind: "rename", target })}>重命名</ContextMenu.Item>
-      <ContextMenu.Item className="dropdown-item danger" disabled={!canRemove} onClick={() => onSelect({ kind: "remove", target })}>删除</ContextMenu.Item>
+        onClick={() => onSelect({ kind: "rename", target })}>{t("common.rename")}</ContextMenu.Item>
+      <ContextMenu.Item className="dropdown-item danger" disabled={!canRemove} onClick={() => onSelect({ kind: "remove", target })}>{t("common.delete")}</ContextMenu.Item>
     </ContextMenu.Popup>
   </ContextMenu.Positioner></ContextMenu.Portal>;
 }
 
-const stockAssetCategoryLabels: Readonly<Record<Exclude<StudioGlobalLibraryAsset["category"], "audio">, readonly [string, string]>> = {
-  media: ["视频与图片", "Stock Media"],
-  lut: ["LUT 预设", "LUTs"],
-  font: ["字体", "Fonts"],
-  lottie: ["Lottie 动效", "Lottie"],
-  "model-3d": ["3D 模型", "3D Models"],
-  data: ["数据文件", "Data"],
+const stockAssetCategoryLabelKeys: Readonly<Record<Exclude<StudioGlobalLibraryAsset["category"], "audio">, NleMessageKey>> = {
+  media: "bin.stock.media",
+  lut: "bin.stock.lut",
+  font: "bin.stock.font",
+  lottie: "bin.stock.lottie",
+  "model-3d": "bin.stock.model3d",
+  data: "bin.stock.data",
 };
 
 function Assets({
@@ -652,7 +656,7 @@ function Assets({
   const [pendingJumpId, setPendingJumpId] = useState<string | null>(null);
   const [stockQuery, setStockQuery] = useState("");
   const stockMainRef = useRef<HTMLDivElement>(null);
-  const english = document.documentElement.lang.startsWith("en");
+  const t = useNleT();
   const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState<string | null>(null);
   const [listView, setListView] = useState(false);
@@ -667,7 +671,7 @@ function Assets({
   const added = useMemo(() => new Set(usedMedia), [usedMedia]);
   const search = query.trim().toLocaleLowerCase();
 
-  // Group non-audio stock assets into flat ordered sections (shown when switching off "本地").
+  // Group non-audio stock assets into flat ordered sections (shown when switching off Local).
   const stockSections = useMemo(() => {
     const stockSearch = stockQuery.trim().toLocaleLowerCase();
     const nonAudio = (globalLibrary?.assets ?? []).filter(
@@ -690,11 +694,10 @@ function Assets({
       const filtered = stockSearch === ""
         ? raw
         : raw.filter(asset => asset.title.toLocaleLowerCase().includes(stockSearch));
-      const [zh, en] = stockAssetCategoryLabels[cat];
-      sections.push({ id: `stock:${cat}`, label: english ? en : zh, items: filtered });
+      sections.push({ id: `stock:${cat}`, label: t(stockAssetCategoryLabelKeys[cat]), items: filtered });
     }
     return sections;
-  }, [globalLibrary, stockQuery, english]);
+  }, [globalLibrary, stockQuery, t]);
 
   const stockNavIds = useMemo(() => stockSections.map(s => s.id), [stockSections]);
   const { activeId: stockActiveId, registerSection: registerStockSection, jumpTo: jumpToStock } = useSectionScrollSpy(
@@ -712,9 +715,9 @@ function Assets({
   }, [viewMode, pendingJumpId, jumpToStock]);
 
   const assetNavChoices = useMemo(() => [
-    { id: "local", label: english ? "Local" : "本地" },
+    { id: "local", label: t("bin.local") },
     ...stockSections.map(({ id, label }) => ({ id, label })),
-  ], [stockSections, english]);
+  ], [stockSections, t]);
 
   const handleSelectAssetNav = (id: string) => {
     if (id === "local") {
@@ -741,10 +744,10 @@ function Assets({
     const present = new Set(media.entries.map(entry => entry.id));
     const missing: NleStudioMediaEntry[] = (current?.folder.assets ?? []).filter(asset => !present.has(asset.path)).map(({ path }) => ({
       id: path, name: path.split("/").at(-1)!.replace(/\.media\.json$/u, ""),
-      state: "missing", kind: "unknown", diagnostic: `素材已找不到：${path}`,
+      state: "missing", kind: "unknown", diagnostic: t("bin.media.missing", { path }),
     }));
     return arrangeLibraryItems(folders, search ? listedMedia : [...listedMedia, ...missing], filter, sort);
-  }, [current, currentFolders, library, media.entries, search, filter, sort]);
+  }, [current, currentFolders, library, media.entries, search, filter, sort, t]);
   const canEdit = !disabled && library.state === "available";
   const selected = useMemo(() => new Set(selection), [selection]);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
@@ -772,9 +775,9 @@ function Assets({
     const nav = breadcrumbs.current;
     if (nav) nav.scrollLeft = nav.scrollWidth;
   }, [activeFolder]);
-  const mediaSearchPlaceholder = localize("搜索文件名", "Search filename");
-  const emptyMessage = search || filter !== "all" ? localize("没有匹配的素材", "No matching media")
-    : activeFolder === null ? localize("暂无素材", "No media yet") : localize("文件夹为空", "This folder is empty");
+  const mediaSearchPlaceholder = t("bin.media.searchFilename");
+  const emptyMessage = search || filter !== "all" ? t("bin.media.noMatch")
+    : activeFolder === null ? t("bin.media.empty") : t("bin.media.folderEmpty");
   const accept = (files: FileList | null) => {
     const selected = files === null ? [] : Array.from(files);
     if (selected.length > 0) onImport(selected, activeFolder);
@@ -795,8 +798,9 @@ function Assets({
   };
   const createFolder = () => {
     const names = new Set(currentFolders.map(folder => folder.name));
-    let name = "新建文件夹";
-    for (let number = 2; names.has(name); number += 1) name = `新建文件夹 ${number}`;
+    const base = t("bin.media.newFolder");
+    let name = base;
+    for (let number = 2; names.has(name); number += 1) name = `${base} ${number}`;
     setDialog({ kind: "create", parent: activeFolder, name });
   };
   const remove = (target: LibraryTarget) => {
@@ -815,12 +819,12 @@ function Assets({
         <div className="nle-bin-toolbar">
           <label className="nle-preset-search">
             <Search size={14} aria-hidden="true"/>
-            <input value={stockQuery} aria-label={english ? "Search stock media" : "搜索素材"}
-              placeholder={english ? "Search" : "搜索"} onChange={event => setStockQuery(event.target.value)}/>
+            <input value={stockQuery} aria-label={t("bin.stock.search")}
+              placeholder={t("bin.search")} onChange={event => setStockQuery(event.target.value)}/>
           </label>
         </div>
         {!hasMatches ? (
-          <p className="nle-preset-empty">{english ? "No matching media" : "没有匹配的素材"}</p>
+          <p className="nle-preset-empty">{t("bin.stock.noMatch")}</p>
         ) : (
           stockSections.map(section => section.items.length === 0 ? null : (
             <section key={section.id} ref={registerStockSection(section.id)} className="nle-bin-section">
@@ -840,7 +844,7 @@ function Assets({
                     </span>
                     <span className="nle-preset-name" title={asset.title}>{asset.title}</span>
                   </button>
-                  <IconButton className="nle-preset-add" label={asset.resident ? localize("添加到时间线", "Add to timeline") : localize("下载并添加", "Download and add")}
+                  <IconButton className="nle-preset-add" label={asset.resident ? t("bin.addToTimeline") : t("bin.audio.downloadAndAdd")}
                     disabled={disabled || loading} onClick={() => onEnsureAsset?.(asset)}>
                     {loading ? <LoaderCircle size={13} className="nle-spin"/> : asset.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
                   </IconButton>
@@ -865,12 +869,12 @@ function Assets({
       <input ref={input} type="file" accept="image/*,audio/*,video/*,.cube,.ttf,.otf,.woff,.woff2,.json,.glb,.gltf" multiple hidden
         onChange={event => { accept(event.currentTarget.files); event.currentTarget.value = ""; }}/>
       <button className="button library-import" type="button" disabled={disabled} onClick={() => input.current?.click()}>
-        {document.documentElement.lang.startsWith("en") ? "Import" : "导入"}
+        {t("bin.media.import")}
       </button>
       <label className="library-search">
         <Search size={14} aria-hidden="true"/>
         <span className="library-search-field">
-          <input value={query} aria-label={localize("搜索素材", "Search media")} placeholder={mediaSearchPlaceholder} onChange={event => setQuery(event.target.value)}/>
+          <input value={query} aria-label={t("bin.media.searchAria")} placeholder={mediaSearchPlaceholder} onChange={event => setQuery(event.target.value)}/>
           <span className="library-search-placeholder" aria-hidden="true">{mediaSearchPlaceholder}</span>
         </span>
       </label>
@@ -878,9 +882,9 @@ function Assets({
         sort={sort} onSort={setSort} filter={filter} onFilter={setFilter}/>
     </div>
     <div className="library-heading">
-      <nav className="library-breadcrumb" aria-label={localize("素材文件夹", "Media folders")} ref={breadcrumbs}>
+      <nav className="library-breadcrumb" aria-label={t("bin.media.foldersAria")} ref={breadcrumbs}>
         <button type="button" onClick={() => openFolder(null)} data-media-folder-drop={canEdit ? "" : undefined}
-          data-drop-active={folderDrop === null}>{localize("全部", "All")}</button>
+          data-drop-active={folderDrop === null}>{t("bin.all")}</button>
         {current?.trail.map(part => <span key={part.id}><ChevronRight size={12} aria-hidden="true"/>
           <button type="button" onClick={() => openFolder(part.id)} title={part.name}
             data-media-folder-drop={canEdit ? part.id : undefined} data-drop-active={folderDrop === part.id}>{part.name}</button>
@@ -893,14 +897,14 @@ function Assets({
       if (startMarquee(event)) event.currentTarget.focus({ preventScroll: true });
     }}/>}>
       {items.length === 0 && <div className="library-empty nle-empty">
-        <studioIcons.assets size={26}/><span>{dragging ? localize("释放以导入素材", "Drop to import media") : emptyMessage}</span>
+        <studioIcons.assets size={26}/><span>{dragging ? t("bin.media.dropToImport") : emptyMessage}</span>
       </div>}
       {items.map(item => {
         if (item.kind === "folder") {
           const folder = item.value;
           return <ContextMenu.Root key={folder.id} disabled={!canEdit}>
             <ContextMenu.Trigger render={<button type="button" className={`library-folder library-card-main${selected.has(folder.id) ? " selected" : ""}`}
-              aria-label={`打开文件夹 ${folder.name}`} aria-pressed={selected.has(folder.id)} data-library-entry={folder.id}
+              aria-label={t("bin.media.openFolder", { name: folder.name })} aria-pressed={selected.has(folder.id)} data-library-entry={folder.id}
               data-media-folder-drop={canEdit ? folder.id : undefined} data-drop-active={folderDrop === folder.id}
               onClick={event => {
                 if (event.metaKey || event.ctrlKey) toggleSelection(folder.id);
@@ -926,7 +930,7 @@ function Assets({
         <ContextMenu.Trigger render={<article className={`library-card${selected.has(entry.id) ? " selected" : ""}`}
           data-library-entry={entry.id} title={entry.diagnostic}/>}>
           <button type="button" className="library-card-main" disabled={disabled || entry.state !== "available"}
-            aria-label={[label, duration, used ? localize("已添加", "Added") : undefined].filter(Boolean).join("，")}
+            aria-label={[label, duration, used ? t("bin.audio.added") : undefined].filter(Boolean).join(", ")}
             aria-pressed={selected.has(entry.id)}
             onPointerDown={event => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey) return;
@@ -946,13 +950,13 @@ function Assets({
             }}
             onDoubleClick={event => { if (!event.metaKey && !event.ctrlKey) activateEntry(); }}>
             <MediaThumbnail entry={entry} strip={listView} mediaGeneration={media.derivedViews ? media.generation : undefined}>
-              {used && <span className="library-added">{localize("已添加", "Added")}</span>}
+              {used && <span className="library-added">{t("bin.audio.added")}</span>}
               {duration !== undefined && <span className="library-duration">{duration}</span>}
             </MediaThumbnail>
             <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
           </button>
           {entry.state === "available" && (isAv || isLut) && <span className="library-card-actions">
-            <IconButton label={isLut ? localize("应用 LUT 到选中片段", "Apply LUT to selected clip") : localize("添加到播放头", "Add at playhead")}
+            <IconButton label={isLut ? t("bin.media.applyLut") : t("bin.audio.addAtPlayhead")}
               disabled={disabled} onClick={activateEntry}><Plus size={14}/></IconButton>
           </span>}
         </ContextMenu.Trigger>
@@ -963,16 +967,16 @@ function Assets({
       {marqueeBox && <div className="nle-marquee" style={marqueeBox} aria-hidden="true"/>}
     </ContextMenu.Trigger>
     <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner"><ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
-      <ContextMenu.Item className="dropdown-item" onClick={createFolder}>新建文件夹</ContextMenu.Item>
+      <ContextMenu.Item className="dropdown-item" onClick={createFolder}>{t("bin.media.newFolder")}</ContextMenu.Item>
     </ContextMenu.Popup></ContextMenu.Positioner></ContextMenu.Portal>
     </ContextMenu.Root>
-    {dialog?.kind === "create" && <EditorDialog title="新建文件夹" initialName={dialog.name}
+    {dialog?.kind === "create" && <EditorDialog title={t("bin.media.newFolder")} initialName={dialog.name}
       onClose={() => setDialog(undefined)} onSubmit={name => {
         onEdit({ kind: "folder.create", parent: dialog.parent, name });
         setQuery("");
         setFilter("all");
       }}/>}
-    {dialog?.kind === "rename" && <EditorDialog title={dialog.target.kind === "folder" ? "重命名文件夹" : "重命名素材"}
+    {dialog?.kind === "rename" && <EditorDialog title={dialog.target.kind === "folder" ? t("bin.media.renameFolder") : t("bin.media.renameMedia")}
       initialName={dialog.target.value.name} onClose={() => setDialog(undefined)} onSubmit={name => {
         const { kind, value } = dialog.target;
         if (name === value.name) return;
@@ -982,14 +986,14 @@ function Assets({
     {dialog?.kind === "remove" && <AlertDialog.Root defaultOpen onOpenChangeComplete={open => { if (!open) setDialog(undefined); }}>
       <AlertDialog.Portal><AlertDialog.Backdrop className="studio-dialog-backdrop"/>
         <AlertDialog.Popup className="studio-dialog nle-editor-dialog">
-          <AlertDialog.Title>删除{dialog.target.kind === "folder" ? "文件夹" : "素材"}</AlertDialog.Title>
+          <AlertDialog.Title>{dialog.target.kind === "folder" ? t("bin.media.deleteFolderTitle") : t("bin.media.deleteMediaTitle")}</AlertDialog.Title>
           <AlertDialog.Description>
             {dialog.target.kind === "folder"
-              ? `删除「${dialog.target.value.name}」后，里面的素材和子文件夹会移到上一级。`
-              : `从项目素材库删除「${dialog.target.value.name}」。媒体文件和附件会保留。`}
+              ? t("bin.media.deleteFolderBody", { name: dialog.target.value.name })
+              : t("bin.media.deleteMediaBody", { name: dialog.target.value.name })}
           </AlertDialog.Description>
-          <footer><AlertDialog.Close className="button">取消</AlertDialog.Close>
-            <AlertDialog.Close className="button danger" onClick={() => remove(dialog.target)}>删除</AlertDialog.Close></footer>
+          <footer><AlertDialog.Close className="button">{t("common.cancel")}</AlertDialog.Close>
+            <AlertDialog.Close className="button danger" onClick={() => remove(dialog.target)}>{t("common.delete")}</AlertDialog.Close></footer>
         </AlertDialog.Popup>
       </AlertDialog.Portal>
     </AlertDialog.Root>}

@@ -2,7 +2,8 @@ import { useEffect } from "react";
 import { MotionConfig } from "motion/react";
 import { Studio } from "./Studio.js";
 import { configureStudioApi } from "./api.js";
-import { syncStudioLocale } from "./studio-locale.js";
+import { syncActiveLocale, useLocale } from "../shared/i18n.js";
+import { ensureNleLocaleLoaded } from "./i18n.js";
 import "./base.css";
 import "./library.css";
 import "./nle.css";
@@ -17,7 +18,7 @@ export type NleWorkspaceProps = {
   readonly mode: "timeline" | "comments";
   /** Callback when keyboard shortcuts inside NLE request switching mode (e.g. Escape from comments). */
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
-  /** Active application locale synchronized from the Host (`zh-CN` or `en`). */
+  /** Active resolved BCP-47 locale synchronized from the Studio I18nProvider. */
   readonly locale?: string;
   /** Whether this keep-alive workspace pane is currently active/visible. */
   readonly active?: boolean;
@@ -28,9 +29,11 @@ export function NleWorkspace({
   surfaceId,
   mode,
   onModeChange,
-  locale,
+  locale: localeProp,
   active = true,
 }: NleWorkspaceProps) {
+  const contextLocale = useLocale();
+  const locale = localeProp ?? contextLocale;
   // Configure before child effects connect to SSE or fetch open projections.
   configureStudioApi({
     apiBase,
@@ -38,7 +41,10 @@ export function NleWorkspace({
   });
 
   useEffect(() => {
-    if (locale !== undefined) syncStudioLocale(locale);
+    if (locale !== undefined) {
+      syncActiveLocale(locale);
+      void ensureNleLocaleLoaded();
+    }
   }, [locale]);
 
   return (

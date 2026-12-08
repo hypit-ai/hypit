@@ -2,7 +2,7 @@ import { createContext, useContext, useState } from 'react';
 import { BaseEdge, EdgeLabelRenderer, Position, getBezierPath, type ConnectionLineComponentProps, type Edge, type EdgeProps } from '@xyflow/react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { X } from 'lucide-react';
-import { t } from './locale.js';
+import { useCanvasT } from './i18n.js';
 import { popupMotion } from './motion.js';
 
 export type ReferenceEdgeData = {
@@ -24,6 +24,7 @@ export type ReferenceCanvasEdge = Edge<ReferenceEdgeData, 'reference'>;
  *   selecting an edge shows a compact midpoint disconnect button without opening the Composer.
  */
 export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected, data }: EdgeProps<ReferenceCanvasEdge>) {
+  const t = useCanvasT();
   // Duplicate wires between the same cards fan out symmetrically instead of drawing the same curve twice.
   const lane = data?.lane ?? 0, lanes = data?.lanes ?? 1;
   const curvature = .25 + (lanes > 1 ? (lane - (lanes - 1) / 2) * .3 : 0);
@@ -46,7 +47,7 @@ export function ReferenceEdge({ id, sourceX, sourceY, targetX, targetY, sourcePo
         <AnimatePresence>{selected && data?.disconnect && <motion.button key="disconnect" type="button"
           className="graph-edge-disconnect"
           {...popupMotion(reduced, .6)}
-          aria-label={t('Disconnect reference', '断开连线')} title={t('Disconnect reference', '断开连线')}
+          aria-label={t('edge.disconnect')} title={t('edge.disconnect')}
           onPointerDown={event => event.stopPropagation()}
           onClick={event => { event.stopPropagation(); data.disconnect?.(); }}>
           <X size={12} aria-hidden="true"/>

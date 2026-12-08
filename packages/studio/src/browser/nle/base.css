@@ -12,28 +12,28 @@
   -webkit-user-select: none;
   user-select: none;
 }
-.nle-workspace :is(h1, h2, h3, h4, h5, h6, p) { margin: 0; }
-.nle-workspace h1 {
+:where(.nle-workspace :is(h1, h2, h3, h4, h5, h6, p)) { margin: 0; }
+:where(.nle-workspace h1) {
   font-size: var(--font-size-hero);
   font-weight: 600;
   letter-spacing: -0.8px;
   line-height: 1.3;
 }
-.nle-workspace h2 {
+:where(.nle-workspace h2) {
   font-size: var(--font-size-section);
   font-weight: 600;
   letter-spacing: -0.3px;
 }
-.nle-workspace :is(h3, h4, h5, h6) {
+:where(.nle-workspace :is(h3, h4, h5, h6)) {
   font-size: var(--font-size-label);
   font-weight: 600;
 }
-.nle-workspace small { font-size: var(--font-size-small); }
-.nle-workspace a { color: var(--pink); }
-.nle-workspace svg { flex-shrink: 0; }
+:where(.nle-workspace small) { font-size: var(--font-size-small); }
+:where(.nle-workspace a) { color: var(--pink); }
+:where(.nle-workspace svg) { flex-shrink: 0; }
 ::selection {
-  background: var(--pink-soft);
-  color: var(--text);
+  background: var(--control-selection-bg);
+  color: var(--control-selection-ink);
 }
 ::-webkit-scrollbar {
   width: var(--scrollbar-size);

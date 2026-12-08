@@ -62,13 +62,13 @@ export const timelineToolbarIcons = {
 } as const;
 
 export const timelineBadgeIcons = {
-  composition: { Icon: Layers, label: "子时间线" },
+  composition: { Icon: Layers, labelKey: "badge.composition" },
   matteContent: { Icon: createLucideIcon("MatteContent", [
     ["circle", matteOutline],
     ["path", { d: "M12 3a9 9 0 0 1 0 18Z", fill: "currentColor", stroke: "none", key: "inside" }],
-  ]), label: "被遮罩" },
+  ]), labelKey: "badge.matteContent" },
   matteSource: { Icon: createLucideIcon("MatteSource", [
     ["circle", { ...matteOutline, strokeDasharray: "3 4" }],
-  ]), label: "遮罩源" },
-  group: { Icon: Group, label: "组内联动" },
+  ]), labelKey: "badge.matteSource" },
+  group: { Icon: Group, labelKey: "badge.group" },
 } as const;

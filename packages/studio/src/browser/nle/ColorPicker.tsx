@@ -3,6 +3,7 @@ import { Pipette } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { IconButton } from "./common.js";
 import { SliderField, TextField } from "./controls.js";
+import { useNleT } from "./i18n.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 import { useScreenColor } from "./useScreenColor.js";
 
@@ -48,6 +49,7 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
   readonly onCommit: (color: string) => void | Promise<void>;
   readonly screenSampling?: boolean;
 }) {
+  const t = useNleT();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<Hsv>();
   const [last, setLast] = useState<{ readonly base?: string; readonly color: string; readonly point: Hsv }>();
@@ -119,7 +121,7 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
     <Popover.Portal>
       <Popover.Positioner className="dropdown-positioner" align="start" sideOffset={6} collisionPadding={12}>
         <Popover.Popup className="dropdown-content nle-color-popup" aria-label={label} data-dropdown-content="">
-          <div className="nle-color-plane" role="group" aria-label="色板，左右调整饱和度，上下调整亮度"
+          <div className="nle-color-plane" role="group" aria-label={t("inspector.color.planeAria")}
             tabIndex={disabled ? -1 : 0} style={{ "--nle-picker-hue": point.hue } as CSSProperties}
             onPointerDown={drag} onKeyDown={event => {
               const step = event.shiftKey ? .1 : .01;
@@ -139,16 +141,16 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
             }}/>
           </div>
           <div className="nle-color-hue" dir="ltr">
-            <SliderField label="色相" value={point.hue} min={0} max={360} step={1} unit="°" origin={0} rail={undefined}
+            <SliderField label={t("inspector.color.hue")} value={point.hue} min={0} max={360} step={1} unit="°" origin={0} rail={undefined}
               disabled={disabled} onPreview={hue => preview(hue === undefined ? undefined : { ...committed, hue })}
               onCommit={hue => commit({ ...committed, hue })}/>
           </div>
           <div className="nle-row-content nle-color-entry" dir="ltr">
             <TextField label="Hex" value={color.toUpperCase()} disabled={disabled} onCommit={enterColor}/>
-            {screenSampling && pick !== undefined && <IconButton label="吸管取色" disabled={disabled}
+            {screenSampling && pick !== undefined && <IconButton label={t("inspector.color.eyedropper")} disabled={disabled}
               onClick={() => void pick().then(sample => { if (sample !== undefined) enterColor(sample); })}><Pipette size={16}/></IconButton>}
           </div>
-          {invalidHex && <p className="nle-color-error" role="alert">请输入 6 位 Hex 色值。</p>}
+          {invalidHex && <p className="nle-color-error" role="alert">{t("inspector.color.invalidHex")}</p>}
         </Popover.Popup>
       </Popover.Positioner>
     </Popover.Portal>

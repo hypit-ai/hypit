@@ -5,6 +5,7 @@ import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import {
   ArrowDownWideNarrow, Check, ChevronDown, ChevronRight, FolderPlus, LayoutGrid, List, ListFilter, Plus, Search, Upload, X,
 } from "lucide-react";
+import { useCanvasT } from "./i18n.js";
 import {
   arrangeLibraryItems, filterLibraryFolders, folderLocations, formatMediaDuration, mediaFileLabel,
   type AvailableMediaEntry, type LibraryFilter, type LibrarySort, type PresentMediaEntry,
@@ -12,7 +13,7 @@ import {
 import { LibraryMediaThumbnail, MediaCardName } from "./mediaViews.js";
 import type { Category } from "./presentation.js";
 import { editMediaAsset, editMediaLibrary, refreshCatalog, report } from "./session.js";
-import { Dialog, IconButton, t } from "./ui.js";
+import { Dialog, IconButton } from "./ui.js";
 import type { Catalog } from "./wiring.js";
 
 export type MediaChoice = AvailableMediaEntry;
@@ -21,38 +22,6 @@ const internalAssetDragType = "application/x-hypit-canvas-library-asset";
 const internalFolderDragType = "application/x-hypit-canvas-library-folder";
 
 type Choice<T extends string> = { readonly value: T; readonly label: string };
-
-const sortFields = (): readonly Choice<LibrarySort["field"]>[] => [
-  { value: "adoptedAt", label: t("Import time", "导入时间") },
-  { value: "name", label: t("Name", "名称") },
-  { value: "duration", label: t("Duration", "时长") },
-];
-
-const sortDirections = (field: LibrarySort["field"]): readonly Choice<LibrarySort["direction"]>[] => {
-  if (field === "adoptedAt") {
-    return [
-      { value: "descending", label: t("Newest-oldest", "近-远") },
-      { value: "ascending", label: t("Oldest-newest", "远-近") },
-    ];
-  }
-  if (field === "name") {
-    return [
-      { value: "ascending", label: "A-Z" },
-      { value: "descending", label: "Z-A" },
-    ];
-  }
-  return [
-    { value: "ascending", label: t("Shortest-longest", "短-长") },
-    { value: "descending", label: t("Longest-shortest", "长-短") },
-  ];
-};
-
-const filterChoices = (): readonly Choice<LibraryFilter>[] => [
-  { value: "all", label: t("All", "全部") },
-  { value: "image", label: t("Images", "图片") },
-  { value: "video", label: t("Videos", "视频") },
-  { value: "audio", label: t("Audio", "音频") },
-];
 
 function MenuChoices<T extends string>({ label, value, options, onChange, closeOnClick = true }: {
   readonly label: string;
@@ -78,24 +47,50 @@ function LibraryOptions({ listView, onToggleView, sort, onSort, filter, onFilter
   readonly onFilter: (next: LibraryFilter) => void;
   readonly lockFilter: boolean;
 }) {
+  const t = useCanvasT();
+  const sortFields: readonly Choice<LibrarySort["field"]>[] = [
+    { value: "adoptedAt", label: t("library.sort.importTime") },
+    { value: "name", label: t("common.name") },
+    { value: "duration", label: t("library.sort.duration") },
+  ];
+  const sortDirections: readonly Choice<LibrarySort["direction"]>[] = sort.field === "adoptedAt"
+    ? [
+      { value: "descending", label: t("library.sort.newestOldest") },
+      { value: "ascending", label: t("library.sort.oldestNewest") },
+    ]
+    : sort.field === "name"
+      ? [
+        { value: "ascending", label: "A-Z" },
+        { value: "descending", label: "Z-A" },
+      ]
+      : [
+        { value: "ascending", label: t("library.sort.shortestLongest") },
+        { value: "descending", label: t("library.sort.longestShortest") },
+      ];
+  const filterChoices: readonly Choice<LibraryFilter>[] = [
+    { value: "all", label: t("common.all") },
+    { value: "image", label: t("media.images") },
+    { value: "video", label: t("media.videos") },
+    { value: "audio", label: t("media.audio") },
+  ];
   const ViewIcon = listView ? LayoutGrid : List;
-  const viewLabel = listView ? t("Switch to grid view", "切换为网格视图") : t("Switch to list view", "切换为列表视图");
+  const viewLabel = listView ? t("library.switchToGrid") : t("library.switchToList");
   return <div className="library-display-options">
     <IconButton className="library-display-trigger" label={viewLabel} data-list={listView} onClick={onToggleView}>
       <ViewIcon size={15}/>
     </IconButton>
     <Menu.Root modal={false}>
       <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown"
-        aria-label={t("Sort", "排序")} title={t("Sort", "排序")}>
+        aria-label={t("library.sort")} title={t("library.sort")}>
         <ArrowDownWideNarrow size={15}/><ChevronDown size={10}/>
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="dropdown-positioner" side="bottom" align="end" sideOffset={5} collisionPadding={10}>
-          <Menu.Popup className="dropdown-content dropdown-menu library-options-menu" aria-label={t("Sort", "排序")}>
-            <MenuChoices label={t("Sort by", "排序字段")} value={sort.field} options={sortFields()} closeOnClick={false}
+          <Menu.Popup className="dropdown-content dropdown-menu library-options-menu" aria-label={t("library.sort")}>
+            <MenuChoices label={t("library.sortBy")} value={sort.field} options={sortFields} closeOnClick={false}
               onChange={field => onSort({ ...sort, field })}/>
             <Menu.Separator className="library-menu-separator"/>
-            <MenuChoices label={t("Sort direction", "排序方向")} value={sort.direction} options={sortDirections(sort.field)} closeOnClick={false}
+            <MenuChoices label={t("library.sortDirection")} value={sort.direction} options={sortDirections} closeOnClick={false}
               onChange={direction => onSort({ ...sort, direction })}/>
           </Menu.Popup>
         </Menu.Positioner>
@@ -103,13 +98,13 @@ function LibraryOptions({ listView, onToggleView, sort, onSort, filter, onFilter
     </Menu.Root>
     {!lockFilter && <Menu.Root modal={false}>
       <Menu.Trigger className="icon-button library-display-trigger library-display-dropdown"
-        aria-label={t("Filter", "筛选")} title={t("Filter", "筛选")} data-filtered={filter !== "all"}>
+        aria-label={t("library.filter")} title={t("library.filter")} data-filtered={filter !== "all"}>
         <ListFilter size={15}/><ChevronDown size={10}/>
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="dropdown-positioner" side="bottom" align="end" sideOffset={5} collisionPadding={10}>
-          <Menu.Popup className="dropdown-content dropdown-menu library-options-menu" aria-label={t("Filter", "筛选")}>
-            <MenuChoices label={t("Media type", "素材类型")} value={filter} options={filterChoices()} onChange={onFilter}/>
+          <Menu.Popup className="dropdown-content dropdown-menu library-options-menu" aria-label={t("library.filter")}>
+            <MenuChoices label={t("library.mediaType")} value={filter} options={filterChoices} onChange={onFilter}/>
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>
@@ -133,6 +128,7 @@ function NamePromptDialog({ title, initialName, confirmText, close, onSubmit }: 
   readonly close: () => void;
   readonly onSubmit: (name: string) => Promise<void>;
 }) {
+  const t = useCanvasT();
   const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -151,11 +147,11 @@ function NamePromptDialog({ title, initialName, confirmText, close, onSubmit }: 
   return <Dialog title={title} close={close}>
     <form className="canvas-dialog-form" onSubmit={event => void submit(event)}>
       <label>
-        <span>{t("Name", "名称")}</span>
+        <span>{t("common.name")}</span>
         <input ref={inputRef} value={name} maxLength={160} required onChange={event => setName(event.currentTarget.value)}/>
       </label>
       <div className="canvas-dialog-actions">
-        <button type="button" className="button" disabled={saving} onClick={close}>{t("Cancel", "取消")}</button>
+        <button type="button" className="button" disabled={saving} onClick={close}>{t("common.cancel")}</button>
         <button type="submit" className="button neutral-primary" disabled={saving || !name.trim()}>{confirmText}</button>
       </div>
     </form>
@@ -179,6 +175,7 @@ export function MediaPicker({
   usedMedia?: ReadonlySet<string> | undefined;
   onImportFiles?: (files: readonly File[], folder: string | null) => Promise<void>;
 }) {
+  const t = useCanvasT();
   const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState<string | null>(null);
   const [listView, setListView] = useState(false);
@@ -275,8 +272,9 @@ export function MediaPicker({
 
   const startCreateFolder = () => {
     const names = new Set(currentFolders.map(folder => folder.name));
-    let next = t("New folder", "新建文件夹");
-    for (let i = 2; names.has(next); i += 1) next = `${t("New folder", "新建文件夹")} ${i}`;
+    const baseName = t("library.newFolder");
+    let next = baseName;
+    for (let i = 2; names.has(next); i += 1) next = `${baseName} ${i}`;
     setDialog({ kind: "create", parent: activeFolder, initialName: next });
   };
 
@@ -331,14 +329,14 @@ export function MediaPicker({
     && (currentLocation !== undefined || mediaLibrary.root.folders.length > 0 || panel);
 
   const emptyMessage = loading
-    ? t("Loading media…", "正在加载素材…")
+    ? t("library.loading")
     : fileDragging
-      ? t("Drop to import media", "释放以导入素材")
+      ? t("library.dropToImport")
       : term || effectiveFilter !== "all"
-        ? t("No matching media", "没有匹配的素材")
+        ? t("library.noMatching")
         : activeFolder !== null
-          ? t("This folder is empty", "文件夹为空")
-          : t("No media yet", "暂无素材");
+          ? t("library.folderEmpty")
+          : t("library.empty");
 
   const content = <div className={`canvas-media-picker${fileDragging ? " is-import-dragging" : ""}`}
     onKeyDown={event => {
@@ -367,7 +365,7 @@ export function MediaPicker({
     }}>
 
     {panel && <div className="graph-library-heading">
-      <strong>{t("Project media", "项目素材")}</strong>
+      <strong>{t("library.projectMedia")}</strong>
       <span className="canvas-media-count">{availableEntries.length}</span>
       {onImportFiles && <>
         <input ref={uploadInput} type="file" accept="image/*,video/*,audio/*" multiple hidden onChange={event => {
@@ -375,22 +373,22 @@ export function MediaPicker({
           event.currentTarget.value = "";
           if (files.length) void onImportFiles(files, activeFolder);
         }}/>
-        <IconButton label={t("Import files", "导入本地素材")} disabled={disabled || saving} onClick={() => uploadInput.current?.click()}>
+        <IconButton label={t("library.importFiles")} disabled={disabled || saving} onClick={() => uploadInput.current?.click()}>
           <Upload size={14}/>
         </IconButton>
       </>}
-      {canEditLibrary && <IconButton label={t("New folder", "新建文件夹")} onClick={startCreateFolder}>
+      {canEditLibrary && <IconButton label={t("library.newFolder")} onClick={startCreateFolder}>
         <FolderPlus size={14}/>
       </IconButton>}
-      <IconButton label={t("Close", "关闭")} disabled={saving} onClick={close}><X size={15}/></IconButton>
+      <IconButton label={t("common.close")} disabled={saving} onClick={close}><X size={15}/></IconButton>
     </div>}
 
     <div className="canvas-media-picker-toolbar">
       <label className="canvas-search-field">
         <Search size={14} aria-hidden="true"/>
-        <input autoFocus={!panel} aria-label={t("Search media", "搜索素材")} placeholder={t("Search filename", "搜索文件名")}
+        <input autoFocus={!panel} aria-label={t("library.searchAria")} placeholder={t("library.searchPlaceholder")}
           value={query} onChange={event => setQuery(event.target.value)}/>
-        {query && <button type="button" className="canvas-search-clear" aria-label={t("Clear search", "清空搜索")}
+        {query && <button type="button" className="canvas-search-clear" aria-label={t("common.clearSearch")}
           onClick={() => setQuery("")}><X size={12}/></button>}
       </label>
       <LibraryOptions listView={listView} onToggleView={() => setListView(v => !v)}
@@ -398,9 +396,9 @@ export function MediaPicker({
     </div>
 
     {showBreadcrumbs && <div className="canvas-media-heading">
-      <nav className="canvas-media-breadcrumb" aria-label={t("Media folders", "素材文件夹")} ref={breadcrumbs}>
+      <nav className="canvas-media-breadcrumb" aria-label={t("library.foldersAria")} ref={breadcrumbs}>
         <button type="button" onClick={() => openFolder(null)} {...folderDropProps(null)}>
-          {t("All", "全部")}
+          {t("common.all")}
         </button>
         {currentLocation?.trail.map(part => <span key={part.id}>
           <ChevronRight size={12} aria-hidden="true"/>
@@ -416,13 +414,13 @@ export function MediaPicker({
 
     <ContextMenu.Root disabled={!canEditLibrary}>
       <ContextMenu.Trigger render={<div className="canvas-media-picker-body" aria-busy={loading}/>}>
-        {items.length > 0 ? <div className={`canvas-media-grid${listView ? " is-list" : ""}`} role="group" aria-label={t("Choose media", "选择素材")}>
+        {items.length > 0 ? <div className={`canvas-media-grid${listView ? " is-list" : ""}`} role="group" aria-label={t("library.chooseMediaAria")}>
           {items.map(item => {
             if (item.kind === "folder") {
               const folder = item.value;
               return <ContextMenu.Root key={`folder:${folder.id}`} disabled={!canEditLibrary}>
                 <ContextMenu.Trigger render={<button type="button" className="canvas-media-folder"
-                  aria-label={t(`Open folder ${folder.name}`, `打开文件夹 ${folder.name}`)}
+                  aria-label={t("library.openFolderAria", { name: folder.name })}
                   draggable={canEditLibrary}
                   onDragStart={event => {
                     event.dataTransfer.effectAllowed = "move";
@@ -436,10 +434,10 @@ export function MediaPicker({
                 <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
                   <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
                     <ContextMenu.Item className="dropdown-item" onClick={() => setDialog({ kind: "rename", target: { kind: "folder", value: folder } })}>
-                      {t("Rename", "重命名")}
+                      {t("common.rename")}
                     </ContextMenu.Item>
                     <ContextMenu.Item className="dropdown-item danger" onClick={() => setDialog({ kind: "remove", target: { kind: "folder", value: folder } })}>
-                      {t("Delete", "删除")}
+                      {t("common.delete")}
                     </ContextMenu.Item>
                   </ContextMenu.Popup>
                 </ContextMenu.Positioner></ContextMenu.Portal>
@@ -458,7 +456,7 @@ export function MediaPicker({
             return <ContextMenu.Root key={path} disabled={!canEditLibrary}>
               <ContextMenu.Trigger render={<article className={`canvas-media-card-wrap${order >= 0 ? " is-selected" : ""}`} title={entry.diagnostic}/>}>
                 <button type="button" className="canvas-media-card" aria-pressed={order >= 0}
-                  aria-label={[label, duration, used ? t("Added", "已添加") : undefined].filter(Boolean).join(", ")}
+                  aria-label={[label, duration, used ? t("library.added") : undefined].filter(Boolean).join(", ")}
                   disabled={cardDisabled}
                   draggable={available && !saving && !disabled && (Boolean(dragType) || canEditLibrary)}
                   onDragStart={event => {
@@ -470,7 +468,7 @@ export function MediaPicker({
                   onDoubleClick={() => { if (panel && available) void confirm([entry]); }}>
                   <LibraryMediaThumbnail entry={entry} mediaGeneration={catalog.media.generation}
                     derivedViews={catalog.derivedViews} strip={listView}>
-                    {used && <span className="canvas-media-badge is-used">{t("Added", "已添加")}</span>}
+                    {used && <span className="canvas-media-badge is-used">{t("library.added")}</span>}
                     {duration !== undefined && <span className="canvas-media-badge is-duration">{duration}</span>}
                     <span className="canvas-media-check" aria-hidden="true">
                       {order >= 0 && (limit === 1 ? <Check size={12}/> : order + 1)}
@@ -479,7 +477,7 @@ export function MediaPicker({
                   <MediaCardName name={label} extensionLength={entry.fileExtension?.length ?? 0}/>
                 </button>
                 {panel && available && <span className="canvas-media-quick-actions">
-                  <IconButton label={t("Add to canvas", "添加到画布")} disabled={disabled || saving}
+                  <IconButton label={t("library.addToCanvas")} disabled={disabled || saving}
                     onClick={event => { event.stopPropagation(); void confirm([entry]); }}>
                     <Plus size={13}/>
                   </IconButton>
@@ -488,15 +486,15 @@ export function MediaPicker({
               <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
                 <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
                   {available && <ContextMenu.Item className="dropdown-item" onClick={() => void confirm([entry])}>
-                    {t("Add to canvas", "添加到画布")}
+                    {t("library.addToCanvas")}
                   </ContextMenu.Item>}
                   <ContextMenu.Item className="dropdown-item" disabled={!entry.adoptedAt}
                     onClick={() => setDialog({ kind: "rename", target: { kind: "asset", value: entry } })}>
-                    {t("Rename", "重命名")}
+                    {t("common.rename")}
                   </ContextMenu.Item>
                   <ContextMenu.Item className="dropdown-item danger" disabled={!catalog.removeAssets}
                     onClick={() => setDialog({ kind: "remove", target: { kind: "asset", value: entry } })}>
-                    {t("Delete", "删除")}
+                    {t("common.delete")}
                   </ContextMenu.Item>
                 </ContextMenu.Popup>
               </ContextMenu.Positioner></ContextMenu.Portal>
@@ -506,28 +504,28 @@ export function MediaPicker({
       </ContextMenu.Trigger>
       <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
         <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
-          <ContextMenu.Item className="dropdown-item" onClick={startCreateFolder}>{t("New folder", "新建文件夹")}</ContextMenu.Item>
+          <ContextMenu.Item className="dropdown-item" onClick={startCreateFolder}>{t("library.newFolder")}</ContextMenu.Item>
         </ContextMenu.Popup>
       </ContextMenu.Positioner></ContextMenu.Portal>
     </ContextMenu.Root>
 
     {(error || invalid) && <p className="canvas-error-text" role="alert">
-      {error || t("Some choices are no longer available. Select the media again.", "所选素材或输入容量已变化，请重新选择。")}
-      {invalid && <button type="button" className="button" onClick={() => setPicked([])}>{t("Clear", "清空选择")}</button>}
+      {error || t("library.selectionInvalid")}
+      {invalid && <button type="button" className="button" onClick={() => setPicked([])}>{t("library.clearSelection")}</button>}
     </p>}
 
     {(!panel || picked.length > 0) && <footer className="canvas-media-picker-footer">
       <span role="status">
-        {t(`${selected.length} selected`, `已选择 ${selected.length} 个`)}
-        {Number.isFinite(limit) && t(`, up to ${limit}`, `，最多 ${limit} 个`)}
+        {t("library.selectedCount", { count: selected.length })}
+        {Number.isFinite(limit) && t("library.upToLimit", { limit })}
       </span>
-      {!panel && <button type="button" className="button" disabled={saving} onClick={close}>{t("Cancel", "取消")}</button>}
+      {!panel && <button type="button" className="button" disabled={saving} onClick={close}>{t("common.cancel")}</button>}
       <button type="button" className="button neutral-primary" disabled={disabled || saving || loading || invalid || !selected.length}
-        onClick={() => void confirm()}>{saving ? t("Adding…", "正在添加…") : confirmLabel}</button>
+        onClick={() => void confirm()}>{saving ? t("library.adding") : confirmLabel}</button>
     </footer>}
 
     {dialog?.kind === "create" && mediaLibrary.state === "available" && <NamePromptDialog
-      title={t("New folder", "新建文件夹")} initialName={dialog.initialName} confirmText={t("Create", "创建")}
+      title={t("library.newFolder")} initialName={dialog.initialName} confirmText={t("common.create")}
       close={() => setDialog(undefined)}
       onSubmit={async name => {
         await editMediaLibrary({ kind: "folder.create", expectedRevision: mediaLibrary.revision, parent: dialog.parent, name });
@@ -536,9 +534,9 @@ export function MediaPicker({
       }}/>}
 
     {dialog?.kind === "rename" && <NamePromptDialog
-      title={dialog.target.kind === "folder" ? t("Rename folder", "重命名文件夹") : t("Rename media", "重命名素材")}
+      title={dialog.target.kind === "folder" ? t("library.renameFolder") : t("library.renameMedia")}
       initialName={dialog.target.kind === "folder" ? dialog.target.value.name : dialog.target.value.displayName}
-      confirmText={t("Save", "保存")}
+      confirmText={t("common.save")}
       close={() => setDialog(undefined)}
       onSubmit={async name => {
         if (dialog.target.kind === "folder") {
@@ -551,18 +549,16 @@ export function MediaPicker({
       }}/>}
 
     {dialog?.kind === "remove" && <Dialog
-      title={dialog.target.kind === "folder" ? t("Delete folder", "删除文件夹") : t("Delete media", "删除素材")}
+      title={dialog.target.kind === "folder" ? t("library.deleteFolder") : t("library.deleteMedia")}
       close={() => setDialog(undefined)}>
       <div className="canvas-dialog-form">
         <p className="canvas-dialog-copy">
           {dialog.target.kind === "folder"
-            ? t(`Deleting "${dialog.target.value.name}" moves its media and subfolders up one level.`,
-                `删除「${dialog.target.value.name}」后，里面的素材和子文件夹会移到上一级。`)
-            : t(`Remove "${dialog.target.value.displayName}" from Project Media? Media files and attachments remain intact.`,
-                `从项目素材库删除「${dialog.target.value.displayName}」？仅移除未被任何画布或剪辑引用的素材。`)}
+            ? t("library.deleteFolderConfirm", { name: dialog.target.value.name })
+            : t("library.deleteMediaConfirm", { name: dialog.target.value.displayName })}
         </p>
         <div className="canvas-dialog-actions">
-          <button type="button" className="button" onClick={() => setDialog(undefined)}>{t("Cancel", "取消")}</button>
+          <button type="button" className="button" onClick={() => setDialog(undefined)}>{t("common.cancel")}</button>
           <button type="button" className="button danger" onClick={() => {
             const target = dialog.target;
             setDialog(undefined);
@@ -577,11 +573,11 @@ export function MediaPicker({
                 }
               } catch (err) { report(err); }
             })();
-          }}>{t("Delete", "删除")}</button>
+          }}>{t("common.delete")}</button>
         </div>
       </div>
     </Dialog>}
   </div>;
 
-  return panel ? content : <Dialog title={t("Media library", "素材库")} wide close={() => { if (!locked.current) close(); }}>{content}</Dialog>;
+  return panel ? content : <Dialog title={t("library.title")} wide close={() => { if (!locked.current) close(); }}>{content}</Dialog>;
 }

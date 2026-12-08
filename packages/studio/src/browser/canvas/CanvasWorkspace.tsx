@@ -4,7 +4,8 @@ import { LoaderCircle } from "lucide-react";
 import type { ApplicationAccountProjection, ApplicationByokOverride } from "../api.js";
 import { CanvasAppContext } from "./appContext.js";
 import { CanvasBoard } from "./board.js";
-import { setCanvasLocale, t } from "./locale.js";
+import { syncActiveLocale, useLocale } from "../shared/i18n.js";
+import { ensureCanvasLocaleLoaded, useCanvasT } from "./i18n.js";
 import { configureCanvasSession, notify, refreshCatalog, startSession, useCanvasSession } from "./session.js";
 import { Notice } from "../shared/Notice.js";
 import "./style.css";
@@ -12,7 +13,7 @@ import "./style.css";
 export type CanvasWorkspaceProps = {
   /** Base URL for the attached Canvas Product Session (e.g. `/sessions/<handle>/`). */
   readonly apiBase: string;
-  /** Active application locale synchronized from the Host (`zh-CN` or `en`). */
+  /** Active resolved BCP-47 locale synchronized from the Studio I18nProvider. */
   readonly locale?: string;
   /** Whether this view owns `document.title` (false when embedded inside Unified Studio App). */
   readonly manageDocumentTitle?: boolean;
@@ -28,19 +29,25 @@ export type CanvasWorkspaceProps = {
 
 export function CanvasWorkspace({
   apiBase,
-  locale,
+  locale: localeProp,
   manageDocumentTitle = false,
   active = true,
   account,
   byok = [],
   onSignIn,
 }: CanvasWorkspaceProps) {
+  const contextLocale = useLocale();
+  const locale = localeProp ?? contextLocale;
+  const t = useCanvasT();
   const { board, catalog, busy, notice } = useCanvasSession();
   const appliedLocale = useRef(locale);
   const appliedAccountStatus = useRef(account?.status);
 
   useEffect(() => {
-    if (locale !== undefined) setCanvasLocale(locale);
+    if (locale !== undefined) {
+      const resolved = syncActiveLocale(locale);
+      ensureCanvasLocaleLoaded(resolved);
+    }
     configureCanvasSession({
       apiBase,
       manageDocumentTitle,
@@ -52,7 +59,8 @@ export function CanvasWorkspace({
   useEffect(() => {
     if (locale === undefined || locale === appliedLocale.current) return;
     appliedLocale.current = locale;
-    setCanvasLocale(locale);
+    const resolved = syncActiveLocale(locale);
+    ensureCanvasLocaleLoaded(resolved);
     void refreshCatalog().catch(() => undefined);
   }, [locale]);
 
@@ -82,14 +90,14 @@ export function CanvasWorkspace({
               active={active}
             />
           ) : !notice.problem && (
-            <div className="canvas-loading" role="status" aria-label={t("Opening canvas", "正在打开画布")}>
+            <div className="canvas-loading" role="status" aria-label={t("workspace.opening")}>
               <LoaderCircle size={22} />
             </div>
           )}
           <Notice
             message={active ? notice.message : undefined}
             kind={notice.problem ? "error" : "status"}
-            closeLabel={t("Dismiss notification", "关闭提示")}
+            closeLabel={t("workspace.dismissNotice")}
             onClose={() => notify("")}
           />
         </MotionConfig>

@@ -13,6 +13,7 @@ import { ArrivalLayer, announceArrival } from "./ArrivalLayer.js";
 import { ConnectionPreview, ConnectionPreviewContext, PendingConnection, ReferenceEdge, type ReferenceCanvasEdge } from "./CanvasEdges.js";
 import { AddNodeMenu, CanvasDots, CanvasZoom, SnapGuides, type AddNodeItem } from "./CanvasOverlays.js";
 import { Composer, referenceCommands, type PickTarget } from "./Composer.js";
+import { useCanvasT } from "./i18n.js";
 import { mediaUsedOnCanvas } from "./libraryMedia.js";
 import { MediaPicker, type MediaChoice } from "./MediaPicker.js";
 import { NodeSidePanel } from "./NodePanel.js";
@@ -27,7 +28,7 @@ import { cardSize, pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightO
 import { cardIcon, categories, fieldLabel, mediaName, modelCategory, type Category } from "./presentation.js";
 import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
 import { resolveSnap, type SnapGuide, type SnapState } from "./snapping.js";
-import { IconButton, t } from "./ui.js";
+import { IconButton } from "./ui.js";
 import { maxZoom, minZoom, viewportCommands, zoomAround, zoomStep, type Rect } from "./viewport.js";
 import {
   activeFields, audioCardSize, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle,
@@ -114,6 +115,7 @@ export function CanvasBoard(props: BoardProps) {
 }
 
 function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
+  const t = useCanvasT();
   const reduced = useReducedMotion();
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -247,7 +249,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const receipt = await quote({ node: node.id, ...requestedTarget(node.id) });
       if (receipt.needs.length > 0 || receipt.target === undefined) {
         focus(node.id);
-        notify(receipt.needs[0]?.message ?? t("Complete required inputs before retrying.", "请先补全必填输入后再重试。"), true);
+        notify(receipt.needs[0]?.message ?? t("board.completeRequiredInputs"), true);
         return;
       }
       const result = await invoke({ node: node.id, environment: receipt.target.environment,
@@ -269,8 +271,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const commands: CanvasCommand[] = valid.map(node => ({ kind: "node.remove", node }));
     void commit(commands, revision).then(() => {
       clear();
-      notify(valid.length === 1 ? t("Node deleted. Undo with Ctrl/Cmd+Z", "已删除节点，可按 ⌘Z 撤销")
-        : t(`Deleted ${valid.length} nodes. Undo with Ctrl/Cmd+Z`, `已删除 ${valid.length} 个节点，可按 ⌘Z 撤销`));
+      notify(valid.length === 1 ? t("board.deletedSingle")
+        : t("board.deletedMultiple", { count: valid.length }));
     }).catch(() => {});
   }
 
@@ -319,12 +321,12 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (isMulti) {
       setChoices({
         x, y,
-        title: t(`${picked.length} selected`, `已选中 ${picked.length} 个节点`),
+        title: t("board.selectedNodesCount", { count: picked.length }),
         items: [
-          { key: "copy", label: t("Copy", "复制"), shortcut: modifier + " C", icon: Copy, run: () => { copy(picked); setChoices(undefined); } },
-          { key: "front", label: t("Bring to front", "置于顶层"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront(picked); setChoices(undefined); } },
-          { key: "back", label: t("Send to back", "置于底层"), shortcut: "[", icon: SendToBack, run: () => { sendToBack(picked); setChoices(undefined); } },
-          { key: "delete", label: t("Delete", "删除"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => { setChoices(undefined); removeNodes(picked); } },
+          { key: "copy", label: t("common.copy"), shortcut: modifier + " C", icon: Copy, run: () => { copy(picked); setChoices(undefined); } },
+          { key: "front", label: t("board.bringToFront"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront(picked); setChoices(undefined); } },
+          { key: "back", label: t("board.sendToBack"), shortcut: "[", icon: SendToBack, run: () => { sendToBack(picked); setChoices(undefined); } },
+          { key: "delete", label: t("common.delete"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => { setChoices(undefined); removeNodes(picked); } },
         ],
       });
       return;
@@ -335,29 +337,29 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const layout = board.layout[node.id];
     const hasManualSize = layout?.width !== undefined || layout?.height !== undefined;
     const items: AddNodeItem[] = [
-      ...(hasPreview ? [{ key: "preview", label: t("Preview", "大图预览"), icon: Expand, run: () => { setChoices(undefined); setLightbox({ nodeId: node.id }); } }] : []),
-      ...(!isRecipe ? [{ key: "replace-media", label: t("Replace media", "替换素材"), icon: ArrowLeftRight, run: () => {
+      ...(hasPreview ? [{ key: "preview", label: t("node.preview"), icon: Expand, run: () => { setChoices(undefined); setLightbox({ nodeId: node.id }); } }] : []),
+      ...(!isRecipe ? [{ key: "replace-media", label: t("node.replaceMedia"), icon: ArrowLeftRight, run: () => {
         setChoices(undefined); setReplacingMedia(node.id);
       } }] : []),
-      ...(isRecipe ? [{ key: "history", label: t("Generation history", "生成历史"), icon: History, run: () => {
+      ...(isRecipe ? [{ key: "history", label: t("history.generationHistory"), icon: History, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setHistoryNode(node.id);
       } }] : []),
-      ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("Clear selected output", "清空当前选用"), icon: CircleOff, run: () => {
+      ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
         setChoices(undefined);
         void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
       } }] : []),
-      { key: "rename", label: t("Rename", "重命名"), icon: Pencil, run: () => {
+      { key: "rename", label: t("common.rename"), icon: Pencil, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id);
       } },
-      { key: "copy", label: t("Copy", "复制"), shortcut: modifier + " C", icon: Copy, run: () => { copy([node.id]); setChoices(undefined); } },
-      { key: "trace", label: t("Trace upstream", "上游溯源"), icon: GitBranch, separatorBefore: true, run: () => { setChoices(undefined); traceInputs(node.id); } },
-      { key: "front", label: t("Bring to front", "置于顶层"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront([node.id]); setChoices(undefined); } },
-      { key: "back", label: t("Send to back", "置于底层"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
-      ...(hasManualSize ? [{ key: "reset-size", label: t("Reset default size", "重置默认大小"), icon: Maximize, run: () => {
+      { key: "copy", label: t("common.copy"), shortcut: modifier + " C", icon: Copy, run: () => { copy([node.id]); setChoices(undefined); } },
+      { key: "trace", label: t("board.traceUpstream"), icon: GitBranch, separatorBefore: true, run: () => { setChoices(undefined); traceInputs(node.id); } },
+      { key: "front", label: t("board.bringToFront"), shortcut: "]", icon: BringToFront, separatorBefore: true, run: () => { bringToFront([node.id]); setChoices(undefined); } },
+      { key: "back", label: t("board.sendToBack"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
+      ...(hasManualSize ? [{ key: "reset-size", label: t("board.resetDefaultSize"), icon: Maximize, run: () => {
         setChoices(undefined);
         void commit([{ kind: "node.resize", node: node.id }], revision).catch(() => {});
       } }] : []),
-      { key: "delete", label: t("Delete", "删除"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
+      { key: "delete", label: t("common.delete"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
         setChoices(undefined); removeNodes([node.id]);
       } },
     ];
@@ -372,11 +374,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       x, y,
       title: `${fieldLabel(targetWire.source.output)} → ${fieldLabel(targetWire.input)}`,
       items: [
-        ...(sourceNode ? [{ key: "source", label: t("Locate upstream", "定位上游") + " / " + nodeTitle(sourceNode, catalog.models), icon: GitBranch,
+        ...(sourceNode ? [{ key: "source", label: t("board.locateUpstream", { name: nodeTitle(sourceNode, catalog.models) }), icon: GitBranch,
           run: () => { setChoices(undefined); focus(sourceNode.id); } }] : []),
-        ...(targetNode ? [{ key: "target", label: t("Locate downstream", "定位下游") + " / " + nodeTitle(targetNode, catalog.models), icon: GitBranch,
+        ...(targetNode ? [{ key: "target", label: t("board.locateDownstream", { name: nodeTitle(targetNode, catalog.models) }), icon: GitBranch,
           run: () => { setChoices(undefined); focus(targetNode.id); } }] : []),
-        { key: "disconnect", label: t("Disconnect", "断开连线"), shortcut: "⌫", icon: Unlink, danger: true, separatorBefore: true,
+        { key: "disconnect", label: t("common.disconnect"), shortcut: "⌫", icon: Unlink, danger: true, separatorBefore: true,
           run: () => { setChoices(undefined); disconnectWire(targetWire); } },
       ],
     });
@@ -468,7 +470,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return card;
       });
     });
-  }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects, zIndexMap, freshIds, pendingLayoutTick]);
+  }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects, zIndexMap, freshIds, pendingLayoutTick, t]);
 
   const hasFocus = picked.length > 0 || wire !== undefined;
   // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
@@ -704,7 +706,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (options.length === 1) { apply(options[0]!); return; }
     const rect = view.rect([node.id]);
     const anchor = rect && flow.current?.flowToScreenPosition({ x: rect.x + rect.width, y: rect.y });
-    setChoices({ x: anchor?.x ?? 100, y: anchor?.y ?? 100, title: t("Choose output", "选择输出"),
+    setChoices({ x: anchor?.x ?? 100, y: anchor?.y ?? 100, title: t("board.chooseOutput"),
       items: options.map(output => ({ key: output, label: fieldLabel(output), icon: GitBranch, run: () => apply(output) })) });
   }
 
@@ -774,7 +776,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       return;
     }
     if (options.length === 1) { apply(options[0]!.command); return; }
-    setChoices({ x, y, title: t("Connect to", "连接到"),
+    setChoices({ x, y, title: t("board.connectTo"),
       items: options.map(({ label, detail, command }, index) => ({ key: String(index), label, detail, icon: GitBranch, run: () => apply(command) })),
       cancelled: released ? () => settleSurface(released.surface, released.transform) : undefined });
   }
@@ -812,7 +814,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
 
   const modifier = /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘" : "Ctrl";
   const menuItems: AddNodeItem[] = !menu ? [] : menu.category ? [
-    { key: "categories", label: t("Back", "返回"), icon: ArrowLeft, run: () => {
+    { key: "categories", label: t("common.back"), icon: ArrowLeft, run: () => {
       const { category: _category, ...parent } = menu;
       setMenu(parent);
     } },
@@ -820,7 +822,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       key: model.id, label: model.title, icon: modelCategory(model)!.icon, run: () => {
         if (!menu.connector) create(recipeNode(model), menu.at);
         else if (links.length === 1) links[0]!.run();
-        else setChoices({ x: menu.x, y: menu.y, title: t("Choose input", "选择输入"), items: links,
+        else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: links,
           cancelled: () => setMenu(undefined) });
       },
     })),
@@ -830,9 +832,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       run: () => setMenu({ ...menu, category: item.id }),
     })),
     ...(!menu.connector ? [
-      { key: "media", label: t("Choose from library", "从素材库选择"), icon: Images, separatorBefore: true,
+      { key: "media", label: t("board.chooseFromLibrary"), icon: Images, separatorBefore: true,
         run: () => { setRail(undefined); setLibrary({ at: menu.at }); setMenu(undefined); } },
-      ...(clipboard.current ? [{ key: "paste", label: t("Paste here", "粘贴到此处"), shortcut: modifier + " V", icon: ClipboardPaste,
+      ...(clipboard.current ? [{ key: "paste", label: t("board.pasteHere"), shortcut: modifier + " V", icon: ClipboardPaste,
         run: () => { setMenu(undefined); paste(menu.at); } }] : []),
     ] : assets.flatMap(({ node, label, detail }, index) => {
       const anchor = menu.connector;
@@ -945,11 +947,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
 
   const visibleIds = nodes.map(node => node.id);
   const zoomCommands: ZoomCommand[] = [
-    { id: "in", label: t("Zoom in", "放大视图"), shortcut: modifier + " +", run: () => view.zoomBy(zoomStep) },
-    { id: "out", label: t("Zoom out", "缩小视图"), shortcut: modifier + " -", run: () => view.zoomBy(1 / zoomStep) },
-    { id: "fit", label: t("Fit canvas", "适配画布"), shortcut: "⇧ 1", disabled: !visibleIds.length, run: () => view.fit(visibleIds) },
-    { id: "selected", label: t("Zoom to selection", "缩放至选中项"), shortcut: "⇧ 2", disabled: !selectedIds.length, run: () => view.fit(selectedIds) },
-    ...[50, 100, 200].map(percent => ({ id: String(percent), label: t("Zoom to", "缩放至") + ` ${percent}%`,
+    { id: "in", label: t("zoom.in"), shortcut: modifier + " +", run: () => view.zoomBy(zoomStep) },
+    { id: "out", label: t("zoom.out"), shortcut: modifier + " -", run: () => view.zoomBy(1 / zoomStep) },
+    { id: "fit", label: t("zoom.fit"), shortcut: "⇧ 1", disabled: !visibleIds.length, run: () => view.fit(visibleIds) },
+    { id: "selected", label: t("zoom.selection"), shortcut: "⇧ 2", disabled: !selectedIds.length, run: () => view.fit(selectedIds) },
+    ...[50, 100, 200].map(percent => ({ id: String(percent), label: t("zoom.toPercent", { percent }),
       shortcut: percent === 100 ? modifier + " 1" : "", separatorBefore: percent === 50, run: () => view.zoomTo(percent / 100) })),
   ];
 
@@ -1068,23 +1070,23 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
 
   return <ConnectorMenuContext.Provider value={openConnector}><ConnectionPreviewContext.Provider value={previewEnd}>
     <section ref={section} className={`generation-canvas${isFramed ? " is-framed" : ""}${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
-      aria-label={t("Generation canvas", "生成画布")}>
+      aria-label={t("board.canvasAria")}>
       <CanvasZoom target={section}/>
       <div className="graph-body">
-        <nav className="graph-create-rail" aria-label={t("Create and media", "创建与素材")}>
+        <nav className="graph-create-rail" aria-label={t("board.railAria")}>
           {categories.map(item => <button type="button" key={item.id} disabled={busy || !flowReady || modelsFor(item.id).length === 0}
-            aria-label={t("Add", "添加") + " " + item.label}
-            title={modelsFor(item.id).length ? item.label : t("No model selected in this project", "项目未选用此类模型")}
+            aria-label={t("board.addCategoryAria", { label: item.label })}
+            title={modelsFor(item.id).length ? item.label : t("board.noModelSelected")}
             aria-pressed={rail === item.id} onClick={() => toggleRail(item.id)}>
             <item.icon size={19}/><span>{item.label}</span>
           </button>)}
           <div className="graph-rail-divider"/>
-          <button type="button" aria-label={t("Project media", "项目素材")} aria-pressed={library?.panel === true}
+          <button type="button" aria-label={t("library.projectMedia")} aria-pressed={library?.panel === true}
             onClick={() => { setRail(undefined); setLibrary(library?.panel ? undefined : { panel: true }); }}>
-            <Images size={19}/><span>{t("Project media", "项目素材")}</span>
+            <Images size={19}/><span>{t("library.projectMedia")}</span>
           </button>
-          <button type="button" aria-label={t("Import", "导入")} disabled={importing || busy} onClick={() => fileInput.current?.click()}>
-            <Upload size={19}/><span>{t("Import", "导入")}</span>
+          <button type="button" aria-label={t("board.import")} disabled={importing || busy} onClick={() => fileInput.current?.click()}>
+            <Upload size={19}/><span>{t("board.import")}</span>
           </button>
           <input ref={fileInput} type="file" accept="image/*,video/*,audio/*" multiple hidden onChange={event => {
             const files = Array.from(event.currentTarget.files ?? []);
@@ -1093,26 +1095,26 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           }}/>
         </nav>
         {library && !library.panel && <MediaPicker catalog={catalog} disabled={busy} usedMedia={usedMedia}
-          confirmLabel={t("Add to canvas", "添加到画布")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>}
-        <AnimatePresence>{library?.panel && <motion.aside key="media" aria-label={t("Project media", "项目素材")}
+          confirmLabel={t("library.addToCanvas")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>}
+        <AnimatePresence>{library?.panel && <motion.aside key="media" aria-label={t("library.projectMedia")}
           className="graph-library graph-media-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
           <MediaPicker panel dragType={mediaDragType} catalog={catalog} disabled={busy || !flowReady} usedMedia={usedMedia}
             onImportFiles={(files, folder) => importFiles(files, undefined, folder)}
-            confirmLabel={t("Add to canvas", "添加到画布")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>
+            confirmLabel={t("library.addToCanvas")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>
         </motion.aside>}
         {rail && <motion.aside key="models" className="graph-library graph-model-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
           <div className="graph-library-heading">
             <strong>{railTitle}</strong>
             <span className="canvas-media-count">{railModels.length}</span>
-            <IconButton label={t("Close", "关闭")} onClick={() => setRail(undefined)}><X size={15}/></IconButton>
+            <IconButton label={t("common.close")} onClick={() => setRail(undefined)}><X size={15}/></IconButton>
           </div>
           <div className="graph-catalog-panel">
             <div className="graph-catalog-search">
               <label className="canvas-search-field">
                 <Search size={14} aria-hidden="true"/>
                 <input autoFocus value={query} onChange={event => setQuery(event.target.value)}
-                  aria-label={t("Search model name", "搜索模型名")} placeholder={t("Search model name", "搜索模型名")}/>
-                {query && <button type="button" className="canvas-search-clear" aria-label={t("Clear search", "清空搜索")}
+                  aria-label={t("modelPicker.searchPlaceholder")} placeholder={t("modelPicker.searchPlaceholder")}/>
+                {query && <button type="button" className="canvas-search-clear" aria-label={t("common.clearSearch")}
                   onClick={() => setQuery("")}><X size={12}/></button>}
               </label>
             </div>
@@ -1121,13 +1123,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
               onClick={() => create(recipeNode(model), centre(), { centered: true })}>
               <span className="canvas-catalog-title"><strong>{model.title}</strong></span><Plus size={15}/>
             </button>)}
-              {!filtered.length && <p className="library-empty">{t("No matches", "没有匹配项")}</p>}
+              {!filtered.length && <p className="library-empty">{t("board.noMatches")}</p>}
             </div>
           </div>
         </motion.aside>}</AnimatePresence>
         <div className="graph-surface" ref={stage} onDragOver={event => { if (event.dataTransfer.types.some(type => type === modelDragType || type === mediaDragType || type === "Files")) event.preventDefault(); }} onDrop={dropOnCanvas}>
           <AnimatePresence>{tracing && <motion.div className="graph-navigation" {...enterMotion(reduced)}>
-            <IconButton label={t("All objects", "全部对象")} onClick={() => setTrace(undefined)}><ArrowLeft size={15}/></IconButton>
+            <IconButton label={t("board.allObjects")} onClick={() => setTrace(undefined)}><ArrowLeft size={15}/></IconButton>
             <span className="graph-trace-title"><GitBranch size={14}/>{nodeTitle(byId.get(trace!)!, catalog.models)}</span>
           </motion.div>}</AnimatePresence>
           <ReactFlow<FlowNode, ReferenceCanvasEdge>
@@ -1190,26 +1192,26 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             {menu?.start && menu.connector && <ViewportPortal><PendingConnection from={menu.start} to={menu.at} side={menu.connector.side}/></ViewportPortal>}
           </ReactFlow>
           <div className="graph-navigation-controls">
-            <IconButton label={tool === "select" ? t("Switch to hand tool", "切换到抓手工具") : t("Switch to select tool", "切换到选择工具")}
+            <IconButton label={tool === "select" ? t("board.switchToHand") : t("board.switchToSelect")}
               aria-pressed={tool === "hand"} onClick={() => setTool(tool === "select" ? "hand" : "select")}>
               {tool === "select" ? <MousePointer2 size={16}/> : <Hand size={16}/>}
             </IconButton>
             <span className="graph-dock-divider" aria-hidden="true"/>
-            <ZoomControl label={t("View options", "视图选项")} commands={zoomCommands} onZoomTo={percent => view.zoomTo(percent / 100)}
-              snap={{ label: t("Snap to objects", "吸附到对象"), checked: snap, onCheckedChange: setSnap }}/>
+            <ZoomControl label={t("zoom.viewOptions")} commands={zoomCommands} onZoomTo={percent => view.zoomTo(percent / 100)}
+              snap={{ label: t("zoom.snapToObjects"), checked: snap, onCheckedChange: setSnap }}/>
           </div>
         </div>
         <AnimatePresence>{pick && <motion.div {...enterMotion(reduced)} className="graph-reference-picking" role="status">
-          <MousePointer2 size={15}/><span>{t("Select a reference on the canvas", "选择画布上的参考素材")}</span>
-          <button type="button" className="button" onClick={() => setPick(undefined)}>{t("Cancel", "取消")}</button>
+          <MousePointer2 size={15}/><span>{t("board.selectReferenceBanner")}</span>
+          <button type="button" className="button" onClick={() => setPick(undefined)}>{t("common.cancel")}</button>
         </motion.div>}</AnimatePresence>
         <AddNodeMenu menu={choices ? {
           x: choices.x, y: choices.y, title: choices.title, items: choices.items,
           onClose: () => { choices.cancelled?.(); setChoices(undefined); },
         } : menu ? {
           x: menu.x, y: menu.y,
-          title: categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("Add node", "添加节点") : t("New node", "新建节点")),
-          items: menuItems, empty: t("Nothing to add", "没有可添加的项"), onClose: () => setMenu(undefined),
+          title: categories.find(item => item.id === menu.category)?.label ?? (menu.connector ? t("board.addNode") : t("board.newNode")),
+          items: menuItems, empty: t("board.nothingToAdd"), onClose: () => setMenu(undefined),
         } : undefined}/>
 
         {/* History strip beside the selected node */}
@@ -1230,7 +1232,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           suspended={layoutPhase !== undefined} sidePanelOpen={historyNode === object.id} close={() => setInspecting(undefined)} locate={focus} pick={setPick}/>}</AnimatePresence>
 
         {replacingMedia && <MediaPicker catalog={catalog} limit={1} disabled={busy} usedMedia={usedMedia}
-          confirmLabel={t("Replace media", "替换素材")} close={() => setReplacingMedia(undefined)}
+          confirmLabel={t("node.replaceMedia")} close={() => setReplacingMedia(undefined)}
           onConfirm={async items => {
             const choice = items[0];
             if (!choice) return;

@@ -154,19 +154,28 @@ export function MultilineField({ label, value, disabled, compact, onPreview, onC
       }}/></label>;
 }
 
-export function SelectField({ label, options, value, size = "short", disabled, onChange, menuClassName }: {
+export function SelectField({ label, options, value, size = "short", showHintInTrigger = false, disabled, onChange, menuClassName }: {
   readonly label: string;
-  readonly options: readonly { readonly value: string; readonly label: string; readonly disabled?: boolean; readonly title?: string }[];
+  readonly options: readonly {
+    readonly value: string;
+    readonly label: string;
+    readonly hint?: string;
+    readonly disabled?: boolean;
+    readonly title?: string;
+  }[];
   readonly value: string;
   readonly size?: "short" | "long";
+  readonly showHintInTrigger?: boolean;
   readonly disabled?: boolean;
   readonly onChange: (value: string) => void;
   readonly menuClassName?: string;
 }) {
+  const selected = options.find(option => option.value === value);
   return <Select.Root items={options} value={value} disabled={disabled} modal={false}
     onValueChange={next => { if (next !== null) onChange(next); }}>
     <Select.Trigger className="nle-select-field select-trigger dropdown-trigger" data-field-size={size} aria-label={label}>
-      <Select.Value className="select-value" title={options.find(option => option.value === value)?.label}/>
+      <Select.Value className="select-value" title={selected?.label}/>
+      {showHintInTrigger && selected?.hint !== undefined && <span className="select-value-hint" aria-hidden="true">{selected.hint}</span>}
       <Select.Icon className="dropdown-chevron"><ChevronDown size={14}/></Select.Icon>
     </Select.Trigger>
     <Select.Portal>
@@ -177,7 +186,10 @@ export function SelectField({ label, options, value, size = "short", disabled, o
             {options.map(option => <Select.Item key={option.value} value={option.value} disabled={option.disabled}
               className="dropdown-item" title={option.title}>
               <Select.ItemText className="dropdown-item-label">{option.label}</Select.ItemText>
-              <Select.ItemIndicator className="dropdown-item-check"><CheckIcon size={14}/></Select.ItemIndicator>
+              {option.hint !== undefined && <span className="dropdown-item-hint">{option.hint}</span>}
+              <span className="dropdown-item-check-slot" aria-hidden="true">
+                <Select.ItemIndicator className="dropdown-item-check"><CheckIcon size={14}/></Select.ItemIndicator>
+              </span>
             </Select.Item>)}
           </Select.List>
         </Select.Popup>

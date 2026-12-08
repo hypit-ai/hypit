@@ -112,7 +112,7 @@ body {
 }
 .studio-topbar-left { justify-self: start; gap: 10px; }
 .studio-topbar-center { justify-self: center; }
-.studio-topbar-right { justify-self: end; gap: 3px; }
+.studio-topbar-right { justify-self: end; gap: 4px; }
 
 .studio-brand-link {
   display: inline-flex;
@@ -175,8 +175,8 @@ body {
   padding: 0;
   place-items: center;
   border: 0;
-  border-radius: 5px;
-  color: var(--studio-text-3);
+  border-radius: 6px;
+  color: var(--studio-text-2);
   background: transparent;
   transition: color 0.12s ease, background-color 0.12s ease;
 }
@@ -241,6 +241,16 @@ body {
 .studio-topbar[data-surface="home"] .hypit-brand-svg,
 .studio-topbar[data-surface="settings"] .hypit-brand-svg {
   height: 21px;
+}
+.studio-topbar[data-surface="home"] .studio-topbar-right,
+.studio-topbar[data-surface="settings"] .studio-topbar-right {
+  gap: 6px;
+}
+.studio-topbar[data-surface="home"] .studio-chrome-btn,
+.studio-topbar[data-surface="settings"] .studio-chrome-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
 }
 
 /* ── Account Pill, Avatar & Preferences Popover ─────────────────────────── */
@@ -308,6 +318,7 @@ body {
   display: grid;
   width: 26px;
   height: 26px;
+  margin-inline-start: 4px;
   padding: 0;
   place-items: center;
   overflow: hidden;
@@ -402,27 +413,47 @@ body {
 }
 .studio-account-hint code { color: var(--text); }
 
-.studio-account-preferences {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-detail) var(--space-related);
-  padding: var(--space-label) var(--control-compact-inset);
-}
-.studio-account-row {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: var(--control-compact-height);
-  font-size: var(--font-size-caption);
-  color: var(--text);
-  line-height: var(--line-height-label);
-}
-.studio-account-row .studio-segmented > button { flex: 1; }
-
 .studio-btn-subtle { flex: 1; }
 :is(.studio-btn-primary, .studio-btn-secondary, .home-search) { block-size: var(--control-height); }
 .studio-btn-primary, .studio-btn-secondary { font-weight: 550; }
+
+/* ── Language Picker Menu ───────────────────────────────────────────────── */
+.studio-lang-menu {
+  min-width: 196px;
+}
+.studio-lang-item {
+  justify-content: space-between;
+  gap: 12px;
+}
+.studio-lang-item[data-selected="true"] {
+  font-weight: 550;
+}
+.studio-lang-label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.studio-lang-sub {
+  font-size: 11px;
+  color: var(--studio-text-2);
+  font-weight: 450;
+}
+.studio-lang-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  flex: none;
+  color: var(--studio-text);
+}
+.studio-lang-select-btn {
+  gap: 7px;
+}
+.studio-lang-chevron {
+  opacity: 0.65;
+  margin-left: 2px;
+}
 
 /* ── Home (/new-tab) ────────────────────────────────────────────────────── */
 .home-shell,

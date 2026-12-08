@@ -1,6 +1,6 @@
 import type { CanvasDocument } from "@hypit/canvas";
 import type { ProjectMediaCatalogEntry, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
-import { t } from "./locale.js";
+import { canvasT } from "./i18n.js";
 import { values } from "./wiring.js";
 
 export type PresentMediaEntry = Extract<ProjectMediaCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
@@ -57,9 +57,9 @@ export function libraryMediaType(entry: PresentMediaEntry): LibraryMediaType | u
 }
 
 export function libraryTypeLabel(type: LibraryMediaType): string {
-  if (type === "image") return t("Images", "图片");
-  if (type === "video") return t("Videos", "视频");
-  return t("Audio", "音频");
+  if (type === "image") return canvasT("media.images");
+  if (type === "video") return canvasT("media.videos");
+  return canvasT("media.audio");
 }
 
 export type FolderLocation = {

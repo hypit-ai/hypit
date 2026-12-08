@@ -7,7 +7,8 @@ import type {
   CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
-import { getCanvasLocale, t } from "./locale.js";
+import { getActiveLocale } from "../shared/i18n.js";
+import { canvasT } from "./i18n.js";
 
 type Board = Extract<CanvasStudioObservation, { kind: "board" }>;
 export type History = Extract<CanvasStudioObservation, { kind: "history" }>;
@@ -86,12 +87,12 @@ async function request<Result>(route: string, body: unknown, signal?: AbortSigna
     ...(signal ? { signal } : {}),
   });
   const value = await response.json() as Result & { error?: string; code?: string; category?: string };
-  if (!response.ok) throw new RequestError(value.error ?? t("Canvas request failed.", "画布请求失败。"), value.code, value.category);
+  if (!response.ok) throw new RequestError(value.error ?? canvasT("session.requestFailed"), value.code, value.category);
   return value;
 }
 
 export function observe(input: CanvasObservationRequest) {
-  return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: getCanvasLocale() }), input);
+  return request<CanvasStudioObservation>("observe?" + new URLSearchParams({ locale: getActiveLocale() }), input);
 }
 
 export function setTarget(node: string, target: ExecutionTarget | undefined) {
@@ -199,11 +200,11 @@ function serialized<Result>(run: () => Promise<Result>, quiet = false): Promise<
       if (error instanceof RequestError) {
         if (error.category === "conflict" || error.category === "precondition") await refreshBoard().catch(report);
         if (error.category === "unauthorized") {
-          notify(t("Authorization expired. Reopen the canvas with hypit open.", "授权已过期，请用 hypit open 重新打开画布。"), true);
+          notify(canvasT("session.authExpired"), true);
           throw error;
         }
         if (error.category === "unavailable") {
-          notify(t("The Host is temporarily unavailable. Retrying shortly.", "服务暂时不可用，稍后自动重试。"), true);
+          notify(canvasT("session.hostUnavailable"), true);
           retryReads();
           throw error;
         }
@@ -223,7 +224,7 @@ function serialized<Result>(run: () => Promise<Result>, quiet = false): Promise<
 }
 
 function boardNow() {
-  if (!state.board) throw new Error(t("Canvas is still opening.", "画布仍在打开。"));
+  if (!state.board) throw new Error(canvasT("session.stillOpening"));
   return state.board;
 }
 
@@ -257,7 +258,7 @@ export async function importMedia(file: File, folder?: string | null): Promise<M
     body: file,
   });
   const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };
-  if (!response.ok) throw new RequestError(value.error ?? t("Media import failed.", "素材导入失败。"), value.code, value.category);
+  if (!response.ok) throw new RequestError(value.error ?? canvasT("session.mediaImportFailed"), value.code, value.category);
   return value.reference;
 }
 
@@ -299,16 +300,16 @@ export function invoke(input: Omit<CanvasInvokeRequest, "expectedRevision"> & { 
 export async function cancel(node: string, address: InvocationAddress) {
   const receipt = await request<CanvasCancelReceipt>("invocations/cancel", { node, address });
   // The run keeps going when its Endpoint cannot stop it; say so instead of leaving the click unanswered.
-  if (receipt.cancellation === "unsupported") notify(t("This endpoint can't stop a running request.", "该执行端点不支持中途停止。"), true);
-  else if (receipt.cancellation === "too-late") notify(t("The result is already being collected.", "结果已在收集，无法停止。"), true);
-  else if (receipt.cancellation === "failed") notify(t("The request could not be stopped.", "停止请求失败。"), true);
+  if (receipt.cancellation === "unsupported") notify(canvasT("session.cancelUnsupported"), true);
+  else if (receipt.cancellation === "too-late") notify(canvasT("session.cancelTooLate"), true);
+  else if (receipt.cancellation === "failed") notify(canvasT("session.cancelFailed"), true);
   return receipt;
 }
 
 export async function adopt(requestBody: CanvasAdoptionRequest) {
   const receipt = await request<CanvasAdoptionReceipt>("adoptions", requestBody);
   await refreshCatalog();
-  notify(t("Added to Project Media", "已加入项目素材") + " / " + receipt.reference.path);
+  notify(canvasT("session.addedToProjectMedia", { path: receipt.reference.path }));
   return receipt.reference;
 }
 

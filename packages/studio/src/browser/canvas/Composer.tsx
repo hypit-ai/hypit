@@ -11,11 +11,12 @@ import { MediaPicker } from "./MediaPicker.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { GenerationActions } from "./GenerationActions.js";
 import { GenerationSettings, SwitchControl } from "./GenerationSettings.js";
+import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
-import { Dialog, DraftField, IconButton, t } from "./ui.js";
+import { Dialog, DraftField, IconButton } from "./ui.js";
 import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
@@ -46,6 +47,7 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
   pick: (target: PickTarget) => void; busy: boolean; replace?: boolean;
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
+  const t = useCanvasT();
   const [library, setLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -55,7 +57,7 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
   const remaining = replace ? 1 : list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
 
   async function add(items: CanvasValue[]) {
-    if (!items.length || items.length > remaining) throw new Error(t("Too many references for this input.", "选择的素材超过此输入的剩余容量。"));
+    if (!items.length || items.length > remaining) throw new Error(t("composer.tooManyReferences"));
     const nextRefs = list ? [...refs, ...items] : items;
     const commands: CanvasCommand[] = [list
       ? inputCommand(node.id, field.name, { items: nextRefs })
@@ -80,7 +82,10 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
 
   async function upload(files: File[]) {
     if (locked.current || !files.length) return;
-    if (files.length > remaining) { onError(t(`Select at most ${remaining} file(s).`, `最多还能选择 ${remaining} 个文件。`)); return; }
+    if (files.length > remaining) {
+      onError(canvasPlural(remaining, { one: t("composer.maxFiles.one"), other: t("composer.maxFiles.other") }));
+      return;
+    }
     locked.current = true; setUploading(true); onUploading(true); onError("");
     try {
       const imported = await Promise.all(files.map(file => importMedia(file)));
@@ -97,16 +102,16 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
       <Menu.Portal><Menu.Positioner className="dropdown-positioner" side="top" align="start" sideOffset={6} collisionPadding={12}>
         <Menu.Popup className="dropdown-content dropdown-menu">
           <Menu.Item className="dropdown-item" onClick={() => { onError(""); setLibrary(true); }}>
-            <FolderOpen size={15}/><span>{t("Choose from Project Media", "从项目素材选择")}</span>
+            <FolderOpen size={15}/><span>{t("composer.chooseFromLibrary")}</span>
           </Menu.Item>
           <Menu.Item className="dropdown-item" onClick={() => { onError(""); fileInput.current?.click(); }}>
-            <Upload size={15}/><span>{t("Import local file", "导入本地文件")}</span>
+            <Upload size={15}/><span>{t("composer.importLocalFile")}</span>
           </Menu.Item>
           <Menu.Item className="dropdown-item" onClick={() => {
             onError("");
             pick({ node: node.id, field: field.name });
           }}>
-            <MousePointer2 size={15}/><span>{t("Select from canvas", "从画布选择")}</span>
+            <MousePointer2 size={15}/><span>{t("composer.selectFromCanvas")}</span>
           </Menu.Item>
         </Menu.Popup>
       </Menu.Positioner></Menu.Portal>
@@ -117,7 +122,7 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
       void upload(files);
     }}/>
     {library && <MediaPicker catalog={catalog} media={field.media} limit={remaining} disabled={busy || uploading}
-      confirmLabel={replace ? t("Replace reference", "替换素材") : t("Add reference", "添加参考")}
+      confirmLabel={replace ? t("composer.replaceReference") : t("composer.addReference")}
       close={() => setLibrary(false)}
       onConfirm={items => add(items.map(item => ({ media: item.reference })))}/>}
   </>;
@@ -127,6 +132,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
   node: Recipe; field: Field; model?: CanvasModel | undefined; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; disabledHint?: string | undefined;
 }) {
+  const t = useCanvasT();
   const label = labelFor(field);
   const [dragging, setDragging] = useState<number>();
   const [uploading, setUploading] = useState(false);
@@ -157,9 +163,9 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
   return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}`}>
     <span className="generation-reference-label">
       <span>{label}</span>
-      {list && <span className="canvas-reference-capacity" role="status">{uploading ? t("Importing…", "导入中…")
+      {list && <span className="canvas-reference-capacity" role="status">{uploading ? t("composer.importing")
         : field.maxItems === undefined ? `${refs.length}` : `${refs.length} / ${field.maxItems}`}</span>}
-      {!list && uploading && <span className="canvas-reference-capacity" role="status">{t("Importing…", "导入中…")}</span>}
+      {!list && uploading && <span className="canvas-reference-capacity" role="status">{t("composer.importing")}</span>}
     </span>
     <div className="generation-reference-slots">
       {refs.map((source, index) => {
@@ -176,11 +182,11 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
               <span className="generation-audio-chip-name">{name}</span>
             </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
               pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
-              trigger={<Menu.Trigger className="generation-audio-chip-main" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
+              trigger={<Menu.Trigger className="generation-audio-chip-main" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
                 <AudioLines size={13} aria-hidden="true"/>
                 <span className="generation-audio-chip-name">{name}</span>
               </Menu.Trigger>}/>}
-            <button type="button" className="generation-audio-chip-remove" aria-label={t("Remove reference", "移除参考") + " " + name}
+            <button type="button" className="generation-audio-chip-remove" aria-label={t("composer.removeReference", { name })}
               disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={12}/></button>
           </span>;
         }
@@ -194,11 +200,11 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
             <BindingTile source={source} label={name} board={board}/>
           </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
             pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
-            trigger={<Menu.Trigger className="generation-reference-preview" title={t(`Replace ${name}`, `点击替换：${name}`)} disabled={busy || uploading}>
+            trigger={<Menu.Trigger className="generation-reference-preview" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
               <BindingTile source={source} label={name} board={board}/>
             </Menu.Trigger>}/>}
           {list && refs.length > 1 && <span className="generation-reference-grip" aria-hidden="true"><GripVertical size={12}/></span>}
-          <button type="button" className="generation-reference-remove" aria-label={t("Remove reference", "移除参考") + " " + name}
+          <button type="button" className="generation-reference-remove" aria-label={t("composer.removeReference", { name })}
             disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={11}/></button>
         </span>;
       })}
@@ -207,7 +213,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
         trigger={isAudioSlot
           ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
               <Plus size={14} aria-hidden="true"/>
-              <span>{refs.length ? t("Add audio", "添加音频") : t("Choose audio", "选择音频")}</span>
+              <span>{refs.length ? t("composer.addAudio") : t("composer.chooseAudio")}</span>
             </Menu.Trigger>
           : <Menu.Trigger className="generation-reference-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
               <Plus size={18}/>
@@ -221,6 +227,7 @@ function SurfaceMediaBar({ node, model, slots, board, catalog, revision, locate,
   node: Recipe; model?: CanvasModel | undefined; slots: readonly Field[]; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean;
 }) {
+  const t = useCanvasT();
   if (!slots.length) return null;
   const slotsByName = new Map(slots.map(field => [field.name, field]));
   const disabledHintFor = (field: Field): string | undefined => {
@@ -232,7 +239,7 @@ function SurfaceMediaBar({ node, model, slots, board, catalog, revision, locate,
           const target = slotsByName.get(other);
           return target ? labelFor(target) : fieldLabel(other);
         });
-        return t(`Add ${names.join(" or ")} first`, `请先添加${names.join("或")}`);
+        return t("composer.addFirst", { names: names.join(t("composer.orSeparator")) });
       }
     }
     return undefined;
@@ -260,6 +267,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   close: () => void; locate: (id: string) => void; pick: (target: PickTarget) => void; refresh: () => void;
   expanded: boolean; setExpanded: (next: boolean) => void;
 }) {
+  const t = useCanvasT();
   const [extraOpen, setExtraOpen] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const extraTrayRef = useRef<HTMLDivElement>(null);
@@ -342,7 +350,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
 
   const models = catalog.palette.filter(item => item.media === node.media && item.id !== node.recipe.model);
   if (model) models.unshift(model);
-  const tip = category === "image" ? t("Image generation", "图片生成") : category === "audio" ? t("Audio generation", "音频生成") : t("Video generation", "视频生成");
+  const tip = category === "image" ? t("composer.imageGeneration") : category === "audio" ? t("composer.audioGeneration") : t("composer.videoGeneration");
 
   function write(field: Field, raw: string, at: string) {
     const trimmed = raw.trim();
@@ -351,7 +359,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     else if (field.kind === "number") {
       if (trimmed !== "") {
         const number = Number(trimmed);
-        if (!Number.isFinite(number)) return Promise.reject(new Error(t("Enter a valid number.", "请输入有效数字。")));
+        if (!Number.isFinite(number)) return Promise.reject(new Error(t("composer.invalidNumber")));
         value = number;
       }
     } else if (trimmed !== "") value = raw;
@@ -384,7 +392,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     const name = origin ? nodeTitle(origin, catalog.models) : binding.from.node;
     return <span className="graph-linked-field">
       <button type="button" onClick={() => locate(binding.from.node)}><GitBranch size={13}/><span>{name}</span></button>
-      <IconButton label={t("Disconnect", "断开连线")} disabled={busy}
+      <IconButton label={t("common.disconnect")} disabled={busy}
         onClick={() => void commit([{ kind: "input.clear", node: node.id, input: field.name }], revision).catch(() => {})}><Unlink size={13}/></IconButton>
     </span>;
   };
@@ -421,8 +429,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       if (rule.field !== effectiveField.name || !rule.forbidWhenPresent) continue;
       if (values(node.recipe.inputs[rule.unlessPresent]).length > 0) {
         effectiveLocked = true;
-        displayOverride = t("Follow video", "跟随视频");
-        lockedHint = t("Duration follows the reference video", "时长跟随参考视频");
+        displayOverride = t("composer.followVideo");
+        lockedHint = t("composer.durationFollowsVideo");
       }
     }
 
@@ -455,9 +463,9 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     }}
     style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, .94)}>
     <div className="generation-composer-corner-actions">
-      {layout.content.length > 0 && <IconButton label={expanded ? t("Collapse editor", "收起编辑区") : t("Expand editor", "展开编辑区")}
+      {layout.content.length > 0 && <IconButton label={expanded ? t("composer.collapseEditor") : t("composer.expandEditor")}
         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</IconButton>}
-      <IconButton label={t("Close", "关闭")} onClick={close}><X size={14}/></IconButton>
+      <IconButton label={t("common.close")} onClick={close}><X size={14}/></IconButton>
     </div>
     <div className="generation-composer-scroll">
       <div className="generation-compose-form">
@@ -476,8 +484,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
                 <span className="generation-prompt-heading">
                   <span>{heading}</span>
                   {collapsedByToggle
-                    ? <small className="generation-prompt-auto-hint">{t("Auto-generated", "已自动生成")}</small>
-                    : !field.required && <small className="generation-prompt-optional">{t("Optional", "可选")}</small>}
+                    ? <small className="generation-prompt-auto-hint">{t("composer.autoGenerated")}</small>
+                    : !field.required && <small className="generation-prompt-optional">{t("composer.optional")}</small>}
                 </span>
                 {toggleField && <span className="generation-inline-toggle">
                   <span>{toggleLabel}</span>
@@ -495,7 +503,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
           })}
         </div>}
 
-        {!model && <p className="canvas-error-text">{t("No connected Execution Environment describes this model.", "已连接的执行环境中没有这个模型。")}</p>}
+        {!model && <p className="canvas-error-text">{t("composer.modelUnavailable")}</p>}
       </div>
     </div>
 
@@ -509,7 +517,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
           {layout.extra.length > 0 && <button type="button"
             className={`setting-select-quiet generation-more-trigger${extraOpen ? " is-open" : ""}`}
             aria-expanded={extraOpen} onClick={() => setExtraOpen(open => !open)}>
-            <span>{t("More", "更多")}</span>
+            <span>{t("composer.more")}</span>
             <ChevronDown size={13} className={`generation-more-chevron${extraOpen ? " is-open" : ""}`} aria-hidden="true"/>
           </button>}
         </div>
@@ -526,15 +534,15 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       </motion.div>
     )}</AnimatePresence>
 
-    {switching && <Dialog title={t("Switch model", "切换模型")} close={() => setSwitching(undefined)}>
+    {switching && <Dialog title={t("composer.switchModelTitle")} close={() => setSwitching(undefined)}>
       <div className="canvas-dialog-form">
-        <p>{t("These references are not supported by the selected model and will be removed:", "所选模型不支持以下引用，切换后将移除：")}</p>
+        <p>{t("composer.switchModelWarning")}</p>
         <ul>{switching.links.map(name => <li key={name}>{fieldsByName.get(name)?.label ?? fieldLabel(name)}</li>)}</ul>
         <div className="canvas-dialog-actions">
-          <button type="button" className="button" disabled={busy} onClick={() => setSwitching(undefined)}>{t("Cancel", "取消")}</button>
+          <button type="button" className="button" disabled={busy} onClick={() => setSwitching(undefined)}>{t("common.cancel")}</button>
           <button type="button" className="button primary" disabled={busy} onClick={() => {
             void switchModel(switching.model, switching.revision).then(() => setSwitching(undefined)).catch(report);
-          }}>{t("Switch", "切换")}</button>
+          }}>{t("composer.switchConfirm")}</button>
         </div>
       </div>
     </Dialog>}

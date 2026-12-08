@@ -6,12 +6,19 @@ import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { useInspectorGestureSubmissions, type InspectorGestureView } from "./inspector-gestures.js";
 import { ColorSample } from "./ColorSample.js";
 import { IconButton } from "./common.js";
+import { useNleT } from "./i18n.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value));
 const position = (x: number, y: number) => ({ left: `${x * 100}%`, top: `${(1 - y) * 100}%` });
-const hueSwatches = [["红", "#F04343"], ["黄", "#EBC623"], ["绿", "#4ABE52"], ["青", "#39C6C8"],
-  ["蓝", "#428CF1"], ["紫", "#905AE4"]] as const;
+const hueSwatches = [
+  ["inspector.curve.hue.red", "#F04343"],
+  ["inspector.curve.hue.yellow", "#EBC623"],
+  ["inspector.curve.hue.green", "#4ABE52"],
+  ["inspector.curve.hue.cyan", "#39C6C8"],
+  ["inspector.curve.hue.blue", "#428CF1"],
+  ["inspector.curve.hue.purple", "#905AE4"],
+] as const;
 
 export function CurveGrid() {
   return <path className="nle-curve-grid" d="M 0 0 H 1 V 1 H 0 Z M .25 0 V 1 M .5 0 V 1 M .75 0 V 1 M 0 .25 H 1 M 0 .5 H 1 M 0 .75 H 1"/>;
@@ -58,6 +65,7 @@ export function CurvePlot({ plot, onEdit, onPreview, ...view }: InspectorGesture
   readonly onPreview: (curve: string, edit: NleInspectorCurveEdit | undefined) => void;
   readonly onEdit: (curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
 }) {
+  const t = useNleT();
   const [channel, setChannel] = useState(plot.curves[0]!.id);
   const { pending, editable, submit } = useInspectorGestureSubmissions(
     { ...view, disabled: view.disabled || plot.editable !== true },
@@ -73,9 +81,9 @@ export function CurvePlot({ plot, onEdit, onPreview, ...view }: InspectorGesture
     </section>)}
   </div>;
   return <div className="nle-inspector-control-block nle-curve-plot" data-curve-channel={active.input}>
-    <div className="nle-curve-channels" role="group" aria-label="曲线通道">
+    <div className="nle-curve-channels" role="group" aria-label={t("inspector.curve.channelsAria")}>
       {plot.curves.map(curve => <button key={curve.id} type="button" className="nle-inspector-swatch"
-        data-curve-channel={curve.input} title={`${curve.label}曲线`} aria-label={`${curve.label}曲线`}
+        data-curve-channel={curve.input} title={t("inspector.curve.channel", { label: curve.label })} aria-label={t("inspector.curve.channel", { label: curve.label })}
         aria-pressed={curve.id === active.id} onClick={() => setChannel(curve.id)}><span/></button>)}
     </div>
     <CurveGraph key={active.id} active={active} overlays={curves.filter(curve => curve.id !== active.id)}
@@ -94,6 +102,7 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
   readonly onPreview: (edit: NleInspectorCurveEdit | undefined) => void;
   readonly onEdit: (edit: NleInspectorCurveEdit) => void;
 }) {
+  const t = useNleT();
   const [selection, setSelection] = useState<string>();
   const [sample, setSample] = useState<number | "achromatic">();
   const [draft, setDraft] = useState<PointEdit>();
@@ -179,21 +188,24 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
   return <>
     {active.offset !== undefined && <h4 className="nle-inspector-control-title">{active.label}</h4>}
     <div className="nle-inspector-control-actions">
-      <ColorSample label={`定位 ${active.label} 曲线的取色位置`} confirmLabel="定位" disabled={!editable}
+      <ColorSample label={t("inspector.curve.sampleTitle", { label: active.label })} confirmLabel={t("inspector.curve.sampleConfirm")} disabled={!editable}
         onSample={sampleColor}/>
-      <IconButton label="删除选中的曲线点" disabled={!canRemove} onClick={() => {
+      <IconButton label={t("inspector.curve.deletePoint")} disabled={!canRemove} onClick={() => {
         if (selected === undefined) return;
         setSelection(undefined);
         onEdit({ kind: "remove", point: selected.id });
       }}><Trash2 size={14}/></IconButton>
-      <IconButton label={`重置 ${active.label} 曲线`} disabled={!editable || !canReset}
+      <IconButton label={t("inspector.curve.reset", { label: active.label })} disabled={!editable || !canReset}
         onClick={() => { setSelection(undefined); setSample(undefined); onEdit({ kind: "reset" }); }}><RotateCcw size={14}/></IconButton>
     </div>
-    {active.input === "hue" && <div className="nle-curve-hues" role="group" aria-label="色相定位">
-      {hueSwatches.map(([label, color]) => <button key={color} type="button" className="nle-inspector-swatch"
-        title={`定位${label}色`} aria-label={`定位${label}色`} onClick={() => sampleColor(color)}>
-        <span style={{ backgroundColor: color }}/>
-      </button>)}
+    {active.input === "hue" && <div className="nle-curve-hues" role="group" aria-label={t("inspector.curve.hueLocateAria")}>
+      {hueSwatches.map(([colorKey, color]) => {
+        const label = t("inspector.curve.locateHue", { color: t(colorKey) });
+        return <button key={color} type="button" className="nle-inspector-swatch"
+          title={label} aria-label={label} onClick={() => sampleColor(color)}>
+          <span style={{ backgroundColor: color }}/>
+        </button>;
+      })}
     </div>}
     <div className="nle-curve-graph" data-input={active.offset === undefined ? undefined : active.input}>
       <div className="nle-curve-area" ref={area} data-editable={editable} onPointerDown={event => start(event)}>
@@ -209,17 +221,23 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
           </div>)}
         {sampleX !== undefined && <span className="nle-curve-sample-guide" style={{ left: `${sampleX * 100}%` }} aria-hidden="true"/>}
         {displayed.map((point, index) => <button type="button" className="nle-curve-point" key={point.id} style={position(point.x, plotY(active, point.y))}
-          aria-label={`控制点 ${index + 1}，输入 ${point.x.toFixed(3)}，${active.offset === undefined ? "输出" : "改变量"} ${point.y.toFixed(3)}${active.offset?.unit ?? ""}`}
+          aria-label={t("inspector.curve.pointAria", {
+            index: index + 1,
+            x: point.x.toFixed(3),
+            outputKind: active.offset === undefined ? t("inspector.curve.output") : t("inspector.curve.delta"),
+            y: point.y.toFixed(3),
+            unit: active.offset?.unit ?? "",
+          })}
           aria-pressed={point.id === selected?.id} onPointerDown={event => start(event, point)}
           onClick={() => setSelection(point.id)}/>)}
         {marker !== undefined && <button type="button" className="nle-curve-point nle-curve-sample-point"
           style={position(marker.x, plotY(active, marker.y))}
-          title="取色位置，拖动添加控制点" aria-label="取色位置" onPointerDown={event => start(event, undefined, marker)}/>}
+          title={t("inspector.curve.samplePointTitle")} aria-label={t("inspector.curve.samplePointAria")} onPointerDown={event => start(event, undefined, marker)}/>}
       </div>
     </div>
     {active.offset !== undefined && active.input === "lightness" && <div className="nle-curve-axis">
-      <span>暗</span><span>亮</span>
+      <span>{t("inspector.curve.dark")}</span><span>{t("inspector.curve.bright")}</span>
     </div>}
-    {sample === "achromatic" && <p className="nle-curve-status" role="status">所选颜色没有可用的色相</p>}
+    {sample === "achromatic" && <p className="nle-curve-status" role="status">{t("inspector.curve.achromatic")}</p>}
   </>;
 }

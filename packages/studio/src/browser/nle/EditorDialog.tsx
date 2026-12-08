@@ -1,6 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useState, type ReactElement } from "react";
-import { studioText as localize } from "./studio-locale.js";
+import { useNleT } from "./i18n.js";
 
 type CanvasSize = { readonly width: number; readonly height: number };
 
@@ -32,6 +32,7 @@ export function EditorDialog({ trigger, onClose, ...editor }: EditorDialogProps)
 }
 
 function EditorForm({ initialName, canvas, onSubmit }: Pick<EditorDialogProps, "initialName" | "canvas" | "onSubmit">) {
+  const t = useNleT();
   const [name, setName] = useState(initialName);
   const [width, setWidth] = useState(canvas?.width ?? 1920);
   const [height, setHeight] = useState(canvas?.height ?? 1080);
@@ -39,14 +40,14 @@ function EditorForm({ initialName, canvas, onSubmit }: Pick<EditorDialogProps, "
     event.preventDefault();
     if (name.trim()) onSubmit(name.trim(), canvas ? { width, height } : undefined);
   }}>
-    <label>{localize("名称", "Name")}<input autoFocus required value={name} onChange={event => setName(event.target.value)} onFocus={event => event.target.select()}/></label>
+    <label>{t("settings.name")}<input autoFocus required value={name} onChange={event => setName(event.target.value)} onFocus={event => event.target.select()}/></label>
     {canvas && <div className="studio-dialog-size">
-      <label>{localize("画布宽度", "Canvas width")}<input type="number" min={1} required value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
-      <label>{localize("画布高度", "Canvas height")}<input type="number" min={1} required value={height} onChange={event => setHeight(Number(event.target.value))}/></label>
+      <label>{t("settings.canvasWidth")}<input type="number" min={1} required value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
+      <label>{t("settings.canvasHeight")}<input type="number" min={1} required value={height} onChange={event => setHeight(Number(event.target.value))}/></label>
     </div>}
     <footer>
-      <Dialog.Close className="button">{localize("取消", "Cancel")}</Dialog.Close>
-      <button type="submit" className="button primary">{localize("确定", "Confirm")}</button>
+      <Dialog.Close className="button">{t("common.cancel")}</Dialog.Close>
+      <button type="submit" className="button neutral-primary">{t("common.confirm")}</button>
     </footer>
   </form>;
 }

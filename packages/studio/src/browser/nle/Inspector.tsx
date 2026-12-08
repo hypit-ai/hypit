@@ -13,6 +13,7 @@ import { CurvePlot } from "./CurvePlot.js";
 import { ColorWheels } from "./ColorWheels.js";
 import { ExactTimeField, ExactTimeRangeField } from "./ExactTimeField.js";
 import { FontPicker } from "./FontPicker.js";
+import { useNleT } from "./i18n.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 import type { InspectorGestureView } from "./inspector-gestures.js";
 import { Check, MultilineField, NumberField, RangeField, Row, Section, SelectField, TextField, Toggle } from "./controls.js";
@@ -124,6 +125,7 @@ type CollectionProps = {
 function RepeatedCollection({ section, collection, disabled, onEdit, onTextEdit, onListEdit }: Omit<CollectionProps, "onInvoke"> & {
   readonly onListEdit: (edit: NleInspectorListEdit) => Promise<void>;
 }) {
+  const t = useNleT();
   const previousRows = useRef(new Set(collection.rows.map(row => row.id)));
   useEffect(() => { previousRows.current = new Set(collection.rows.map(row => row.id)); }, [collection.rows]);
   const { ordered, order, pending, submit } = useGestureOrder(collection.rows, (row, before) =>
@@ -142,15 +144,15 @@ function RepeatedCollection({ section, collection, disabled, onEdit, onTextEdit,
       return <div key={row.id} data-inspector-repeat-row="">
         <Section title={title} defaultOpen={index === 0 || !previousRows.current.has(row.id)} nested
           actions={<div className="nle-inspector-repeat-actions">
-            <IconButton className="nle-inspector-repeat-grip" label={`移动${title}`} aria-disabled={locked || ordered.length < 2}
+            <IconButton className="nle-inspector-repeat-grip" label={t("inspector.moveItem", { title })} aria-disabled={locked || ordered.length < 2}
               onPointerDown={event => startDrag(event, index)} onKeyDown={event => {
                 if (locked || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
                 event.preventDefault();
                 move(index, index + (event.key === "ArrowUp" ? -1 : 1));
               }}><GripVertical size={14}/></IconButton>
-            <IconButton label={`删除${title}`} disabled={locked || ordered.length < 2}
+            <IconButton label={t("inspector.deleteItem", { title })} disabled={locked || ordered.length < 2}
               onClick={() => void onListEdit({ kind: "remove", row: row.id })}><Trash2 size={14}/></IconButton>
-            {index === ordered.length - 1 && <IconButton label={`添加${collection.label}`} disabled={locked}
+            {index === ordered.length - 1 && <IconButton label={t("inspector.addItem", { label: collection.label })} disabled={locked}
               onClick={() => void onListEdit({ kind: "append" })}><Plus size={14}/></IconButton>}
           </div>}>
           {row.fields.map(field => <Field key={field.id} section={section} field={field} disabled={locked}
@@ -178,6 +180,7 @@ function RowActions({ actions, disabled, onInvoke }: {
 }
 
 function SwatchCollection({ section, collection, disabled, onEdit, onInvoke }: CollectionProps) {
+  const t = useNleT();
   const [selectedId, setSelectedId] = useState<string>();
   const beforeSample = useRef<ReadonlySet<string> | undefined>(undefined);
   useEffect(() => {
@@ -197,7 +200,7 @@ function SwatchCollection({ section, collection, disabled, onEdit, onInvoke }: C
         onEdit(section, sample.id, color);
       }}/>}
       {collection.rows.map(row => {
-        const label = `${row.label ?? row.swatch}${row.modified ? "（已调整）" : ""}`;
+        const label = `${row.label ?? row.swatch}${row.modified ? t("inspector.modifiedSuffix") : ""}`;
         return <button type="button" className="nle-inspector-swatch" key={row.id}
           aria-label={label} title={label} aria-pressed={row.id === selected?.id} data-modified={row.modified}
           onClick={() => { beforeSample.current = undefined; setSelectedId(row.id); }}>
@@ -262,12 +265,13 @@ export function ProcessInspector({ scene, onProcessEdit, ...writes }: InspectorW
   readonly scene: NleInspectorScene;
   readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
 }) {
+  const t = useNleT();
   const chains = (["picture", "audio"] as const).map(medium => ({
     medium, processes: scene.processes.filter(process => process.medium === medium),
   })).filter(chain => chain.processes.length > 0);
   return <>{chains.map(({ medium, processes }) =>
     <Fragment key={medium}>
-      {chains.length > 1 && <h3 className="nle-process-medium">{medium === "picture" ? "画面" : "音频"}</h3>}
+      {chains.length > 1 && <h3 className="nle-process-medium">{medium === "picture" ? t("inspector.medium.picture") : t("inspector.medium.audio")}</h3>}
       {processes.map((process, index) => {
         const address = { item: scene.item, medium, process: process.id };
         const editable = !writes.disabled && process.editable;
@@ -275,24 +279,24 @@ export function ProcessInspector({ scene, onProcessEdit, ...writes }: InspectorW
         const before = processes[index + 2]?.id;
         return <InspectorParameterSection key={process.id} title={process.label} item={scene.item} sections={process.sections}
           {...writes} disabled={!editable} actions={<div className="nle-process-actions">
-            <Check disabled={!editable} label={`启用 ${process.label}`} checked={process.enabled}
+            <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
               onChange={enabled => onProcessEdit({ kind: "process.enable", ...address, enabled })}/>
-            <div className="nle-process-order" role="group" aria-label={`${process.label}排序`}>
-              <IconButton label={`上移 ${process.label}`} disabled={!editable || index === 0}
+            <div className="nle-process-order" role="group" aria-label={t("inspector.reorderProcess", { label: process.label })}>
+              <IconButton label={t("inspector.moveProcessUp", { label: process.label })} disabled={!editable || index === 0}
                 onClick={() => onProcessEdit({ kind: "process.move", ...address, before: processes[index - 1]!.id })}><ArrowUp size={14}/></IconButton>
-              <IconButton label={`下移 ${process.label}`} disabled={!editable || index === processes.length - 1}
+              <IconButton label={t("inspector.moveProcessDown", { label: process.label })} disabled={!editable || index === processes.length - 1}
                 onClick={() => onProcessEdit({ kind: "process.move", ...address, ...(before === undefined ? {} : { before }) })}><ArrowDown size={14}/></IconButton>
             </div>
-            <IconButton label={`删除 ${process.label}`} disabled={!editable}
+            <IconButton label={t("inspector.deleteProcess", { label: process.label })} disabled={!editable}
               onClick={() => onProcessEdit({ kind: "process.remove", ...address })}><Trash2 size={14}/></IconButton>
           </div>}>
-          {timing !== undefined && <Row label="位置">
-            <SelectField label="处理位置" value={timing.edge}
+          {timing !== undefined && <Row label={t("inspector.processTiming")}>
+            <SelectField label={t("inspector.processTimingAria")} value={timing.edge}
               disabled={!editable || (timing.edge === "mapping" && !timing.canAlign)}
               options={[
-                { value: "mapping", label: "片内" },
-                { value: "start", label: "片头" },
-                { value: "end", label: "片尾" },
+                { value: "mapping", label: t("inspector.processTiming.mapping") },
+                { value: "start", label: t("inspector.processTiming.start") },
+                { value: "end", label: t("inspector.processTiming.end") },
               ]}
               onChange={edge => {
                 if (edge === "start" || edge === "end" || edge === "mapping") {
@@ -300,8 +304,8 @@ export function ProcessInspector({ scene, onProcessEdit, ...writes }: InspectorW
                 }
               }}/>
           </Row>}
-          {timing !== undefined && timing.edge !== "mapping" && <Row label="时长">
-            <NumberField label="效果时长" unit="f" whole disabled={!editable}
+          {timing !== undefined && timing.edge !== "mapping" && <Row label={t("inspector.processDuration")}>
+            <NumberField label={t("inspector.processDurationAria")} unit="f" whole disabled={!editable}
               value={timing.durationFrames} min={1} max={Number.MAX_SAFE_INTEGER}
               onCommit={durationFrames => onProcessEdit({ kind: "process.timing", ...address, edge: timing.edge, durationFrames })}/>
           </Row>}
@@ -329,6 +333,7 @@ function matchesAssetKind(entry: NleStudioMediaEntry, kinds: readonly string[] |
 }
 
 function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps, "section" | "field" | "disabled" | "onEdit">) {
+  const t = useNleT();
   const assets = useContext(ProjectAssetsContext);
   const options = assets.filter(entry => entry.state === "available" && matchesAssetKind(entry, field.assetKinds));
   const selected = String(field.value ?? "");
@@ -358,7 +363,7 @@ function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps,
       <SelectField label={field.label} size="long" disabled={!canEdit}
         value={selected} onChange={value => void onEdit(section, field.id, value)}
         options={[
-          { value: "", label: "未选择" },
+          { value: "", label: t("inspector.notSelected") },
           ...(selected !== "" && !options.some(entry => entry.id === selected)
             ? [{ value: selected, label: selected }] : []),
           ...options.map(entry => ({ value: entry.id, label: entry.name })),
@@ -370,6 +375,7 @@ function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps,
 const ComponentMediaContext = createContext<ComponentMedia | undefined>(undefined);
 
 function InlineMediaInput({ slot, label, locked = false }: { readonly slot: string; readonly label: string; readonly locked?: boolean }) {
+  const t = useNleT();
   const source = useContext(ComponentMediaContext);
   const input = source?.component.inputs.find(entry => entry.slot === slot);
   if (source === undefined || input === undefined) return null;
@@ -383,7 +389,7 @@ function InlineMediaInput({ slot, label, locked = false }: { readonly slot: stri
     <SelectField label={label} size="long" disabled={locked || disabled || !component.editable}
       value={selected} onChange={value => onMedia(component.item, slot, value)}
       options={[
-        { value: "", label: input.required ? "待绑定（必需）" : "未绑定" },
+        { value: "", label: input.required ? t("inspector.requiredUnbound") : t("inspector.unbound") },
         ...(input.media !== undefined && !options.some(entry => entry.id === selected)
           ? [{ value: selected, label: selected }] : []),
         ...options.map(entry => ({ value: entry.id, label: entry.name })),
@@ -466,9 +472,10 @@ export function InspectorParameterSection({ title, actions, children, sections, 
   readonly actions?: ReactNode;
   readonly children?: ReactNode;
 }) {
+  const t = useNleT();
   return <Section title={title} actions={actions}>
     {children}
-    {children === undefined && sections.length === 0 && <p className="nle-inspector-readout">无可调参数</p>}
+    {children === undefined && sections.length === 0 && <p className="nle-inspector-readout">{t("inspector.noParameters")}</p>}
     {sections.map(section => {
       const key = `${writes.item}:${section.id}`;
       const body = <InspectorSectionFields section={section} {...writes}/>;
@@ -513,32 +520,37 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
     leftPrefix: string, rightPrefix: string) => left?.control === "number" && right?.control === "number" &&
     <NumericPair label={label} section={section} fields={[left, right]} prefixes={[leftPrefix, rightPrefix]}
       disabled={disabled} onEdit={onEdit} commitEqualInput={section === placement?.id && linkedLayoutCount !== undefined}/>;
-  return <Section title="空间">
+  const t = useNleT();
+  const hasBlend = placementFields.get("opacity") !== undefined || placementFields.get("blendMode") !== undefined;
+  const anchorX = placementFields.get("anchorX");
+  const anchorY = placementFields.get("anchorY");
+  return <Section title={t("inspector.space")}>
     {placement !== undefined && <>
-      {linkedLayoutCount !== undefined && <Row label="布局范围"><output>整轨，{linkedLayoutCount} 个片段</output></Row>}
-      {pair("位置", placement.id, placementFields.get("x"), placementFields.get("y"), "X", "Y")}
+      {pair(t("inspector.position"), placement.id, placementFields.get("x"), placementFields.get("y"), "X", "Y")}
       {alignment}
-      {pair("尺寸", placement.id, placementFields.get("width"), placementFields.get("height"), "W", "H")}
+      {pair(t("inspector.size"), placement.id, placementFields.get("width"), placementFields.get("height"), "W", "H")}
       {field("rotationDegrees")}
       {field("mirrored")}
       {field("fit")}
       {focus?.control === "number" && <RangeField key={focus.id}
-        label={focus.id === "contentX" ? "框内左右对齐" : "框内上下对齐"}
+        label={focus.id === "contentX" ? t("inspector.contentAlignX") : t("inspector.contentAlignY")}
         value={Number(focus.value) * 100} unit="%" range={{ minimum: 0, maximum: 100 }} slider={{ origin: 50 }}
         disabled={disabled} commitEqualInput={linkedLayoutCount !== undefined}
         onCommit={focus.editable ? value => onEdit(placement.id, focus.id, value / 100) : undefined}/>}
-      {field("opacity")}
-      {field("blendMode")}
-      {placementFields.get("anchorX") !== undefined && placementFields.get("anchorY") !== undefined && (
-        <Section title="锚点" defaultOpen={false} nested>
-          {pair("位置", placement.id, placementFields.get("anchorX"), placementFields.get("anchorY"), "X", "Y")}
-        </Section>
-      )}
+      {hasBlend && <Section title={t("inspector.blend")} defaultOpen={false} nested>
+        {field("opacity")}
+        {field("blendMode")}
+      </Section>}
     </>}
-    {crop !== undefined && <Section title="裁剪" defaultOpen={false} nested>
-      {pair("左右", crop.id, cropFields.get("left"), cropFields.get("right"), "左", "右")}
-      {pair("上下", crop.id, cropFields.get("top"), cropFields.get("bottom"), "上", "下")}
+    {crop !== undefined && <Section title={t("inspector.crop")} defaultOpen={false} nested>
+      {pair(t("inspector.cropHorizontal"), crop.id, cropFields.get("left"), cropFields.get("right"), t("inspector.cropLeft.short"), t("inspector.cropRight.short"))}
+      {pair(t("inspector.cropVertical"), crop.id, cropFields.get("top"), cropFields.get("bottom"), t("inspector.cropTop.short"), t("inspector.cropBottom.short"))}
     </Section>}
+    {placement !== undefined && anchorX !== undefined && anchorY !== undefined && (
+      <Section title={t("inspector.anchor")} defaultOpen={false} nested>
+        {pair(t("inspector.pivot"), placement.id, anchorX, anchorY, "X", "Y")}
+      </Section>
+    )}
   </Section>;
 }
 
@@ -552,11 +564,12 @@ export function ItemInspector({ sections, parameterTitle, componentMedia, detail
   readonly componentMedia?: ComponentMedia | undefined;
   readonly details?: ReactNode;
 }) {
+  const t = useNleT();
   const slotted = new Set(sections.flatMap(section => [...section.fields,
     ...(section.collections ?? []).flatMap(collection => collection.rows.flatMap(row => row.fields))]).map(field => field.mediaSlot));
   const unplaced = componentMedia?.component.inputs.filter(input => !slotted.has(input.slot)) ?? [];
   const mediaInputs = unplaced.length === 0 ? undefined : unplaced.map(input => <InlineMediaInput key={input.slot} slot={input.slot} label={input.label}/>);
-  const inputs = mediaInputs === undefined ? undefined : <Section title="媒体输入">{mediaInputs}</Section>;
+  const inputs = mediaInputs === undefined ? undefined : <Section title={t("inspector.mediaInputs")}>{mediaInputs}</Section>;
 
   const parameters = sections.filter(isPackageParameterSection);
   const content = parameterTitle === undefined ? <>{inputs}<InspectorSections sections={sections} {...writes}/>{details}</> : <>

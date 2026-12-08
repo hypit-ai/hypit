@@ -8,6 +8,7 @@ import type {
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
 import { resolveStudioUrl, updatePreviewLease } from "./api.js";
+import { nleT } from "./i18n.js";
 import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
 
 export type ProgrammeDeviceStatus = {
@@ -152,7 +153,7 @@ export function useProgrammePreview(
             }
             const message = typeof data.message === "string" && data.message.length > 0
               ? data.message
-              : (data.state === "recovering" ? "正在恢复预览画面…" : "预览画面暂时中断，请点击重新加载预览。");
+              : (data.state === "recovering" ? nleT("error.previewRecovering") : nleT("error.previewInterrupted"));
             setDeviceStatus({ generation: data.generation, state: data.state, message });
           }
           return;
@@ -265,17 +266,37 @@ export function useProgrammePreview(
   }, [generation, visibleGeneration, target, seeking, from, send]);
 
   // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
+  // State changes (play/pause/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
   const isPlaying = from !== undefined;
   const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === generation;
   useEffect(() => {
     if (programme === undefined) return;
     if (isPlaying || deviceUnavailable) {
-      updatePreviewLease({ busy: true, playheadFrame: target });
+      lastPlayheadLeaseAt.current = performance.now();
+      updatePreviewLease({ busy: true, playheadFrame: current.current.target });
       return () => {
+        lastPlayheadLeaseAt.current = performance.now();
         updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
       };
     }
-    updatePreviewLease({ busy: false, playheadFrame: target, cooldownMs: 1_200 });
+    lastPlayheadLeaseAt.current = performance.now();
+    updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+  }, [programme?.generation, isPlaying, deviceUnavailable]);
+
+  useEffect(() => {
+    if (programme === undefined || isPlaying || deviceUnavailable) return;
+    const now = performance.now();
+    const elapsed = now - lastPlayheadLeaseAt.current;
+    if (elapsed >= 500) {
+      lastPlayheadLeaseAt.current = now;
+      updatePreviewLease({ busy: false, playheadFrame: target, cooldownMs: 1_200 });
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastPlayheadLeaseAt.current = performance.now();
+      updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+    }, 500 - elapsed);
+    return () => window.clearTimeout(timer);
   }, [programme?.generation, isPlaying, deviceUnavailable, target]);
 
   useEffect(() => () => {
@@ -344,7 +365,7 @@ export function useProgrammePreview(
         return new Promise<void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             waiters.current.delete(request.sequence);
-            reject(new Error("预览帧呈现超时。"));
+            reject(new Error(nleT("error.previewFrameTimeout")));
           }, 8_000);
           waiters.current.set(request.sequence, {
             resolve: () => { clearTimeout(timeout); waiters.current.delete(request.sequence); resolve(); },
@@ -378,7 +399,7 @@ export function useProgrammePreview(
   const waiting = seeking && generation !== undefined && !ready && activeDeviceStatus === undefined;
   useEffect(() => {
     if (!waiting || generation === undefined) return;
-    const timer = window.setTimeout(() => setError({ generation, frame: target, message: "预览画面准备超时。" }), 15_000);
+    const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);
     return () => window.clearTimeout(timer);
   }, [waiting, generation, target]);
 

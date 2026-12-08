@@ -5,8 +5,7 @@ import { Menu } from "@base-ui/react/menu";
 import { Check, ChevronDown, X } from "lucide-react";
 import { popupMotion } from "./motion.js";
 
-import { t } from "./locale.js";
-export { t, zh } from "./locale.js";
+import { useCanvasT } from "./i18n.js";
 
 export function IconButton({ label, className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
   return <button type="button" className={`icon-button ${className ?? ""}`} title={label} aria-label={label} {...props}/>;
@@ -15,6 +14,7 @@ export function IconButton({ label, className, ...props }: ButtonHTMLAttributes<
 export function Dialog({ title, children, close, wide = false, lightbox = false, className, headerExtra }: {
   title: string; children: ReactNode; close: () => void; wide?: boolean; lightbox?: boolean; className?: string | undefined; headerExtra?: ReactNode;
 }) {
+  const t = useCanvasT();
   const reduced = useReducedMotion();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
@@ -26,7 +26,7 @@ export function Dialog({ title, children, close, wide = false, lightbox = false,
       <header>
         <strong>{title}</strong>
         {headerExtra}
-        <IconButton label={t("Close", "关闭")} onClick={close}><X size={15}/></IconButton>
+        <IconButton label={t("common.close")} onClick={close}><X size={15}/></IconButton>
       </header>
       {children}
     </div>
@@ -37,6 +37,7 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
   value: string; revision: string; label?: string; placeholder?: string | undefined; multiline?: boolean; numeric?: boolean; disabled?: boolean;
   onSave(value: string, revision: string): Promise<void>;
 }) {
+  const t = useCanvasT();
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState("");
   const base = useRef({ value, revision });
@@ -66,8 +67,8 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
     {multiline ? <textarea {...props}/> : <input type={numeric ? "number" : "text"} step={numeric ? "any" : undefined} {...props}
       onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }}/>}
     {error && <div className="graph-draft-error" role="alert"><span>{error}</span>
-      <button type="button" onClick={() => void save(revision)}>{t("Apply draft", "应用草稿")}</button>
-      <button type="button" onClick={() => { base.current = { value, revision }; setDraft(value); setError(""); }}>{t("Use current value", "使用当前值")}</button>
+      <button type="button" onClick={() => void save(revision)}>{t("draft.apply")}</button>
+      <button type="button" onClick={() => { base.current = { value, revision }; setDraft(value); setError(""); }}>{t("draft.useCurrent")}</button>
     </div>}
   </div>;
 }

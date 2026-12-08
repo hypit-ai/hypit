@@ -4,6 +4,7 @@ import { RotateCw } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { canvasAlignments, canvasFramePlacement, canvasFramePoint, canvasGestureDistance, canvasResizeCursor, handlePosition, solveCanvasFrame,
   type CanvasFrame, type CanvasGesture, type Guide } from "./canvas-geometry.js";
+import { useNleT } from "./i18n.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 
 export type CanvasDraft = Pick<NlePictureFrameGesture, "from" | "anchor"> & { readonly id: string; readonly frame: CanvasFrame };
@@ -35,6 +36,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onCommit: (draft: CanvasDraft) => void;
 }) {
+  const rotateFrameLabel = useNleT()("canvas.rotateFrame");
   const svg = useRef<SVGSVGElement>(null);
   const hitClip = useId();
   const [liveDraft, setLiveDraft] = useState<LiveCanvasDraft>();
@@ -187,7 +189,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
           width={width} height={height} rx={2.5 * handleUnit}/>;
       })}
       {!collapsed && selected.affordances.rotate && rotationY !== undefined && <g
-        className="nle-transform-rotate" role="button" tabIndex={disabled ? -1 : 0} aria-label="旋转画框" aria-disabled={disabled}
+        className="nle-transform-rotate" role="button" tabIndex={disabled ? -1 : 0} aria-label={rotateFrameLabel} aria-disabled={disabled}
         transform={`translate(${frame.width / 2} ${rotationY})`}
         onPointerDown={event => begin(event, selected, "rotate")}
         onKeyDown={event => {
@@ -199,7 +201,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
           onCommit({ id: selected.id, from: initial, anchor: { x: .5, y: .5 }, frame: { ...initial,
             rotationDegrees: normalizeNleRotation(rotationDegrees + step * (event.shiftKey ? 15 : 1)) } });
         }}>
-        <title>旋转画框</title>
+        <title>{rotateFrameLabel}</title>
         <line y2={(rotationY > frame.height ? frame.height : 0) - rotationY} vectorEffect="non-scaling-stroke"/>
         <circle r={8 * handleUnit}/>
         <RotateCw x={-5 * handleUnit} y={-5 * handleUnit} width={10 * handleUnit} height={10 * handleUnit}

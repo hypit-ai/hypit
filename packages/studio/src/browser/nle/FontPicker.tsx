@@ -3,15 +3,16 @@ import { readProjectFontSource, type ProjectFontEntry } from "@hypit/project";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, GripVertical, Plus, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { importFont, observeFonts } from "./api.js";
+import { useNleT } from "./i18n.js";
 import { useVerticalListDrag } from "./useVerticalListDrag.js";
 import { useGestureOrder } from "./useGestureOrder.js";
 
 type PickFont = { readonly mode: "choose"; readonly target: number; readonly returnToOrder?: true } | { readonly mode: "order" };
 const choosePrimary = { mode: "choose", target: 0 } as const;
 const fontGroups = [
-  { kind: "file", heading: "项目文件" },
-  { kind: "fontsource", heading: "Fontsource" },
-  { kind: "family", heading: "本机字体" },
+  { kind: "file", headingKey: "inspector.font.group.file" },
+  { kind: "fontsource", headingKey: "inspector.font.group.fontsource" },
+  { kind: "family", headingKey: "inspector.font.group.family" },
 ] as const;
 
 function fontName(source: string) {
@@ -31,6 +32,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
   readonly disabled: boolean;
   readonly onChange: (sources: readonly string[]) => void | Promise<void>;
 }) {
+  const t = useNleT();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<PickFont>(choosePrimary);
   const [query, setQuery] = useState("");
@@ -48,7 +50,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
   const groups = fontGroups.map(group => {
     const available = entries.filter(entry => entry.kind === group.kind && entry.availability === "available");
     const matches = available.filter(entry => entry.label.toLowerCase().includes(term) || entry.source.toLowerCase().includes(term));
-    return { ...group, count: available.length, matches };
+    return { kind: group.kind, heading: t(group.headingKey), count: available.length, matches };
   }).sort((a, b) => a.count - b.count);
   const busy = disabled || writing || importing;
   const selectedIndex = view.mode === "choose" ? view.target : undefined;
@@ -144,7 +146,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
   }}>
     <Popover.Trigger className="nle-font-trigger nle-select-field select-trigger dropdown-trigger" data-field-size="long"
       aria-label={label} disabled={disabled}>
-      <span className="select-value" title={sources[0]}>{sources[0] === undefined ? "默认字体" : name(sources[0])}</span>
+      <span className="select-value" title={sources[0]}>{sources[0] === undefined ? t("inspector.font.default") : name(sources[0])}</span>
       <span className="dropdown-chevron"><ChevronDown size={14}/></span>
     </Popover.Trigger>
     <Popover.Portal>
@@ -152,9 +154,9 @@ export function FontPicker({ label, sources, disabled, onChange }: {
         <Popover.Popup className="dropdown-content nle-picker-popup" aria-label={label} initialFocus={search} data-dropdown-content="">
           {view.mode === "choose" ? <>
             {view.returnToOrder && <button type="button" className="nle-picker-action" onClick={() => show({ mode: "order" })}>
-              <ArrowLeft size={14}/>字体顺序
+              <ArrowLeft size={14}/>{t("inspector.font.order")}
             </button>}
-            <input ref={search} className="nle-picker-input nle-font-search" aria-label="搜索字体" placeholder="搜索字体"
+            <input ref={search} className="nle-picker-input nle-font-search" aria-label={t("inspector.font.search")} placeholder={t("inspector.font.search")}
               value={query} onChange={event => setQuery(event.target.value)}/>
             <div className="nle-picker-scroll">
               {groups.map(({ kind, heading, matches }) => matches.length > 0 && <section className="nle-font-category" key={kind} aria-label={heading}>
@@ -167,15 +169,15 @@ export function FontPicker({ label, sources, disabled, onChange }: {
                   </button>;
                 })}
               </section>)}
-              {loading && entries.length === 0 && <p className="dropdown-empty" role="status">正在读取字体…</p>}
-              {!loading && groups.every(group => group.matches.length === 0) && <p className="dropdown-empty">没有匹配的字体</p>}
+              {loading && entries.length === 0 && <p className="dropdown-empty" role="status">{t("inspector.font.loading")}</p>}
+              {!loading && groups.every(group => group.matches.length === 0) && <p className="dropdown-empty">{t("inspector.font.empty")}</p>}
               {manualFamily && <button type="button" className="nle-picker-choice" disabled={busy} onClick={() => void choose(hostName)}>
-                <span>使用「{hostName}」作为本机字体</span>
+                <span>{t("inspector.font.useSystemFamily", { name: hostName })}</span>
               </button>}
             </div>
             <div className="nle-picker-footer">
               <button type="button" className="nle-picker-action" disabled={busy} onClick={() => upload.current?.click()}>
-                <Upload size={14}/>{importing ? "导入中…" : "导入字体…"}
+                <Upload size={14}/>{importing ? t("inspector.font.importing") : t("inspector.font.import")}
               </button>
               <input type="file" ref={upload} hidden accept=".woff2,.woff,.ttf,.otf" onChange={event => {
                 const file = event.currentTarget.files?.[0];
@@ -183,16 +185,16 @@ export function FontPicker({ label, sources, disabled, onChange }: {
                 if (file !== undefined) void importFile(file);
               }}/>
               {!view.returnToOrder && <button type="button" className="nle-picker-action" onClick={() => show({ mode: "order" })}>
-                字体顺序 ({sources.length})<ChevronRight size={14}/>
+                {t("inspector.font.orderCount", { count: sources.length })}<ChevronRight size={14}/>
               </button>}
             </div>
           </> : <>
-            <button type="button" className="nle-picker-action" onClick={() => show(choosePrimary)}><ArrowLeft size={14}/>字体</button>
-            <div className="nle-picker-scroll nle-font-stack" ref={list} aria-label="字体顺序">
-              {sources.length === 0 && <p className="dropdown-empty">当前使用默认字体</p>}
+            <button type="button" className="nle-picker-action" onClick={() => show(choosePrimary)}><ArrowLeft size={14}/>{t("inspector.font.back")}</button>
+            <div className="nle-picker-scroll nle-font-stack" ref={list} aria-label={t("inspector.font.order")}>
+              {sources.length === 0 && <p className="dropdown-empty">{t("inspector.font.usingDefault")}</p>}
               {ordered.map(({ id, source }, index) => <div className="nle-font-stack-row" key={id}>
-                <button type="button" className="nle-picker-icon nle-font-grip" aria-label={`调整 ${name(source)} 的顺序`}
-                  aria-keyshortcuts="ArrowUp ArrowDown" title="拖动调整顺序" aria-disabled={busy || pending || ordered.length < 2}
+                <button type="button" className="nle-picker-icon nle-font-grip" aria-label={t("inspector.font.reorderAria", { name: name(source) })}
+                  aria-keyshortcuts="ArrowUp ArrowDown" title={t("inspector.font.dragToReorder")} aria-disabled={busy || pending || ordered.length < 2}
                   tabIndex={ordered.length < 2 ? -1 : undefined}
                   onPointerDown={event => startDrag(event, index)}
                   onKeyDown={event => {
@@ -203,16 +205,16 @@ export function FontPicker({ label, sources, disabled, onChange }: {
                   }}><GripVertical size={15}/></button>
                 <button type="button" className="nle-font-stack-name" disabled={busy || pending} title={source}
                   onClick={() => show({ mode: "choose", target: index, returnToOrder: true })}>{name(source)}</button>
-                {active.get(source)?.availability === "missing" && <span className="nle-font-status" title="找不到字体">
-                  <CircleAlert size={13} role="img" aria-label="找不到字体"/>
+                {active.get(source)?.availability === "missing" && <span className="nle-font-status" title={t("inspector.font.missing")}>
+                  <CircleAlert size={13} role="img" aria-label={t("inspector.font.missing")}/>
                 </span>}
-                <button type="button" className="nle-picker-icon" aria-label={`移除 ${name(source)}`} disabled={busy || pending}
+                <button type="button" className="nle-picker-icon" aria-label={t("inspector.font.removeAria", { name: name(source) })} disabled={busy || pending}
                   onClick={() => void write(sources.filter((_, other) => index !== other))}><X size={14}/></button>
               </div>)}
             </div>
             <div className="nle-picker-footer">
               <button type="button" className="nle-picker-action" disabled={busy || pending}
-                onClick={() => show({ mode: "choose", target: sources.length, returnToOrder: true })}><Plus size={14}/>{sources.length ? "添加候补" : "添加字体"}</button>
+                onClick={() => show({ mode: "choose", target: sources.length, returnToOrder: true })}><Plus size={14}/>{sources.length ? t("inspector.font.addFallback") : t("inspector.font.add")}</button>
             </div>
           </>}
           {failure !== undefined && <p className="dropdown-empty" role="alert">{failure}</p>}

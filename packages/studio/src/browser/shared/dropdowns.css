@@ -1,5 +1,5 @@
 .dropdown-positioner {
-  z-index: 160;
+  z-index: 320;
   max-width: calc(100vw - 24px);
   -webkit-app-region: no-drag;
 }
@@ -66,24 +66,41 @@
   color: var(--muted);
 }
 
-.dropdown-item:hover:not([data-disabled]),
-.dropdown-item[data-highlighted] {
-  background: var(--hover);
-}
-
-.dropdown-item:active:not([data-disabled]) {
-  background: var(--pressed);
-}
-
 .dropdown-item[data-selected],
+.dropdown-item[data-checked],
 .dropdown-item[aria-current="true"] {
-  background: var(--selected);
-  color: var(--text);
+  background: var(--menu-selected-bg);
+  color: var(--menu-highlight-ink);
+  font-weight: 600;
 }
 
 .dropdown-item[data-selected] > svg:last-child,
+.dropdown-item[data-checked] > svg:last-child,
 .dropdown-item[aria-current="true"] > svg:last-child {
-  color: var(--text);
+  color: var(--menu-highlight-ink);
+}
+
+.dropdown-item[data-highlighted]:not([data-disabled]),
+.dropdown-item:not([role]):hover:not([data-disabled]) {
+  background: var(--menu-highlight-bg);
+  color: var(--menu-highlight-ink);
+}
+
+.dropdown-item[data-highlighted]:not([data-disabled]) > svg,
+.dropdown-item:not([role]):hover:not([data-disabled]) > svg,
+.dropdown-item[data-highlighted]:not([data-disabled]) .dropdown-item-check,
+.dropdown-item:not([role]):hover:not([data-disabled]) .dropdown-item-check {
+  color: var(--menu-highlight-ink);
+}
+
+.dropdown-item[data-highlighted]:not([data-disabled]) .dropdown-item-hint,
+.dropdown-item:not([role]):hover:not([data-disabled]) .dropdown-item-hint {
+  color: var(--menu-highlight-muted);
+}
+
+.dropdown-item:active:not([data-disabled]) {
+  background: var(--menu-highlight-pressed);
+  color: var(--menu-highlight-ink);
 }
 
 .dropdown-item[data-disabled] {
@@ -104,6 +121,7 @@
   flex: none;
   color: var(--muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -116,12 +134,25 @@
   user-select: none;
 }
 
+.dropdown-item-check-slot {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .dropdown-item-check {
   margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   flex: none;
   color: var(--text);
+}
+
+.dropdown-item-check-slot > .dropdown-item-check {
+  margin-inline-start: 0;
 }
 
 .dropdown-separator {
@@ -155,7 +186,15 @@
   white-space: nowrap;
   text-align: start;
 }
-.dropdown-item > span:not(.dropdown-item-check):not(.dropdown-item-hint) {
+.dropdown-trigger > .select-value-hint,
+.select-trigger > .select-value-hint {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dropdown-item > span:not(.dropdown-item-check):not(.dropdown-item-check-slot):not(.dropdown-item-hint) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -187,3 +226,14 @@
 }
 .dropdown-item.danger,
 .dropdown-item.danger > svg { color: var(--error); }
+.dropdown-item.danger[data-highlighted]:not([data-disabled]),
+.dropdown-item.danger:not([role]):hover:not([data-disabled]) {
+  background: var(--error-soft);
+  color: var(--error);
+}
+.dropdown-item.danger[data-highlighted]:not([data-disabled]) > svg,
+.dropdown-item.danger:not([role]):hover:not([data-disabled]) > svg,
+.dropdown-item.danger[data-highlighted]:not([data-disabled]) .dropdown-item-hint,
+.dropdown-item.danger:not([role]):hover:not([data-disabled]) .dropdown-item-hint {
+  color: var(--error);
+}

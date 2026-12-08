@@ -12,6 +12,7 @@ import { readTimelineSpeed } from "./api.js";
 import { IconButton } from "./common.js";
 import { NumberField, RangeField, Row, Section, Toggle } from "./controls.js";
 import { CurveGrid } from "./CurvePlot.js";
+import { useNleT } from "./i18n.js";
 import { decimalParts, inspectorNumberFormat } from "./number-format.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 
@@ -57,6 +58,7 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   readonly onEdit: EditSpeed;
   readonly onCancel: () => void;
 }) {
+  const t = useNleT();
   const [check, setCheck] = useState<{ edit: NleStudioSpeedEdit; result: NleStudioSpeedAvailability }>();
   const checked = !dragging && check !== undefined && check.edit === edit ? check.result : undefined;
   useEffect(() => {
@@ -73,7 +75,7 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   }, [disabled, dragging, edit]);
   const diagnostic = checked?.available === false ? checked.diagnostic : undefined;
   const shownDuration = checked?.available === true ? seconds(checked.duration) : duration;
-  const durationLabel = edit === undefined && !dragging ? "当前片段时长" : "调整后时长";
+  const durationLabel = edit === undefined && !dragging ? t("inspector.speed.currentDuration") : t("inspector.speed.proposedDuration");
   return <div className="nle-speed-proposal">
     <div className="nle-speed-readout">
       <output className="nle-speed-anchor" aria-label={durationLabel} title={durationLabel}>
@@ -84,9 +86,9 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
       </span>
     </div>
     <div className="nle-inspector-control-actions">
-      <IconButton label="应用变速" disabled={disabled || edit === undefined || !checked?.available}
+      <IconButton label={t("inspector.speed.apply")} disabled={disabled || edit === undefined || !checked?.available}
         onClick={() => { if (edit !== undefined) onEdit(edit); }}><Check size={15}/></IconButton>
-      <IconButton label="取消变速草稿" disabled={disabled || dragging || edit === undefined}
+      <IconButton label={t("inspector.speed.cancel")} disabled={disabled || dragging || edit === undefined}
         onClick={onCancel}><X size={15}/></IconButton>
     </div>
   </div>;
@@ -104,6 +106,7 @@ export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope
   readonly disabled: boolean;
   readonly onEdit: EditSpeed;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState<SpeedDraft>();
   const [ratePreview, setRatePreview] = useState<{ version: string; rate: number }>();
   const [draggingCurve, setDraggingCurve] = useState(false);
@@ -141,22 +144,22 @@ export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope
     draft={draftCurve} draftTime={draftTime} setDraft={setDraftCurve}
     onDragChange={setDraggingCurve}/>;
   const plain = curve?.points.length === 2 && equalSpeed(curve.points[0]!.rate, curve.points[1]!.rate);
-  return <Section title="变速">
+  return <Section title={t("inspector.speed.section")}>
     {value !== undefined && <>
-      <RangeField key={version} label="倍率" unit="×" value={previewRate ?? Math.abs(rateNumber(value))} range={rateRange}
+      <RangeField key={version} label={t("inspector.speed.rate")} unit="×" value={previewRate ?? Math.abs(rateNumber(value))} range={rateRange}
         step={0.01} slider={{ origin: 1 }} logarithmic disabled={rateDisabled}
         onPreview={speed => setRatePreview(speed === undefined ? undefined : { version, rate: speed })}
         onCommit={speed => {
           setRatePreview(undefined);
           if (speed !== Math.abs(rateNumber(value))) setDraftRate(speedRate(speed, Math.sign(value.numerator)));
         }}/>
-      {canReverse && <Row label="倒放">
-        <Toggle label="倒放" disabled={rateDisabled} checked={value.numerator < 0}
+      {canReverse && <Row label={t("inspector.speed.reverse")}>
+        <Toggle label={t("inspector.speed.reverse")} disabled={rateDisabled} checked={value.numerator < 0}
           onChange={reverse => setDraftRate({ numerator: (reverse ? -1 : 1) * Math.abs(value.numerator),
             denominator: value.denominator })}/>
       </Row>}
     </>}
-    {curveEditor !== undefined && (rate === undefined ? curveEditor : <Section title="曲线" defaultOpen={!plain} nested>{curveEditor}</Section>)}
+    {curveEditor !== undefined && (rate === undefined ? curveEditor : <Section title={t("inspector.speed.curve")} defaultOpen={!plain} nested>{curveEditor}</Section>)}
     <SpeedProposal edit={edit} duration={displayDuration} dragging={draggingCurve || previewRate !== undefined}
       disabled={disabled} onEdit={onEdit} onCancel={() => setDraft(undefined)}/>
   </Section>;
@@ -186,6 +189,7 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
   readonly setDraft: (points: readonly NleStudioSpeedPoint[] | undefined) => void;
   readonly onDragChange: (dragging: boolean) => void;
 }) {
+  const t = useNleT();
   const [selected, setSelected] = useState(0);
   const [dragMaximum, setDragMaximum] = useState<number>();
   const cancelDrag = useRef<() => void>(undefined);
@@ -304,7 +308,7 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
   return <>
     <div className="nle-inspector-control-block nle-curve-plot">
       <div className="nle-inspector-control-actions">
-        <IconButton label="在播放头添加控制点" disabled={addition === undefined || dragMaximum !== undefined}
+        <IconButton label={t("inspector.speed.addAtPlayhead")} disabled={addition === undefined || dragMaximum !== undefined}
           onClick={() => {
             if (addition === undefined) return;
             const index = points.findIndex(point => compareExactTemporalValues(point.source, addition.source) > 0);
@@ -312,16 +316,16 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
             setDraft([...points.slice(0, index), addition, ...points.slice(index)]);
             setSelected(index);
           }}><Plus size={14}/></IconButton>
-        <IconButton label="删除选中的曲线点" disabled={disabled || dragMaximum !== undefined || chosen === 0 || chosen === last}
+        <IconButton label={t("inspector.curve.deletePoint")} disabled={disabled || dragMaximum !== undefined || chosen === 0 || chosen === last}
           onClick={() => { setDraft(points.filter((_, index) => index !== chosen)); setSelected(chosen - 1); }}>
           <Trash2 size={14}/></IconButton>
-        <IconButton label="恢复 1×" disabled={disabled || dragMaximum !== undefined || !canReset}
+        <IconButton label={t("inspector.speed.reset1x")} disabled={disabled || dragMaximum !== undefined || !canReset}
           onClick={() => {
             setDraft([points[0]!, points[last]!].map(({ source }) => ({ source, rate: normalRate })));
             setSelected(0);
           }}><RotateCcw size={14}/></IconButton>
       </div>
-      <div className="nle-curve-graph" role="group" aria-label="源时间与倍率">
+      <div className="nle-curve-graph" role="group" aria-label={t("inspector.speed.graphAria")}>
         <div ref={axes} className="nle-curve-area" data-editable={!disabled} onPointerDown={event => startDrag(event)}>
           <svg className="nle-curve-lines" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
             <CurveGrid/>
@@ -331,16 +335,20 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
           <span className="nle-speed-reference-label" style={{ top: `${atNormalSpeed * 100}%` }} aria-hidden="true">1×</span>
           {nodes.map(({ x, y }, index) => <button key={index} type="button" className="nle-curve-point"
             style={{ left: `${x * 100}%`, top: `${y * 100}%` }} aria-pressed={index === chosen} disabled={disabled}
-            aria-label={`控制点 ${index + 1}，源 ${format.display(seconds(points[index]!.source), 3)} s，${format.display(rateNumber(points[index]!.rate), 4)}×`}
+            aria-label={t("inspector.speed.pointAria", {
+              index: index + 1,
+              source: format.display(seconds(points[index]!.source), 3),
+              rate: format.display(rateNumber(points[index]!.rate), 4),
+            })}
             onClick={() => setSelected(index)} onPointerDown={event => startDrag(event, index)}/>)}
         </div>
       </div>
       <div className="nle-curve-axis"><span>{format.display(seconds(points[0]!.source), 3)} s</span>
-        <span>源时间</span><span>{format.display(seconds(points[last]!.source), 3)} s</span></div>
+        <span>{t("inspector.speed.sourceTime")}</span><span>{format.display(seconds(points[last]!.source), 3)} s</span></div>
     </div>
-    <Row label="控制点">
+    <Row label={t("inspector.speed.point")}>
       <span className="nle-speed-anchor">{format.display(seconds(current.source), 3)} s</span>
-      <NumberField key={`${version}:${anchorKey(current.source)}`} label="控制点倍率" unit="×" value={rateNumber(current.rate)}
+      <NumberField key={`${version}:${anchorKey(current.source)}`} label={t("inspector.speed.pointRate")} unit="×" value={rateNumber(current.rate)}
         min={rateRange.minimum} max={rateRange.maximum} step={0.01} disabled={disabled || dragMaximum !== undefined} onCommit={speed => setDraft(points.map((point, index) =>
           index === chosen ? { ...point, rate: speedRate(speed) } : point))}/>
     </Row>

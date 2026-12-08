@@ -1,11 +1,10 @@
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useRef, useState } from "react";
-import { Coins, ExternalLink, LogIn, LogOut, RefreshCw, Settings, User } from "lucide-react";
+import { Coins, ExternalLink, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   beginAccountLogin,
   cancelAccountLogin,
   completeAccountLogin,
-  logoutAccount,
   refreshAccount,
   renameProjectManifest,
   shouldInterceptLinkClick,
@@ -15,6 +14,8 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
+import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
+import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
 
 export type TopbarWorkspaceProps = {
@@ -29,13 +30,11 @@ export type TopbarProps = {
   readonly surface: "home" | "workspace" | "settings";
   readonly variant?: "floating" | "solid";
   readonly themeSetting: ApplicationTheme;
-  readonly locale: string;
   readonly capabilities: ApplicationCapabilities;
   readonly account: ApplicationAccountProjection;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh?: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
   readonly workspace?: TopbarWorkspaceProps;
 };
 
@@ -44,42 +43,51 @@ function formatCredits(value: number | undefined, locale: string): string | unde
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
 }
 
-function accountSummary(account: ApplicationAccountProjection): {
+function accountSummary(
+  account: ApplicationAccountProjection,
+  t: (key: StudioMessageKey) => string,
+): {
   readonly signedIn: boolean;
   readonly initial: string;
   readonly title: string;
-  readonly subtitleZh: string;
-  readonly subtitleEn: string;
+  readonly subtitle: string;
 } {
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
-  const title = signedIn ? (account.profile?.name?.trim() || "Hypit 账号") : "Hypit";
+  const title = signedIn ? (account.profile?.name?.trim() || t("account.defaultName")) : "Hypit";
   const initial = (title.match(/[A-Za-z0-9\u4e00-\u9fff]/u)?.[0] ?? "H").toUpperCase();
   if (signedIn) {
-    const email = account.profile?.email;
     return {
       signedIn: true,
       initial,
       title,
-      subtitleZh: email ?? "已登录 Hypit 账号",
-      subtitleEn: email ?? "Signed in to Hypit",
+      subtitle: account.profile?.email ?? t("account.signedInSubtitle"),
     };
   }
   if (account.status === "reconnect") {
-    return { signedIn: false, initial: "H", title: "Hypit", subtitleZh: "登录已过期，请重新登录", subtitleEn: "Session expired" };
+    return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.sessionExpired") };
   }
-  return { signedIn: false, initial: "H", title: "Hypit", subtitleZh: "未登录（可自由编辑本地项目）", subtitleEn: "Not signed in (local editing ready)" };
+  return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.signedOutSubtitle") };
 }
 
 export function Topbar(props: TopbarProps) {
-  const en = /^en(?:-|$)/i.test(props.locale);
-  const tr = (zh: string, enText: string) => (en ? enText : zh);
-  const summary = accountSummary(props.account);
-  const creditsLabel = formatCredits(props.account.balance?.credits, props.locale);
+  const { locale, t } = useI18n();
+  const summary = accountSummary(props.account, t);
+  const creditsLabel = formatCredits(props.account.balance?.credits, locale);
   const pendingLogin = props.account.pendingLogin;
   const variant = props.variant ?? "solid";
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [prefersDark, setPrefersDark] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
+  );
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => setPrefersDark(media.matches);
+    media.addEventListener("change", listener);
+    return () => media.removeEventListener("change", listener);
+  }, []);
+  const resolvedDark = props.themeSetting === "dark" || (props.themeSetting === "system" && prefersDark);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const rawAvatarUrl = props.account.profile?.avatarUrl;
@@ -212,24 +220,10 @@ export function Topbar(props: TopbarProps) {
     }
   };
 
-  const handleLogout = async () => {
-    if (authBusy) return;
-    setAuthBusy(true);
-    setAuthError("");
-    try {
-      await logoutAccount();
-      props.onRefresh?.();
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
   const tabs: readonly { readonly id: WorkspaceMode; readonly label: string }[] = [
-    { id: "canvas", label: tr("画布", "Canvas") },
-    { id: "timeline", label: tr("时间线", "Timeline") },
-    { id: "comments", label: tr("评论", "Comments") },
+    { id: "canvas", label: t("nav.mode.canvas") },
+    { id: "timeline", label: t("nav.mode.timeline") },
+    { id: "comments", label: t("nav.mode.comments") },
   ];
 
   return (
@@ -239,8 +233,8 @@ export function Topbar(props: TopbarProps) {
           <a
             className="studio-brand-link"
             href="/new-tab"
-            aria-label={tr("返回首页", "Back to Home")}
-            title={tr("返回首页", "Back to Home")}
+            aria-label={t("nav.home")}
+            title={t("nav.home")}
             onClick={(event) => {
               if (!shouldInterceptLinkClick(event)) return;
               event.preventDefault();
@@ -256,7 +250,7 @@ export function Topbar(props: TopbarProps) {
                 ref={renameInputRef}
                 type="text"
                 className="studio-project-title-input"
-                aria-label={tr("重命名项目", "Rename project")}
+                aria-label={t("nav.renameProject")}
                 value={renameDraft}
                 disabled={renameBusy}
                 onChange={(event) => setRenameDraft(event.target.value)}
@@ -277,8 +271,8 @@ export function Topbar(props: TopbarProps) {
                 type="button"
                 className="studio-project-title"
                 disabled={renameBusy}
-                title={tr(`${workspace.projectName}（点击重命名）`, `${workspace.projectName} (click to rename)`)}
-                aria-label={tr(`项目名称：${workspace.projectName}，点击重命名`, `Project name: ${workspace.projectName}, click to rename`)}
+                title={t("nav.renameProjectTitle", { name: workspace.projectName })}
+                aria-label={t("nav.renameProjectAria", { name: workspace.projectName })}
                 onClick={startRename}
               >
                 <span className="studio-project-title-text">{workspace.projectName}</span>
@@ -287,13 +281,13 @@ export function Topbar(props: TopbarProps) {
           )}
 
           {props.surface === "settings" && (
-            <span className="studio-topbar-crumb">{tr("设置", "Settings")}</span>
+            <span className="studio-topbar-crumb">{t("nav.settings")}</span>
           )}
         </div>
 
         <div className="studio-topbar-center">
           {props.surface === "workspace" && workspace && (
-            <nav className="studio-mode-tabs" aria-label={tr("工作空间模式", "Workspace modes")}>
+            <nav className="studio-mode-tabs" aria-label={t("nav.modesAria")}>
               {tabs.map((tab) => {
                 const href = `/projects/${encodeURIComponent(workspace.projectId)}/${tab.id}`;
                 return (
@@ -317,12 +311,24 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
+          <LanguageMenu variant="icon" />
+
+          <button
+            type="button"
+            className="studio-chrome-btn"
+            aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+            title={resolvedDark ? t("theme.light") : t("theme.dark")}
+            onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
+          >
+            {resolvedDark ? <Sun size={15} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={15} strokeWidth={1.75} aria-hidden="true" />}
+          </button>
+
           <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
             {props.surface === "workspace" ? (
               <Popover.Trigger
                 className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
-                aria-label={tr("账号与设置", "Account & Settings")}
-                title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+                aria-label={t("account.label")}
+                title={summary.signedIn ? summary.title : t("account.label")}
               >
                 {avatarUrl ? (
                   <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
@@ -335,8 +341,8 @@ export function Topbar(props: TopbarProps) {
             ) : (
               <Popover.Trigger
                 className={`studio-account-pill${summary.signedIn ? " is-connected" : ""}`}
-                aria-label={tr("账号与设置", "Account & Settings")}
-                title={summary.signedIn ? `${summary.title} · ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
+                aria-label={t("account.label")}
+                title={summary.signedIn ? summary.title : t("account.label")}
               >
                 <span className={`studio-avatar-dot${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
                   {avatarUrl ? (
@@ -348,14 +354,14 @@ export function Topbar(props: TopbarProps) {
                   )}
                 </span>
                 <span className="studio-account-pill-name">
-                  {summary.signedIn ? summary.title : tr("登录", "Sign in")}
+                  {summary.signedIn ? summary.title : t("account.signInShort")}
                 </span>
               </Popover.Trigger>
             )}
 
             <Popover.Portal>
               <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
-                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={tr("账号与设置", "Account & Settings")}>
+                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={t("account.label")}>
                   <div className="studio-account-identity">
                     <div className="studio-account-header">
                       <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
@@ -365,14 +371,14 @@ export function Topbar(props: TopbarProps) {
                       </span>
                       <div className="studio-account-meta">
                         <strong>{summary.title}</strong>
-                        <small>{en ? summary.subtitleEn : summary.subtitleZh}</small>
+                        <small>{summary.subtitle}</small>
                       </div>
                       <button
                         type="button"
                         className="icon-button"
                         disabled={refreshingAccount}
-                        aria-label={tr("刷新账号状态", "Refresh account status")}
-                        title={tr("刷新", "Refresh")}
+                        aria-label={t("account.refreshAria")}
+                        title={t("account.refresh")}
                         onClick={() => void handleRefreshAccount()}
                       >
                         <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
@@ -382,16 +388,14 @@ export function Topbar(props: TopbarProps) {
                     {summary.signedIn && creditsLabel !== undefined && (
                       <div className="studio-account-balance">
                         <Coins size={13} aria-hidden="true" />
-                        <span>{tr("积分余额", "Credits")}</span>
+                        <span>{t("account.credits")}</span>
                         <strong>{creditsLabel}</strong>
                       </div>
                     )}
 
                     {!summary.signedIn && !pendingLogin && (
                       <div className="studio-account-auth-box">
-                        <p className="studio-account-hint">
-                          {tr("登录 Hypit 账号以启用 AI 生成与云端积分抵扣；本地剪辑无需登录。", "Sign in to Hypit for AI generation and credit billing; local editing works offline.")}
-                        </p>
+                        <p className="studio-account-hint">{t("account.signInHint")}</p>
                         <button
                           type="button"
                           className="studio-btn-primary studio-account-cta"
@@ -399,16 +403,14 @@ export function Topbar(props: TopbarProps) {
                           onClick={() => void handleStartLogin()}
                         >
                           <LogIn size={13} strokeWidth={1.8} />
-                          <span>{authBusy ? tr("正在打开登录页…", "Opening sign-in…") : tr("登录 Hypit 账号", "Sign in to Hypit")}</span>
+                          <span>{authBusy ? t("account.openingSignIn") : t("account.signInButton")}</span>
                         </button>
                       </div>
                     )}
 
                     {pendingLogin && (
                       <div className="studio-account-auth-box">
-                        <p className="studio-account-hint">
-                          {tr("请在浏览器新标签页中完成 Hypit 授权，授权后将自动同步。", "Complete authorization in the opened browser tab; status updates automatically.")}
-                        </p>
+                        <p className="studio-account-hint">{t("account.pendingHint")}</p>
                         <div className="studio-account-pending-actions">
                           <a
                             className="studio-btn-secondary"
@@ -417,14 +419,14 @@ export function Topbar(props: TopbarProps) {
                             rel="noopener noreferrer"
                           >
                             <ExternalLink size={12} />
-                            <span>{tr("重新打开授权页", "Open auth page")}</span>
+                            <span>{t("account.openAuthPage")}</span>
                           </a>
                           <button type="button" className="studio-btn-secondary" disabled={authBusy} onClick={() => void handleCancelLogin()}>
-                            {tr("取消", "Cancel")}
+                            {t("account.cancel")}
                           </button>
                         </div>
                         <button type="button" className="studio-text-link" onClick={() => setShowManual((v) => !v)}>
-                          {showManual ? tr("隐藏手动授权码", "Hide manual code") : tr("无法自动回调？手动粘贴 code#state", "Paste code#state manually")}
+                          {showManual ? t("account.hideManualCode") : t("account.showManualCode")}
                         </button>
                         {showManual && (
                           <form className="studio-account-manual" onSubmit={(e) => void handleSubmitManualCode(e)}>
@@ -435,7 +437,7 @@ export function Topbar(props: TopbarProps) {
                               disabled={authBusy}
                             />
                             <button type="submit" className="studio-btn-primary" disabled={authBusy || !manualCode.trim()}>
-                              {tr("提交", "Submit")}
+                              {t("account.submit")}
                             </button>
                           </form>
                         )}
@@ -443,46 +445,6 @@ export function Topbar(props: TopbarProps) {
                     )}
 
                     {authError && <p className="studio-field-error">{authError}</p>}
-                  </div>
-
-                  {summary.signedIn && (
-                    <button
-                      type="button"
-                      className="dropdown-item"
-                      disabled={authBusy}
-                      onClick={() => void handleLogout()}
-                    >
-                      <LogOut size={13} strokeWidth={1.65} />
-                      <span>{tr("退出 Hypit 账号", "Sign out")}</span>
-                    </button>
-                  )}
-
-                  <div className="dropdown-separator" aria-hidden="true" />
-
-                  <div className="studio-account-preferences">
-                    <div className="studio-account-row">
-                      <span>{tr("外观", "Appearance")}</span>
-                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("外观", "Appearance")}>
-                        {(["light", "dark", "system"] as const).map((choice) => (
-                          <button
-                            key={choice}
-                            type="button"
-                            aria-pressed={props.themeSetting === choice}
-                            onClick={() => props.onSetTheme(choice)}
-                          >
-                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "Auto")}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="studio-account-row">
-                      <span>{tr("语言", "Language")}</span>
-                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("语言", "Language")}>
-                        <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
-                        <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>EN</button>
-                      </div>
-                    </div>
                   </div>
 
                   <div className="dropdown-separator" aria-hidden="true" />
@@ -498,7 +460,7 @@ export function Topbar(props: TopbarProps) {
                     }}
                   >
                     <Settings size={13} strokeWidth={1.65} />
-                    <span>{tr("全部设置…", "All settings…")}</span>
+                    <span>{t("nav.settings")}</span>
                   </a>
                 </Popover.Popup>
               </Popover.Positioner>
@@ -509,7 +471,7 @@ export function Topbar(props: TopbarProps) {
 
       <Notice
         message={renameError}
-        closeLabel={tr("关闭错误提示", "Dismiss error")}
+        closeLabel={t("nav.dismissError")}
         onClose={() => setRenameError(undefined)}
       />
     </>

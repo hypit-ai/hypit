@@ -15,38 +15,42 @@ import {
   type ApplicationProjection,
   type ApplicationTheme,
 } from "./api.js";
+import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
+import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
-  readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
 };
 
-const providerDefaults: Record<ApplicationByokProvider, { readonly label: string; readonly baseUrl: string }> = {
+type ProviderDefault =
+  | { readonly label: string; readonly labelKey?: undefined; readonly baseUrl: string }
+  | { readonly label?: undefined; readonly labelKey: StudioMessageKey; readonly baseUrl: string };
+
+const providerDefaults: Record<ApplicationByokProvider, ProviderDefault> = {
   hypihub: { label: "HypiHub API Key", baseUrl: "https://hypit.ai" },
   "openai-compatible": { label: "OpenAI Compatible", baseUrl: "https://api.openai.com/v1" },
   fal: { label: "fal.ai", baseUrl: "https://queue.fal.run" },
   replicate: { label: "Replicate", baseUrl: "https://api.replicate.com/v1" },
-  custom: { label: "Custom Endpoint", baseUrl: "https://api.example.com/v1" },
+  custom: { labelKey: "settings.byok.providerCustomEndpoint", baseUrl: "https://api.example.com/v1" },
 };
 
 export function SettingsPage(props: SettingsPageProps) {
-  const en = /^en(?:-|$)/i.test(props.locale);
-  const tr = (zh: string, enText: string) => (en ? enText : zh);
+  const { locale, t, plural } = useI18n();
   const { settings, capabilities, execution, account, byok } = props.app;
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
   const creditsLabel = account.balance?.credits !== undefined
-    ? new Intl.NumberFormat(props.locale, { maximumFractionDigits: 2 }).format(account.balance.credits)
+    ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(account.balance.credits)
     : undefined;
+  const activeByokCount = byok.filter((item) => item.enabled).length;
 
   const [projectsDir, setProjectsDir] = useState(settings.defaultProjectsDir);
   const [savingDir, setSavingDir] = useState(false);
-  const [savedNotice, setSavedNotice] = useState("");
+  const [savedDir, setSavedDir] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const [authBusy, setAuthBusy] = useState(false);
@@ -63,10 +67,15 @@ export function SettingsPage(props: SettingsPageProps) {
   const [byokBusy, setByokBusy] = useState(false);
   const [byokError, setByokError] = useState("");
 
+  const resolveProviderLabel = (provider: ApplicationByokProvider): string => {
+    const def = providerDefaults[provider];
+    return def.labelKey !== undefined ? t(def.labelKey) : def.label;
+  };
+
   const openNewByok = () => {
     setEditingRule(undefined);
     setByokProvider("hypihub");
-    setByokLabel(providerDefaults.hypihub.label);
+    setByokLabel(resolveProviderLabel("hypihub"));
     setByokBaseUrl(providerDefaults.hypihub.baseUrl);
     setByokModelsText("");
     setByokApiKey("");
@@ -132,11 +141,11 @@ export function SettingsPage(props: SettingsPageProps) {
   const saveProjectsDir = async (event: React.FormEvent) => {
     event.preventDefault();
     setSavingDir(true);
-    setSavedNotice("");
+    setSavedDir(false);
     try {
       await updateSettings({ defaultProjectsDir: projectsDir.trim() });
       props.onRefresh();
-      setSavedNotice(tr("已保存", "Saved"));
+      setSavedDir(true);
     } finally {
       setSavingDir(false);
     }
@@ -180,19 +189,17 @@ export function SettingsPage(props: SettingsPageProps) {
         surface="settings"
         variant="solid"
         themeSetting={settings.theme}
-        locale={props.locale}
         capabilities={capabilities}
         account={account}
         onNavigate={props.onNavigate}
         onRefresh={props.onRefresh}
         onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
       />
 
       <main className="settings-main">
         <section className="settings-group">
           <div className="settings-group-head">
-            <h2>{tr("Hypit 账号", "Hypit Account")}</h2>
+            <h2>{t("settings.account.heading")}</h2>
             <button
               type="button"
               className="studio-btn-secondary"
@@ -207,16 +214,20 @@ export function SettingsPage(props: SettingsPageProps) {
               }}
             >
               <RefreshCw size={13} className={authBusy ? "spin" : undefined} />
-              <span>{tr("刷新", "Refresh")}</span>
+              <span>{t("account.refresh")}</span>
             </button>
           </div>
           <div className="settings-row">
             <div>
-              <strong>{signedIn ? (account.profile?.name ?? tr("已登录 Hypit 账号", "Signed in to Hypit")) : tr("未登录", "Not signed in")}</strong>
+              <strong>
+                {signedIn
+                  ? (account.profile?.name ?? t("account.signedInSubtitle"))
+                  : t("settings.account.notSignedIn")}
+              </strong>
               <p>
                 {signedIn
-                  ? (account.profile?.email ?? tr("默认 AI 生成通道会自动复用你的 Hypit 系统账号身份。", "Default AI generation automatically reuses your Hypit account identity."))
-                  : tr("本地剪辑与画布编排无需登录；登录 Hypit 账号后即可调用官方 AI 生成通道并查看免费额度与积分余额。", "Local editing works without signing in. Sign in to Hypit for AI generation, free allowances, and balance.")}
+                  ? (account.profile?.email ?? t("settings.account.signedInDescription"))
+                  : t("settings.account.signedOutDescription")}
               </p>
             </div>
             <div className="settings-row-actions">
@@ -241,7 +252,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   }}
                 >
                   <LogOut size={13} />
-                  <span>{tr("退出登录", "Sign out")}</span>
+                  <span>{t("settings.account.signOut")}</span>
                 </button>
               ) : (
                 <button
@@ -251,7 +262,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   onClick={() => void handleLogin()}
                 >
                   <LogIn size={13} />
-                  <span>{tr("登录 Hypit 账号", "Sign in to Hypit")}</span>
+                  <span>{t("account.signInButton")}</span>
                 </button>
               )}
             </div>
@@ -260,8 +271,8 @@ export function SettingsPage(props: SettingsPageProps) {
           {account.pendingLogin && (
             <div className="settings-row settings-row--stack">
               <div>
-                <strong>{tr("等待浏览器完成授权…", "Waiting for browser authorization…")}</strong>
-                <p>{tr("如未自动弹出或处于无头环境，可重新打开链接或粘贴页面给出的 code#state。", "Re-open the link or paste code#state from the hosted callback page.")}</p>
+                <strong>{t("settings.account.pendingTitle")}</strong>
+                <p>{t("settings.account.pendingDescription")}</p>
               </div>
               <div className="settings-inline-form">
                 <a
@@ -271,7 +282,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   rel="noopener noreferrer"
                 >
                   <ExternalLink size={12} />
-                  <span>{tr("打开授权页", "Open auth page")}</span>
+                  <span>{t("account.openAuthPage")}</span>
                 </a>
                 <form className="settings-inline-form" style={{ flex: 1 }} onSubmit={(e) => void handleCompleteManual(e)}>
                   <input
@@ -281,7 +292,7 @@ export function SettingsPage(props: SettingsPageProps) {
                     disabled={authBusy}
                   />
                   <button type="submit" className="studio-btn-primary" disabled={authBusy || !manualCode.trim()}>
-                    {tr("提交", "Submit")}
+                    {t("account.submit")}
                   </button>
                 </form>
                 <button
@@ -295,7 +306,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       .finally(() => setAuthBusy(false));
                   }}
                 >
-                  {tr("取消", "Cancel")}
+                  {t("account.cancel")}
                 </button>
               </div>
             </div>
@@ -305,26 +316,24 @@ export function SettingsPage(props: SettingsPageProps) {
 
         <section className="settings-group">
           <div className="settings-group-head">
-            <h2>{tr("自定义供应商（BYOK 显式接管）", "Custom Providers (Explicit BYOK Override)")}</h2>
+            <h2>{t("settings.byok.heading")}</h2>
             <button type="button" className="studio-btn-secondary" onClick={openNewByok}>
               <Plus size={13} />
-              <span>{tr("添加接管规则", "Add override")}</span>
+              <span>{t("settings.byok.addOverride")}</span>
             </button>
           </div>
           <div className="settings-row">
             <div>
-              <strong>{tr("默认执行所有权：Hypit 官方通道", "Default execution ownership: Hypit")}</strong>
-              <p>
-                {tr(
-                  "所有 AI 模型默认由 Hypit 负责调度并复用你的 Hypit 账号；添加并启用下方 BYOK 规则后，仅命中的模型显式切换为你的外部供应商与 API Key，不影响系统账号。",
-                  "All AI generation routes through Hypit by default using your Hypit account. Enabled BYOK rules explicitly override matching models with your own provider key without altering system identity.",
-                )}
-              </p>
+              <strong>{t("settings.byok.defaultOwnershipTitle")}</strong>
+              <p>{t("settings.byok.defaultOwnershipDescription")}</p>
             </div>
-            <span className="settings-status-tag" data-ok={byok.some((item) => item.enabled) ? "true" : undefined}>
-              {byok.some((item) => item.enabled)
-                ? tr(`${byok.filter((item) => item.enabled).length} 条生效`, `${byok.filter((item) => item.enabled).length} active`)
-                : tr("默认通道", "Default")}
+            <span className="settings-status-tag" data-ok={activeByokCount > 0 ? "true" : undefined}>
+              {activeByokCount > 0
+                ? plural(activeByokCount, {
+                    one: t("settings.byok.activeCountOne", { count: activeByokCount }),
+                    other: t("settings.byok.activeCount", { count: activeByokCount }),
+                  })
+                : t("settings.byok.defaultChannel")}
             </span>
           </div>
 
@@ -337,7 +346,9 @@ export function SettingsPage(props: SettingsPageProps) {
                 </strong>
                 <p>
                   {rule.provider} · {rule.baseUrl}
-                  {rule.models.length > 0 ? ` · ${rule.models.join(", ")}` : tr(" · 匹配全部支持模型", " · All matching models")}
+                  {rule.models.length > 0
+                    ? ` · ${rule.models.join(", ")}`
+                    : ` · ${t("settings.byok.allMatchingModels")}`}
                 </p>
               </div>
               <div className="settings-row-actions">
@@ -347,19 +358,19 @@ export function SettingsPage(props: SettingsPageProps) {
                   onClick={() => openEditByok(rule)}
                 >
                   <KeyRound size={12} />
-                  <span>{tr("编辑", "Edit")}</span>
+                  <span>{t("common.edit")}</span>
                 </button>
                 <button
                   type="button"
                   className="studio-btn-secondary"
                   onClick={() => void toggleByok(rule)}
                 >
-                  {rule.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled")}
+                  {rule.enabled ? t("settings.byok.enabled") : t("settings.byok.disabled")}
                 </button>
                 <button
                   type="button"
                   className="studio-chrome-btn"
-                  aria-label={tr("删除规则", "Delete rule")}
+                  aria-label={t("settings.byok.deleteRule")}
                   onClick={() => void deleteByok(rule.id)}
                 >
                   <Trash2 size={13} />
@@ -370,11 +381,11 @@ export function SettingsPage(props: SettingsPageProps) {
         </section>
 
         <section className="settings-group">
-          <h2>{tr("外观与语言", "Appearance & Language")}</h2>
+          <h2>{t("settings.appearance.heading")}</h2>
           <div className="settings-row">
             <div>
-              <strong>{tr("主题", "Theme")}</strong>
-              <p>{tr("自动同步至所有打开的首页与工作台。", "Synced across Home and every open workspace.")}</p>
+              <strong>{t("settings.theme.title")}</strong>
+              <p>{t("settings.theme.description")}</p>
             </div>
             <div className="studio-segmented">
               {(["light", "dark", "system"] as const).map((choice) => (
@@ -384,7 +395,7 @@ export function SettingsPage(props: SettingsPageProps) {
                   aria-pressed={settings.theme === choice}
                   onClick={() => props.onSetTheme(choice)}
                 >
-                  {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("跟随系统", "System")}
+                  {choice === "light" ? t("theme.light") : choice === "dark" ? t("theme.dark") : t("theme.system")}
                 </button>
               ))}
             </div>
@@ -392,30 +403,33 @@ export function SettingsPage(props: SettingsPageProps) {
 
           <div className="settings-row">
             <div>
-              <strong>{tr("界面语言", "Language")}</strong>
-              <p>{tr("应用至顶栏、首页、画布与时间线。", "Applied to Topbar, Home, Canvas and Timeline.")}</p>
+              <strong>{t("settings.language.title")}</strong>
+              <p>{t("settings.language.description")}</p>
             </div>
-            <div className="studio-segmented">
-              <button type="button" aria-pressed={!en} onClick={() => props.onSetLocale("zh-CN")}>简体中文</button>
-              <button type="button" aria-pressed={en} onClick={() => props.onSetLocale("en")}>English</button>
-            </div>
+            <LanguageMenu variant="button" />
           </div>
         </section>
 
         {capabilities.localFilesystem && (
           <section className="settings-group">
-            <h2>{tr("本地项目目录", "Local Projects")}</h2>
+            <h2>{t("settings.localProjects.heading")}</h2>
             <form className="settings-row settings-row--stack" onSubmit={(e) => void saveProjectsDir(e)}>
               <div>
-                <strong>{tr("默认新建目录", "Default parent directory")}</strong>
-                <p>{tr("在首页点击「新建项目」时默认创建的父级文件夹。", "Parent folder used when creating new projects from Home.")}</p>
+                <strong>{t("settings.localProjects.defaultDirTitle")}</strong>
+                <p>{t("settings.localProjects.defaultDirDescription")}</p>
               </div>
               <div className="settings-inline-form">
-                <input value={projectsDir} onChange={(e) => setProjectsDir(e.target.value)} />
+                <input
+                  value={projectsDir}
+                  onChange={(e) => {
+                    setProjectsDir(e.target.value);
+                    setSavedDir(false);
+                  }}
+                />
                 <button type="submit" className="studio-btn-primary" disabled={savingDir}>
-                  {tr("保存", "Save")}
+                  {t("common.save")}
                 </button>
-                {savedNotice && <span className="studio-muted">{savedNotice}</span>}
+                {savedDir && <span className="studio-muted">{t("settings.localProjects.saved")}</span>}
               </div>
             </form>
           </section>
@@ -423,7 +437,7 @@ export function SettingsPage(props: SettingsPageProps) {
 
         <section className="settings-group">
           <div className="settings-group-head">
-            <h2>{tr("引擎与执行环境", "Engine & Execution")}</h2>
+            <h2>{t("settings.execution.heading")}</h2>
             <button
               type="button"
               className="studio-btn-secondary"
@@ -436,15 +450,19 @@ export function SettingsPage(props: SettingsPageProps) {
               }}
             >
               <RefreshCw size={13} className={refreshing ? "spin" : undefined} />
-              <span>{tr("刷新状态", "Refresh")}</span>
+              <span>{t("settings.execution.refresh")}</span>
             </button>
           </div>
           <div className="settings-row">
             <div>
-              <strong>{tr("当前引擎", "Active Engine")}</strong>
-              <p>{capabilities.deployment === "remote" ? tr("云端隔离沙箱后端", "Remote isolated sandbox backend") : tr("本机统一单进程 ApplicationHost", "Unified single local ApplicationHost engine")}</p>
+              <strong>{t("settings.execution.activeEngine")}</strong>
+              <p>
+                {capabilities.deployment === "remote"
+                  ? t("settings.execution.remoteBackend")
+                  : t("settings.execution.localBackend")}
+              </p>
             </div>
-            <span className="settings-status-tag" data-ok="true">{tr("在线", "Online")}</span>
+            <span className="settings-status-tag" data-ok="true">{t("settings.execution.online")}</span>
           </div>
           {execution.map((env) => (
             <div className="settings-row" key={env.id}>
@@ -453,7 +471,7 @@ export function SettingsPage(props: SettingsPageProps) {
                 <p>{env.id} / {env.kind}</p>
               </div>
               <span className="settings-status-tag" data-ok={env.online !== false ? "true" : undefined}>
-                {env.online !== false ? tr("就绪", "Ready") : tr("离线", "Offline")}
+                {env.online !== false ? t("settings.execution.ready") : t("settings.execution.offline")}
               </span>
             </div>
           ))}
@@ -462,19 +480,24 @@ export function SettingsPage(props: SettingsPageProps) {
 
       <StudioDialog
         open={byokOpen}
-        title={tr("BYOK 接管规则", "BYOK Override Rule")}
+        title={t("settings.byok.dialogTitle")}
         className="studio-modal"
         onOpenChange={(open) => { if (!byokBusy) setByokOpen(open); }}
       >
         <header className="studio-modal-header">
-          <h3>{editingRule ? tr("编辑 BYOK 接管规则", "Edit BYOK Override") : tr("添加 BYOK 接管规则", "Add BYOK Override")}</h3>
-          <button type="button" className="studio-chrome-btn" onClick={() => setByokOpen(false)} aria-label={tr("关闭", "Close")}>
+          <h3>{editingRule ? t("settings.byok.editTitle") : t("settings.byok.addTitle")}</h3>
+          <button
+            type="button"
+            className="studio-chrome-btn"
+            onClick={() => setByokOpen(false)}
+            aria-label={t("common.close")}
+          >
             <X size={15} />
           </button>
         </header>
         <form onSubmit={(e) => void submitByok(e)}>
           <label className="studio-field">
-            <span>{tr("供应商协议", "Provider")}</span>
+            <span>{t("settings.byok.providerLabel")}</span>
             <select
               value={byokProvider}
               disabled={byokBusy}
@@ -482,7 +505,7 @@ export function SettingsPage(props: SettingsPageProps) {
                 const next = e.target.value as ApplicationByokProvider;
                 setByokProvider(next);
                 if (!editingRule) {
-                  setByokLabel(providerDefaults[next].label);
+                  setByokLabel(resolveProviderLabel(next));
                   setByokBaseUrl(providerDefaults[next].baseUrl);
                 }
               }}
@@ -491,19 +514,19 @@ export function SettingsPage(props: SettingsPageProps) {
               <option value="openai-compatible">OpenAI Compatible</option>
               <option value="fal">fal.ai</option>
               <option value="replicate">Replicate</option>
-              <option value="custom">{tr("自定义协议", "Custom")}</option>
+              <option value="custom">{t("settings.byok.providerCustom")}</option>
             </select>
           </label>
           <label className="studio-field">
-            <span>{tr("规则名称", "Label")}</span>
+            <span>{t("settings.byok.labelField")}</span>
             <input value={byokLabel} disabled={byokBusy} onChange={(e) => setByokLabel(e.target.value)} required />
           </label>
           <label className="studio-field">
-            <span>Base URL</span>
+            <span>{t("settings.byok.baseUrlField")}</span>
             <input value={byokBaseUrl} disabled={byokBusy} onChange={(e) => setByokBaseUrl(e.target.value)} required />
           </label>
           <label className="studio-field">
-            <span>{tr("接管模型（逗号分隔，留空表示匹配全部）", "Target models (comma-separated, blank for all)")}</span>
+            <span>{t("settings.byok.modelsField")}</span>
             <input
               value={byokModelsText}
               disabled={byokBusy}
@@ -512,7 +535,7 @@ export function SettingsPage(props: SettingsPageProps) {
             />
           </label>
           <label className="studio-field">
-            <span>{editingRule?.hasApiKey ? tr("API Key（留空保持不变）", "API Key (leave blank to keep current)") : "API Key"}</span>
+            <span>{editingRule?.hasApiKey ? t("settings.byok.apiKeyKeepCurrent") : t("settings.byok.apiKeyLabel")}</span>
             <input
               type="password"
               value={byokApiKey}
@@ -524,10 +547,10 @@ export function SettingsPage(props: SettingsPageProps) {
           {byokError && <p className="studio-field-error">{byokError}</p>}
           <footer className="studio-modal-footer">
             <button type="button" className="studio-btn-secondary" disabled={byokBusy} onClick={() => setByokOpen(false)}>
-              {tr("取消", "Cancel")}
+              {t("common.cancel")}
             </button>
             <button type="submit" className="studio-btn-primary" disabled={byokBusy || !byokLabel.trim() || !byokBaseUrl.trim()}>
-              {tr("保存规则", "Save override")}
+              {t("settings.byok.saveOverride")}
             </button>
           </footer>
         </form>

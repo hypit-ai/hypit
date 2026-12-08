@@ -6,12 +6,13 @@ import {
 } from "lucide-react";
 import type { CanvasNode, CanvasPlacement, CanvasSelection } from "@hypit/canvas";
 import { followConnector, releaseConnector, type ConnectorSide } from "./connectorGlyph.js";
+import { useCanvasT } from "./i18n.js";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
 import { softEase, toolbarMotion } from "./motion.js";
 import { cardIcon, fieldLabel, MediaPreview, usePreview } from "./presentation.js";
 import { activePhases, type MediaCandidate, type RunEntries } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
-import { IconButton, t } from "./ui.js";
+import { IconButton } from "./ui.js";
 import { nodeTitle, type Catalog } from "./wiring.js";
 
 type CardData = {
@@ -53,10 +54,11 @@ export type ObjectCanvasNode = Node<CardData, "object">;
 export const ConnectorMenuContext = createContext<(id: string, side: ConnectorSide, x: number, y: number) => void>(() => {});
 
 function Connector({ id, side }: { id: string; side: ConnectorSide }) {
+  const t = useCanvasT();
   const open = useContext(ConnectorMenuContext);
   const down = useRef<{ x: number; y: number } | undefined>(undefined);
   const origin = side === "source";
-  const label = origin ? t("Connect an output", "连接下游") : t("Connect an input", "连接上游");
+  const label = origin ? t("node.connectOutput") : t("node.connectInput");
   return <Handle type={side} position={origin ? Position.Right : Position.Left} id={origin ? "out" : "in"}
     className={`graph-connector ${side}`} aria-label={label} title={label}>
     <span className="graph-connector-hitbox" data-connector-side={side}
@@ -77,6 +79,7 @@ function InlineTitle({ id, title, revision, busy, renaming, onStartRename, onSto
   id: string; title: string; revision: string; busy: boolean; renaming: boolean;
   onStartRename: () => void; onStopRename: () => void;
 }) {
+  const t = useCanvasT();
   const [draft, setDraft] = useState(title);
   const inputRef = useRef<HTMLInputElement>(null);
   const submitted = useRef(false);
@@ -101,7 +104,7 @@ function InlineTitle({ id, title, revision, busy, renaming, onStartRename, onSto
 
   if (renaming) {
     return <input ref={inputRef} className="graph-object-title-input nodrag nopan nowheel" value={draft}
-      aria-label={t("Rename node", "重命名节点")}
+      aria-label={t("node.renameInputAria")}
       onPointerDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()}
       onDoubleClick={event => event.stopPropagation()}
@@ -115,7 +118,7 @@ function InlineTitle({ id, title, revision, busy, renaming, onStartRename, onSto
       }}/>;
   }
 
-  return <span className="graph-object-title-btn" title={t("Double-click to rename", "双击重命名")}
+  return <span className="graph-object-title-btn" title={t("node.doubleClickRename")}
     onDoubleClick={event => { event.stopPropagation(); if (!busy) onStartRename(); }}>
     {title}
   </span>;
@@ -150,6 +153,7 @@ const generatingAudioBars = [
 ] as const;
 
 export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) {
+  const t = useCanvasT();
   const { node, catalog, files } = data;
   const Icon = cardIcon(node, catalog);
   const title = nodeTitle(node, catalog.models);
@@ -211,32 +215,32 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
         onStartRename={data.onStartRename} onStopRename={data.onStopRename}/>
       {!showToolbar && hasHistory && (files.length > 1 || data.backgroundRunning) && <span className="graph-object-header-badge">
         {data.backgroundRunning && <span className="history-live-dot" aria-hidden="true"/>}
-        {files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1}/${files.length}` : `${files.length}`) : t("Running", "生成中")}
+        {files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1}/${files.length}` : `${files.length}`) : t("phase.running")}
       </span>}
       {!showToolbar && !isRecipe && data.mediaSpec && <span className="graph-object-header-badge">{data.mediaSpec}</span>}
     </header>
 
-    <AnimatePresence>{showToolbar && <motion.div key="toolbar" className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("Node actions", "节点操作")}
+    <AnimatePresence>{showToolbar && <motion.div key="toolbar" className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("node.actionsAria")}
       {...toolbarMotion(reduced)}
       onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       {hasHistory && <div className="graph-node-history-pill">
-        {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("Previous result", "上一个结果")}
+        {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("history.previousResult")}
           disabled={data.busy} onClick={() => stepHistory(-1)}><ChevronLeft size={13}/></button>}
         <button type="button" className={`graph-node-tb-counter${data.historyOpen ? " active" : ""}`}
-          aria-pressed={data.historyOpen} aria-label={t("Generation history", "生成历史")}
+          aria-pressed={data.historyOpen} aria-label={t("history.generationHistory")}
           onClick={data.onToggleHistory}>
           {data.backgroundRunning ? <span className="history-live-dot" aria-hidden="true"/> : <History size={12}/>}
-          <span>{files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1} / ${files.length}` : `${files.length}`) : t("History", "历史")}</span>
+          <span>{files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1} / ${files.length}` : `${files.length}`) : t("history.short")}</span>
         </button>
-        {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("Next result", "下一个结果")}
+        {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("history.nextResult")}
           disabled={data.busy} onClick={() => stepHistory(1)}><ChevronRight size={13}/></button>}
       </div>}
-      {!isRecipe && data.onReplaceMedia && <button type="button" className="graph-node-tb-btn" title={t("Replace media", "替换素材")} aria-label={t("Replace media", "替换素材")}
+      {!isRecipe && data.onReplaceMedia && <button type="button" className="graph-node-tb-btn" title={t("node.replaceMedia")} aria-label={t("node.replaceMedia")}
         disabled={data.busy} onClick={data.onReplaceMedia}><ArrowLeftRight size={13}/></button>}
-      {resource && <button type="button" className="graph-node-tb-btn" title={t("Preview", "大图预览")} aria-label={t("Preview", "大图预览")}
+      {resource && <button type="button" className="graph-node-tb-btn" title={t("node.preview")} aria-label={t("node.preview")}
         onClick={data.onOpenLightbox}><Expand size={13}/></button>}
-      <button type="button" className="graph-node-tb-btn" title={t("More actions", "更多操作")} aria-label={t("More actions", "更多操作")}
+      <button type="button" className="graph-node-tb-btn" title={t("node.moreActions")} aria-label={t("node.moreActions")}
         onClick={event => {
           const rect = event.currentTarget.getBoundingClientRect();
           data.onOpenContextMenu(rect.left, rect.bottom + 6);
@@ -259,7 +263,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
       </div> : isMissing ? <div className={`canvas-card-missing${isAudio ? " is-audio" : ""}`}>
         <div className="canvas-card-missing-head">
           <FileWarning size={15} aria-hidden="true"/>
-          <strong>{data.mediaMissing ? t("Media missing", "素材缺失") : t("Preview unavailable", "预览不可用")}</strong>
+          <strong>{data.mediaMissing ? t("node.mediaMissing") : t("node.previewUnavailable")}</strong>
         </div>
         <p className="canvas-card-missing-detail" title={data.mediaMissing?.reason || error || data.mediaMissing?.name}>
           {data.mediaMissing?.reason || error || data.mediaMissing?.name}
@@ -289,11 +293,11 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
         </div>}
         <div className="canvas-card-status-pill">
           {PhaseIcon && <PhaseIcon size={13} className={!isQueued ? "spinning" : undefined} aria-hidden="true"/>}
-          <span>{data.awaiting ? t("Saving result…", "正在保存结果…") : run ? fieldLabel(run.phase) : t("Generating…", "生成中…")}</span>
+          <span>{data.awaiting ? t("node.savingResult") : run ? fieldLabel(run.phase) : t("node.generating")}</span>
           {progress && <span className="canvas-card-progress">{progress}</span>}
           {run !== undefined && !data.awaiting && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
-            aria-label={isQueued ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
-            title={isQueued ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
+            aria-label={isQueued ? t("run.cancelQueued") : t("run.stopGenerating")}
+            title={isQueued ? t("run.cancelQueued") : t("run.stopGenerating")}
             onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); data.onCancelRun?.(); }}>
             <Square size={10}/>
           </button>}
@@ -313,11 +317,11 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {issue && <p className="canvas-card-problem-reason" title={issue}>{issue}</p>}
         </div>
         <div className="canvas-card-problem-actions">
-          {data.onRetry && <IconButton label={isNeutralProblem ? t("Generate again", "重新生成") : t("Retry", "重试")} disabled={data.busy}
+          {data.onRetry && <IconButton label={isNeutralProblem ? t("node.generateAgain") : t("common.retry")} disabled={data.busy}
             onClick={event => { event.stopPropagation(); data.onRetry?.(); }}>
             <RotateCw size={14}/>
           </IconButton>}
-          {hasHistory && <IconButton label={t("History", "查看历史")} aria-pressed={data.historyOpen}
+          {hasHistory && <IconButton label={t("node.viewHistory")} aria-pressed={data.historyOpen}
             onClick={event => { event.stopPropagation(); data.onToggleHistory(); }}>
             <History size={14}/>
           </IconButton>}

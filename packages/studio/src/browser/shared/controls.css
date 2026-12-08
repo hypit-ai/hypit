@@ -65,8 +65,8 @@
 :where(:is(.button.ghost, .studio-btn-subtle):hover:not(:disabled)) { background: var(--hover); color: var(--text); }
 :where(.button.primary, .studio-btn-primary) { background: var(--action-primary-bg); color: var(--action-primary-ink); box-shadow: none; }
 :where(:is(.button.primary, .studio-btn-primary):hover:not(:disabled)) { background: var(--action-primary-hover); }
-:where(.button.neutral-primary) { background: var(--text); color: var(--bg); box-shadow: none; }
-:where(:is(.button.neutral-primary):hover:not(:disabled)) { opacity: .9; }
+:where(.button.neutral-primary) { background: var(--nle-control-active-bg, var(--text)); color: var(--nle-control-active-ink, var(--bg)); box-shadow: none; }
+:where(:is(.button.neutral-primary):hover:not(:disabled)) { background: color-mix(in srgb, var(--nle-control-active-bg, var(--text)) 88%, var(--bg)); }
 :where(.button.danger) { color: var(--error); background: var(--error-soft); box-shadow: none; }
 
 :where(.icon-button) {

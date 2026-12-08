@@ -1,5 +1,6 @@
 import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem } from "@hypit/nle/surface";
+import { nleT } from "./i18n.js";
 
 export function editableSelection(scene: NleTimelineScene, ids: readonly string[]): string[] {
   const available = new Set(scene.tracks.filter(track => !track.locked).flatMap(track => track.items.map(item => item.id)));
@@ -14,7 +15,7 @@ export function resolveGroupSelection(scene: NleTimelineScene, ids: readonly str
     return {
       kind: "unlink" as const,
       id: singleGroup.id,
-      label: singleGroup.items.length === selected.size ? "解除联动" : "移出联动",
+      label: singleGroup.items.length === selected.size ? nleT("selection.unlink") : nleT("selection.removeFromGroup"),
       disabled: editableSelection(scene, singleGroup.items).length !== singleGroup.items.length,
     };
   }
@@ -22,9 +23,9 @@ export function resolveGroupSelection(scene: NleTimelineScene, ids: readonly str
   const partial = groups.some(group => group.items.some(item => !selected.has(item)));
   return {
     kind: "link" as const,
-    label: "创建联动",
+    label: nleT("selection.link"),
     disabled: partial || editableSelection(scene, ids).length !== selected.size,
-    hint: partial ? "选全已有联动组后再创建联动" : undefined,
+    hint: partial ? nleT("selection.linkPartialHint") : undefined,
   };
 }
 

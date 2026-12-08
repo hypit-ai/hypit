@@ -2,14 +2,14 @@ import { useEffect, useState } from "react";
 import { AudioLines, Box, Image, Video } from "lucide-react";
 import type { CanvasNode, CanvasSelection } from "@hypit/canvas";
 import type { CanvasModel, CanvasPreviewRequest } from "@hypit/canvas/session/protocol";
+import { canvasT, type CanvasMessageKey } from "./i18n.js";
 import { preview } from "./session.js";
-import { t } from "./ui.js";
 import { filename, type Catalog } from "./wiring.js";
 
 export const categories = [
-  { id: "image", icon: Image, label: t("Image", "图片") },
-  { id: "video", icon: Video, label: t("Video", "视频") },
-  { id: "audio", icon: AudioLines, label: t("Audio", "音频") },
+  { id: "image", icon: Image, get label() { return canvasT("media.image"); } },
+  { id: "video", icon: Video, get label() { return canvasT("media.video"); } },
+  { id: "audio", icon: AudioLines, get label() { return canvasT("media.audio"); } },
 ] as const;
 
 export type Category = typeof categories[number]["id"];
@@ -24,14 +24,28 @@ export function cardIcon(node: CanvasNode, catalog: Catalog) {
   return categories.find(category => item?.state === "available" && item.mediaType.startsWith(category.id + "/"))?.icon ?? Box;
 }
 
-const labels: Record<string, string> = {
-  image: "图片", video: "视频", audio: "音频", media: "素材",
-  queued: "排队中", submitting: "提交中", running: "生成中", collecting: "收集结果", received: "保存结果",
-  complete: "已完成", empty: "没有可用产物", failed: "生成失败", cancelled: "已取消", unconfirmed: "待确认", unavailable: "暂不可用",
+const labelKeys: Readonly<Record<string, CanvasMessageKey>> = {
+  image: "media.image",
+  video: "media.video",
+  audio: "media.audio",
+  media: "media.asset",
+  queued: "phase.queued",
+  submitting: "phase.submitting",
+  running: "phase.running",
+  collecting: "phase.collecting",
+  received: "phase.received",
+  complete: "phase.complete",
+  empty: "phase.empty",
+  failed: "phase.failed",
+  cancelled: "phase.cancelled",
+  unconfirmed: "phase.unconfirmed",
+  unavailable: "phase.unavailable",
 };
 
 export function fieldLabel(name: string) {
-  return t("", labels[name] ?? "") || name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]/g, " ")
+  const key = Object.hasOwn(labelKeys, name) ? labelKeys[name] : undefined;
+  if (key !== undefined) return canvasT(key);
+  return name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]/g, " ")
     .replace(/^\w/, letter => letter.toUpperCase());
 }
 

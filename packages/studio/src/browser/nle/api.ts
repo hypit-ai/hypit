@@ -1,5 +1,7 @@
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import { getActiveLocale } from "../shared/i18n.js";
+import { nleT } from "./i18n.js";
 import type {
   NleStudioActionObservation,
   NleStudioActionRequest,
@@ -161,7 +163,7 @@ export function connectStudioEvents(input: {
   });
   source.addEventListener("error", () => {
     actionEventConnection += 1;
-    input.invalid(new Error("Studio 事件连接暂时中断，正在重连。"));
+    input.invalid(new Error(nleT("error.sseDisconnected")));
   });
   source.addEventListener("change", (message) => {
     try {
@@ -231,7 +233,7 @@ export async function readCompositionActions(selection: import("@hypit/nle/sessi
 }
 
 async function observe(value: NleStudioObservationRequest): Promise<NleStudioObservation> {
-  return await request(`api/observe?locale=${encodeURIComponent(document.documentElement.lang)}`, value);
+  return await request(`api/observe?locale=${encodeURIComponent(getActiveLocale())}`, value);
 }
 
 /** Select the monitor output tier. The Host keeps the tier for later preview observations. */
@@ -271,7 +273,7 @@ export async function readOpen(): Promise<NleStudioOpenProjection> {
   if (result.kind !== "open") throw new Error("NLE Studio returned another observation kind for open.");
   const library = result.value.mediaLibrary;
   if (library?.state !== "available" && library?.state !== "invalid") {
-    throw new Error("当前 Studio 页面和 Host 的会话数据不一致。请用当前构建重新启动 Host，再打开 Studio。");
+    throw new Error(nleT("error.hostMismatch"));
   }
   return result.value;
 }
@@ -463,6 +465,6 @@ export async function importFont(file: File): Promise<import("@hypit/project").P
     method: "POST", headers: studioHeaders({ "content-type": "application/octet-stream" }), body: file,
   });
   const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
-  if (!response.ok) throw new Error(value.error ?? `字体导入失败（${response.status}）。`);
+  if (!response.ok) throw new Error(value.error ?? nleT("error.fontImportFailed", { status: response.status }));
   return value;
 }

@@ -1,9 +1,9 @@
-import { studioText as localize } from "./studio-locale.js";
 import type { NleCanvas } from "@hypit/nle";
 import { rational, type TemporalRate } from "@hypit/temporal/algebra";
 import { useRef, useState } from "react";
 import { NumberField, Row, Section, TextField } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
+import { useNleT } from "./i18n.js";
 import { inspectorNumberFormat } from "./number-format.js";
 import { timecode } from "./timecode.js";
 
@@ -13,6 +13,7 @@ function CanvasSize({ canvas, disabled, onCommit }: {
   readonly disabled: boolean;
   readonly onCommit: (canvas: NleCanvas) => Promise<void> | undefined;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState(canvas);
   const latest = useRef(canvas);
   const group = useRef<HTMLDivElement>(null);
@@ -34,21 +35,21 @@ function CanvasSize({ canvas, disabled, onCommit }: {
   const ratio = Number.isSafeInteger(draft.width) && Number.isSafeInteger(draft.height)
     ? rational(BigInt(draft.width), BigInt(draft.height)) : undefined;
   return <>
-    <Row label={localize("画布尺寸", "Canvas size")}>
-      <div className="nle-field-pair" ref={group} role="group" aria-label={localize("画布尺寸", "Canvas size")}
+    <Row label={t("settings.canvasSize")}>
+      <div className="nle-field-pair" ref={group} role="group" aria-label={t("settings.canvasSize")}
         onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) submit(); }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter") submit();
           else if (event.key === "Escape") writeDraft(canvas);
         }}>
-        <NumberField label={localize("画布宽度", "Canvas width")} prefix="W" min={1} max={canvasSideLimit} value={draft.width} disabled={disabled}
+        <NumberField label={t("settings.canvasWidth")} prefix="W" min={1} max={canvasSideLimit} value={draft.width} disabled={disabled}
           onCommit={(width, source) => editSide("width", width, source)}/>
-        <NumberField label={localize("画布高度", "Canvas height")} prefix="H" min={1} max={canvasSideLimit} value={draft.height} disabled={disabled}
+        <NumberField label={t("settings.canvasHeight")} prefix="H" min={1} max={canvasSideLimit} value={draft.height} disabled={disabled}
           onCommit={(height, source) => editSide("height", height, source)}/>
       </div>
     </Row>
-    <Row label={localize("画幅比例", "Aspect ratio")}><output>{ratio === undefined
+    <Row label={t("settings.aspectRatio")}><output>{ratio === undefined
       ? `${inspectorNumberFormat().display(Number((draft.width / draft.height).toPrecision(5)))}:1`
       : `${ratio.numerator}:${ratio.denominator}`}</output></Row>
   </>;
@@ -64,18 +65,19 @@ export function TimelineSettings({ name, canvas, endFrame, editRate, disabled, o
   readonly onCanvas: (canvas: NleCanvas) => Promise<void> | undefined;
   readonly onEditRate: (rate: TemporalRate) => void;
 }) {
+  const t = useNleT();
   const fps = editRate.numerator / editRate.denominator;
   return <>
-    <Section title={localize("当前时间线", "Current timeline")}>
-      <Row label={localize("名称", "Name")}><TextField label={localize("时间线名称", "Timeline name")} value={name} disabled={disabled}
+    <Section title={t("settings.currentTimeline")}>
+      <Row label={t("settings.name")}><TextField label={t("settings.timelineName")} value={name} disabled={disabled}
         onCommit={value => { const trimmed = value.trim(); if (trimmed && trimmed !== name) onName(trimmed); }}/>
       </Row>
       <CanvasSize key={`${canvas.width}:${canvas.height}`} canvas={canvas} disabled={disabled} onCommit={onCanvas}/>
-      <Row label={localize("时长", "Duration")}><output>{timecode(endFrame, fps)}</output></Row>
+      <Row label={t("settings.duration")}><output>{timecode(endFrame, fps)}</output></Row>
     </Section>
-    <Section title={localize("剪辑文档", "Document")}>
-      <Row label={localize("编辑帧率", "Editing frame rate")}>
-        <FrameRateField label={localize("编辑帧率", "Editing frame rate")} value={editRate} disabled={disabled} onChange={onEditRate}/>
+    <Section title={t("settings.document")}>
+      <Row label={t("settings.editFrameRate")}>
+        <FrameRateField label={t("settings.editFrameRate")} value={editRate} disabled={disabled} onChange={onEditRate}/>
       </Row>
     </Section>
   </>;

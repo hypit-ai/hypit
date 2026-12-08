@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { CanvasCommand, CanvasDocument, CanvasNode } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
+import { useCanvasT } from "./i18n.js";
 import {
   CardAudio, formatDuration, HistoryAudioPlay, HistoryVideoThumb, LightboxImage, LightboxVideo, type MediaMeta,
 } from "./MediaPlayer.js";
@@ -13,7 +14,7 @@ import { expandMotion, sidePanelMotion, softEase } from "./motion.js";
 import { useSidePanelSide } from "./NodePanel.js";
 import { fieldLabel, MediaPreview, usePreview } from "./presentation.js";
 import { adopt, cancel, commit, currentSelection, observe, preview, report, runsEpoch, selectionIs, useCanvasSession, type History, type Recipe } from "./session.js";
-import { Dialog, IconButton, t } from "./ui.js";
+import { Dialog, IconButton } from "./ui.js";
 import { nodeTitle, type Catalog } from "./wiring.js";
 
 export type RunEntries = History["runs"];
@@ -160,6 +161,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   node: CanvasNode; catalog: Catalog; document: CanvasDocument; files: readonly MediaCandidate[];
   defaultAspect?: number | undefined; initialKey?: string | undefined; revision: string; busy: boolean; close: () => void;
 }) {
+  const t = useCanvasT();
   const isRecipe = "recipe" in node;
   const current = isRecipe ? currentSelection(board.results[node.id]?.current) : undefined;
   const defaultIndex = isRecipe
@@ -208,7 +210,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
       </span>}>
       <div className={`candidate-stage${isAudio ? " is-audio" : ""}`}>
         {isRecipe && files.length > 1
-          ? <IconButton label={t("Previous result", "上一个结果")} disabled={index <= 0} onClick={() => setIndex(value => value - 1)}><ArrowLeft size={18}/></IconButton>
+          ? <IconButton label={t("history.previousResult")} disabled={index <= 0} onClick={() => setIndex(value => value - 1)}><ArrowLeft size={18}/></IconButton>
           : <span/>}
         <div className="candidate-stage-media">
           {isRecipe && entry ? <AnimatePresence mode="wait" initial={false}>
@@ -228,10 +230,10 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
                     ? <LightboxVideo src={directMedia.url} title={title} fallbackAspect={defaultAspect ?? 16 / 9} onMeta={setMeta}/>
                     : <LightboxImage src={directMedia.url} title={title} onMeta={setMeta}/>}
               </div>
-              : <span className="candidate-media-fallback">{mediaError || t("No preview available", "暂无可预览内容")}</span>}
+              : <span className="candidate-media-fallback">{mediaError || t("history.noPreview")}</span>}
         </div>
         {isRecipe && files.length > 1
-          ? <IconButton label={t("Next result", "下一个结果")} disabled={index >= files.length - 1} onClick={() => setIndex(value => value + 1)}><ArrowRight size={18}/></IconButton>
+          ? <IconButton label={t("history.nextResult")} disabled={index >= files.length - 1} onClick={() => setIndex(value => value + 1)}><ArrowRight size={18}/></IconButton>
           : <span/>}
       </div>
       {isRecipe && files.length > 1 && <div className="candidate-filmstrip">
@@ -244,13 +246,13 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
         <div className="canvas-run-actions">
           <button type="button" className={`button${selectionIs(current, entry.selection) ? "" : " neutral-primary"}`} disabled={busy}
             onClick={() => choose(entry)}>
-            <Check size={14}/>{selectionIs(current, entry.selection) ? t("In use (click to clear)", "已选用（取消）") : t("Use output", "设为当前输出")}
+            <Check size={14}/>{selectionIs(current, entry.selection) ? t("history.inUseClickToClear") : t("history.useOutput")}
           </button>
           <button type="button" className="button" onClick={() => void downloadCandidate(node.id, entry)}>
-            <Download size={14}/>{t("Export asset", "导出素材")}
+            <Download size={14}/>{t("history.exportAsset")}
           </button>
           <button type="button" className="button" disabled={busy} onClick={() => setAdoption(entry)}>
-            <FolderPlus size={14}/>{t("Add to Project Media", "加入项目素材")}
+            <FolderPlus size={14}/>{t("history.addToProjectMedia")}
           </button>
         </div>
       </div>}
@@ -260,7 +262,8 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
 }
 
 function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: MediaCandidate; close: () => void }) {
-  return <Dialog title={t("Add to Project Media", "加入项目素材")} close={close}>
+  const t = useCanvasT();
+  return <Dialog title={t("history.addToProjectMedia")} close={close}>
     <form className="canvas-dialog-form" onSubmit={event => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
@@ -269,11 +272,11 @@ function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: Med
       void adopt({ node: nodeId, selection: entry.selection, target: { kind: "media",
         ...(folder ? { folder } : {}), ...(displayName ? { displayName } : {}) } }).then(close).catch(report);
     }}>
-      <label>{t("Name", "名称")}<input name="displayName" defaultValue={entry.name} placeholder={t("Source name", "源文件名称")}/></label>
-      <label>{t("Folder", "文件夹")}<input name="folder" placeholder={t("Library root", "素材库根目录")}/></label>
+      <label>{t("common.name")}<input name="displayName" defaultValue={entry.name} placeholder={t("adopt.sourceNamePlaceholder")}/></label>
+      <label>{t("adopt.folder")}<input name="folder" placeholder={t("adopt.folderPlaceholder")}/></label>
       <div className="canvas-dialog-actions">
-        <button type="button" className="button" onClick={close}>{t("Cancel", "取消")}</button>
-        <button type="submit" className="button neutral-primary">{t("Add", "加入")}</button>
+        <button type="button" className="button" onClick={close}>{t("common.cancel")}</button>
+        <button type="submit" className="button neutral-primary">{t("common.add")}</button>
       </div>
     </form>
   </Dialog>;
@@ -283,6 +286,7 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
   nodeId: string; entry: MediaCandidate; picked: boolean; playable: boolean; versionIndex: number; busy: boolean;
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
+  const t = useCanvasT();
   const { resource } = usePreview(nodeId, entry.selection, Boolean(entry.selection.resource));
   const [duration, setDuration] = useState<number>();
 
@@ -298,10 +302,10 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
       </span>
     </button>
     <div className="history-audio-actions" onClick={event => event.stopPropagation()}>
-      <IconButton label={t("Preview", "大图预览")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
+      <IconButton label={t("node.preview")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
       {playable && <>
-        <IconButton label={t("Export asset", "导出素材")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
-        <IconButton label={t("Add to Project Media", "加入项目素材")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
+        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
+        <IconButton label={t("history.addToProjectMedia")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
       </>}
     </div>
   </div>;
@@ -313,6 +317,7 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
   fallbackAspect: number; busy: boolean;
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
+  const t = useCanvasT();
   const { resource, error } = usePreview(nodeId, entry.selection, Boolean(entry.selection.resource));
   const [hovered, setHovered] = useState(false);
   const [loadedAspect, setLoadedAspect] = useState<number>();
@@ -337,7 +342,7 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
             ? <HistoryVideoThumb src={resource.url} title={entry.name} hovered={hovered} onAspect={handleAspect} onDuration={setDuration}/>
             : <MediaPreview resource={resource} title={entry.name} className="graph-candidate-preview" onAspect={handleAspect}/>}
       </span>
-      {picked && <span className="history-file-check" aria-label={t("Active output", "当前输出")}><Check size={11}/></span>}
+      {picked && <span className="history-file-check" aria-label={t("history.activeOutput")}><Check size={11}/></span>}
       <span className="history-file-badge">
         {isVideo && <Film size={10}/>}
         #{versionIndex}
@@ -345,10 +350,10 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
       {isVideo && duration !== undefined && <span className="history-file-duration">{formatDuration(duration)}</span>}
     </button>
     <div className="history-file-actions" onClick={event => event.stopPropagation()}>
-      <IconButton label={t("Preview", "大图预览")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
+      <IconButton label={t("node.preview")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
       {playable && <>
-        <IconButton label={t("Export asset", "导出素材")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
-        <IconButton label={t("Add to Project Media", "加入项目素材")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
+        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
+        <IconButton label={t("history.addToProjectMedia")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
       </>}
     </div>
   </div>;
@@ -366,6 +371,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
   defaultAspect?: number | undefined; revision: string; busy: boolean; refresh: () => void; close: () => void;
   onOpenLightbox: (key?: string) => void; onRetry?: () => void;
 }) {
+  const t = useCanvasT();
   const [adoption, setAdoption] = useState<MediaCandidate>();
   const reduced = useReducedMotion();
   const side = useSidePanelSide();
@@ -394,17 +400,17 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
     void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
   };
 
-  return <motion.section className="node-history-strip" aria-label={t("Generation history", "生成历史")}
+  return <motion.section className="node-history-strip" aria-label={t("history.generationHistory")}
     style={{ transformOrigin: "var(--node-panel-origin)" }} {...sidePanelMotion(reduced, side)}>
     <header className="node-history-header">
       <div className="node-history-title">
         {activeRuns.length > 0 && <span className="history-live-dot" aria-hidden="true"/>}
-        <strong>{t("History", "历史记录")}</strong>
+        <strong>{t("history.title")}</strong>
         <span className="node-history-count">{files.length}</span>
       </div>
       <div className="node-history-header-actions">
-        {current && <IconButton label={t("Clear selection", "清空当前选用")} disabled={busy} onClick={clearSelection}><CircleOff size={13}/></IconButton>}
-        <IconButton label={t("Close", "关闭")} onClick={close}><X size={14}/></IconButton>
+        {current && <IconButton label={t("history.clearSelection")} disabled={busy} onClick={clearSelection}><CircleOff size={13}/></IconButton>}
+        <IconButton label={t("common.close")} onClick={close}><X size={14}/></IconButton>
       </div>
     </header>
 
@@ -412,9 +418,9 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
       {unavailable && <div className="history-notice">
         <div className="history-notice-copy">
           <strong>{current.resource}</strong>
-          <small>{t("Selected result unavailable", "已选结果暂不可用")}</small>
+          <small>{t("history.selectedUnavailable")}</small>
         </div>
-        <button type="button" className="button" disabled={busy} onClick={clearSelection}>{t("Clear", "清空")}</button>
+        <button type="button" className="button" disabled={busy} onClick={clearSelection}>{t("common.clear")}</button>
       </div>}
 
       <AnimatePresence initial={false}>{(activeRuns.length > 0 || problemRuns.length > 0) && <motion.div key="runs" className="history-runs-stack" {...expandMotion(reduced)}>
@@ -424,7 +430,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
           return <motion.div key={runKey(run.address)} className="history-run-item" {...expandMotion(reduced)}>
             <div className={`history-run-tile is-active${followed ? " is-followed" : ""}`}
               role="button" tabIndex={0} aria-pressed={followed}
-              title={followed ? t("Currently shown on card", "当前正在卡片中展示") : t("Click to watch on card", "点击切回此运行中任务")}
+              title={followed ? t("history.shownOnCard") : t("history.clickToWatch")}
               onClick={() => followRun(run.address)}
               onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); followRun(run.address); } }}>
               <div className="history-run-sheen" aria-hidden="true"/>
@@ -433,13 +439,13 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
                 <strong className="history-run-phase">{fieldLabel(run.phase)}</strong>
                 {run.observation?.progress && <span className="history-run-progress">{run.observation.progress}</span>}
                 <button type="button" className="history-run-action"
-                  aria-label={run.phase === "queued" ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
-                  title={run.phase === "queued" ? t("Cancel queued run", "取消排队") : t("Stop generating", "停止生成")}
+                  aria-label={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
+                  title={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
                   onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
                   <Square size={10}/>
                 </button>
               </div>
-              {!followed && <span className="history-run-hint">{t("Click to follow on card", "点击在卡片中查看进度")}</span>}
+              {!followed && <span className="history-run-hint">{t("history.clickToFollow")}</span>}
             </div>
           </motion.div>;
         })}
@@ -453,12 +459,12 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
                 <strong className="history-run-phase canvas-error-text">{fieldLabel(run.phase)}</strong>
                 <div className="history-run-controls">
                   {onRetry && <button type="button" className="history-run-action" disabled={busy}
-                    aria-label={t("Retry", "重试")} title={t("Retry", "重试")}
+                    aria-label={t("common.retry")} title={t("common.retry")}
                     onClick={event => { event.stopPropagation(); onRetry(); }}>
                     <RotateCw size={11}/>
                   </button>}
                   <button type="button" className="history-run-action" disabled={busy}
-                    aria-label={t("Remove from history", "移除记录")} title={t("Remove from history", "移除记录")}
+                    aria-label={t("history.removeRun")} title={t("history.removeRun")}
                     onClick={event => {
                       event.stopPropagation();
                       void commit([{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {});
@@ -473,7 +479,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
         })}</AnimatePresence>
       </motion.div>}</AnimatePresence>
 
-      {!nonCompleteRuns.length && !files.length && <p className="candidate-empty">{t("Generated results appear here.", "生成后的结果会平铺在这里。")}</p>}
+      {!nonCompleteRuns.length && !files.length && <p className="candidate-empty">{t("history.empty")}</p>}
 
       {files.length > 0 && <div className={`history-file-grid${isAudioNode ? " is-audio" : ""}`}>
         {files.map((entry, idx) => {

@@ -1,5 +1,6 @@
 import type { NleCanvas, NlePictureFrame } from "@hypit/nle";
 import { Row } from "./controls.js";
+import { useNleT } from "./i18n.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 export function PictureAlignment({ canvas, frame, disabled, onTranslate }: {
@@ -8,22 +9,23 @@ export function PictureAlignment({ canvas, frame, disabled, onTranslate }: {
   readonly disabled: boolean;
   readonly onTranslate: (x: number, y: number) => void;
 }) {
+  const t = useNleT();
   const horizontal = [
-    { label: "左对齐", icon: "align-left", x: 0 },
-    { label: "水平居中", icon: "align-center", x: (canvas.width - frame.width) / 2 },
-    { label: "右对齐", icon: "align-right", x: canvas.width - frame.width },
+    { label: t("inspector.alignLeft"), icon: "align-left", x: 0 },
+    { label: t("inspector.alignCenter"), icon: "align-center", x: (canvas.width - frame.width) / 2 },
+    { label: t("inspector.alignRight"), icon: "align-right", x: canvas.width - frame.width },
   ] as const;
   const vertical = [
-    { label: "顶部对齐", icon: "align-top", y: 0 },
-    { label: "垂直居中", icon: "align-middle", y: (canvas.height - frame.height) / 2 },
-    { label: "底部对齐", icon: "align-bottom", y: canvas.height - frame.height },
+    { label: t("inspector.alignTop"), icon: "align-top", y: 0 },
+    { label: t("inspector.alignMiddle"), icon: "align-middle", y: (canvas.height - frame.height) / 2 },
+    { label: t("inspector.alignBottom"), icon: "align-bottom", y: canvas.height - frame.height },
   ] as const;
-  return <Row label="对齐画布">
+  return <Row label={t("inspector.alignCanvas")}>
     <div className="nle-picture-alignment">
-      <InspectorButtonGroup label="水平对齐" disabled={disabled} buttons={horizontal.map(({ label, icon, x }) => ({
+      <InspectorButtonGroup label={t("inspector.alignHorizontal")} disabled={disabled} buttons={horizontal.map(({ label, icon, x }) => ({
         id: icon, label, icon, disabled: x === frame.x, onPress: () => onTranslate(x - frame.x, 0),
       }))}/>
-      <InspectorButtonGroup label="垂直对齐" disabled={disabled} buttons={vertical.map(({ label, icon, y }) => ({
+      <InspectorButtonGroup label={t("inspector.alignVertical")} disabled={disabled} buttons={vertical.map(({ label, icon, y }) => ({
         id: icon, label, icon, disabled: y === frame.y, onPress: () => onTranslate(0, y - frame.y),
       }))}/>
     </div>

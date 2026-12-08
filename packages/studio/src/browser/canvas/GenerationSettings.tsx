@@ -1,8 +1,9 @@
 import { Dices } from "lucide-react";
 import type { ReactNode } from "react";
+import { canvasPlural, canvasT, useCanvasT } from "./i18n.js";
 import type { SettingControlKind } from "./modelLayout.js";
 import { fieldLabel } from "./presentation.js";
-import { DraftField, IconButton, Picker, t } from "./ui.js";
+import { DraftField, IconButton, Picker } from "./ui.js";
 import type { Field } from "./wiring.js";
 
 export type SettingControlProps = {
@@ -31,8 +32,13 @@ export function optionLabel(
   const label = setting.labels?.[value];
   if (label !== undefined) return label;
   if (upperFormatValues.has(value.toLowerCase())) return value.toUpperCase();
-  if (setting.unit === "images") return t(value + (value === "1" ? " image" : " images"), value + " 张");
-  if (setting.unit === "seconds") return t(value + "s", value + " 秒");
+  if (setting.unit === "images") {
+    const count = Number(value);
+    return Number.isFinite(count)
+      ? canvasPlural(count, { one: canvasT("setting.unit.images.one"), other: canvasT("setting.unit.images.other") })
+      : canvasT("setting.unit.images.other", { count: value });
+  }
+  if (setting.unit === "seconds") return canvasT("setting.unit.secondsValue", { value });
   return setting.unit ? `${value} ${setting.unit}` : value;
 }
 
@@ -49,8 +55,8 @@ export function SwitchControl({ checked, disabled, label, compact = false, onCha
 function selectOptions(field: Field): readonly { readonly value: string; readonly label: string }[] | undefined {
   if (field.kind === "boolean") {
     return [
-      { value: "true", label: t("On", "开") },
-      { value: "false", label: t("Off", "关") },
+      { value: "true", label: canvasT("setting.on") },
+      { value: "false", label: canvasT("setting.off") },
     ];
   }
   const fmt = (raw: string) => optionLabel({
@@ -85,6 +91,7 @@ function selectOptions(field: Field): readonly { readonly value: string; readonl
 export function SettingControl({
   field, control, showLabel = false, value, displayOverride, boolValue, modified = false, randomizable, locked = false, lockedHint, disabled, revision, onChange, onSave,
 }: SettingControlProps) {
+  const t = useCanvasT();
   const label = field.label ?? fieldLabel(field.name);
   const isDisabled = Boolean(disabled || field.disabled || locked);
   const clearable = !locked && field.kind !== "boolean" && field.default === undefined && !field.required;
@@ -92,7 +99,7 @@ export function SettingControl({
   if (control === "select") {
     const options = selectOptions(field);
     if (options) {
-      const list = clearable ? [{ value: "", label: t("Default", "默认") }, ...options] : [...options];
+      const list = clearable ? [{ value: "", label: t("setting.default") }, ...options] : [...options];
       const rawVal = field.kind === "boolean" ? (boolValue ? "true" : "false") : value;
       const inList = list.some(option => option.value === rawVal);
       const fallbackVal = field.default !== undefined && list.some(option => option.value === String(field.default))
@@ -102,10 +109,10 @@ export function SettingControl({
       const singleOption = list.length <= 1;
       const isLocked = locked || singleOption;
       const matched = list.find(option => option.value === currentVal)?.label;
-      const valueText = displayOverride ?? matched ?? (currentVal !== "" ? currentVal : t("Default", "默认"));
+      const valueText = displayOverride ?? matched ?? (currentVal !== "" ? currentVal : t("setting.default"));
       const displayValue = showLabel ? valueText : (valueText !== "" ? valueText : label);
       const ariaLabel = `${label} / ${valueText}`;
-      const tooltip = lockedHint ?? (isLocked ? t(`${label}: ${valueText} (fixed in current mode)`, `${label}：当前模式固定为 ${valueText}`) : undefined);
+      const tooltip = lockedHint ?? (isLocked ? t("setting.lockedInMode", { label, value: valueText }) : undefined);
       return <Picker
         className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified && !isLocked ? " is-modified" : ""}${isLocked ? " is-locked" : ""}`}
         label={ariaLabel} {...(tooltip === undefined ? {} : { title: tooltip })} value={currentVal} {...(showLabel ? { prefix: label } : {})} displayValue={displayValue} options={list} disabled={isDisabled || singleOption}
@@ -125,9 +132,9 @@ export function SettingControl({
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
         placeholder={field.placeholder ?? label} onSave={onSave}/>
       {field.unit && <span className="setting-inline-unit" aria-hidden="true">
-        {field.unit === "seconds" ? t("s", "秒") : field.unit === "images" ? t("img", "张") : field.unit}
+        {field.unit === "seconds" ? t("setting.unit.secondsShort") : field.unit === "images" ? t("setting.unit.imagesShort") : field.unit}
       </span>}
-      {randomizable && <IconButton label={t("Randomize", "随机生成")} disabled={isDisabled} onClick={randomize}>
+      {randomizable && <IconButton label={t("setting.randomize")} disabled={isDisabled} onClick={randomize}>
         <Dices size={13}/>
       </IconButton>}
     </div>;

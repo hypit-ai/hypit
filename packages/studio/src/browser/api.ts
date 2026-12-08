@@ -1,4 +1,7 @@
+import type { LocalePreference } from "@hypit/project";
+
 export type ApplicationTheme = "light" | "dark" | "system";
+export type ApplicationLocale = LocalePreference;
 export type WorkspaceMode = "canvas" | "timeline" | "comments";
 
 export type ApplicationCapabilities = {
@@ -10,7 +13,7 @@ export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
   readonly preferredPort: number;
   readonly theme: ApplicationTheme;
-  readonly locale: string;
+  readonly locale: ApplicationLocale;
   readonly registryUrl?: string;
   readonly storageOrigin?: string;
 };

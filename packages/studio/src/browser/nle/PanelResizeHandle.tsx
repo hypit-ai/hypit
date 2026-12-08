@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
+import { useNleT } from './i18n.js';
 import { trackPointerGesture } from './pointer-gesture.js';
 
 export const defaultPanelWidths = { bin: 416, properties: 360 };
@@ -147,9 +148,10 @@ export function TimelineResizeHandle({ controls, onResize }: {
     focusResizeHandle(element);
   };
 
+  const t = useNleT();
   return <div ref={handle} className="nle-panel-resizer nle-panel-resizer-timeline"
-    role="separator" aria-label="调整时间线高度" aria-orientation="horizontal" aria-controls={controls}
-    aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleShare} aria-valuetext={`时间线占 ${visibleShare}%`} tabIndex={0}
+    role="separator" aria-label={t("resize.timelineHeight")} aria-orientation="horizontal" aria-controls={controls}
+    aria-valuemin={0} aria-valuemax={100} aria-valuenow={visibleShare} aria-valuetext={t("resize.timelineShare", { percent: visibleShare })} tabIndex={0}
     onBlur={clearResizePointerFocus}
     onPointerDown={startDrag}
     onKeyDown={event => {

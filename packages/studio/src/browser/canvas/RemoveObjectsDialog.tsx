@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
+import { useCanvasT } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
 import { commit } from "./session.js";
-import { Dialog, Picker, t } from "./ui.js";
+import { Dialog, Picker } from "./ui.js";
 import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type Catalog, type Wire } from "./wiring.js";
 
 const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
@@ -41,6 +42,7 @@ function replaceInputs(board: CanvasDocument, affected: readonly Wire[], choices
 export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close, onRemoved }: {
   ids: string[]; board: CanvasDocument; catalog: Catalog; revision: string; busy: boolean; close: () => void; onRemoved: () => void;
 }) {
+  const t = useCanvasT();
   const [chosen, setChosen] = useState<Readonly<Record<string, string>>>({});
   const removing = new Set(ids);
   const nodes = new Map(board.nodes.map(node => [node.id, node]));
@@ -78,7 +80,7 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
   const ready = rows.length > 0 && replacements.size === rows.length && !cyclic;
   const remove: CanvasCommand[] = ids.filter(id => nodes.has(id)).map(node => ({ kind: "node.remove", node }));
 
-  return <Dialog title={t("Delete objects", "删除对象")} close={close}>
+  return <Dialog title={t("removeDialog.title")} close={close}>
     <div className="canvas-dialog-form">
       <ul>{ids.flatMap(id => { const node = nodes.get(id); return node ? [<li key={id}>{nodeTitle(node, catalog.models)}</li>] : []; })}</ul>
       {rows.map(row => <section className="canvas-replacement" key={row.key}>
@@ -86,24 +88,24 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
         <ul>{row.links.map(link => <li key={JSON.stringify([link.target, link.input, link.index])}>
           {nodeTitle(nodes.get(link.target)!, catalog.models)} / {fieldLabel(link.input)}
         </li>)}</ul>
-        <Picker label={t("Replace reference", "替换引用") + " / " + fieldLabel(row.source.output)}
+        <Picker label={t("removeDialog.replaceReference") + " / " + fieldLabel(row.source.output)}
           value={chosen[row.key] ?? ""} disabled={busy || !row.choices.length}
-          options={[{ value: "", label: row.choices.length ? t("Choose replacement", "选择替换来源") : t("No compatible source", "无兼容来源") }, ...row.choices]}
+          options={[{ value: "", label: row.choices.length ? t("removeDialog.chooseReplacement") : t("removeDialog.noCompatibleSource") }, ...row.choices]}
           onChange={value => setChosen(current => ({ ...current, [row.key]: value }))}/>
       </section>)}
-      {cyclic && <p role="alert" className="canvas-error-text">{t("These replacements create a circular reference.", "这些替换会形成循环引用。")}</p>}
+      {cyclic && <p role="alert" className="canvas-error-text">{t("removeDialog.circularError")}</p>}
       <div className="canvas-dialog-actions">
         <button type="button" className="button danger" disabled={busy || !remove.length} onClick={() => void commit(remove, revision).then(onRemoved).catch(() => {})}>
-          <Trash2 size={15}/>{affected.length ? t("Delete and disconnect", "删除并断开引用") : t("Delete", "删除")}
+          <Trash2 size={15}/>{affected.length ? t("removeDialog.deleteAndDisconnect") : t("common.delete")}
         </button>
         {rows.length > 0 && <>
           <button type="button" className="button" disabled={busy || !ready}
             onClick={() => void commit(replaceInputs(board, affected, replacements), revision).then(() => setChosen({})).catch(() => {})}>
-            {t("Replace references", "替换引用")}
+            {t("removeDialog.replaceReferences")}
           </button>
           <button type="button" className="button primary" disabled={busy || !ready}
             onClick={() => void commit([...replaceInputs(board, affected, replacements), ...remove], revision).then(onRemoved).catch(() => {})}>
-            {t("Replace and delete", "替换引用并删除")}
+            {t("removeDialog.replaceAndDelete")}
           </button>
         </>}
       </div>

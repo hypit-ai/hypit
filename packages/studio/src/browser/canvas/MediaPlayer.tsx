@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Maximize2, Minimize2, Pause, Play, Repeat, RotateCcw, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
-import { t } from "./locale.js";
+import { useCanvasT } from "./i18n.js";
 
 export type MediaMeta = {
   width?: number;
@@ -147,6 +147,7 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
   src: string; title: string; hovered: boolean; selected: boolean;
   onAspect?: (aspect: number) => void;
 }) {
+  const t = useCanvasT();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState<number>();
   const [time, setTime] = useState(0);
@@ -267,11 +268,11 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
     </div>}
     {selected && <div className={`canvas-video-controls nodrag nopan nowheel${scrub.isScrubbing ? " is-scrubbing" : ""}`}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-      <button type="button" className="canvas-media-pill-btn" aria-label={playing && userPlaying ? t("Pause", "暂停") : t("Play", "播放")}
+      <button type="button" className="canvas-media-pill-btn" aria-label={playing && userPlaying ? t("player.pause") : t("player.play")}
         onClick={togglePlay}>
         {playing && userPlaying ? <Pause size={12}/> : <Play size={12}/>}
       </button>
-      <div className="canvas-media-scrubber" role="slider" aria-label={t("Playback position", "播放进度")}
+      <div className="canvas-media-scrubber" role="slider" aria-label={t("player.playbackPosition")}
         aria-valuemin={0} aria-valuemax={Math.round(duration ?? 0)} aria-valuenow={Math.round(time)}
         {...scrub.handlers}>
         <div className="canvas-media-scrubber-track">
@@ -287,7 +288,7 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
         <span>{formatTimecode(time)}</span>
         {duration !== undefined && <span className="canvas-media-time-total"> / {formatDuration(duration)}</span>}
       </span>
-      <button type="button" className="canvas-media-pill-btn" aria-label={muted ? t("Unmute", "取消静音") : t("Mute", "静音")}
+      <button type="button" className="canvas-media-pill-btn" aria-label={muted ? t("player.unmute") : t("player.mute")}
         onClick={toggleMute}>
         {muted ? <VolumeX size={12}/> : <Volume2 size={12}/>}
       </button>
@@ -299,6 +300,7 @@ export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }
   src: string; title: string; caption?: string | undefined; keyboardSpace?: boolean;
   onMeta?: ((meta: MediaMeta) => void) | undefined;
 }) {
+  const t = useCanvasT();
   const audioRef = useRef<HTMLAudioElement>(null);
   const cached = waveformCache.get(src);
   const [bars, setBars] = useState<number[]>(() => cached ?? fallbackBars());
@@ -394,7 +396,7 @@ export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }
     {caption && <p className="canvas-audio-caption" title={caption}>{caption}</p>}
     <div className="canvas-audio-row">
       <button type="button" className="canvas-audio-play nodrag nopan" disabled={failed}
-        aria-label={playing ? t("Pause", "暂停") : t("Play", "播放")}
+        aria-label={playing ? t("player.pause") : t("player.play")}
         onPointerDown={event => event.stopPropagation()}
         onClick={event => { event.stopPropagation(); toggle(); }}>
         {playing ? <Pause size={14}/> : <Play size={14}/>}
@@ -416,7 +418,7 @@ export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }
         </>}
       </div>
       <span className="canvas-audio-time">
-        {failed ? t("Unavailable", "不可用") : `${formatTimecode(time)} / ${formatDuration(duration)}`}
+        {failed ? t("phase.unavailable") : `${formatTimecode(time)} / ${formatDuration(duration)}`}
       </span>
     </div>
   </div>;
@@ -427,6 +429,7 @@ export function HistoryAudioPlay({ src, title, active = false, onDuration }: {
   src?: string | undefined; title: string; active?: boolean;
   onDuration?: (seconds: number) => void;
 }) {
+  const t = useCanvasT();
   const audioRef = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
 
@@ -461,7 +464,7 @@ export function HistoryAudioPlay({ src, title, active = false, onDuration }: {
       }}
       onEnded={() => { releaseAudioFocus(stopPlayback); setPlaying(false); }}/>}
     <button type="button" className={`history-audio-play${playing ? " is-playing" : ""}${active ? " is-picked" : ""}`}
-      disabled={!src} aria-label={playing ? `${t("Pause", "暂停")} ${title}` : `${t("Play", "播放")} ${title}`}
+      disabled={!src} aria-label={playing ? t("player.pauseTarget", { title }) : t("player.playTarget", { title })}
       onClick={event => { event.stopPropagation(); toggle(); }}>
       {playing ? <Pause size={11}/> : <Play size={11}/>}
     </button>
@@ -524,6 +527,7 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
   src: string; title: string; fallbackAspect?: number;
   onMeta?: ((meta: MediaMeta) => void) | undefined;
 }) {
+  const t = useCanvasT();
   const stageRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -708,12 +712,12 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
             setChromeVisible(true);
           }
         }}/>
-      {!playing && <button type="button" className="lightbox-video-center-play" aria-label={t("Play", "播放")} onClick={togglePlay}>
+      {!playing && <button type="button" className="lightbox-video-center-play" aria-label={t("player.play")} onClick={togglePlay}>
         <Play size={24} fill="currentColor" strokeWidth={0}/>
       </button>}
       <div className={`lightbox-video-controls${scrub.isScrubbing ? " is-scrubbing" : ""}`}
         onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
-        <div className="lightbox-scrubber" role="slider" aria-label={t("Playback position", "播放进度")}
+        <div className="lightbox-scrubber" role="slider" aria-label={t("player.playbackPosition")}
           aria-valuemin={0} aria-valuemax={Math.round(duration ?? 0)} aria-valuenow={Math.round(time)}
           {...scrub.handlers}>
           <div className="lightbox-scrubber-track">
@@ -728,17 +732,17 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
         </div>
         <div className="lightbox-controls-row">
           <div className="lightbox-controls-group">
-            <button type="button" className="lightbox-ctrl-btn" aria-label={playing ? t("Pause", "暂停") : t("Play", "播放")}
-              title={playing ? `${t("Pause", "暂停")} (Space)` : `${t("Play", "播放")} (Space)`} onClick={togglePlay}>
+            <button type="button" className="lightbox-ctrl-btn" aria-label={playing ? t("player.pause") : t("player.play")}
+              title={playing ? `${t("player.pause")} (Space)` : `${t("player.play")} (Space)`} onClick={togglePlay}>
               {playing ? <Pause size={14}/> : <Play size={14}/>}
             </button>
             {!ultraCompact && <>
-              <button type="button" className="lightbox-ctrl-btn" aria-label={t("Previous frame", "上一帧")}
-                title={`${t("Previous frame", "上一帧")} (,)`} onClick={() => stepFrame(-1)}>
+              <button type="button" className="lightbox-ctrl-btn" aria-label={t("player.previousFrame")}
+                title={`${t("player.previousFrame")} (,)`} onClick={() => stepFrame(-1)}>
                 <StepBack size={13}/>
               </button>
-              <button type="button" className="lightbox-ctrl-btn" aria-label={t("Next frame", "下一帧")}
-                title={`${t("Next frame", "下一帧")} (.)`} onClick={() => stepFrame(1)}>
+              <button type="button" className="lightbox-ctrl-btn" aria-label={t("player.nextFrame")}
+                title={`${t("player.nextFrame")} (.)`} onClick={() => stepFrame(1)}>
                 <StepForward size={13}/>
               </button>
             </>}
@@ -749,28 +753,28 @@ export function LightboxVideo({ src, title, fallbackAspect = 16 / 9, onMeta }: {
           </div>
           <div className="lightbox-controls-group">
             <button type="button" className={`lightbox-ctrl-pill${rateIndex !== 1 ? " is-active" : ""}`}
-              aria-label={t("Playback speed", "播放倍速")} title={t("Playback speed", "播放倍速")} onClick={cycleRate}>
+              aria-label={t("player.playbackSpeed")} title={t("player.playbackSpeed")} onClick={cycleRate}>
               {RATES[rateIndex]}×
             </button>
             {!ultraCompact && <button type="button" className={`lightbox-ctrl-btn${loop ? " is-active" : ""}`}
-              aria-label={t("Loop playback", "循环播放")} aria-pressed={loop} title={t("Loop playback", "循环播放")}
+              aria-label={t("player.loop")} aria-pressed={loop} title={t("player.loop")}
               onClick={() => setLoop(value => !value)}>
               <Repeat size={13}/>
             </button>}
-            <button type="button" className="lightbox-ctrl-btn" aria-label={muted ? t("Unmute", "取消静音") : t("Mute", "静音")}
-              title={`${muted ? t("Unmute", "取消静音") : t("Mute", "静音")} (M)`} onClick={toggleMute}>
+            <button type="button" className="lightbox-ctrl-btn" aria-label={muted ? t("player.unmute") : t("player.mute")}
+              title={`${muted ? t("player.unmute") : t("player.mute")} (M)`} onClick={toggleMute}>
               {muted || volume === 0 ? <VolumeX size={14}/> : <Volume2 size={14}/>}
             </button>
             {!compact && <input type="range" className="lightbox-volume-slider" min={0} max={1} step={0.05}
-              aria-label={t("Volume", "音量")} value={muted ? 0 : volume}
+              aria-label={t("player.volume")} value={muted ? 0 : volume}
               onChange={event => {
                 const next = Number(event.currentTarget.value);
                 setVolume(next);
                 setMuted(next === 0);
                 if (videoRef.current) { videoRef.current.volume = next; videoRef.current.muted = next === 0; }
               }}/>}
-            <button type="button" className="lightbox-ctrl-btn" aria-label={fullscreen ? t("Exit fullscreen", "退出全屏") : t("Fullscreen", "全屏")}
-              title={fullscreen ? t("Exit fullscreen", "退出全屏") : t("Fullscreen", "全屏")} onClick={toggleFullscreen}>
+            <button type="button" className="lightbox-ctrl-btn" aria-label={fullscreen ? t("player.exitFullscreen") : t("player.fullscreen")}
+              title={fullscreen ? t("player.exitFullscreen") : t("player.fullscreen")} onClick={toggleFullscreen}>
               {fullscreen ? <Minimize2 size={13}/> : <Maximize2 size={13}/>}
             </button>
           </div>
@@ -785,6 +789,7 @@ export function LightboxImage({ src, title, onMeta }: {
   src: string; title: string;
   onMeta?: ((meta: MediaMeta) => void) | undefined;
 }) {
+  const t = useCanvasT();
   const boxRef = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -842,7 +847,7 @@ export function LightboxImage({ src, title, onMeta }: {
       }}/>
     {scale > 1.01 && <div className="lightbox-zoom-pill" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <span>{Math.round(scale * 100)}%</span>
-      <button type="button" aria-label={t("Reset zoom", "重置缩放")} title={t("Reset zoom", "重置缩放")} onClick={reset}>
+      <button type="button" aria-label={t("player.resetZoom")} title={t("player.resetZoom")} onClick={reset}>
         <RotateCcw size={12}/>
       </button>
     </div>}

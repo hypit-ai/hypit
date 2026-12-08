@@ -1,23 +1,24 @@
 import { ChevronsLeft, ChevronsRight } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { IconButton } from "./common.js";
+import { useNleT } from "./i18n.js";
 import { studioIcons } from "./studio-icons.js";
 
 const arrowRevealDistance = 24;
 
 const tabs = [
-  { id: "assets", zh: "素材", en: "Media", Icon: studioIcons.assets },
-  { id: "audio", zh: "音频", en: "Audio", Icon: studioIcons.audio },
-  { id: "text", zh: "文本", en: "Text", Icon: studioIcons.text },
-  { id: "subtitle", zh: "字幕", en: "Captions", Icon: studioIcons.subtitle },
-  { id: "sticker", zh: "贴纸", en: "Stickers", Icon: studioIcons.sticker },
-  { id: "shape", zh: "形状", en: "Shapes", Icon: studioIcons.shape },
-  { id: "component", zh: "组件", en: "Components", Icon: studioIcons.component },
-  { id: "filter", zh: "滤镜", en: "Filters", Icon: studioIcons.filter },
-  { id: "effect", zh: "特效", en: "Effects", Icon: studioIcons.effect },
-  { id: "style", zh: "样式", en: "Styles", Icon: studioIcons.style },
-  { id: "animation", zh: "动画", en: "Animation", Icon: studioIcons.animation },
-  { id: "transition", zh: "转场", en: "Transitions", Icon: studioIcons.transition },
+  { id: "assets", labelKey: "bin.tab.assets", Icon: studioIcons.assets },
+  { id: "audio", labelKey: "bin.tab.audio", Icon: studioIcons.audio },
+  { id: "text", labelKey: "bin.tab.text", Icon: studioIcons.text },
+  { id: "subtitle", labelKey: "bin.tab.subtitle", Icon: studioIcons.subtitle },
+  { id: "sticker", labelKey: "bin.tab.sticker", Icon: studioIcons.sticker },
+  { id: "shape", labelKey: "bin.tab.shape", Icon: studioIcons.shape },
+  { id: "component", labelKey: "bin.tab.component", Icon: studioIcons.component },
+  { id: "filter", labelKey: "bin.tab.filter", Icon: studioIcons.filter },
+  { id: "effect", labelKey: "bin.tab.effect", Icon: studioIcons.effect },
+  { id: "style", labelKey: "bin.tab.style", Icon: studioIcons.style },
+  { id: "animation", labelKey: "bin.tab.animation", Icon: studioIcons.animation },
+  { id: "transition", labelKey: "bin.tab.transition", Icon: studioIcons.transition },
 ] as const;
 
 export type BinTab = typeof tabs[number]["id"];
@@ -26,11 +27,11 @@ export function StudioBinTabs({ selected, onSelect }: {
   readonly selected: BinTab;
   readonly onSelect: (tab: BinTab) => void;
 }) {
+  const t = useNleT();
   const toolbar = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   const [hidden, setHidden] = useState({ left: false, right: false });
-  const english = document.documentElement.lang.startsWith("en");
 
   useLayoutEffect(() => {
     const bar = toolbar.current;
@@ -77,21 +78,21 @@ export function StudioBinTabs({ selected, onSelect }: {
   };
 
   return <div className="nle-bin-tabbar" ref={toolbar}>
-    <div className="nle-bin-tabs" ref={viewport} role="tablist" aria-label={english ? "Library categories" : "素材和编辑栏目"}>
+    <div className="nle-bin-tabs" ref={viewport} role="tablist" aria-label={t("bin.tabsAria")}>
       <div className="nle-bin-tab-strip" ref={strip}>
-        {tabs.map(({ id, zh, en, Icon }) => <button type="button" role="tab" aria-selected={selected === id}
+        {tabs.map(({ id, labelKey, Icon }) => <button type="button" role="tab" aria-selected={selected === id}
           key={id} onFocus={event => {
             const tab = event.currentTarget;
             if (tab.matches(":focus-visible")) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
           }}
           onClick={() => onSelect(id)}>
-          <Icon size={18} strokeWidth={1.6}/><span>{english ? en : zh}</span>
+          <Icon size={18} strokeWidth={1.6}/><span>{t(labelKey)}</span>
         </button>)}
       </div>
     </div>
-    {hidden.left && <IconButton className="nle-bin-tab-arrow left" tabIndex={-1} label={english ? "Scroll categories left" : "向左查看更多栏目"}
+    {hidden.left && <IconButton className="nle-bin-tab-arrow left" tabIndex={-1} label={t("bin.scrollLeft")}
       onClick={() => scroll(-1)}><ChevronsLeft size={20} strokeWidth={2.2}/></IconButton>}
-    {hidden.right && <IconButton className="nle-bin-tab-arrow right" tabIndex={-1} label={english ? "Scroll categories right" : "向右查看更多栏目"}
+    {hidden.right && <IconButton className="nle-bin-tab-arrow right" tabIndex={-1} label={t("bin.scrollRight")}
       onClick={() => scroll(1)}><ChevronsRight size={20} strokeWidth={2.2}/></IconButton>}
   </div>;
 }

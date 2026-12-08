@@ -2,17 +2,7 @@ import { compareExactTemporalValues } from "@hypit/temporal/algebra";
 import type { ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 
-export const libraryTypeLabels = {
-  image: "图片",
-  video: "视频",
-  audio: "音频",
-  lut: "LUT",
-  font: "字体",
-  lottie: "Lottie",
-  "model-3d": "3D 模型",
-  data: "数据",
-} as const;
-export type LibraryMediaType = keyof typeof libraryTypeLabels;
+export type LibraryMediaType = "image" | "video" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
 export type LibraryFilter = "all" | LibraryMediaType;
 export type LibrarySort = {
   readonly field: "adoptedAt" | "name" | "duration";

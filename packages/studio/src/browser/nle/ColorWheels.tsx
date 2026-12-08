@@ -3,6 +3,7 @@ import { RotateCcw } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { IconButton } from "./common.js";
 import { RangeField } from "./controls.js";
+import { useNleT } from "./i18n.js";
 import { useInspectorGestureSubmissions, type InspectorGestureView } from "./inspector-gestures.js";
 import { stepDecimal } from "./number-format.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
@@ -66,13 +67,14 @@ export function ColorWheels({ value, onEdit, onPreview, ...view }: InspectorGest
   readonly onPreview: (edit: NleInspectorColorWheelEdit | undefined) => void;
   readonly onEdit: (edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
 }) {
+  const t = useNleT();
   const [amountPreview, setAmountPreview] = useState<number>();
   const { pending, submit, editable } = useInspectorGestureSubmissions(
     { ...view, disabled: view.disabled || value.editable !== true }, onEdit,
   );
   const display = pending.reduce(applyWheelEdit, value);
   return <div className="nle-color-wheels">
-    <RangeField label="强度" value={amountPreview ?? display.amount * 100} range={{ minimum: 0, maximum: 100 }}
+    <RangeField label={t("inspector.wheel.amount")} value={amountPreview ?? display.amount * 100} range={{ minimum: 0, maximum: 100 }}
       unit="%" disabled={!editable} onPreview={amount => { setAmountPreview(amount); onPreview(amount === undefined ? undefined : { kind: "amount", value: amount / 100 }); }} onCommit={amount => {
         setAmountPreview(undefined);
         if (amount / 100 !== display.amount) submit({ kind: "amount", value: amount / 100 });
@@ -93,6 +95,7 @@ function WheelControl({ wheel, value, editable, editVersion, submit, onPreview }
   readonly editVersion: number;
   readonly submit: (edit: NleInspectorColorWheelEdit) => void;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState<Offset>();
   const cancelGesture = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => cancelGesture.current?.(), [editable, editVersion]);
@@ -134,14 +137,14 @@ function WheelControl({ wheel, value, editable, editVersion, submit, onPreview }
   return <section className="nle-inspector-control-block" aria-label={wheel.label}>
     <h4 className="nle-inspector-control-title">{wheel.label}</h4>
     <div className="nle-inspector-control-actions">
-      <IconButton label={`重置${wheel.label}色轮`} disabled={!editable || !isAdjusted(wheel)}
+      <IconButton label={t("inspector.wheel.reset", { label: wheel.label })} disabled={!editable || !isAdjusted(wheel)}
         onClick={() => submit({ kind: "reset", wheel: wheel.id })}><RotateCcw size={14}/></IconButton>
     </div>
     <div className="nle-wheel-surface">
       <div className="nle-wheel-dial">
         <button type="button" className="nle-wheel-disc" disabled={!editable}
-          title="拖动改变偏色，也可用方向键微调"
-          aria-label={`${wheel.label}偏色，红绿 ${offset.a.toFixed(3)}，黄蓝 ${offset.b.toFixed(3)}`}
+          title={t("inspector.wheel.discTitle")}
+          aria-label={t("inspector.wheel.discAria", { label: wheel.label, a: offset.a.toFixed(3), b: offset.b.toFixed(3) })}
           onPointerDown={start} onKeyDown={event => {
             const direction = keyDirections[event.key];
             if (!editable || cancelGesture.current || direction === undefined) return;
@@ -173,6 +176,7 @@ function WheelLightness({ label, lightness, maximum, step, editable, editVersion
   readonly onPreview: (value: number | undefined) => void;
   readonly onCommit: (value: number) => void;
 }) {
+  const t = useNleT();
   const [draft, setDraft] = useState<number>();
   const cancelGesture = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => () => cancelGesture.current?.(), [editable, editVersion]);
@@ -215,11 +219,11 @@ function WheelLightness({ label, lightness, maximum, step, editable, editVersion
     });
   };
   const reading = Number((current * 100).toFixed(4));
-  const readout = `明度 ${reading > 0 ? "+" : ""}${reading}`;
+  const readout = t("inspector.wheel.lightness", { value: `${reading > 0 ? "+" : ""}${reading}` });
 
   return <svg className="nle-wheel-lightness" viewBox="0 0 208 208" role="slider"
     tabIndex={editable ? 0 : undefined} aria-disabled={!editable} aria-orientation="vertical"
-    aria-label={`${label}明度`} aria-valuemin={-maximum * 100} aria-valuemax={maximum * 100} aria-valuenow={reading}
+    aria-label={t("inspector.wheel.lightnessAria", { label })} aria-valuemin={-maximum * 100} aria-valuemax={maximum * 100} aria-valuenow={reading}
     onPointerDown={start} onKeyDown={event => {
       if (!editable || cancelGesture.current) return;
       const direction = keyDirections[event.key];

@@ -15,18 +15,30 @@ import {
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
-import { curationItems, type CurationItem } from "./curation.js";
+import { curationItems } from "./curation.js";
+import { useI18n, type I18nContextValue, type SupportedLocale } from "./shared/i18n.js";
 import { Notice } from "./shared/Notice.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
 import { Topbar } from "./Topbar.js";
 
 export type HomePageProps = {
   readonly app: ApplicationProjection;
-  readonly locale: string;
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: string) => void;
+};
+
+type DisplayCurationItem = {
+  readonly id: string;
+  readonly libraryTemplateId?: string;
+  readonly source: "official" | "community";
+  readonly title: string;
+  readonly description: string;
+  readonly spec: string;
+  readonly aspectRatio: string;
+  readonly imageUrl: string;
+  readonly posterUrl?: string;
+  readonly defaultMode: WorkspaceMode;
 };
 
 function projectMonogram(name: string): string {
@@ -37,29 +49,31 @@ function projectMonogram(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-function formatRelativeTime(iso: string | undefined, en: boolean): string {
-  if (!iso) return en ? "Recently added" : "刚加入";
+function formatRelativeTime(iso: string | undefined, locale: SupportedLocale, t: I18nContextValue["t"]): string {
+  if (!iso) return t("home.time.recentlyAdded");
   const diffMs = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(diffMs) || diffMs < 60_000) return en ? "Just now" : "刚刚";
+  if (!Number.isFinite(diffMs) || diffMs < 60_000) return t("home.time.justNow");
   const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 60) return en ? `${minutes}m ago` : `${minutes} 分钟前`;
+  if (minutes < 60) return t("home.time.minutesAgo", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return en ? `${hours}h ago` : `${hours} 小时前`;
+  if (hours < 24) return t("home.time.hoursAgo", { count: hours });
   const days = Math.floor(hours / 24);
-  if (days < 30) return en ? `${days}d ago` : `${days} 天前`;
-  return new Date(iso).toLocaleDateString(en ? "en-US" : "zh-CN");
+  if (days < 30) return t("home.time.daysAgo", { count: days });
+  return new Intl.DateTimeFormat(locale).format(new Date(iso));
 }
 
 function ProjectCard({
   project,
-  en,
+  locale,
+  t,
   localFilesystem,
   onOpen,
   onTogglePin,
   onRemove,
 }: {
   readonly project: RegisteredProject;
-  readonly en: boolean;
+  readonly locale: SupportedLocale;
+  readonly t: I18nContextValue["t"];
   readonly localFilesystem: boolean;
   readonly onOpen: () => void;
   readonly onTogglePin: () => void;
@@ -76,6 +90,8 @@ function ProjectCard({
     event.preventDefault();
     onOpen();
   };
+
+  const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
 
   return (
     <article
@@ -102,7 +118,7 @@ function ProjectCard({
             <span>{projectMonogram(project.name)}</span>
           </div>
         )}
-        {project.open && <span className="home-live-pill">{en ? "Live" : "运行中"}</span>}
+        {project.open && <span className="home-live-pill">{t("home.project.live")}</span>}
       </a>
 
       <div className="home-project-meta">
@@ -115,16 +131,16 @@ function ProjectCard({
           <strong>{project.name}</strong>
           <small>
             {!project.exists
-              ? (en ? "Directory missing" : "目录不存在")
-              : `${formatRelativeTime(project.lastOpenedAt, en)}${localFilesystem ? ` / ${project.root.split("/").slice(-2).join("/")}` : ""}`}
+              ? t("home.project.directoryMissing")
+              : `${formatRelativeTime(project.lastOpenedAt, locale, t)}${localFilesystem ? ` / ${project.root.split("/").slice(-2).join("/")}` : ""}`}
           </small>
         </a>
         <div className="home-project-actions">
           <button
             type="button"
             className={`studio-chrome-btn ${project.pinned ? "is-pinned" : "hover-only"}`}
-            aria-label={project.pinned ? (en ? "Unpin" : "取消置顶") : (en ? "Pin" : "置顶")}
-            title={project.pinned ? (en ? "Unpin" : "取消置顶") : (en ? "Pin" : "置顶")}
+            aria-label={pinLabel}
+            title={pinLabel}
             onClick={onTogglePin}
           >
             <Pin size={13} strokeWidth={1.7} />
@@ -132,8 +148,8 @@ function ProjectCard({
           <button
             type="button"
             className="studio-chrome-btn hover-only"
-            aria-label={en ? "Remove from list" : "从列表移除"}
-            title={en ? "Remove from list (keeps files on disk)" : "从列表移除（不删磁盘文件）"}
+            aria-label={t("home.project.remove")}
+            title={t("home.project.removeTitle")}
             onClick={onRemove}
           >
             <Trash2 size={13} strokeWidth={1.7} />
@@ -145,8 +161,7 @@ function ProjectCard({
 }
 
 export function HomePage(props: HomePageProps) {
-  const en = /^en(?:-|$)/i.test(props.locale);
-  const tr = (zh: string, enText: string) => (en ? enText : zh);
+  const { locale, t } = useI18n();
   const { capabilities, projects } = props.app;
 
   const [query, setQuery] = useState("");
@@ -162,7 +177,7 @@ export function HomePage(props: HomePageProps) {
   const [openPathBusy, setOpenPathBusy] = useState(false);
   const [openPathError, setOpenPathError] = useState("");
 
-  const [previewItem, setPreviewItem] = useState<(CurationItem & { readonly libraryTemplateId?: string; readonly posterUrl?: string })>();
+  const [previewItemId, setPreviewItemId] = useState<string>();
   const [previewOpen, setPreviewOpen] = useState(false);
   const [libraryTemplates, setLibraryTemplates] = useState<readonly HomeLibraryTemplate[]>([]);
   const [cloneName, setCloneName] = useState("");
@@ -173,30 +188,43 @@ export function HomePage(props: HomePageProps) {
 
   useEffect(() => {
     let active = true;
-    void fetchLibraryTemplates().then(templates => {
+    void fetchLibraryTemplates().then((templates) => {
       if (active) setLibraryTemplates(templates);
     });
     return () => { active = false; };
   }, []);
 
-  const allCuration = useMemo(() => {
+  const allCuration = useMemo<readonly DisplayCurationItem[]>(() => {
     const fallbackImage = curationItems[0]!.imageUrl;
-    const officialTemplates: (CurationItem & { readonly libraryTemplateId: string; readonly posterUrl?: string })[] = libraryTemplates.map(tpl => ({
+    const officialTemplates: DisplayCurationItem[] = libraryTemplates.map((tpl) => ({
       id: `library-template:${tpl.id}`,
       libraryTemplateId: tpl.id,
       source: "official",
       title: tpl.title,
-      titleEn: tpl.title,
-      description: tpl.description ?? "官方项目快照模板，一键解压为独立项目并自动拉取依赖组件。",
-      descriptionEn: tpl.description ?? "Official project snapshot template materialized locally with automatic component paging.",
-      spec: tpl.category ?? "Template / ZIP",
+      description: tpl.description ?? t("home.curation.officialTemplateFallbackDesc"),
+      spec: tpl.category ?? t("home.curation.templateSpecFallback"),
       aspectRatio: "16 / 9",
       imageUrl: tpl.posterUrl ?? fallbackImage,
       ...(tpl.posterUrl === undefined ? {} : { posterUrl: tpl.posterUrl }),
       defaultMode: "timeline",
     }));
-    return [...officialTemplates, ...curationItems];
-  }, [libraryTemplates]);
+    const curated: DisplayCurationItem[] = curationItems.map((item) => ({
+      id: item.id,
+      source: item.source,
+      title: t(item.titleKey),
+      description: t(item.descriptionKey),
+      spec: item.spec,
+      aspectRatio: item.aspectRatio,
+      imageUrl: item.imageUrl,
+      defaultMode: item.defaultMode,
+    }));
+    return [...officialTemplates, ...curated];
+  }, [libraryTemplates, t]);
+
+  const previewItem = useMemo(
+    () => (previewItemId ? allCuration.find((item) => item.id === previewItemId) : undefined),
+    [allCuration, previewItemId],
+  );
 
   const filteredProjects = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -209,9 +237,8 @@ export function HomePage(props: HomePageProps) {
     if (!q) return allCuration;
     return allCuration.filter((item) =>
       item.title.toLowerCase().includes(q)
-      || item.titleEn.toLowerCase().includes(q)
       || item.description.toLowerCase().includes(q)
-      || item.descriptionEn.toLowerCase().includes(q));
+      || item.spec.toLowerCase().includes(q));
   }, [allCuration, query]);
 
   const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "timeline") => {
@@ -259,7 +286,7 @@ export function HomePage(props: HomePageProps) {
   const handleCloneCuration = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!previewItem || cloneBusy) return;
-    const name = cloneName.trim() || (en ? previewItem.titleEn : previewItem.title);
+    const name = cloneName.trim() || previewItem.title;
     setCloneBusy(true);
     setCloneError("");
     try {
@@ -283,13 +310,11 @@ export function HomePage(props: HomePageProps) {
         surface="home"
         variant="solid"
         themeSetting={props.app.settings.theme}
-        locale={props.locale}
         capabilities={capabilities}
         account={props.app.account}
         onNavigate={props.onNavigate}
         onRefresh={props.onRefresh}
         onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
       />
 
       <main className="home-main">
@@ -297,7 +322,7 @@ export function HomePage(props: HomePageProps) {
         <section className="home-section" aria-labelledby="home-projects-heading">
           <div className="home-section-head">
             <div className="home-section-title">
-              <h2 id="home-projects-heading">{tr("我的项目", "Projects")}</h2>
+              <h2 id="home-projects-heading">{t("home.projects.heading")}</h2>
               <span className="home-section-count">{filteredProjects.length}</span>
             </div>
             <div className="home-toolbar">
@@ -307,7 +332,7 @@ export function HomePage(props: HomePageProps) {
                   type="search"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={tr("搜索项目或策展…", "Search projects or curation…")}
+                  placeholder={t("home.search.placeholder")}
                 />
               </label>
               {capabilities.localFilesystem && (
@@ -322,7 +347,7 @@ export function HomePage(props: HomePageProps) {
                   }}
                 >
                   <FolderOpen size={14} strokeWidth={1.7} />
-                  <span>{tr("打开路径", "Open path")}</span>
+                  <span>{t("home.actions.openPath")}</span>
                 </button>
               )}
               <button
@@ -336,13 +361,13 @@ export function HomePage(props: HomePageProps) {
                 }}
               >
                 <Plus size={14} strokeWidth={2} />
-                <span>{tr("新建项目", "New project")}</span>
+                <span>{t("home.actions.newProject")}</span>
               </button>
             </div>
           </div>
           {filteredProjects.length === 0 ? (
             <div className="home-empty-projects">
-              <p>{query ? tr("没有匹配的项目。", "No matching projects.") : tr("还没有项目。", "No projects yet.")}</p>
+              <p>{query ? t("home.projects.emptySearch") : t("home.projects.empty")}</p>
               {!query && (
                 <button
                   type="button"
@@ -354,7 +379,7 @@ export function HomePage(props: HomePageProps) {
                   }}
                 >
                   <Plus size={14} />
-                  <span>{tr("新建项目", "New project")}</span>
+                  <span>{t("home.actions.newProject")}</span>
                 </button>
               )}
             </div>
@@ -364,7 +389,8 @@ export function HomePage(props: HomePageProps) {
                 <ProjectCard
                   key={project.id}
                   project={project}
-                  en={en}
+                  locale={locale}
+                  t={t}
                   localFilesystem={capabilities.localFilesystem}
                   onOpen={() => openProjectWorkspace(project.id, "timeline")}
                   onTogglePin={() => {
@@ -386,7 +412,7 @@ export function HomePage(props: HomePageProps) {
         {/* Section 2: Curation */}
         <section className="home-section" aria-labelledby="home-curation-heading">
           <div className="home-section-head">
-            <h2 id="home-curation-heading">{tr("策展与灵感", "Curation")}</h2>
+            <h2 id="home-curation-heading">{t("home.curation.heading")}</h2>
           </div>
 
           <div className="home-curation-grid">
@@ -397,26 +423,30 @@ export function HomePage(props: HomePageProps) {
                   className="home-curation-poster"
                   style={{ aspectRatio: item.aspectRatio }}
                   onClick={() => {
-                    setPreviewItem(item);
+                    setPreviewItemId(item.id);
                     setPreviewOpen(true);
-                    setCloneName(en ? item.titleEn : item.title);
+                    setCloneName(item.title);
                     setCloneError("");
                   }}
                 >
                   <img
                     className="home-curation-img"
                     src={item.imageUrl}
-                    alt={en ? item.titleEn : item.title}
+                    alt={item.title}
                     loading="lazy"
                     decoding="async"
                   />
                   <span className="home-curation-scrim" aria-hidden="true" />
                   <span className="home-curation-spec">{item.spec}</span>
-                  <span className="home-curation-cta">{tr("以此新建", "Use template")}</span>
+                  <span className="home-curation-cta">{t("home.curation.useTemplate")}</span>
                 </button>
                 <div className="home-curation-caption">
-                  <strong>{en ? item.titleEn : item.title}</strong>
-                  <span>{item.source === "official" ? tr("官方", "Official") : tr("社区", "Community")}</span>
+                  <strong>{item.title}</strong>
+                  <span>
+                    {item.source === "official"
+                      ? t("home.curation.source.official")
+                      : t("home.curation.source.community")}
+                  </span>
                 </div>
               </article>
             ))}
@@ -424,63 +454,84 @@ export function HomePage(props: HomePageProps) {
         </section>
       </main>
 
-      <Notice message={projectError} closeLabel={tr("关闭错误提示", "Dismiss error")}
-        onClose={() => setProjectError(undefined)} />
+      <Notice
+        message={projectError}
+        closeLabel={t("nav.dismissError")}
+        onClose={() => setProjectError(undefined)}
+      />
 
-      <StudioDialog open={createOpen} title={tr("新建项目", "New project")} className="studio-modal"
-        onOpenChange={(open) => { if (!createBusy) setCreateOpen(open); }}>
+      <StudioDialog
+        open={createOpen}
+        title={t("home.createDialog.title")}
+        className="studio-modal"
+        onOpenChange={(open) => { if (!createBusy) setCreateOpen(open); }}
+      >
         <header className="studio-modal-header">
-          <h3>{tr("新建项目", "New project")}</h3>
-          <button type="button" className="studio-chrome-btn" onClick={() => setCreateOpen(false)} aria-label={tr("关闭", "Close")}>
+          <h3>{t("home.createDialog.title")}</h3>
+          <button
+            type="button"
+            className="studio-chrome-btn"
+            onClick={() => setCreateOpen(false)}
+            aria-label={t("common.close")}
+          >
             <X size={15} />
           </button>
         </header>
         <form onSubmit={(e) => void handleCreateProject(e)}>
           <label className="studio-field">
-            <span>{tr("项目名称", "Project name")}</span>
+            <span>{t("home.createDialog.nameLabel")}</span>
             <input
               autoFocus
               value={createName}
               disabled={createBusy}
               onChange={(e) => setCreateName(e.target.value)}
-              placeholder={tr("例如：品牌短片 01", "e.g. Launch Film 01")}
+              placeholder={t("home.createDialog.namePlaceholder")}
             />
           </label>
           <div className="studio-field">
-            <span>{tr("打开后进入", "Start in")}</span>
+            <span>{t("home.createDialog.startIn")}</span>
             <div className="studio-segmented">
               <button type="button" aria-pressed={createMode === "timeline"} onClick={() => setCreateMode("timeline")}>
-                {tr("时间线（默认）", "Timeline (default)")}
+                {t("home.createDialog.modeTimelineDefault")}
               </button>
               <button type="button" aria-pressed={createMode === "canvas"} onClick={() => setCreateMode("canvas")}>
-                {tr("画布", "Canvas")}
+                {t("nav.mode.canvas")}
               </button>
             </div>
           </div>
           {createError && <p className="studio-field-error">{createError}</p>}
           <footer className="studio-modal-footer">
             <button type="button" className="studio-btn-secondary" disabled={createBusy} onClick={() => setCreateOpen(false)}>
-              {tr("取消", "Cancel")}
+              {t("common.cancel")}
             </button>
             <button type="submit" className="studio-btn-primary" disabled={createBusy || createName.trim().length === 0}>
-              {tr("创建并打开", "Create & open")}
+              {t("home.createDialog.submit")}
             </button>
           </footer>
         </form>
       </StudioDialog>
 
       {capabilities.localFilesystem && (
-        <StudioDialog open={openPathModal} title={tr("打开本地路径", "Open local path")} className="studio-modal"
-          onOpenChange={(open) => { if (!openPathBusy) setOpenPathModal(open); }}>
+        <StudioDialog
+          open={openPathModal}
+          title={t("home.openPathDialog.title")}
+          className="studio-modal"
+          onOpenChange={(open) => { if (!openPathBusy) setOpenPathModal(open); }}
+        >
           <header className="studio-modal-header">
-            <h3>{tr("打开本地项目目录", "Open local project folder")}</h3>
-            <button type="button" className="studio-chrome-btn" onClick={() => setOpenPathModal(false)} aria-label={tr("关闭", "Close")}>
+            <h3>{t("home.openPathDialog.heading")}</h3>
+            <button
+              type="button"
+              className="studio-chrome-btn"
+              onClick={() => setOpenPathModal(false)}
+              aria-label={t("common.close")}
+            >
               <X size={15} />
             </button>
           </header>
           <form onSubmit={(e) => void handleOpenFolder(e)}>
             <label className="studio-field">
-              <span>{tr("绝对目录路径", "Absolute directory path")}</span>
+              <span>{t("home.openPathDialog.pathLabel")}</span>
               <input
                 autoFocus
                 value={folderPath}
@@ -495,15 +546,15 @@ export function HomePage(props: HomePageProps) {
                 checked={initIfMissing}
                 onChange={(e) => setInitIfMissing(e.target.checked)}
               />
-              <span>{tr("如果尚无 hypit.project.json，自动初始化为新项目", "Initialize directory if hypit.project.json is missing")}</span>
+              <span>{t("home.openPathDialog.initIfMissing")}</span>
             </label>
             {openPathError && <p className="studio-field-error">{openPathError}</p>}
             <footer className="studio-modal-footer">
               <button type="button" className="studio-btn-secondary" disabled={openPathBusy} onClick={() => setOpenPathModal(false)}>
-                {tr("取消", "Cancel")}
+                {t("common.cancel")}
               </button>
               <button type="submit" className="studio-btn-primary" disabled={openPathBusy || folderPath.trim().length === 0}>
-                {tr("打开项目", "Open project")}
+                {t("home.openPathDialog.submit")}
               </button>
             </footer>
           </form>
@@ -511,11 +562,20 @@ export function HomePage(props: HomePageProps) {
       )}
 
       {previewItem && (
-        <StudioDialog open={previewOpen} title={en ? previewItem.titleEn : previewItem.title} className="studio-modal studio-modal--wide"
-          onOpenChange={(open) => { if (!cloneBusy) setPreviewOpen(open); }}>
+        <StudioDialog
+          open={previewOpen}
+          title={previewItem.title}
+          className="studio-modal studio-modal--wide"
+          onOpenChange={(open) => { if (!cloneBusy) setPreviewOpen(open); }}
+        >
           <header className="studio-modal-header">
-            <h3>{en ? previewItem.titleEn : previewItem.title}</h3>
-            <button type="button" className="studio-chrome-btn" onClick={() => setPreviewOpen(false)} aria-label={tr("关闭", "Close")}>
+            <h3>{previewItem.title}</h3>
+            <button
+              type="button"
+              className="studio-chrome-btn"
+              onClick={() => setPreviewOpen(false)}
+              aria-label={t("common.close")}
+            >
               <X size={15} />
             </button>
           </header>
@@ -523,13 +583,13 @@ export function HomePage(props: HomePageProps) {
             <img
               className="home-preview-img"
               src={previewItem.imageUrl}
-              alt={en ? previewItem.titleEn : previewItem.title}
+              alt={previewItem.title}
             />
           </div>
-          <p className="home-preview-desc">{en ? previewItem.descriptionEn : previewItem.description}</p>
+          <p className="home-preview-desc">{previewItem.description}</p>
           <form onSubmit={(e) => void handleCloneCuration(e)}>
             <label className="studio-field">
-              <span>{tr("新项目名称", "New project name")}</span>
+              <span>{t("home.cloneDialog.nameLabel")}</span>
               <input
                 value={cloneName}
                 disabled={cloneBusy}
@@ -539,10 +599,10 @@ export function HomePage(props: HomePageProps) {
             {cloneError && <p className="studio-field-error">{cloneError}</p>}
             <footer className="studio-modal-footer">
               <button type="button" className="studio-btn-secondary" disabled={cloneBusy} onClick={() => setPreviewOpen(false)}>
-                {tr("取消", "Cancel")}
+                {t("common.cancel")}
               </button>
               <button type="submit" className="studio-btn-primary" disabled={cloneBusy}>
-                {tr("新建项目并打开", "Create project & open")}
+                {t("home.cloneDialog.submit")}
               </button>
             </footer>
           </form>

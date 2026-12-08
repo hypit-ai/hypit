@@ -4,6 +4,7 @@ import {
   fetchApplication,
   subscribeApplicationEvents,
   updateSettings,
+  type ApplicationLocale,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -11,6 +12,7 @@ import {
 import { HomePage } from "./HomePage.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
+import { I18nProvider, useI18n } from "./shared/i18n.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
@@ -33,6 +35,77 @@ function parseRoute(pathname: string): ParsedRoute {
 function resolveTheme(theme: ApplicationTheme, prefersDark: boolean): "light" | "dark" {
   if (theme === "light" || theme === "dark") return theme;
   return prefersDark ? "dark" : "light";
+}
+
+function AppContent({
+  app,
+  loadError,
+  route,
+  onNavigate,
+  onRefresh,
+  onSetTheme,
+}: {
+  readonly app: ApplicationProjection | undefined;
+  readonly loadError: string | undefined;
+  readonly route: ParsedRoute;
+  readonly onNavigate: (route: string) => void;
+  readonly onRefresh: () => void;
+  readonly onSetTheme: (theme: ApplicationTheme) => void;
+}) {
+  const { t } = useI18n();
+
+  useEffect(() => {
+    if (route.kind === "home") document.title = "Hypit";
+    else if (route.kind === "settings") document.title = t("app.title.settings");
+  }, [route.kind, t]);
+
+  if (!app) {
+    return (
+      <div className="workspace-status-center" role="status">
+        {loadError ? (
+          <>
+            <p className="studio-field-error">{loadError}</p>
+            <button type="button" className="studio-btn-primary" onClick={onRefresh}>{t("app.retry")}</button>
+          </>
+        ) : (
+          <LoaderCircle size={22} className="spin" />
+        )}
+      </div>
+    );
+  }
+
+  if (route.kind === "settings") {
+    return (
+      <SettingsPage
+        app={app}
+        onNavigate={onNavigate}
+        onRefresh={onRefresh}
+        onSetTheme={onSetTheme}
+      />
+    );
+  }
+
+  if (route.kind === "workspace") {
+    return (
+      <ProjectWorkspace
+        app={app}
+        projectId={route.projectId}
+        mode={route.mode}
+        onNavigate={onNavigate}
+        onRefresh={onRefresh}
+        onSetTheme={onSetTheme}
+      />
+    );
+  }
+
+  return (
+    <HomePage
+      app={app}
+      onNavigate={onNavigate}
+      onRefresh={onRefresh}
+      onSetTheme={onSetTheme}
+    />
+  );
 }
 
 export function App() {
@@ -77,22 +150,15 @@ export function App() {
   }, []);
 
   const themeSetting: ApplicationTheme = app?.settings.theme ?? "system";
-  const locale = app?.settings.locale ?? "zh-CN";
+  const localePreference: ApplicationLocale = app?.settings.locale ?? "system";
   const resolvedTheme = resolveTheme(themeSetting, prefersDark);
 
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme;
-    document.documentElement.lang = locale;
     try {
       localStorage.setItem("hypit:theme", resolvedTheme);
-      localStorage.setItem("hypit:nle:locale", locale);
     } catch { /* ignore storage errors */ }
-  }, [resolvedTheme, locale]);
-
-  useEffect(() => {
-    if (route.kind === "home") document.title = "Hypit";
-    else if (route.kind === "settings") document.title = /^en(?:-|$)/i.test(locale) ? "Settings - Hypit" : "设置 - Hypit";
-  }, [route.kind, locale]);
+  }, [resolvedTheme]);
 
   const navigate = useCallback((nextRoute: string) => {
     if (nextRoute === location.pathname) return;
@@ -105,62 +171,21 @@ export function App() {
     void updateSettings({ theme: nextTheme }).catch(() => reload());
   }, [reload]);
 
-  const setLocale = useCallback((nextLocale: string) => {
+  const setLocale = useCallback((nextLocale: ApplicationLocale) => {
     setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, locale: nextLocale } } : prev);
     void updateSettings({ locale: nextLocale }).catch(() => reload());
   }, [reload]);
 
-  if (!app) {
-    return (
-      <div className="workspace-status-center" role="status">
-        {loadError ? (
-          <>
-            <p className="studio-field-error">{loadError}</p>
-            <button type="button" className="studio-btn-primary" onClick={reload}>Retry</button>
-          </>
-        ) : (
-          <LoaderCircle size={22} className="spin" />
-        )}
-      </div>
-    );
-  }
-
-  if (route.kind === "settings") {
-    return (
-      <SettingsPage
-        app={app}
-        locale={locale}
-        onNavigate={navigate}
-        onRefresh={reload}
-        onSetTheme={setTheme}
-        onSetLocale={setLocale}
-      />
-    );
-  }
-
-  if (route.kind === "workspace") {
-    return (
-      <ProjectWorkspace
-        app={app}
-        projectId={route.projectId}
-        mode={route.mode}
-        locale={locale}
-        onNavigate={navigate}
-        onRefresh={reload}
-        onSetTheme={setTheme}
-        onSetLocale={setLocale}
-      />
-    );
-  }
-
   return (
-    <HomePage
-      app={app}
-      locale={locale}
-      onNavigate={navigate}
-      onRefresh={reload}
-      onSetTheme={setTheme}
-      onSetLocale={setLocale}
-    />
+    <I18nProvider preference={localePreference} onPreferenceChange={setLocale}>
+      <AppContent
+        app={app}
+        loadError={loadError}
+        route={route}
+        onNavigate={navigate}
+        onRefresh={reload}
+        onSetTheme={setTheme}
+      />
+    </I18nProvider>
   );
 }

@@ -1,5 +1,5 @@
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
-import { t } from "./locale.js";
+import { canvasT } from "./i18n.js";
 import type { Field } from "./wiring.js";
 
 export type SettingControlKind = "select" | "number" | "text" | "color";
@@ -134,7 +134,7 @@ export function resolveModelLayout(model: CanvasModel | undefined, activeFields:
           ...base,
           choices: ["adaptive"],
           default: "adaptive",
-          choiceLabels: { ...(base.choiceLabels ?? {}), adaptive: base.choiceLabels?.adaptive ?? t("Adaptive", "自适应") },
+          choiceLabels: { ...(base.choiceLabels ?? {}), adaptive: base.choiceLabels?.adaptive ?? canvasT("setting.adaptive") },
         };
         bar.push({ field: lockedField, control: "select", locked: true });
       }

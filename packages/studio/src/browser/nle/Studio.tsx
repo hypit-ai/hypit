@@ -85,7 +85,8 @@ import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacement
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { studioIcons } from "./studio-icons.js";
-import { getStudioLocale, studioText as localize, subscribeStudioLocale } from "./studio-locale.js";
+import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
+import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
 
 function readPanelWidths(): typeof defaultPanelWidths {
   try {
@@ -126,11 +127,11 @@ function readPreviewPreference(): NleStudioPreviewPreference {
   return "auto";
 }
 
-const inspectorRoleLabels = {
-  picture: ["画面", "Picture"], audio: ["音频", "Audio"], component: ["组件", "Component"],
-  text: ["文本", "Text"], subtitle: ["字幕", "Captions"], sticker: ["贴纸", "Sticker"], shape: ["形状", "Shape"],
-  filter: ["滤镜", "Filter"], effect: ["特效", "Effect"],
-} as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], readonly [string, string]>;
+const inspectorRoleKeys = {
+  picture: "role.picture", audio: "role.audio", component: "role.component",
+  text: "role.text", subtitle: "role.subtitle", sticker: "role.sticker", shape: "role.shape",
+  filter: "role.filter", effect: "role.effect",
+} as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], NleMessageKey>;
 type EditPosition = { readonly at: ExactTemporalValue; readonly selection: readonly string[]; readonly transition: string | undefined };
 type EditHistoryEntry = {
   readonly steps: number;
@@ -183,7 +184,8 @@ function LiveReviewPanel({ playheadClock, review, anchorFor, capture, jump, hasP
 export function Studio({ mode = "timeline", onModeChange, active = true }: StudioProps = {}) {
   const activeRef = useRef(active);
   activeRef.current = active;
-  const locale = useSyncExternalStore(subscribeStudioLocale, getStudioLocale);
+  const t = useNleT();
+  const locale = useSyncExternalStore(subscribeActiveLocale, getActiveLocale);
   const observedLocale = useRef(locale);
   const reduced = useReducedMotion();
   const history = useRef<{ undo: EditHistoryEntry[]; redo: EditHistoryEntry[] }>({ undo: [], redo: [] });
@@ -549,7 +551,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {
     const read = ++inspectorRead.current;
-    const requestLocale = getStudioLocale();
+    const requestLocale = getActiveLocale();
     const selected = selectionRef.current;
     const item = selected.length === 1 ? selected[0] : undefined;
     const transition = transitionRef.current;
@@ -564,7 +566,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       return;
     }
     const revision = current.status.projectRevision;
-    const isCurrent = () => inspectorRead.current === read && getStudioLocale() === requestLocale
+    const isCurrent = () => inspectorRead.current === read && getActiveLocale() === requestLocale
       && selectionRef.current === selected && transitionRef.current === transition
       && sessionRef.current?.status.projectRevision === revision
       && sessionRef.current.timeline.scene.composition === scene.composition;
@@ -596,7 +598,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     gesture, afterGestures = false,
   }: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean } = {}) => {
     if (timelineBlockedRef.current || (gesture === undefined && !afterGestures && editsInFlight.current > 0)) {
-      setFailure("当前操作还在提交，请完成后再继续编辑。");
+      setFailure(nleT("studio.busyEditing"));
       return;
     }
     if (gesture === undefined) {
@@ -688,9 +690,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     observedLocale.current = locale;
     void enqueue(async () => {
       const session = sessionRef.current;
-      if (session === undefined || locale !== getStudioLocale()) return;
+      if (session === undefined || locale !== getActiveLocale()) return;
       const projection = await refreshOpen(session, { status: session.status, invalidated: ["timeline", "canvas", "catalog"] });
-      if (locale !== getStudioLocale()) return;
+      if (locale !== getActiveLocale()) return;
       storeSession(projection);
       void refreshInspector(projection);
     });
@@ -810,7 +812,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     .filter(item => previewFrame >= item.startFrame && previewFrame < item.startFrame + item.durationFrames && item.enabled)
     .map(item => item.id) ?? []), [previewFrame, session]);
 
-  if (session === undefined) return <div className="nle-editor nle-loading">{failure ?? "正在打开 NLE Studio…"}</div>;
+  if (session === undefined) return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
   const scene = session.timeline.scene;
   const editingDisabled = busy;
   const fps = scene.editRate.numerator / scene.editRate.denominator;
@@ -839,7 +841,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       || current.timeline.scene.composition !== scene.composition
       || current.timeline.scene.editRate.numerator !== scene.editRate.numerator
       || current.timeline.scene.editRate.denominator !== scene.editRate.denominator) {
-      throw new Error("拖动期间时间线已更新，请重新操作。");
+      throw new Error(nleT("studio.timelineChangedDuringDrag"));
     }
     return current;
   };
@@ -1031,7 +1033,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       return;
     }
     if (drop.target === undefined || drop.position === undefined) return;
-    if (timelineBlockedRef.current) { setFailure("当前操作还在提交，请完成后再继续编辑。"); return; }
+    if (timelineBlockedRef.current) { setFailure(nleT("studio.busyEditing")); return; }
     const request: NleStudioMediaDrop = { kind: "media.drop", ...operationContext, media: entry.id,
       at: drop.at ?? editTime(drop.frame), target: drop.target };
     const key = JSON.stringify(request);
@@ -1073,10 +1075,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         try {
           latest = await importMedia(file, folder);
           const id = latest.result?.media;
-          if (typeof id !== "string") throw new Error("导入服务未返回素材引用。");
+          if (typeof id !== "string") throw new Error(nleT("studio.importMissingRef"));
           media.push(id);
         } catch (error) {
-          failures.push(`${file.name}：${error instanceof Error ? error.message : String(error)}`);
+          failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
       if (latest !== undefined) await acceptReceipt(latest);
@@ -1086,13 +1088,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           receipt = await placeMediaOnNewTracks(media, { ...placement,
             expectedProjectRevision: currentGestureTimeline().status.projectRevision });
         } catch (error) {
-          failures.push(`已导入 ${media.length} 个素材，未添加到时间线：${error instanceof Error ? error.message : String(error)}`);
-          setFailure(failures.join("；"));
+          failures.push(nleT("studio.importedNotPlaced", { count: media.length, error: error instanceof Error ? error.message : String(error) }));
+          setFailure(failures.join("; "));
           return;
         }
         await acceptMediaPlacement(receipt);
       }
-      if (failures.length > 0) setFailure(failures.join("；"));
+      if (failures.length > 0) setFailure(failures.join("; "));
     } finally {
       setFilePlacement(undefined);
     }
@@ -1158,7 +1160,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const offering = { ...operationContext, package: entry.package, offering: entry.offering };
     if (transitionId !== undefined) place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined);
     else if (cut !== undefined) place({ ...offering, kind: "transition.materialize", items: [cut.outgoing, cut.incoming] }, drop !== undefined);
-    else setFailure("请将播放头放在两个直接相接的片段之间，或选中这两个片段。");
+    else setFailure(nleT("studio.transitionNeedsAdjacent"));
   };
   const activateCatalogEntry = (entry: NleStudioCatalogEntry, drop?: MediaDrop) => {
     switch (entry.kind) {
@@ -1211,7 +1213,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const placements = canvasPlacements(session.canvas.layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
     if (placements.length === 0) { drafts.cancel(); return; }
     if (timelineBlockedRef.current) {
-      setFailure("当前操作还在提交，请完成后再继续编辑。");
+      setFailure(nleT("studio.busyEditing"));
       drafts.cancel();
       return;
     }
@@ -1228,7 +1230,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       try {
         const current = sessionRef.current;
         if (current === undefined || current.canvas.composition !== submission.composition
-          || externalEdit.current !== editVersion) throw new Error("拖动期间画布已更新，请重新操作。");
+          || externalEdit.current !== editVersion) throw new Error(nleT("studio.canvasChangedDuringDrag"));
         const receipt = await sendCommand({ kind: "spatial.edit", expectedProjectRevision: current.status.projectRevision, item: draft.id,
           edit: { kind: "frame.transform", from: draft.from, to: draft.frame, anchor: draft.anchor } });
         await acceptReceipt(receipt);
@@ -1365,8 +1367,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const { id } = selectedTransition;
     const attributes = transitionInspector?.scene.id === id ? transitionInspector : undefined;
     inspectorTarget = id;
-    inspectorPages = [{ id: "transition", label: localize("转场", "Transition"), content:
-      attributes === undefined ? <p className="nle-empty" role="status">{localize("正在读取转场属性", "Loading transition properties")}</p>
+    inspectorPages = [{ id: "transition", label: t("timeline.transition.default"), content:
+      attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTransition")}</p>
         : <InspectorParameterSection title={attributes.scene.title} item={id} sections={attributes.scene.sections}
           disabled={editingDisabled || timelineBlocked || !attributes.scene.editable || attributes.revision !== session.status.projectRevision}
           onEdit={(section, field, value) => {
@@ -1375,10 +1377,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               expectedProjectRevision: attributes.revision, section, field, value });
           }}/> }];
   } else if (selection.length > 1) {
-    inspectorPages = [{ id: "selection", label: localize("选区", "Selection"), content:
-      <p className="nle-empty">{localize(`已选 ${selection.length} 项`, `${selection.length} selected`)}</p> }];
+    inspectorPages = [{ id: "selection", label: t("studio.selection"), content:
+      <p className="nle-empty">{t("studio.selectedCount", { count: selection.length })}</p> }];
   } else if (selectedProjectItem === undefined || selectedTrack === undefined) {
-    inspectorPages = [{ id: "timeline", label: localize("时间线", "Timeline"), content:
+    inspectorPages = [{ id: "timeline", label: t("studio.timeline"), content:
       <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
         endFrame={playbackEnd}
         editRate={scene.editRate} disabled={editingDisabled}
@@ -1435,9 +1437,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           ? { ...operationContext, kind: "component-media.unbind", item, slot }
           : { ...operationContext, kind: "component-media.bind", item, slot, media }));
       }) };
-    const [roleChinese, roleEnglish] = inspectorRoleLabels[selectedTrack.role];
-    inspectorPages = [{ id: selectedTrack.role, label: localize(roleChinese, roleEnglish), content:
-      itemInspector === undefined ? <p className="nle-empty" role="status">{localize("正在读取片段属性", "Loading clip properties")}</p>
+    inspectorPages = [{ id: selectedTrack.role, label: t(inspectorRoleKeys[selectedTrack.role]), content:
+      itemInspector === undefined ? <p className="nle-empty" role="status">{t("studio.loadingClip")}</p>
         : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section =>
             !isPictureInspectorSection(section))}
             parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia}
@@ -1446,7 +1447,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.layoutCount : undefined}
               {...writes}/>{speed}</>} {...writes}/> }];
     if (itemInspector !== undefined && itemInspector.scene.processes.length > 0) {
-      inspectorPages.push({ id: "process", label: localize("处理", "Processing"), content:
+      inspectorPages.push({ id: "process", label: t("studio.processing"), content:
         <ProcessInspector scene={itemInspector.scene} onProcessEdit={editProcess} {...writes}/> });
     }
   }
@@ -1485,17 +1486,17 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   } as React.CSSProperties}>
       <Dialog.Root open={saveConflict && conflictOpen} onOpenChange={setConflictOpen}>
         <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog">
-          <Dialog.Title>{localize("文件已被其他程序修改", "File changed in another application")}</Dialog.Title>
-          <Dialog.Description>{localize("当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。", "Your changes are unsaved. Using the file version discards those changes and clears undo history.")}</Dialog.Description>
-          <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{localize("暂不处理", "Later")}</button>
-            <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{localize("使用文件中的版本", "Use file version")}</button></footer>
+          <Dialog.Title>{t("studio.conflictTitle")}</Dialog.Title>
+          <Dialog.Description>{t("studio.conflictDescription")}</Dialog.Description>
+          <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{t("studio.conflictLater")}</button>
+            <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{t("studio.conflictUseFile")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
-      <Notice closeLabel={localize("关闭错误提示", "Dismiss error")} message={!active ? undefined : (showSaveConflict ? localize("自动保存失败，文件已被其他程序修改。", "Autosave failed because the file changed in another application.") : failure ?? previewDiagnostic)}
+      <Notice closeLabel={t("common.dismissError")} message={!active ? undefined : (showSaveConflict ? t("studio.autosaveConflict") : failure ?? previewDiagnostic)}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
         {session.status.persistence.state === "error" && !session.status.persistence.conflict && <button type="button" className="button"
-          onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{localize("重试保存", "Retry save")}</button>}
-        {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{localize("处理冲突", "Resolve conflict")}</button>}
+          onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{t("studio.retrySave")}</button>}
+        {showSaveConflict && <button type="button" className="button" onClick={() => setConflictOpen(true)}>{t("studio.resolveConflict")}</button>}
       </Notice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
@@ -1513,7 +1514,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
           onBeginMediaDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "media", entry }, onClick)}
           onBeginPresetDrag={(event, entry) => assetDrag.start(event, { kind: "catalog", entry }, () => activateCatalogEntry(entry))}/></motion.div></AnimatePresence></aside>
-        <PanelResizeHandle side="bin" label={localize("调整素材面板宽度", "Resize media panel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
+        <PanelResizeHandle side="bin" label={t("resize.binPanel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
@@ -1528,7 +1529,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
             toggle: togglePlayback, seek: value => seekProgramme(studioGridPosition(value, scene.editRate, frameGrid)),
             step: delta => seekProgramme(delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta) }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
-            {programme.documents.map(entry => <iframe key={`${entry.generation}:${programme.mountRevision}`} title={localize("节目预览", "Programme preview")} sandbox="allow-scripts" tabIndex={-1}
+            {programme.documents.map(entry => <iframe key={`${entry.generation}:${programme.mountRevision}`} title={t("studio.programmePreview")} sandbox="allow-scripts" tabIndex={-1}
               className="studio-programme-preview" src={entry.document}
               data-active={visibleGeneration !== undefined}
               onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
@@ -1553,21 +1554,21 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
                 <p>{programme.deviceStatus.message}</p>
                 {programme.deviceStatus.state === "failed" && (
                   <button type="button" className="button" onClick={programme.recoverPreview}>
-                    {localize("重新加载预览", "Reload preview")}
+                    {t("studio.reloadPreview")}
                   </button>
                 )}
               </div>
             )}
             {reviewing && <button type="button" className="nle-review-picture-toggle" disabled={!canPlayProgramme && !playing}
-              aria-label={playing ? localize("点击画面暂停", "Pause preview") : localize("点击画面播放", "Play preview")} onClick={togglePlayback}/>}
+              aria-label={playing ? t("studio.clickToPause") : t("studio.clickToPlay")} onClick={togglePlayback}/>}
             {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
               disabled={editingDisabled || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
               scope={`${scene.composition}:${editVersion}:${previewFrame}`} sourceExtent={programme.sourceExtent}
               onGesture={setCanvasDragging} onDraft={drawCanvasDraft} onCommit={commitCanvasDraft}/>}
           </div>
         </PreviewMonitor>
-        <PanelResizeHandle side="properties" label={reviewing ? localize("调整评论面板宽度", "Resize comments panel") : localize("调整属性面板宽度", "Resize properties panel")} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
-        <aside className="nle-properties" aria-label={reviewing ? localize("评论面板", "Comments panel") : localize("属性面板", "Properties panel")}>
+        <PanelResizeHandle side="properties" label={reviewing ? t("resize.commentsPanel") : t("resize.propertiesPanel")} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
+        <aside className="nle-properties" aria-label={reviewing ? t("studio.commentsPanel") : t("studio.propertiesPanel")}>
           {reviewing ? <LiveReviewPanel key={scene.composition} playheadClock={playheadClock} review={review} anchorFor={commentAnchor}
             capture={() => { stopPlayback(); return commentAnchor(frameRef.current); }}
             jump={at => seekProgramme(reviewFrame(at))} hasProgramme={playbackEnd > 0}/>
@@ -1588,7 +1589,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           if (continuation === undefined) return operate(operation);
           const track = current.timeline.scene.tracks.find(row => row.items.some(item => item.id === intent.anchor));
           const anchor = track?.items.find(item => item.id === intent.anchor);
-          if (track === undefined || anchor === undefined) throw new Error("正在移动的片段已不在当前时间线。");
+          if (track === undefined || anchor === undefined) throw new Error(nleT("studio.movingClipMissing"));
           return operate({ ...operation, delta: subtractExactTemporalValues(continuation.start, anchor.start),
             target: continuation.followAnchorTrack ? { kind: "track", track: track.id } : intent.target });
         })}
@@ -1621,7 +1622,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onCompositionCopy={source => void perform(async () => {
           const result = await operate({ ...operationContext, kind: "composition.duplicate", source });
           const copy = result.result?.composition;
-          if (typeof copy !== "string") throw new Error("未收到时间线副本。");
+          if (typeof copy !== "string") throw new Error(nleT("studio.copyMissing"));
           await openCreatedComposition(copy, result);
         })}
         onCompositionRoot={id => transact([{ kind: "project.update", rootComposition: id }])}
@@ -1658,7 +1659,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onComposition={target => navigate({ ...operationContext, kind: "composition.select", target })}
         onEnterComposition={item => navigate({ ...operationContext, kind: "composition.enter", item, at: editTime(frame) })}
         onReturnComposition={() => navigate({ ...operationContext, kind: "composition.return" })}
-        onCompound={items => place({ ...operationContext, kind: "composition.compound", items, name: "复合片段" })}
+        onCompound={items => place({ ...operationContext, kind: "composition.compound", items, name: t("comp.compoundName") })}
         onBindMatte={(content, source) => place({ ...operationContext, kind: "matte.bind", content, source })}
         onRemoveMatte={matte => place({ ...operationContext, kind: "matte.remove", matte })}
         onEditGroup={editGroup}
