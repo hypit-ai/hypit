@@ -102,7 +102,7 @@ function useSectionScrollSpy(
     if (!container || sectionIds.length <= 1) return;
     const update = () => {
       const top = container.scrollTop;
-      const atBottom = top + container.clientHeight >= container.scrollHeight - 4;
+      const atBottom = top > 0 && top + container.clientHeight >= container.scrollHeight - 4;
       if (atBottom) {
         setActiveId(sectionIds[sectionIds.length - 1]!);
         return;
