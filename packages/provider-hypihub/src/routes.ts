@@ -113,14 +113,19 @@ export const hypiHubRoutes: readonly HypiHubRoute[] = hypiHubMappings.map((mappi
         compile: async (resolve) => normalizeHypiHubRequest(mapping, await compileWireRequest(mapping, request, resolve)),
       };
     },
-    packageResult: (artifacts) => ({
-      kind: "inline",
-      value: canonicalize(mapping.result === "image"
-        ? sealGeneratedImageSet({ images: artifacts })
-        : mapping.result === "video"
-          ? sealGeneratedVideoSet({ videos: artifacts })
-          : sealGeneratedAudioSet({ audios: artifacts })),
-    }),
+    packageResult: (artifacts) => {
+      const videoArtifacts = mapping.result === "video"
+        ? artifacts.filter((item) => item.mediaType.startsWith("video/"))
+        : artifacts;
+      return {
+        kind: "inline",
+        value: canonicalize(mapping.result === "image"
+          ? sealGeneratedImageSet({ images: artifacts })
+          : mapping.result === "video"
+            ? sealGeneratedVideoSet({ videos: videoArtifacts.length > 0 ? videoArtifacts : artifacts })
+            : sealGeneratedAudioSet({ audios: artifacts })),
+      };
+    },
   };
 });
 

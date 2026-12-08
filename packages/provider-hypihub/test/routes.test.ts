@@ -356,3 +356,51 @@ test("Noiz audio routes map text-to-sound immediately and YuE2 music/cover async
     melody_adherence: "main_melody",
   });
 });
+
+test("HypiHub HappyWan and HappyWan Prime routes map all parameters and filter non-video last-frame assets", async () => {
+  const video: BlobRef = { kind: "blob", resource: "res_hypihub-vid-1", size: 128, mediaType: "video/mp4" };
+  const audio: BlobRef = { kind: "blob", resource: "res_hypihub-aud-1", size: 64, mediaType: "audio/mpeg" };
+  for (const name of ["happywan", "happywan-prime"] as const) {
+    const route = hypiHubRoutes.find((item) => item.capability.module.name === "@hypit/happywan" && item.capability.name === name)!;
+    assert.ok(route);
+    assert.equal(route.lifecycle, "asynchronous");
+    const compiled = await compile(route, {
+      ports: {
+        prompt: ["视频1配合图1和音频1"],
+        referenceImage: [{ role: "image", artifact: image }],
+        referenceVideo: [{ role: "video", artifact: video }],
+        referenceAudio: [{ role: "audio", artifact: audio }],
+        referenceTaskType: ["reference"],
+        resolution: ["1080p"],
+        aspectRatio: ["adaptive"],
+        duration: [-1],
+        generateAudio: [true],
+        returnLastFrame: [true],
+        outputFormat: ["mov"],
+        watermark: [false],
+      },
+    }, async (artifact) => `https://example.test/${artifact.resource}`);
+    assert.equal(compiled.model, `alibaba/${name}`);
+    assert.deepEqual(compiled.input, {
+      prompt: "视频1配合图1和音频1",
+      reference_image_urls: ["https://example.test/res_hypihub-route-1"],
+      reference_videos: ["https://example.test/res_hypihub-vid-1"],
+      reference_audios: ["https://example.test/res_hypihub-aud-1"],
+      reference_task_type: "reference",
+      resolution: "1080p",
+      aspect_ratio: "adaptive",
+      seconds: -1,
+      generate_audio: true,
+      return_last_frame: true,
+      output_format: "mov",
+      watermark: false,
+    });
+    // When return_last_frame=true also returns a JPEG asset, video set packaging keeps only the video asset.
+    const packaged = route.packageResult([
+      { kind: "blob", resource: "res_out_vid", size: 1000, mediaType: "video/quicktime" },
+      { kind: "blob", resource: "res_out_last", size: 200, mediaType: "image/jpeg" },
+    ]);
+    assert.equal(packaged.kind, "inline");
+    assert.deepEqual((packaged.value as { videos: readonly BlobRef[] }).videos.map((v) => v.resource), ["res_out_vid"]);
+  }
+});

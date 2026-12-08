@@ -1,6 +1,6 @@
 {
   "name": "@hypit/provider-hypihub",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "type": "module",
