@@ -2,6 +2,7 @@ export { openNodeApplicationByokStore } from "./byok.js";
 export { createNodeApplicationProjectProvider } from "./project-provider.js";
 export { serveApplicationEventStream } from "./event-stream.js";
 export {
+  defaultGlobalLibraryCatalogUrl,
   extractTarGzSafely,
   openNodeGlobalLibrary,
   type EjectComponentResult,
@@ -14,8 +15,11 @@ export {
 export {
   extractZipSafely,
   materializeProjectTemplate,
+  packProjectTemplateZip,
   type MaterializeProjectTemplateInput,
   type MaterializeProjectTemplateResult,
+  type PackProjectTemplateInput,
+  type PackProjectTemplateResult,
 } from "./templates.js";
 export {
   openNodeApplicationStateStore,

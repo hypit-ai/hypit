@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { createProjectManifest } from "@hypit/project";
 import {
   assertNodeProjectBoundaryNotNested,
@@ -165,6 +165,164 @@ function slugifyProjectFolder(name: string): string {
   return stem.length > 0 ? stem : "hypit-project";
 }
 
+export type PackProjectTemplateInput = {
+  readonly projectRoot: string;
+  readonly outputPath: string;
+};
+
+export type PackProjectTemplateResult = {
+  readonly root: string;
+  readonly output: string;
+  readonly files: number;
+  readonly bytes: number;
+  readonly sha256: string;
+};
+
+const crc32Table = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) {
+    c = crc32Table[(c ^ buffer[i]!) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+const templateExcludedTopDirs = new Set([".hypit", "exports", "node_modules", ".git"]);
+const templateExcludedFiles = new Set([".DS_Store", "Thumbs.db"]);
+
+async function collectTemplateFiles(root: string, currentDir: string, relPrefix: string, out: string[]): Promise<void> {
+  const entries = (await readdir(currentDir, { withFileTypes: true }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (templateExcludedFiles.has(entry.name)) continue;
+    if (relPrefix.length === 0 && entry.isDirectory() && templateExcludedTopDirs.has(entry.name)) continue;
+    if (entry.isSymbolicLink()) continue;
+    const rel = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
+    const full = join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      await collectTemplateFiles(root, full, rel, out);
+    } else if (entry.isFile()) {
+      out.push(rel);
+    }
+  }
+}
+
+/**
+ * Deterministic pure-Node `.zip` packer for Hypit project templates.
+ * Strips ephemeral directories (`.hypit/`, `exports/`, `node_modules/`, `.git/`)
+ * while preserving all project documents, assets, local components, and extra files (e.g. `TEMPLATE.md`).
+ */
+export async function packProjectTemplateZip(
+  input: PackProjectTemplateInput,
+): Promise<PackProjectTemplateResult> {
+  const canonicalRoot = await realpath(resolve(input.projectRoot));
+  const manifestPath = join(canonicalRoot, "hypit.project.json");
+  if (!existsSync(manifestPath)) {
+    throw new Error(`Directory ${canonicalRoot} does not contain hypit.project.json.`);
+  }
+  await readNodeProjectManifest(canonicalRoot);
+
+  const outputPath = resolve(input.outputPath);
+  const relFiles: string[] = [];
+  await collectTemplateFiles(canonicalRoot, canonicalRoot, "", relFiles);
+  const outputRel = relative(canonicalRoot, outputPath).replaceAll("\\", "/");
+  const filteredFiles = relFiles.filter(rel => rel !== outputRel);
+
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  // Deterministic DOS timestamp: 2026-01-01 00:00:00
+  const dosTime = 0x0000;
+  const dosDate = ((2026 - 1980) << 9) | (1 << 5) | 1;
+
+  for (const rel of filteredFiles) {
+    const raw = await readFile(join(canonicalRoot, rel));
+    const deflated = deflateRawSync(raw, { level: 6 });
+    const useDeflate = deflated.length < raw.length;
+    const method = useDeflate ? 8 : 0;
+    const payload = useDeflate ? deflated : raw;
+    const checksum = crc32(raw);
+    const nameBytes = Buffer.from(rel, "utf8");
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4); // version needed
+    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(payload.length, 18);
+    localHeader.writeUInt32LE(raw.length, 22);
+    localHeader.writeUInt16LE(nameBytes.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE((3 << 8) | 20, 4); // Unix + version 2.0
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(method, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(payload.length, 20);
+    centralHeader.writeUInt32LE(raw.length, 24);
+    centralHeader.writeUInt16LE(nameBytes.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt16LE(0, 36);
+    centralHeader.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+
+    localParts.push(localHeader, nameBytes, payload);
+    centralParts.push(centralHeader, nameBytes);
+    offset += localHeader.length + nameBytes.length + payload.length;
+  }
+
+  const centralDirectory = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(filteredFiles.length, 8);
+  eocd.writeUInt16LE(filteredFiles.length, 10);
+  eocd.writeUInt32LE(centralDirectory.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  const archive = Buffer.concat([...localParts, centralDirectory, eocd]);
+  await mkdir(dirname(outputPath), { recursive: true });
+  const tmpOutput = `${outputPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmpOutput, archive);
+    await rename(tmpOutput, outputPath);
+  } catch (error) {
+    await rm(tmpOutput, { force: true }).catch(() => undefined);
+    throw error;
+  }
+
+  return {
+    root: canonicalRoot,
+    output: outputPath,
+    files: filteredFiles.length,
+    bytes: archive.length,
+    sha256: sha256Hex(archive),
+  };
+}
+
 export type MaterializeProjectTemplateInput = {
   readonly application: ApplicationHost;
   readonly library?: NodeGlobalLibrary;
@@ -172,6 +330,7 @@ export type MaterializeProjectTemplateInput = {
   readonly archiveUrl?: string;
   readonly name?: string;
   readonly parentDir?: string;
+  readonly root?: string;
   readonly sha256?: string;
 };
 
@@ -207,20 +366,31 @@ export async function materializeProjectTemplate(
   }
 
   const projectName = fallbackName || "Untitled Project";
-  const parent = resolve(input.parentDir?.trim() || input.application.settings().defaultProjectsDir);
+  const explicitRoot = input.root?.trim() ? resolve(input.root.trim()) : undefined;
+  const parent = explicitRoot !== undefined
+    ? dirname(explicitRoot)
+    : resolve(input.parentDir?.trim() || input.application.settings().defaultProjectsDir);
   if (!parent) {
     throw new Error("Configure a default projects directory before materializing a template.");
   }
   await mkdir(parent, { recursive: true });
 
-  // Download or read cached template archive
-  let zipBytes: Buffer;
+  // Download or read cached template archive (re-downloading if cached sha256 no longer matches)
+  let zipBytes: Buffer | undefined;
   const cachedZipPath = cacheKey !== undefined && input.library !== undefined
     ? join(input.library.root, "templates", `${cacheKey}.zip`)
     : undefined;
   if (cachedZipPath !== undefined && existsSync(cachedZipPath)) {
-    zipBytes = await readFile(cachedZipPath);
-  } else {
+    const candidate = await readFile(cachedZipPath);
+    if (
+      expectedSha256 === undefined
+      || expectedSha256.length === 0
+      || sha256Hex(candidate).toLowerCase() === expectedSha256.toLowerCase()
+    ) {
+      zipBytes = candidate;
+    }
+  }
+  if (zipBytes === undefined) {
     zipBytes = await fetchArchiveBytes(archiveUrl);
     if (expectedSha256 !== undefined && expectedSha256.length > 0) {
       const actual = sha256Hex(zipBytes);
@@ -234,11 +404,19 @@ export async function materializeProjectTemplate(
     }
   }
 
-  // Allocate non-colliding destination directory
-  const baseSlug = slugifyProjectFolder(projectName);
-  let targetDir = join(parent, baseSlug);
-  for (let suffix = 2; existsSync(targetDir); suffix += 1) {
-    targetDir = join(parent, `${baseSlug}-${suffix}`);
+  // Allocate destination directory (or honor explicit non-existing --root)
+  let targetDir: string;
+  if (explicitRoot !== undefined) {
+    if (existsSync(explicitRoot)) {
+      throw new Error(`Target project directory already exists: ${explicitRoot}.`);
+    }
+    targetDir = explicitRoot;
+  } else {
+    const baseSlug = slugifyProjectFolder(projectName);
+    targetDir = join(parent, baseSlug);
+    for (let suffix = 2; existsSync(targetDir); suffix += 1) {
+      targetDir = join(parent, `${baseSlug}-${suffix}`);
+    }
   }
   await assertNodeProjectBoundaryNotNested(targetDir);
 

@@ -87,9 +87,8 @@ export async function componentCommand(
   if (action === "eject") {
     const packageName = subject!.includes("#") ? subject!.slice(0, subject!.indexOf("#")) : subject!;
     const result = await host.request<{
+      readonly id: string;
       readonly package: string;
-      readonly slug: string;
-      readonly localPackage: string;
       readonly directory: string;
     }>(`/api/projects/${encodedId}/components/eject`, {
       method: "POST",
@@ -101,7 +100,7 @@ export async function componentCommand(
     });
     return {
       value: result,
-      text: `Ejected ${result.package} -> ${result.localPackage}\n${result.directory}`,
+      text: `Ejected ${packageName} -> ${result.package}\n${result.directory}`,
     };
   }
 

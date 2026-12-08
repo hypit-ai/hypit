@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   workspaceRoute,
@@ -8,6 +9,7 @@ import {
   type ApplicationProjection,
   type SurfaceContextObservation,
 } from "@hypit/application";
+import { packProjectTemplateZip } from "@hypit/application/node";
 import { ExecutionHostError, NodeExecutionHostClient } from "@hypit/execution/node";
 import { defaultProjectWorkspaceMode, exitStatus, hypitError, type ProjectWorkspaceMode } from "@hypit/project";
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
@@ -18,6 +20,7 @@ import { commentsCommand } from "./cli/comments.js";
 import { componentCommand } from "./cli/component.js";
 import { authCommand, executionCommand } from "./cli/execution.js";
 import { CliUsageError, type CliResult } from "./cli/io.js";
+import { libraryCommand } from "./cli/library.js";
 import { nleCommand, projectRoot } from "./cli/nle.js";
 import { openBrowser } from "./cli/terminal.js";
 
@@ -28,9 +31,12 @@ const usage = `Usage: hypit <command> [options]
   inbox [list|claim|dismiss] [<handoff-id>] [--project <directory>] [--all]
   host start|status|stop [--port <port>] [--force]
   project list
-  project create <name> [--dir <parent>] [--root <directory>]
+  project create <name> [--dir <parent>] [--root <directory>] [--template <id|url|file.zip>]
   project init [directory] [--name <name>]
   project inspect [directory]
+  project pack [directory] --to <template.zip>
+  library list [--kind all|components|assets|templates] [--refresh]
+  library install <package[@version]> [--version <ver>] [--asset] [--global] [--project <directory>]
   asset list [--project <directory>] [--kind <kind>]
   asset inspect <asset-path> [--project <directory>]
   asset import <source-file> [--to <assets-path>] [--name <label>] [--link] [--project <directory>]
@@ -76,8 +82,13 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "open" ? { "no-open": { type: "boolean" }, mode: { type: "string" } } as const : {}),
     ...(group === "context" ? { project: { type: "string" }, surface: { type: "string" } } as const : {}),
     ...(group === "inbox" ? { project: { type: "string" }, all: { type: "boolean" }, "claimed-by": { type: "string" } } as const : {}),
-    ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
+    ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" }, template: { type: "string" } } as const : {}),
     ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
+    ...(group === "project" && action === "pack" ? { to: { type: "string" } } as const : {}),
+    ...(group === "library" && action === "list" ? { kind: { type: "string" }, refresh: { type: "boolean" } } as const : {}),
+    ...(group === "library" && action === "install" ? {
+      version: { type: "string" }, asset: { type: "boolean" }, global: { type: "boolean" }, project: { type: "string" },
+    } as const : {}),
     ...(action === "start" ? { port: { type: "string" } } as const : {}),
     ...(group === "host" && action === "stop" ? { force: { type: "boolean" } } as const : {}),
     ...(group === "host" && action === "start" ? {
@@ -155,7 +166,8 @@ async function command(args: string[]): Promise<void> {
     context: ["context"],
     inbox: ["list", "claim", "dismiss"],
     host: ["start", "status", "stop"],
-    project: ["list", "create", "init", "inspect"],
+    project: ["list", "create", "init", "inspect", "pack"],
+    library: ["list", "install"],
     asset: ["list", "inspect", "import"],
     component: ["list", "inspect", "check", "eject"],
     comments: ["list", "add", "resolve", "reopen", "remove"],
@@ -181,6 +193,7 @@ async function command(args: string[]): Promise<void> {
     || (group === "component" && action !== "list")
     || (group === "comments" && !["list", "add"].includes(action))
     || (group === "project" && action !== "list")
+    || (group === "library" && action === "install")
     || group === "execution" && !["start", "status", "capabilities"].includes(action);
   const takesNode = group === "canvas" && ["node", "history", "quote", "invoke", "adopt"].includes(action);
   if (positionals.length > (takesNode ? 2 : takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
@@ -197,6 +210,23 @@ async function command(args: string[]): Promise<void> {
   function output(result: CliResult) {
     process.stdout.write((!values.json && result.text !== undefined ? result.text : JSON.stringify(result.value, null, 2)) + "\n");
     if (result.failed) process.exitCode = 1;
+  }
+
+  if (group === "project" && action === "pack") {
+    const to = text("to");
+    if (to === undefined || to.trim().length === 0) {
+      throw new CliUsageError("project pack requires --to <template.zip>.");
+    }
+    const targetDir = subject === undefined ? await projectRoot(process.cwd()) : await projectRoot(resolve(subject));
+    const packed = await packProjectTemplateZip({
+      projectRoot: targetDir,
+      outputPath: resolve(to),
+    });
+    output({
+      value: packed,
+      text: `Packed ${packed.files} files (${packed.bytes} bytes)\n${packed.output}\nsha256: ${packed.sha256}`,
+    });
+    return;
   }
 
   if (group === "host" && action === "stop") {
@@ -531,6 +561,17 @@ async function command(args: string[]): Promise<void> {
         ...(at === undefined ? {} : { at }),
         ...(message === undefined ? {} : { text: message }),
       }, signal));
+    } else if (group === "library") {
+      const kind = text("kind");
+      const version = text("version");
+      output(await libraryCommand(host, action, subject, {
+        ...project,
+        ...(kind === undefined ? {} : { kind }),
+        ...(version === undefined ? {} : { version }),
+        refresh: values.refresh === true,
+        asset: values.asset === true,
+        global: values.global === true,
+      }, signal));
     } else if (group === "project") {
       if (action === "list") {
         const app = await host.request<ApplicationProjection>("/api/application", { signal });
@@ -544,6 +585,49 @@ async function command(args: string[]): Promise<void> {
       if (action === "create") {
         const dir = text("dir");
         const explicitRoot = text("root");
+        const template = text("template");
+        if (template !== undefined && template.trim().length > 0) {
+          const trimmed = template.trim();
+          const isRemoteUrl = trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("file://");
+          const isLocalZip = !isRemoteUrl && (
+            trimmed.endsWith(".zip")
+            || trimmed.includes("/")
+            || trimmed.includes("\\")
+            || existsSync(resolve(trimmed))
+          );
+          const materialized = await host.request<{
+            readonly id: string;
+            readonly project: { readonly id: string; readonly name: string; readonly root: string };
+            readonly ensuredPackages: readonly string[];
+          }>("/api/application/templates/materialize", {
+            method: "POST",
+            body: {
+              name: subject!,
+              ...(dir === undefined ? {} : { parentDir: resolve(dir) }),
+              ...(explicitRoot === undefined ? {} : { root: resolve(explicitRoot) }),
+              ...(isRemoteUrl ? { archiveUrl: trimmed }
+                : isLocalZip ? { archiveUrl: resolve(trimmed) }
+                : { templateId: trimmed }),
+            },
+            signal,
+          });
+          const guidePath = join(materialized.project.root, "TEMPLATE.md");
+          const hasGuide = existsSync(guidePath);
+          const lines = [
+            `${materialized.project.id}  ${materialized.project.name}`,
+            materialized.project.root,
+            ...(materialized.ensuredPackages.length > 0 ? [`Installed: ${materialized.ensuredPackages.join(", ")}`] : []),
+            ...(hasGuide ? [`Guide: ${guidePath}`] : []),
+          ];
+          output({
+            value: {
+              ...materialized,
+              ...(hasGuide ? { templateGuide: guidePath } : {}),
+            },
+            text: lines.join("\n"),
+          });
+          return;
+        }
         const created = await host.request<{ readonly id: string; readonly name: string; readonly root: string }>(
           "/api/application/projects/create",
           {

@@ -867,6 +867,7 @@ export class NodeApplicationServer {
       const archiveUrl = typeof body.archiveUrl === "string" && body.archiveUrl.trim().length > 0 ? body.archiveUrl.trim() : undefined;
       const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
       const parentDir = typeof body.parentDir === "string" && body.parentDir.trim().length > 0 ? body.parentDir.trim() : undefined;
+      const root = typeof body.root === "string" && body.root.trim().length > 0 ? body.root.trim() : undefined;
       const sha256 = typeof body.sha256 === "string" && body.sha256.trim().length > 0 ? body.sha256.trim() : undefined;
       const result = await materializeProjectTemplate({
         application: this.application,
@@ -875,6 +876,7 @@ export class NodeApplicationServer {
         ...(archiveUrl === undefined ? {} : { archiveUrl }),
         ...(name === undefined ? {} : { name }),
         ...(parentDir === undefined ? {} : { parentDir }),
+        ...(root === undefined ? {} : { root }),
         ...(sha256 === undefined ? {} : { sha256 }),
       });
       sendJson(response, 201, {

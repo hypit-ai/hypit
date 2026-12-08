@@ -19,6 +19,8 @@ import type {
   GlobalLibraryProjection,
 } from "../types.js";
 
+export const defaultGlobalLibraryCatalogUrl = "https://storage.googleapis.com/hypit-library-public-hk/catalog/index.json";
+
 export type OpenNodeGlobalLibraryOptions = {
   readonly dataRoot: string;
   readonly bundledPackages?: readonly BundledNodeHypitPackage[];
@@ -82,7 +84,7 @@ function sha256Hex(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-async function fetchBytes(urlString: string): Promise<Buffer> {
+async function fetchBytes(urlString: string, timeoutMs = 30_000): Promise<Buffer> {
   if (urlString.startsWith("file://")) {
     return await readFile(fileURLToPath(urlString));
   }
@@ -91,7 +93,7 @@ async function fetchBytes(urlString: string): Promise<Buffer> {
     if (isAbsolute(urlString)) return await readFile(urlString);
     throw new Error(`Unsupported Global Library URL scheme: ${urlString}`);
   }
-  const response = await fetch(urlString, { signal: AbortSignal.timeout(30_000) });
+  const response = await fetch(urlString, { signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
     throw new Error(`Global Library request failed (${response.status} ${response.statusText}) for ${urlString}.`);
   }
@@ -170,22 +172,24 @@ function resolvePackageEntry(packageDir: string): string | undefined {
   if (existsSync(pkgJsonPath)) {
     try {
       const raw = JSON.parse(readFileSyncSafe(pkgJsonPath)) as {
-        exports?: Record<string, string | { default?: string; import?: string }>;
+        exports?: Record<string, string | { default?: string; import?: string; "hypit-source"?: string }>;
         main?: string;
       };
       const hypitExport = raw.exports?.["./hypit"];
-      const candidate = typeof hypitExport === "string"
-        ? hypitExport
-        : hypitExport?.default ?? hypitExport?.import;
-      if (typeof candidate === "string") {
-        const resolved = resolve(packageDir, candidate);
-        if (existsSync(resolved)) return resolved;
+      const candidates = typeof hypitExport === "string"
+        ? [hypitExport]
+        : [hypitExport?.default, hypitExport?.import, hypitExport?.["hypit-source"]];
+      for (const candidate of candidates) {
+        if (typeof candidate === "string") {
+          const resolved = resolve(packageDir, candidate);
+          if (existsSync(resolved)) return resolved;
+        }
       }
     } catch {
       // Fall through to conventional filenames.
     }
   }
-  for (const rel of ["dist/hypit.js", "hypit.js", "hypit.mjs", "index.mjs", "index.js"]) {
+  for (const rel of ["dist/hypit.js", "src/hypit.ts", "src/hypit.tsx", "hypit.ts", "hypit.tsx", "hypit.js", "hypit.mjs", "index.ts", "index.tsx", "index.mjs", "index.js"]) {
     const candidate = resolve(packageDir, rel);
     if (existsSync(candidate)) return candidate;
   }
@@ -335,13 +339,15 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     if (!refresh && memoryIndex !== undefined) {
       return { index: memoryIndex.index, source: memoryIndex.source };
     }
-    const configuredUrl = options.catalogUrl?.()?.trim() || process.env.HYPIT_LIBRARY_CATALOG_URL?.trim();
+    const configuredUrl = options.catalogUrl?.()?.trim()
+      || process.env.HYPIT_LIBRARY_CATALOG_URL?.trim()
+      || defaultGlobalLibraryCatalogUrl;
     if (configuredUrl) {
       try {
         const indexUrl = configuredUrl.endsWith(".json")
           ? configuredUrl
           : `${configuredUrl.replace(/\/+$/u, "")}/catalog/index.json`;
-        const bytes = await fetchBytes(indexUrl);
+        const bytes = await fetchBytes(indexUrl, 10_000);
         const parsed = parseCatalogIndex(JSON.parse(bytes.toString("utf8")));
         await mkdir(dirname(catalogCachePath), { recursive: true });
         await writeFile(catalogCachePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
@@ -455,14 +461,19 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
         };
       }
 
-      const projection = await this.observe();
-      const matched = projection.components.find(entry =>
+      const findComponentMatch = (proj: GlobalLibraryProjection) => proj.components.find(entry =>
         entry.package === input.package
         && (input.version === undefined || entry.version === input.version)
         && (input.offering === undefined || entry.id === input.offering),
-      ) ?? projection.components.find(entry =>
+      ) ?? proj.components.find(entry =>
         entry.package === input.package && (input.version === undefined || entry.version === input.version),
       );
+      let projection = await this.observe();
+      let matched = findComponentMatch(projection);
+      if (matched === undefined) {
+        projection = await this.observe({ refresh: true });
+        matched = findComponentMatch(projection);
+      }
       const version = input.version ?? matched?.version;
       if (version === undefined) {
         throw new Error(`Global Library package ${input.package} was not found in the catalog.`);
@@ -542,8 +553,12 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     },
 
     async ensureAsset(id) {
-      const projection = await this.observe();
-      const entry = projection.assets.find(item => item.id === id);
+      let projection = await this.observe();
+      let entry = projection.assets.find(item => item.id === id);
+      if (entry === undefined) {
+        projection = await this.observe({ refresh: true });
+        entry = projection.assets.find(item => item.id === id);
+      }
       if (entry === undefined) throw new Error(`Global Library asset ${id} was not found in the catalog.`);
       const cachePath = assetCacheFile(entry);
       let downloaded = false;
@@ -576,8 +591,13 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     },
 
     async findTemplate(id) {
-      const projection = await this.observe();
-      return projection.templates.find(entry => entry.id === id);
+      let projection = await this.observe();
+      let found = projection.templates.find(entry => entry.id === id);
+      if (found === undefined) {
+        projection = await this.observe({ refresh: true });
+        found = projection.templates.find(entry => entry.id === id);
+      }
+      return found;
     },
 
     async ejectComponentToProject({ projectRoot, package: packageName, slug }) {
