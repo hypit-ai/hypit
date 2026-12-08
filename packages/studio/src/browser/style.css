@@ -864,11 +864,16 @@ body {
   background: var(--studio-bg);
 }
 .studio-segmented button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   height: var(--segment-height, 26px);
   padding-inline: var(--segment-inset, 10px);
   border-radius: 5px;
   font-size: var(--segment-font-size, 12px);
+  line-height: 1;
   color: var(--studio-text-2);
+  white-space: nowrap;
 }
 .studio-segmented--compact {
   --segment-height: 22px;
