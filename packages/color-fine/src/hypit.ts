@@ -4,6 +4,7 @@ import type { HypitPackageModule } from "@hypit/project";
 import { neutralColorFineParameters } from "./parameters.js";
 import { renderColorFine } from "./render.js";
 import { editColorFine, projectColorFine } from "./inspector.js";
+import { colorFineLocalization } from "./localization.js";
 
 const packageName = "@hypit/color-fine";
 const duration = { ticks: "5", timeBase: { numerator: 1, denominator: 1 } };
@@ -25,7 +26,7 @@ const inspector: NleInspectorPresentationContribution = {
   operators: [
     {
       operator: gradeSymbol,
-      title: "调色",
+      title: "Color Grading",
       titleMessage: "grade.title",
       processTiming: false,
       project: ({ parameters }, text) => projectColorFine(parameters, text),
@@ -41,43 +42,7 @@ const render: NleRenderContribution = {
 
 export const hypitPackage = {
   package: packageName,
-  localization: {
-    defaultLocale: "zh-CN",
-    messages: {
-      "zh-CN": {
-        "grade.title": "调色",
-        "area.light": "明暗", "area.color": "色彩", "area.detail": "细节与质感", "area.lut": "LUT",
-        "area.hsl": "HSL", "area.curves": "明度与 RGB 曲线", "area.selective-curves": "选择性曲线", "area.wheels": "色轮",
-        "grade.exposure": "曝光", "grade.contrast": "对比度", "grade.highlights": "高光", "grade.shadows": "阴影",
-        "grade.whites": "白位", "grade.blacks": "黑位", "grade.temperature": "色温", "grade.tint": "色调",
-        "grade.saturation": "饱和度", "grade.vibrance": "自然饱和度", "grade.sharpen": "锐化", "grade.grain": "颗粒",
-        "grade.fade": "褪色", "grade.clarity": "清晰度", "grade.vignette": "暗角",
-        "grade.hsl.hue": "色相偏移", "grade.hsl.saturation": "饱和度", "grade.hsl.lightness": "明度",
-        "grade.hsl.ranges": "色域", "grade.hsl.add": "取色并添加色域", "grade.hsl.remove": "删除色域",
-        "grade.wheel.global": "全局", "grade.wheel.shadows": "阴影", "grade.wheel.midtones": "中间调", "grade.wheel.highlights": "高光",
-        "grade.curve.luma": "明度", "grade.curve.red": "红", "grade.curve.green": "绿", "grade.curve.blue": "蓝",
-        "grade.curve.hueToHue": "色相 → 色相", "grade.curve.hueToSaturation": "色相 → 饱和度", "grade.curve.hueToLightness": "色相 → 明度",
-        "grade.curve.lightnessToSaturation": "明度 → 饱和度", "grade.curve.saturationToSaturation": "饱和度 → 饱和度", "grade.curve.saturationToLightness": "饱和度 → 明度",
-        "grade.lut.path": "LUT", "grade.lut.amount": "强度",
-      },
-      en: {
-        "grade.title": "Color Grading",
-        "area.light": "Light", "area.color": "Color", "area.detail": "Detail & texture", "area.lut": "LUT",
-        "area.hsl": "HSL", "area.curves": "Luma & RGB curves", "area.selective-curves": "Selective curves", "area.wheels": "Color wheels",
-        "grade.exposure": "Exposure", "grade.contrast": "Contrast", "grade.highlights": "Highlights", "grade.shadows": "Shadows",
-        "grade.whites": "Whites", "grade.blacks": "Blacks", "grade.temperature": "Temperature", "grade.tint": "Tint",
-        "grade.saturation": "Saturation", "grade.vibrance": "Vibrance", "grade.sharpen": "Sharpen", "grade.grain": "Grain",
-        "grade.fade": "Fade", "grade.clarity": "Clarity", "grade.vignette": "Vignette",
-        "grade.hsl.hue": "Hue shift", "grade.hsl.saturation": "Saturation", "grade.hsl.lightness": "Lightness",
-        "grade.hsl.ranges": "Color ranges", "grade.hsl.add": "Pick a color to add a range", "grade.hsl.remove": "Remove range",
-        "grade.wheel.global": "Global", "grade.wheel.shadows": "Shadows", "grade.wheel.midtones": "Midtones", "grade.wheel.highlights": "Highlights",
-        "grade.curve.luma": "Luma", "grade.curve.red": "Red", "grade.curve.green": "Green", "grade.curve.blue": "Blue",
-        "grade.curve.hueToHue": "Hue vs hue", "grade.curve.hueToSaturation": "Hue vs saturation", "grade.curve.hueToLightness": "Hue vs lightness",
-        "grade.curve.lightnessToSaturation": "Lightness vs saturation", "grade.curve.saturationToSaturation": "Saturation vs saturation", "grade.curve.saturationToLightness": "Saturation vs lightness",
-        "grade.lut.path": "LUT", "grade.lut.amount": "Amount",
-      },
-    },
-  },
+  localization: colorFineLocalization,
   contributions: [
     { kind: authoring.kind, value: authoring },
     { kind: inspector.kind, value: inspector },
@@ -86,7 +51,7 @@ export const hypitPackage = {
   catalog: [
     {
       id: "grade",
-      title: "调色",
+      title: "Color Grading",
       titleMessage: "grade.title",
       kind: "hypit.nle-adjust",
       value: {

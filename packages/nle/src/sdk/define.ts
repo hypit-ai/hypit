@@ -1,5 +1,34 @@
-import { htmlVisualDependencyUrl, type HtmlVisual, type HtmlVisualDependency } from "@hypit/picture-program";
-import type { HypitPackageCatalogOffering, HypitPackageLocalization, HypitPackageModule } from "@hypit/project";
+import { htmlVisualDependencyUrl, type HtmlPictureOutset, type HtmlVisual, type HtmlVisualDependency } from "@hypit/picture-program";
+import {
+  isLocalizedMessageRef,
+  normalizeLocaleTag,
+  resolveLocalizedLabel,
+  resolveLocalizedText,
+  type HypitPackageCatalogOffering,
+  type HypitPackageLocalization,
+  type HypitPackageModule,
+  type LocalizedLabel,
+  type SupportedLocale,
+} from "@hypit/project";
+
+const sdkFallbackInfoLabels = {
+  component: {
+    en: "Component", "zh-CN": "组件", "zh-TW": "元件", ja: "コンポーネント", ko: "컴포넌트",
+    es: "Componente", fr: "Composant", de: "Komponente", pt: "Componente",
+  },
+  process: {
+    en: "Process", "zh-CN": "处理", "zh-TW": "處理", ja: "処理", ko: "처리",
+    es: "Proceso", fr: "Traitement", de: "Verarbeitung", pt: "Processamento",
+  },
+  adjustment: {
+    en: "Adjustment", "zh-CN": "调节", "zh-TW": "調整", ja: "調整", ko: "조정",
+    es: "Ajuste", fr: "Réglage", de: "Anpassung", pt: "Ajuste",
+  },
+  transition: {
+    en: "Transition", "zh-CN": "转场", "zh-TW": "轉場", ja: "トランジション", ko: "전환",
+    es: "Transición", fr: "Transition", de: "Übergang", pt: "Transição",
+  },
+} as const satisfies Record<string, Record<SupportedLocale, string>>;
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
   NleCanvas,
@@ -13,6 +42,11 @@ import type {
   NleAudioEffect,
   NleComponentPicture,
   NleComponentPreparation,
+  NleComponentScene,
+  NleComponentSceneLayer,
+  NlePictureCanvasEffect,
+  NlePictureMediaInput,
+  NlePictureMediaInputTiming,
   NlePictureProcessEffect,
   NlePictureTransitionEffect,
   NleProcessRenderContext,
@@ -33,6 +67,7 @@ import {
   type NleInspectorOperatorDraft,
   type NleInspectorOperatorPresentation,
   type NleInspectorPresentationContribution,
+  type NleInspectorText,
   type NleInspectorTransitionPresentation,
   type NleOperatorParameterAuthoring,
   type NleTransitionAuthoring,
@@ -79,15 +114,28 @@ export type SdkComponentHtmlResult = {
   readonly setup?: string;
   readonly data?: unknown;
   readonly dependencies?: readonly HtmlVisualDependency[];
+  readonly outset?: HtmlPictureOutset;
   readonly temporal?: HtmlVisual["temporal"];
-  readonly spatial?: HtmlVisual["spatial"];
 };
 
-export type SdkComponentRenderResult = string | SdkComponentHtmlResult | NleComponentPicture;
+export type SdkComponentSceneResult = {
+  readonly region: NlePictureRect;
+  readonly kind: "scene";
+  readonly layers: readonly NleComponentSceneLayer[];
+};
+
+export type SdkComponentRenderResult = string | SdkComponentHtmlResult | SdkComponentSceneResult | NleComponentPicture;
+export type {
+  NleComponentScene,
+  NleComponentSceneLayer,
+  NlePictureCanvasEffect,
+  NlePictureMediaInput,
+  NlePictureMediaInputTiming,
+};
 
 export type SdkComponentPreset<S extends SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
@@ -107,7 +155,7 @@ type ComponentRoleFields<S extends SdkSchemaShape> =
 
 export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
@@ -115,7 +163,7 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly layout?: NlePictureLayout | ((canvas: NleCanvas) => NlePictureLayout);
   readonly props?: S;
   readonly presets?: readonly SdkComponentPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>) => NleInspectorFormDraft;
+  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorFormDraft;
   readonly render: (ctx: SdkComponentRenderContext<S>) => SdkComponentRenderResult;
 } & ComponentRoleFields<S>;
 
@@ -123,7 +171,7 @@ export type SdkProcessCategory = "style" | "animation";
 
 export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
@@ -139,7 +187,7 @@ export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
 
 export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly category: SdkProcessCategory;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
@@ -147,7 +195,7 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly processTiming?: false;
   readonly props?: S;
   readonly presets?: readonly SdkProcessPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>) => NleInspectorOperatorDraft;
+  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorOperatorDraft;
 } & (
   | {
       readonly medium?: "picture";
@@ -163,7 +211,7 @@ export type SdkAdjustRole = import("../index.js").NleAdjustTrackRole;
 
 export type SdkAdjustPreset<S extends SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
@@ -172,7 +220,7 @@ export type SdkAdjustPreset<S extends SdkSchemaShape> = {
 
 export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly role: SdkAdjustRole;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
@@ -182,13 +230,13 @@ export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly onItem?: boolean;
   readonly props?: S;
   readonly presets?: readonly SdkAdjustPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>) => NleInspectorOperatorDraft;
+  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorOperatorDraft;
   readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
 };
 
 export type SdkTransitionPreset<S extends SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
@@ -203,13 +251,13 @@ export type SdkTransitionRenderContext<S extends SdkSchemaShape> = {
 
 export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
-  readonly title: string;
+  readonly title: LocalizedLabel;
   readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: S;
   readonly presets?: readonly SdkTransitionPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
+  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
 } & (
   | {
       readonly medium?: "picture";
@@ -225,6 +273,84 @@ export type HypitSdkDescriptor = {
   readonly hypitSdkKind: "component" | "process" | "adjust" | "transition" | "pack";
   readonly toHypitPackage: (packageName: string) => HypitPackageModule;
 };
+
+type LocalizationBag = Map<string, Map<string, string>>;
+
+function recordInlineMessages(bag: LocalizationBag, key: string, map: Readonly<Record<string, string>>): void {
+  for (const [rawLocale, rawText] of Object.entries(map)) {
+    const locale = normalizeLocaleTag(rawLocale);
+    if (locale === undefined || typeof rawText !== "string" || rawText.trim().length === 0) continue;
+    let table = bag.get(locale);
+    if (table === undefined) {
+      table = new Map<string, string>();
+      bag.set(locale, table);
+    }
+    table.set(key, rawText);
+  }
+}
+
+function resolveTitleBinding(
+  key: string,
+  label: LocalizedLabel,
+  bag: LocalizationBag,
+): { readonly title: string; readonly titleMessage?: string } {
+  if (typeof label === "string") return { title: label };
+  if (isLocalizedMessageRef(label)) {
+    const fallback = resolveLocalizedText(label.fallback, "en") || resolveLocalizedText(label.fallback);
+    if (typeof label.fallback !== "string") {
+      recordInlineMessages(bag, label.key, label.fallback);
+    }
+    return { title: fallback, titleMessage: label.key };
+  }
+  recordInlineMessages(bag, key, label);
+  const title = resolveLocalizedText(label, "en") || resolveLocalizedText(label);
+  return { title, titleMessage: key };
+}
+
+function finalizeLocalizationBag(bag: LocalizationBag): HypitPackageLocalization | undefined {
+  if (bag.size === 0) return undefined;
+  const messages: Record<string, Record<string, string>> = {};
+  for (const [locale, table] of bag) {
+    if (table.size > 0) messages[locale] = Object.fromEntries(table);
+  }
+  const locales = Object.keys(messages);
+  if (locales.length === 0) return undefined;
+  const defaultLocale = locales.includes("en") ? "en" : locales.includes("zh-CN") ? "zh-CN" : locales[0]!;
+  return { defaultLocale, messages };
+}
+
+function mergeLocalizations(
+  modules: readonly HypitPackageModule[],
+  explicit?: HypitPackageLocalization,
+): HypitPackageLocalization | undefined {
+  const merged = new Map<string, Map<string, string>>();
+  let firstDefault: string | undefined;
+  const absorb = (loc: HypitPackageLocalization | undefined) => {
+    if (loc === undefined) return;
+    firstDefault ??= loc.defaultLocale;
+    for (const [locale, table] of Object.entries(loc.messages)) {
+      let bucket = merged.get(locale);
+      if (bucket === undefined) {
+        bucket = new Map<string, string>();
+        merged.set(locale, bucket);
+      }
+      for (const [key, value] of Object.entries(table)) {
+        bucket.set(key, value);
+      }
+    }
+  };
+  for (const mod of modules) absorb(mod.localization);
+  absorb(explicit);
+  if (merged.size === 0) return undefined;
+  const messages: Record<string, Record<string, string>> = {};
+  for (const [locale, table] of merged) {
+    if (table.size > 0) messages[locale] = Object.fromEntries(table);
+  }
+  const locales = Object.keys(messages);
+  if (locales.length === 0) return undefined;
+  const defaultLocale = explicit?.defaultLocale ?? firstDefault ?? (locales.includes("en") ? "en" : locales[0]!);
+  return { defaultLocale, messages };
+}
 
 function normalizeDuration(value: SdkDuration | undefined, fallbackSeconds: number): ExactTemporalValue {
   if (value === undefined) return { ticks: String(fallbackSeconds), timeBase: { numerator: 1, denominator: 1 } };
@@ -263,14 +389,20 @@ function normalizeComponentPicture(result: SdkComponentRenderResult): NleCompone
     };
   }
   if ("visual" in result) return result;
+  if ("kind" in result) {
+    return {
+      region: result.region,
+      visual: { kind: "scene", layers: result.layers },
+    };
+  }
   const visual: HtmlVisual = {
     html: result.html,
     ...(result.css === undefined ? {} : { css: result.css }),
     ...(result.setup === undefined ? {} : { setup: result.setup }),
     ...(result.data === undefined ? {} : { data: result.data }),
     ...(result.dependencies === undefined ? {} : { dependencies: result.dependencies }),
+    ...(result.outset === undefined ? {} : { outset: result.outset }),
     ...(result.temporal === undefined ? {} : { temporal: result.temporal }),
-    ...(result.spatial === undefined ? {} : { spatial: result.spatial }),
   };
   return {
     region: result.region ?? { x: 0, y: 0, width: 100, height: 100 },
@@ -288,6 +420,8 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
     toHypitPackage(packageName: string): HypitPackageModule {
       const symbol = { package: packageName, symbol: spec.id };
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
+      const locBag: LocalizationBag = new Map();
+      const specTitle = resolveTitleBinding(`sdk.component.${spec.id}.title`, spec.title, locBag);
       const definition: NleComponentDefinition = spec.role === "text" || spec.role === "subtitle"
         ? {
             component: symbol,
@@ -311,14 +445,16 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
 
       const componentInspector: NleInspectorComponentPresentation = {
         component: symbol,
-        title: spec.title,
+        title: specTitle.title,
+        ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.inspector !== undefined
-          ? { project: ({ item }) => spec.inspector!(readSchemaValues(schema, item.parameters)) }
+          ? { project: ({ item }, text) => spec.inspector!(readSchemaValues(schema, item.parameters), text) }
           : hasSchemaFields
             ? {
-                project: ({ item }) => {
-                  const form = projectSchemaForm(schema, item.parameters);
-                  return form ?? { fields: [{ id: "_info", label: "组件", control: "readout", value: spec.title }] };
+                project: ({ item }, text) => {
+                  const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
+                  const form = projectSchemaForm(schema, item.parameters, resolveLabel);
+                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.component, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
             : {}),
@@ -364,10 +500,12 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           ...(preset.props ?? {}),
         }) as Record<string, unknown>;
         const layout = preset.layout ?? spec.layout ?? ((canvas: NleCanvas) => defaultComponentLayout(spec.role, canvas));
+        const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
         return {
           id: preset.id,
           kind: "hypit.nle-component",
-          title: preset.title,
+          title: presetTitle.title,
+          ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
           ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
@@ -378,9 +516,11 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           },
         };
       });
+      const localization = finalizeLocalizationBag(locBag);
 
       return {
         package: packageName,
+        ...(localization === undefined ? {} : { localization }),
         contributions: [
           {
             kind: nleComponentDefinitionKind,
@@ -413,6 +553,8 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
     toHypitPackage(packageName: string): HypitPackageModule {
       const operator = { package: packageName, symbol: spec.id };
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
+      const locBag: LocalizationBag = new Map();
+      const specTitle = resolveTitleBinding(`sdk.process.${spec.id}.title`, spec.title, locBag);
       const operatorAuthoring: NleOperatorParameterAuthoring = {
         operator,
         editParameters: (operation, { parameters }) =>
@@ -420,15 +562,17 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
       };
       const operatorInspector: NleInspectorOperatorPresentation = {
         operator,
-        title: spec.title,
+        title: specTitle.title,
+        ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
         ...(spec.inspector !== undefined
-          ? { project: ({ parameters }) => spec.inspector!(readSchemaValues(schema, parameters)) }
+          ? { project: ({ parameters }, text) => spec.inspector!(readSchemaValues(schema, parameters), text) }
           : hasSchemaFields
             ? {
-                project: ({ parameters }) => {
-                  const form = projectSchemaForm(schema, parameters);
-                  return form ?? { fields: [{ id: "_info", label: "处理", control: "readout", value: spec.title }] };
+                project: ({ parameters }, text) => {
+                  const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
+                  const form = projectSchemaForm(schema, parameters, resolveLabel);
+                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.process, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
             : {}),
@@ -464,23 +608,29 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
           };
 
       const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
-      const catalog: HypitPackageCatalogOffering[] = presets.map(preset => ({
-        id: preset.id,
-        kind: "hypit.nle-process",
-        title: preset.title,
-        ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
-        ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
-        value: {
-          category: spec.category,
-          medium,
-          operator,
-          parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
-          ...((preset.timing ?? spec.timing) === undefined ? {} : { timing: preset.timing ?? spec.timing }),
-        },
-      }));
+      const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
+        const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
+        return {
+          id: preset.id,
+          kind: "hypit.nle-process",
+          title: presetTitle.title,
+          ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
+          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
+          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
+          value: {
+            category: spec.category,
+            medium,
+            operator,
+            parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
+            ...((preset.timing ?? spec.timing) === undefined ? {} : { timing: preset.timing ?? spec.timing }),
+          },
+        };
+      });
+      const localization = finalizeLocalizationBag(locBag);
 
       return {
         package: packageName,
+        ...(localization === undefined ? {} : { localization }),
         contributions: [
           {
             kind: nleAuthoringContributionKind,
@@ -508,6 +658,8 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
     toHypitPackage(packageName: string): HypitPackageModule {
       const operator = { package: packageName, symbol: spec.id };
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
+      const locBag: LocalizationBag = new Map();
+      const specTitle = resolveTitleBinding(`sdk.adjust.${spec.id}.title`, spec.title, locBag);
       const operatorAuthoring: NleOperatorParameterAuthoring = {
         operator,
         editParameters: (operation, { parameters }) =>
@@ -515,15 +667,17 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
       };
       const operatorInspector: NleInspectorOperatorPresentation = {
         operator,
-        title: spec.title,
+        title: specTitle.title,
+        ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
         ...(spec.inspector !== undefined
-          ? { project: ({ parameters }) => spec.inspector!(readSchemaValues(schema, parameters)) }
+          ? { project: ({ parameters }, text) => spec.inspector!(readSchemaValues(schema, parameters), text) }
           : hasSchemaFields
             ? {
-                project: ({ parameters }) => {
-                  const form = projectSchemaForm(schema, parameters);
-                  return form ?? { fields: [{ id: "_info", label: "调节", control: "readout", value: spec.title }] };
+                project: ({ parameters }, text) => {
+                  const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
+                  const form = projectSchemaForm(schema, parameters, resolveLabel);
+                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.adjustment, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
             : {}),
@@ -547,10 +701,12 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
       const attachOnItem = spec.onItem !== false;
       const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
         const parameters = readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>;
+        const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
         return {
           id: preset.id,
           kind: "hypit.nle-adjust",
-          title: preset.title,
+          title: presetTitle.title,
+          ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
           ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
@@ -562,9 +718,11 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
           },
         };
       });
+      const localization = finalizeLocalizationBag(locBag);
 
       return {
         package: packageName,
+        ...(localization === undefined ? {} : { localization }),
         contributions: [
           {
             kind: nleAuthoringContributionKind,
@@ -593,6 +751,8 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
     toHypitPackage(packageName: string): HypitPackageModule {
       const operator = { package: packageName, symbol: spec.id };
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
+      const locBag: LocalizationBag = new Map();
+      const specTitle = resolveTitleBinding(`sdk.transition.${spec.id}.title`, spec.title, locBag);
       const transitionAuthoring: NleTransitionAuthoring = {
         operator,
         editParameters: (operation, { transition }) =>
@@ -600,15 +760,17 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
       };
       const transitionInspector: NleInspectorTransitionPresentation = {
         operator,
-        title: spec.title,
+        title: specTitle.title,
+        ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.inspector !== undefined
-          ? { project: ({ transition }) => spec.inspector!(readSchemaValues(schema, transition.parameters)) }
+          ? { project: ({ transition }, text) => spec.inspector!(readSchemaValues(schema, transition.parameters), text) }
           : hasSchemaFields
             ? {
-                project: ({ transition }) => {
-                  const form = projectSchemaForm(schema, transition.parameters);
+                project: ({ transition }, text) => {
+                  const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
+                  const form = projectSchemaForm(schema, transition.parameters, resolveLabel);
                   return {
-                    fields: form?.fields ?? [{ id: "_info", label: "转场", control: "readout", value: spec.title }],
+                    fields: form?.fields ?? [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.transition, text.locale), control: "readout", value: resolveLabel(spec.title) }],
                     ...(form?.pairs === undefined ? {} : { pairs: form.pairs }),
                     ...(form?.groups === undefined ? {} : { groups: form.groups }),
                   };
@@ -645,21 +807,27 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
           };
 
       const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
-      const catalog: HypitPackageCatalogOffering[] = presets.map(preset => ({
-        id: preset.id,
-        kind: "hypit.nle-transition",
-        title: preset.title,
-        ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
-        ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
-        value: {
-          operator,
-          parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
-          duration: normalizeDuration(preset.duration ?? spec.duration, 1),
-        },
-      }));
+      const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
+        const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
+        return {
+          id: preset.id,
+          kind: "hypit.nle-transition",
+          title: presetTitle.title,
+          ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
+          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
+          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
+          value: {
+            operator,
+            parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
+            duration: normalizeDuration(preset.duration ?? spec.duration, 1),
+          },
+        };
+      });
+      const localization = finalizeLocalizationBag(locBag);
 
       return {
         package: packageName,
+        ...(localization === undefined ? {} : { localization }),
         contributions: [
           {
             kind: nleAuthoringContributionKind,
@@ -770,9 +938,11 @@ function mergeHypitPackages(
     contributions.push({ kind: nleRenderContributionKind, value: render });
   }
 
+  const mergedLocalization = mergeLocalizations(modules, localization);
+
   return {
     package: packageName,
-    ...(localization === undefined ? {} : { localization }),
+    ...(mergedLocalization === undefined ? {} : { localization: mergedLocalization }),
     contributions,
     catalog,
   };

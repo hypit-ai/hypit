@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { parseProjectManifest } from "@hypit/project";
+import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
 import type {
@@ -88,9 +88,7 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const theme = raw?.theme === "light" || raw?.theme === "dark" || raw?.theme === "system"
     ? raw.theme
     : defaults.theme;
-  const locale = typeof raw?.locale === "string" && raw.locale.trim().length > 0
-    ? raw.locale.trim()
-    : defaults.locale;
+  const locale = parseLocalePreference(raw?.locale) ?? defaults.locale;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -116,7 +114,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     defaultProjectsDir: resolve(options.defaultProjectsDir),
     preferredPort: options.preferredPort ?? defaultApplicationPort,
     theme: "system",
-    locale: "zh-CN",
+    locale: "system",
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);

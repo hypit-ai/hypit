@@ -1,4 +1,4 @@
-import { htmlLineUnionRuntime, htmlTextBackdropCss, type HtmlTextDecoration, type HtmlTextPaintLayer, type HtmlVisual } from "@hypit/picture-program";
+import { htmlLineUnionRuntime, htmlTextBackdropCss, type HtmlPictureOutset, type HtmlTextDecoration, type HtmlTextPaintLayer, type HtmlVisual } from "@hypit/picture-program";
 import { assertNleTextTypography, nleTextFragment, type NleTextNode, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
 import { captionFineHtmlRuntime } from "./runtime.js";
 import { readCaptionContent, type CaptionPart } from "./content.js";
@@ -486,8 +486,75 @@ export function compileCaptionFine(
   const trailingLine = textNodes.at(-1)?.kind === "break"
     ? ':scope [data-hypit-text-fragment]::after{content:"\\200b"}' : "";
 
+  let outLeft = 0, outRight = 0, outTop = 0, outBottom = 0;
+  const expand = (left: number, right: number, top: number, bottom: number) => {
+    outLeft = Math.max(outLeft, Math.max(0, left));
+    outRight = Math.max(outRight, Math.max(0, right));
+    outTop = Math.max(outTop, Math.max(0, top));
+    outBottom = Math.max(outBottom, Math.max(0, bottom));
+  };
+  const expandBox = (b: typeof cueBox, enabled: boolean, overshootPx = 0) => {
+    if (!enabled) return;
+    const s = b.shadow.opacity > 0 ? b.shadow : undefined;
+    const sb = s ? s.blur * 2 + s.spread : 0;
+    const sxL = s ? Math.max(0, sb - s.offsetX) : 0;
+    const sxR = s ? Math.max(0, sb + s.offsetX) : 0;
+    const syT = s ? Math.max(0, sb - s.offsetY) : 0;
+    const syB = s ? Math.max(0, sb + s.offsetY) : 0;
+    const bw = b.borderWidth / 2;
+    expand(b.paddingX + bw + sxL + overshootPx, b.paddingX + bw + sxR + overshootPx,
+      b.paddingY + bw + syT + overshootPx, b.paddingY + bw + syB + overshootPx);
+  };
+  const fontSizePx = typography.fontSizePx ?? captionTypographyDefaults.fontSizePx;
+  const cueVisible = background.slice(7, 9) !== "00" || borderWidth > 0 || cueShadow.opacity > 0;
+  expandBox(cueBox, cueVisible);
+  const motionOvershoot = (kind: CaptionOneShotMotion) => {
+    if (kind === "none" || kind === "fade" || kind.startsWith("wipe-")) return 0;
+    if (kind.startsWith("slide-")) return slideDistance;
+    if (kind === "blur-in" || kind === "zoom-blur") return 36 + fontSizePx * 0.25;
+    if (kind === "stamp" || kind === "stretch" || kind === "squash") return fontSizePx * 0.45;
+    return fontSizePx * 0.25;
+  };
+  expandBox(
+    activeBox,
+    activeBox.mode !== "off",
+    Math.max(motionOvershoot(activeBox.enter ?? "none"), motionOvershoot(activeBox.exit ?? "none")),
+  );
+  for (const paint of [...basePaints, ...activePaints]) {
+    if (paint.kind === "stroke") expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+    else if (paint.kind === "shadow") {
+      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+    } else if (paint.kind === "glow") {
+      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      expand(r, r, r, r);
+    } else if (paint.kind === "long-shadow") {
+      const rad = (paint.angleDeg * Math.PI) / 180;
+      const dx = Math.cos(rad) * paint.distancePx;
+      const dy = Math.sin(rad) * paint.distancePx;
+      expand(-dx, dx, -dy, dy);
+    }
+  }
+  const underlinePad = Math.max(
+    baseUnderline.mode === "off" ? 0 : baseUnderline.thickness + Math.max(0, baseUnderline.offset),
+    activeUnderline.mode === "off" ? 0 : activeUnderline.thickness + Math.max(0, activeUnderline.offset),
+  );
+  if (underlinePad > 0) expand(0, 0, 0, underlinePad);
+  const atomBleed = Math.max(motionOvershoot(atom.enter), motionOvershoot(atom.exit));
+  const responseBleed = activeResponse.kind === "none" ? 0
+    : Math.max(motionOvershoot(activeResponse.kind), Math.max(0, activeResponse.scale - 1) * fontSizePx);
+  const loopBleed = loop.kind === "none" ? 0
+    : loop.kind === "glow-pulse" ? Math.max(glow.blur, activeGlow.blur, 8) * 2 * loop.intensity
+    : Math.max(8, fontSizePx * 0.15) * loop.intensity;
+  const extraBleed = Math.max(atomBleed, responseBleed, loopBleed);
+  if (extraBleed > 0) expand(extraBleed, extraBleed, extraBleed, extraBleed);
+  const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
+    ? { top: Math.ceil(outTop), right: Math.ceil(outRight), bottom: Math.ceil(outBottom), left: Math.ceil(outLeft) }
+    : undefined;
+
   return {
     dependencies: text.dependencies,
+    ...(outset === undefined ? {} : { outset }),
     data: {
       timed: timed.map(({ id, timing }) => ({ timing, runs: paintRuns.get(id) ?? [] })),
       karaoke, cueBox, activeBox, motionRate, atom,

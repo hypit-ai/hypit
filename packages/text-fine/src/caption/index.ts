@@ -6,6 +6,7 @@ import type {
   NleComponentAuthoringContext,
   NleInspectorFieldDraft,
   NleInspectorFormDraft,
+  NleInspectorText,
 } from "@hypit/nle/surface";
 
 type NleInspectorRowDraft = NonNullable<NleInspectorFormDraft["collections"]>[number]["rows"][number];
@@ -53,12 +54,16 @@ export function captionSourceTime(parameters: unknown): { readonly kind: "timed"
   return { kind: "timed" };
 }
 
-export function captionInspector(context: NleComponentAuthoringContext): NleInspectorFormDraft {
+function formatIndexed(template: string, index: number): string {
+  return template.replaceAll("{index}", String(index));
+}
+
+export function captionInspector(context: NleComponentAuthoringContext, text: NleInspectorText): NleInspectorFormDraft {
   const { parameters } = context.item;
   const { parts, segments } = readCaptionContent(parameters.caption, `Caption ${context.item.id}`);
   const rows: NleInspectorRowDraft[] = segments.map((segment, index) => {
     const prefix = `segment:${segment.id}`;
-    const text = `${prefix}:text`;
+    const textField = `${prefix}:text`;
     const range = `${prefix}:range`;
     const separator = `${prefix}:separator`;
     const moveBefore = `${prefix}:move-before`;
@@ -66,7 +71,8 @@ export function captionInspector(context: NleComponentAuthoringContext): NleInsp
     const last = index === segments.length - 1;
     const append = `${prefix}:append`;
     const trailingSeparator = `${prefix}:trailing-separator`;
-    const label = `第 ${index + 1} 段`;
+    const segmentNumber = index + 1;
+    const label = formatIndexed(text("caption.segment", "Segment {index}"), segmentNumber);
     const boundary = (id: string, boundaryLabel: string, trailing: boolean): NleInspectorFieldDraft => ({
       id, label: boundaryLabel, control: "text",
       value: captionText(trailing ? parts.slice(segment.end) : parts.slice(segment.from, segment.start)),
@@ -74,48 +80,48 @@ export function captionInspector(context: NleComponentAuthoringContext): NleInsp
     });
     const rowFields: NleInspectorFieldDraft[] = [
       {
-        id: text, label: `${label}内容`, control: "multiline", value: captionText(parts.slice(segment.start, segment.end)),
+        id: textField, label: formatIndexed(text("caption.segment.content", "Segment {index} text"), segmentNumber), control: "multiline", value: captionText(parts.slice(segment.start, segment.end)),
         textOperation: edit => ({ kind: "segment.text.edit", id: segment.id, edit }),
       },
       {
-        id: range, label: `${label}时刻`, control: "exact-time-range", value: segment.timing ?? null,
+        id: range, label: formatIndexed(text("caption.segment.timing", "Segment {index} timing"), segmentNumber), control: "exact-time-range", value: segment.timing ?? null,
         timeRangeOperation: value => ({ kind: "segment.timing.set", id: segment.id, value }),
       },
-      ...(first ? [] : [boundary(separator, `${label}前空格`, false)]),
+      ...(first ? [] : [boundary(separator, formatIndexed(text("caption.segment.leadingSpace", "Space before segment {index}"), segmentNumber), false)]),
       {
-        id: moveBefore, label: `重排${label}`, control: "text", value: "",
+        id: moveBefore, label: formatIndexed(text("caption.segment.reorder", "Reorder segment {index}"), segmentNumber), control: "text", value: "",
         operation: before => ({ kind: "segment.move", id: segment.id, before }),
       },
       ...(last ? [
         {
-          id: append, label: "添加字幕段", control: "text", value: "",
+          id: append, label: text("caption.segment.append", "Add segment"), control: "text", value: "",
           operation: content => ({ kind: "segment.append", id: segment.id, content }),
         } satisfies NleInspectorFieldDraft,
-        boundary(trailingSeparator, "末尾空白", true),
+        boundary(trailingSeparator, text("caption.segment.trailingSpace", "Trailing space"), true),
       ] : []),
     ];
     return {
       id: segment.id, label,
       timedText: {
-        text, range, moveBefore,
+        text: textField, range, moveBefore,
         ...(first ? {} : { separator }),
         ...(last ? { append, trailingSeparator } : {}),
       },
       fields: rowFields,
       actions: first ? [] : [{
-        id: "remove", label: `删除${label}`, icon: "trash" as const,
+        id: "remove", label: formatIndexed(text("caption.segment.remove", "Delete segment {index}"), segmentNumber), icon: "trash" as const,
         operation: () => ({ kind: "segment.remove", id: segment.id }),
       }],
     };
   });
-  const style = styleInspector(captionStyle(context.item.parameters));
+  const style = styleInspector(captionStyle(context.item.parameters), text);
   return {
     ...style,
     fields: [
-      { id: "style-source", label: "样式", control: "managed-parameter", value: "", parameterGroup: captionStyleGroup },
+      { id: "style-source", label: text("caption.styleSource", "Style"), control: "managed-parameter", value: "", parameterGroup: captionStyleGroup },
       ...style.fields,
     ],
-    collections: [{ id: "caption-times", label: "分段", display: "timed-text", rows }],
+    collections: [{ id: "caption-times", label: text("caption.segments", "Segments"), display: "timed-text", rows }],
   };
 }
 
@@ -214,7 +220,8 @@ export function renderCaption(item: NleComponentPreparation): NleComponentPictur
 
 export const captionCatalogEntry = {
   id: "caption",
-  title: "Fine Caption",
+  title: "Caption",
+  titleMessage: "caption.title",
   kind: "hypit.nle-component" as const,
   value: {
     component: captionComponent,

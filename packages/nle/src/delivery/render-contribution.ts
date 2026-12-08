@@ -2,6 +2,7 @@ import type { AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
   HtmlCanvasVisual,
   HtmlContentVisual,
+  HtmlPictureBlendMode,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
   HtmlPictureSpatialProgram,
@@ -62,19 +63,19 @@ export type NleTransitionRenderContext = {
   readonly domain: import("@hypit/temporal/algebra").LocalTemporalDomain;
 };
 
-export type NleComponentVisual = HtmlContentVisual;
-export type { HtmlCanvasVisual, HtmlShaderVisual };
-
-export type NleComponentPicture = {
-  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects.
-   *  Canvas and Shader content visuals require an explicit logical region. */
-  readonly region: NlePictureRect | "intrinsic";
-  readonly visual: NleComponentVisual;
+/** Temporal sampling mode for a declared image or video media input inside a component or GPU operator. */
+export type NlePictureMediaInputTiming = {
+  readonly mode?: "sync" | "loop" | "hold";
+  readonly offset?: ExactTemporalValue;
+  readonly speed?: number;
 };
 
-export type NlePictureEffect = {
-  readonly visual: HtmlVisual;
-  readonly controls?: readonly string[];
+/** Unified compile-time media input binding lowered into standard `image` / `video` GPU nodes. */
+export type NlePictureMediaInput = {
+  readonly media: ResolvedMedia;
+  readonly assetPath?: string;
+  readonly timing?: NlePictureMediaInputTiming;
+  readonly fit?: "fill" | "contain" | "cover";
 };
 
 export type NlePictureSpatialEffect = {
@@ -84,6 +85,13 @@ export type NlePictureSpatialEffect = {
 
 export type NlePictureShaderEffect = {
   readonly shader: HtmlPictureShaderProgram;
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureCanvasEffect = {
+  readonly canvas: HtmlCanvasVisual;
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
   readonly controls?: readonly string[];
 };
 
@@ -92,9 +100,9 @@ export type NlePictureTemporalEffect = {
 };
 
 export type NlePictureProcessEffect =
-  | NlePictureEffect
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
+  | NlePictureCanvasEffect
   | NlePictureTemporalEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
@@ -110,7 +118,48 @@ export type NlePictureProcessEffect =
       readonly data?: unknown;
     };
 
-export type NlePictureTransitionEffect = NlePictureEffect | NlePictureShaderEffect;
+export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanvasEffect;
+
+/** One declarative GPU-composited layer inside a multi-layer `scene` component output. */
+export type NleComponentSceneLayer = {
+  readonly id: string;
+  /** Optional target rectangle inside the parent component's logical region. Defaults to the full region. */
+  readonly rect?: NlePictureRect;
+  readonly fit?: "fill" | "contain" | "cover";
+  readonly opacity?: number;
+  readonly blendMode?: HtmlPictureBlendMode;
+  readonly clip?: boolean;
+  readonly content:
+    | { readonly kind: "html"; readonly visual: HtmlVisual }
+    | { readonly kind: "canvas"; readonly visual: HtmlCanvasVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
+    | { readonly kind: "shader"; readonly visual: HtmlShaderVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
+    | { readonly kind: "media"; readonly input: NlePictureMediaInput };
+  readonly processes?: readonly NlePictureProcessEffect[];
+  readonly spatial?: HtmlPictureSpatialProgram;
+  readonly controls?: readonly string[];
+};
+
+/** Declarative multi-layer GPU scene output for components combining static HTML, media slots, and GPU motion. */
+export type NleComponentScene = {
+  readonly kind: "scene";
+  readonly layers: readonly NleComponentSceneLayer[];
+};
+
+export type NleComponentVisual = HtmlContentVisual | NleComponentScene;
+export type { HtmlCanvasVisual, HtmlShaderVisual };
+
+export function isNleComponentScene(value: NleComponentVisual): value is NleComponentScene {
+  return "kind" in value && value.kind === "scene";
+}
+
+export type NleComponentPicture = {
+  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects.
+   *  Canvas, Shader, and Scene content visuals require an explicit logical region. */
+  readonly region: NlePictureRect | "intrinsic";
+  readonly visual: NleComponentVisual;
+  /** Optional named image/video inputs lowered into GPU `image`/`video` nodes for `canvas` or `shader` visuals. */
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+};
 
 export type NleAudioEffect = {
   readonly filter: AudioFilterProgram["filter"];

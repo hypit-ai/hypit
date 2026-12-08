@@ -8,6 +8,7 @@ import {
   addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational,
   exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
+import { nleSessionMessage, type NleSessionMessageKey } from "./messages.js";
 
 export function projectCompositionTabs(project: NleProject, active: string) {
   const parents = new Map<string, Set<string>>();
@@ -61,15 +62,15 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
 const compare = compareExactTemporalValues;
 const label = (item: NleItem) => item.name ?? item.id;
 
-function assertWritable(track: NleTrack, locks: ReadonlySet<string>) {
-  if (locks.has(track.id)) throw new Error(`轨道「${track.name ?? track.id}」已锁定`);
+function assertWritable(track: NleTrack, locks: ReadonlySet<string>, locale?: string) {
+  if (locks.has(track.id)) throw new Error(nleSessionMessage(locale, "trackLocked", { name: track.name ?? track.id }));
 }
 
 type ReplacementSlot =
   | { readonly kind: "item"; readonly track: string; readonly before: string | undefined }
   | { readonly kind: "tracks"; readonly beforeTrack: string | undefined };
 
-function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, preferredTrack: NleTrack, reuse: boolean): ReplacementSlot {
+function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, preferredTrack: NleTrack, reuse: boolean, locale?: string): ReplacementSlot {
   const entries = parent.tracks.flatMap(track => track.items.map(item => ({ track, item })));
   const selected = entries.flatMap((entry, order) => replaced.has(entry.item.id) ? [{ ...entry, order }] : []);
   const matteSources = new Set(parent.mattes.map(relation => relation.matte));
@@ -118,33 +119,35 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
   const gap = closest(gaps);
   if (gap !== undefined) return { kind: "tracks", beforeTrack: gap.before };
   const names = [...new Set([lower, upper].filter(item => item !== undefined).map(label))];
-  throw new Error(`无法在保留画面层级和声音处理顺序的情况下放置片段${names.length === 0 ? "" : `，涉及「${names.join("」「")}」`}`);
+  throw new Error(names.length === 0
+    ? nleSessionMessage(locale, "orderConflict")
+    : nleSessionMessage(locale, "orderConflictItems", { names: names.join(", ") }));
 }
 
 function addTrackBlock(parent: NleComposition, tracks: readonly NleTrack[], before: string | undefined): NleCommand[] {
   return tracks.map(track => ({ kind: "track.add", composition: parent.id, track, ...(before === undefined ? {} : { before }) }));
 }
 
-export function planCompound(project: NleProject, parent: NleComposition, ids: readonly string[], name: string, locks: ReadonlySet<string>) {
+export function planCompound(project: NleProject, parent: NleComposition, ids: readonly string[], name: string, locks: ReadonlySet<string>, locale?: string) {
   const selected = new Set(ids);
   const tracks = parent.tracks.map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
     .filter(track => track.items.length > 0);
   const items = tracks.flatMap(track => track.items);
-  if (items.length === 0 || items.length !== selected.size) throw new Error("请选择要收进复合片段的片段");
-  for (const track of tracks) assertWritable(track, locks);
+  if (items.length === 0 || items.length !== selected.size) throw new Error(nleSessionMessage(locale, "compoundSelectClips"));
+  for (const track of tracks) assertWritable(track, locks, locale);
   const adjust = items.find(item => item.kind === "adjust");
-  if (adjust !== undefined) throw new Error(`调节「${label(adjust)}」的作用范围需要保留在原时间线`);
+  if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "compoundAdjustScope", { name: label(adjust) }));
   const active = items.filter((item): item is NlePresentItem => item.kind === "present" && item.enabled);
-  if (active.length === 0) throw new Error("选区需要至少一个启用的片段");
+  if (active.length === 0) throw new Error(nleSessionMessage(locale, "compoundNeedEnabled"));
   const index = indexNleComposition(parent);
-  const requireAll = (members: readonly string[], kind: string) => {
+  const requireAll = (members: readonly string[], key: NleSessionMessageKey) => {
     if (!members.some(id => selected.has(id))) return;
     const missing = members.find(id => !selected.has(id));
-    if (missing !== undefined) throw new Error(`请同时选择${kind}片段「${label(index.item(missing)!.item)}」`);
+    if (missing !== undefined) throw new Error(nleSessionMessage(locale, key, { name: label(index.item(missing)!.item) }));
   };
-  for (const relation of parent.transitions) requireAll([relation.outgoing, relation.incoming], "转场关联的");
-  for (const relation of parent.mattes) requireAll([relation.content, relation.matte], "遮罩关联的");
-  for (const group of parent.groups) requireAll(group.items, "联动组里的");
+  for (const relation of parent.transitions) requireAll([relation.outgoing, relation.incoming], "compoundRequireTransition");
+  for (const relation of parent.mattes) requireAll([relation.content, relation.matte], "compoundRequireMatte");
+  for (const group of parent.groups) requireAll(group.items, "compoundRequireGroup");
   const transitions = parent.transitions.filter(relation => selected.has(relation.outgoing));
   const mattes = parent.mattes.filter(relation => selected.has(relation.content));
   const groups = parent.groups.filter(group => group.items.some(item => selected.has(item)));
@@ -168,7 +171,7 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
     && (preferred.audioEnabled || active.every(item => item.audio === undefined))
     && preferred.items.every(item => selected.has(item.id) || compare(nleItemEnd(item), start) <= 0
       || compare(end, item.start) <= 0);
-  const slot = replacementSlot(parent, selected, preferred, reuse);
+  const slot = replacementSlot(parent, selected, preferred, reuse, locale);
   const outerTrack: NleTrack = { id: `track-${randomUUID()}`, name, kind: "picture", role: "picture", pictureEnabled: true, audioEnabled: true, items: [] };
   const placement = slot.kind === "item" ? [] : addTrackBlock(parent, [outerTrack], slot.beforeTrack);
   const commands: NleCommand[] = [
@@ -227,9 +230,9 @@ export function planCopyComposition(project: NleProject, id: string) {
   return { commands, composition };
 }
 
-export function planUniqueComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>) {
+export function planUniqueComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>, locale?: string) {
   const { item, track } = nestedItem(parent, id);
-  assertWritable(track, locks);
+  assertWritable(track, locks, locale);
   const { commands, composition } = planCopyComposition(project, item.composition);
   return { commands: [...commands, { kind: "item.replace" as const, item: { ...structuredClone(item), composition } }],
     composition, item: item.id };
@@ -272,25 +275,25 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
     && layout.width === source.canvas.width && layout.height === source.canvas.height;
 }
 
-export function planExplodeComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>) {
+export function planExplodeComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>, locale?: string) {
   const located = nestedItem(parent, id);
   const { item, track } = located;
-  assertWritable(track, locks);
+  assertWritable(track, locks, locale);
   const source = project.compositions.find(composition => composition.id === item.composition)!;
-  if (!item.enabled) throw new Error("请先启用复合片段");
+  if (!item.enabled) throw new Error(nleSessionMessage(locale, "explodeEnableFirst"));
   const childItems = source.tracks.flatMap(childTrack => childTrack.items);
-  if (childItems.length === 0) throw new Error("内部时间线没有片段");
+  if (childItems.length === 0) throw new Error(nleSessionMessage(locale, "explodeEmpty"));
   const adjust = childItems.find(member => member.kind === "adjust");
-  if (adjust !== undefined) throw new Error(`内部调节「${label(adjust)}」的作用范围需要保留在复合片段内`);
+  if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "explodeAdjustScope", { name: label(adjust) }));
   const bus = source.audioBuses?.[0];
-  if (bus !== undefined) throw new Error(`内部音频 Bus「${bus.name}」的处理需要保留在复合片段内`);
+  if (bus !== undefined) throw new Error(nleSessionMessage(locale, "explodeBusScope", { name: bus.name }));
   if (item.audio.processes?.some(process => process.enabled) || item.picture.processes?.some(process => process.enabled)) {
-    throw new Error("请先停用复合片段外层的效果");
+    throw new Error(nleSessionMessage(locale, "explodeDisableOuter"));
   }
-  if (!identityPlacement(project, item, parent, source)) throw new Error("拆解需要完整源画面、全长、原速和原画布布局");
+  if (!identityPlacement(project, item, parent, source)) throw new Error(nleSessionMessage(locale, "explodeIdentityRequired"));
   const index = indexNleComposition(parent);
-  if (index.transitionParticipants(id).length > 0) throw new Error("请先移除复合片段外层的转场");
-  if (index.matteParticipants(id).length > 0) throw new Error("请先移除复合片段外层的遮罩关系");
+  if (index.transitionParticipants(id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveTransition"));
+  if (index.matteParticipants(id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveMatte"));
   const copy = copyDefinition(source, source.id);
   // Expanded sound keeps its Bus: the nested `master` stem followed this occurrence's route.
   const route = resolveNleItemAudioBus(track, item);
@@ -322,8 +325,8 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   });
   const items = tracks.flatMap(childTrack => childTrack.items);
   const group = parent.groups.find(group => group.items.includes(item.id));
-  if (group !== undefined) for (const member of group.items) assertWritable(index.item(member)!.track, locks);
-  const slot = replacementSlot(parent, new Set([item.id]), track, reuse);
+  if (group !== undefined) for (const member of group.items) assertWritable(index.item(member)!.track, locks, locale);
+  const slot = replacementSlot(parent, new Set([item.id]), track, reuse, locale);
   const commands: NleCommand[] = slot.kind === "item"
     ? items.map(member => ({ kind: "item.add", track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))
     : addTrackBlock(parent, tracks, slot.beforeTrack);

@@ -1,4 +1,4 @@
-import { htmlTextBackdropCss } from "@hypit/picture-program";
+import { htmlTextBackdropCss, type HtmlPictureOutset, type HtmlVisual } from "@hypit/picture-program";
 import { nleTextFragment, type NleComponentPicture, type NleComponentPreparation, type NleTextNode } from "@hypit/nle/delivery";
 import { assertTextFineParameters } from "./parameters.js";
 import { htmlPathTextRuntime } from "./path-text.js";
@@ -282,16 +282,60 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
   .map(element => [element.getAttribute('data-hypit-text-node'), element]));`);
     update.push("hypitApplyTextSequences(sourceFrame, data.sequences, sequenceElements);");
   }
+  let outLeft = 0, outRight = 0, outTop = 0, outBottom = 0;
+  const expand = (left: number, right: number, top: number, bottom: number) => {
+    outLeft = Math.max(outLeft, Math.max(0, left));
+    outRight = Math.max(outRight, Math.max(0, right));
+    outTop = Math.max(outTop, Math.max(0, top));
+    outBottom = Math.max(outBottom, Math.max(0, bottom));
+  };
+  const clipped = (placement.kind === "flow" || placement.kind === "path") && placement.overflow === "clip";
+  const fontSizePx = parameters.typography.fontSizePx ?? 64;
+  if (!clipped) {
+    if (backdrop !== undefined) expand(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
+    for (const paint of parameters.paints) {
+      if (paint.kind === "stroke") expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+      else if (paint.kind === "shadow") {
+        const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+        expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+      } else if (paint.kind === "glow") {
+        const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+        expand(r, r, r, r);
+      } else if (paint.kind === "long-shadow") {
+        const rad = (paint.angleDeg * Math.PI) / 180;
+        const dx = Math.cos(rad) * paint.distancePx;
+        const dy = Math.sin(rad) * paint.distancePx;
+        expand(-dx, dx, -dy, dy);
+      }
+    }
+    for (const seq of parameters.sequences ?? []) {
+      for (const kf of seq.keyframes) {
+        const s = kf.state;
+        const blur = (s.blurPx ?? 0) * 2;
+        const dx = Math.abs(s.translateXPx ?? 0);
+        const dy = Math.abs(s.translateYPx ?? 0);
+        const scaleExtra = Math.max(0, (s.scale ?? 1) - 1) * fontSizePx * 2;
+        if (blur > 0 || dx > 0 || dy > 0 || scaleExtra > 0) {
+          expand(blur + dx + scaleExtra, blur + dx + scaleExtra, blur + dy + scaleExtra, blur + dy + scaleExtra);
+        }
+      }
+    }
+  }
+  const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
+    ? { top: Math.ceil(outTop), right: Math.ceil(outRight), bottom: Math.ceil(outBottom), left: Math.ceil(outLeft) }
+    : undefined;
+  const visual: HtmlVisual = {
+    html, css, dependencies: text.dependencies,
+    ...(outset === undefined ? {} : { outset }),
+    ...(update.length === 0 ? {} : {
+      data: { placement, sequences: compiledSequences, motionRate: parameters.motionRate ?? null },
+      setup: `${init.join("\n")}\nconst sourceRate = data.motionRate === null ? 0
+        : data.motionRate.numerator / data.motionRate.denominator;
+        return sourceTime => { const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate; ${update.join("\n")} };`,
+    }),
+  };
   return {
     region: placement.kind === "paragraph" ? "intrinsic" : { x: 0, y: 0, ...placement.size },
-    visual: {
-      html, css, dependencies: text.dependencies,
-      ...(update.length === 0 ? {} : {
-        data: { placement, sequences: compiledSequences, motionRate: parameters.motionRate ?? null },
-        setup: `${init.join("\n")}\nconst sourceRate = data.motionRate === null ? 0
-          : data.motionRate.numerator / data.motionRate.denominator;
-          return sourceTime => { const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate; ${update.join("\n")} };`,
-      }),
-    },
+    visual,
   };
 }

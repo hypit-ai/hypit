@@ -53,6 +53,7 @@ export {
   type NleInspectorTransitionPresentation,
   type NleInspectorPresentationContribution,
   type NleInspectorPresentationHost,
+  type NleInspectorText,
 } from "./inspector.js";
 export type * from "./projection-types.js";
 export { nlePictureInspectorSections } from "./projection-types.js";

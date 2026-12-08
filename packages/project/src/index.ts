@@ -60,3 +60,26 @@ export {
 export { ProjectFileReads, type ProjectFile, type ProjectFiles } from "./files.js";
 
 export { genericFontFamilies, projectFontExtensions, readProjectFontSource, type ProjectFontEntry, type ProjectFontSource } from "./fonts.js";
+export {
+  formatLocalizedMessage,
+  isLocalizedMessageRef,
+  isValidLocaleTag,
+  localeMetadata,
+  msg,
+  negotiateLocale,
+  normalizeLocaleTag,
+  parseLocalePreference,
+  resolveDictionaryMessage,
+  resolveLocalizedLabel,
+  resolveLocalizedText,
+  resolvePackageMessage,
+  resolveSupportedLocale,
+  selectPluralMessage,
+  supportedLocales,
+  type LocaleMetadata,
+  type LocalePreference,
+  type LocalizedLabel,
+  type LocalizedMessageRef,
+  type LocalizedText,
+  type SupportedLocale,
+} from "./localization.js";

@@ -6,7 +6,8 @@ import { invertSpatialMap, sealLocalSpatialDomain, sealSpatialMap, type LocalSpa
 import type {
   AudioNode, CompilationGraph, NlePicturePlacementPart, NleTransitionPictureEdgeRoom, Occurrence, PictureNode, PictureRead, ResolvedSource,
 } from "./types.js";
-import type { HtmlPictureReconstruction } from "@hypit/picture-program";
+import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlPictureReconstruction } from "@hypit/picture-program";
+import { isNleComponentScene, type NleComponentScene, type NlePictureMediaInput } from "../render-contribution.js";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
@@ -211,6 +212,7 @@ function resolveItem(
   assert(item.source === "component", `NLE Item ${item.id} is not a resolvable Media or Component source.`);
   const { picture: { region, visual }, duration } = resolveComponentPicture(project, track, item, host);
   assert(region !== "intrinsic", `NLE Item ${item.id} requires a measured Picture extent.`);
+  assert(!isNleComponentScene(visual), `NLE Item ${item.id} scene Component must be lowered via lowerComponentScene.`);
   return {
     content: { kind: "visual", visual },
     picture: {
@@ -218,6 +220,229 @@ function resolveItem(
       ...(duration === undefined ? {} : { time: { id: `${item.id}:source-time`, duration } }),
     },
   };
+}
+
+function lowerComponentSceneGraph(input: {
+  readonly id: string;
+  readonly region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  readonly scene: NleComponentScene;
+  readonly occurrences: Record<string, Occurrence>;
+  readonly nodes: Record<string, PictureNode>;
+  readonly parent: LocalTemporalDomain;
+  readonly start: ExactTemporalValue;
+  readonly duration: ExactTemporalValue;
+  readonly item: NleComponentItem;
+  readonly localTime: LocalTemporalDomain;
+  readonly sourceDuration: ExactTemporalValue | undefined;
+  readonly itemClock?: TemporalMap;
+  readonly window?: NleTimeMapping;
+}): { readonly root: string; readonly space: LocalSpatialDomain } {
+  const {
+    id, region, scene, occurrences, nodes, parent, start, duration,
+    item, localTime, sourceDuration, itemClock, window,
+  } = input;
+  const zero = exactTemporalZero();
+  const sceneSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region });
+  const layerRoots: string[] = [];
+  const layerSourceTime = sourceDuration === undefined ? undefined : sealLocalTemporalDomain({ id: `${id}:scene-time`, duration: sourceDuration });
+  const sceneScopeContext: ProcessContext = {
+    scope: { id, start, duration },
+    parameters: {},
+    controlDuration: duration,
+  };
+
+  for (const layer of scene.layers) {
+    const layerPrefix = `${id}:layer:${layer.id}`;
+    const rect = layer.rect ?? region;
+    const sameRect = rect.x === region.x && rect.y === region.y && rect.width === region.width && rect.height === region.height;
+    const layerSpace = sameRect
+      ? sceneSpace
+      : sealLocalSpatialDomain({ id: `${layerPrefix}:space`, region: { x: 0, y: 0, width: rect.width, height: rect.height } });
+
+    let nodeRoot: string;
+    if (layer.content.kind === "media") {
+      nodeRoot = lowerMediaInputNode({
+        prefix: layerPrefix,
+        mediaInput: {
+          ...layer.content.input,
+          fit: layer.fit ?? layer.content.input.fit ?? "cover",
+        },
+        occurrences,
+        nodes,
+        parent,
+        start,
+        duration,
+        targetDomain: layerSpace,
+        defaultFit: "cover",
+      });
+    } else if (layer.content.kind === "html") {
+      const occId = `${layerPrefix}:occ`;
+      const read: PictureRead = layerSourceTime === undefined || layer.content.visual.setup === undefined
+        ? { kind: "constant", spatialDomain: layerSpace }
+        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+      occurrences[occId] = {
+        id: occId,
+        content: { kind: "visual", visual: layer.content.visual },
+        domain: localTime,
+        placement: { parent, start, active: { start: zero, end: duration } },
+        picture: read,
+      };
+      nodeRoot = `${layerPrefix}:use`;
+      nodes[nodeRoot] = { kind: "use", occurrence: occId };
+    } else if (layer.content.kind === "canvas") {
+      const occId = `${layerPrefix}:occ`;
+      const read: PictureRead = layerSourceTime === undefined
+        ? { kind: "constant", spatialDomain: layerSpace }
+        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+      occurrences[occId] = {
+        id: occId,
+        content: { kind: "visual", visual: layer.content.visual },
+        domain: localTime,
+        placement: { parent, start, active: { start: zero, end: duration } },
+        picture: read,
+      };
+      const extraInputs = lowerNamedMediaInputs({
+        prefix: layerPrefix,
+        mediaInputs: layer.content.mediaInputs,
+        occurrences,
+        nodes,
+        parent,
+        start,
+        duration,
+        targetDomain: layerSpace,
+      });
+      if (Object.keys(extraInputs).length === 0) {
+        nodeRoot = `${layerPrefix}:use`;
+        nodes[nodeRoot] = { kind: "use", occurrence: occId };
+      } else {
+        nodeRoot = `${layerPrefix}:canvas`;
+        nodes[nodeRoot] = {
+          kind: "canvas",
+          visual: layer.content.visual,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: layerSpace,
+          sourceOccurrence: occId,
+        };
+      }
+    } else {
+      const occId = `${layerPrefix}:occ`;
+      const read: PictureRead = layerSourceTime === undefined
+        ? { kind: "constant", spatialDomain: layerSpace }
+        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+      occurrences[occId] = {
+        id: occId,
+        content: { kind: "visual", visual: layer.content.visual },
+        domain: localTime,
+        placement: { parent, start, active: { start: zero, end: duration } },
+        picture: read,
+      };
+      const extraInputs = lowerNamedMediaInputs({
+        prefix: layerPrefix,
+        mediaInputs: layer.content.mediaInputs,
+        occurrences,
+        nodes,
+        parent,
+        start,
+        duration,
+        targetDomain: layerSpace,
+      });
+      if (Object.keys(extraInputs).length === 0) {
+        nodeRoot = `${layerPrefix}:use`;
+        nodes[nodeRoot] = { kind: "use", occurrence: occId };
+      } else {
+        nodeRoot = `${layerPrefix}:shader`;
+        nodes[nodeRoot] = {
+          kind: "shader",
+          shader: layer.content.visual.shader,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: layerSpace,
+          sourceOccurrence: occId,
+          ...(layer.content.visual.dependencies === undefined ? {} : { dependencies: layer.content.visual.dependencies }),
+        };
+      }
+    }
+
+    for (const [procIndex, procEffect] of (layer.processes ?? []).entries()) {
+      nodeRoot = pictureEffectNode(
+        nodes,
+        occurrences,
+        nodeRoot,
+        `${layerPrefix}:proc:${procIndex}`,
+        procEffect as PictureEffect,
+        undefined,
+        sceneScopeContext,
+        parent,
+        layerSpace,
+        itemClock,
+      );
+    }
+
+    if (layer.spatial !== undefined) {
+      const spatialId = `${layerPrefix}:spatial`;
+      const controlNames = layer.controls ?? ["time"];
+      const mapping = resolveNleProcessTime(undefined, duration);
+      const controlMappings = bindControls(spatialId, controlNames, duration,
+        control => itemClock === undefined
+          ? operatorControlMapping(mapping, start, parent, control)
+          : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
+            target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
+          }] })));
+      nodes[spatialId] = {
+        kind: "spatial",
+        input: nodeRoot,
+        spatial: layer.spatial,
+        controlMappings,
+      };
+      nodeRoot = spatialId;
+    }
+
+    if (!sameRect) {
+      const placedId = `${layerPrefix}:place`;
+      nodes[placedId] = {
+        kind: "remap",
+        input: nodeRoot,
+        mapping: invertSpatialMap({
+          target: layerSpace,
+          source: sceneSpace,
+          transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: rect.x, ty: rect.y },
+        }),
+      };
+      nodeRoot = placedId;
+    }
+
+    if (layer.clip === true) {
+      const clipId = `${layerPrefix}:clip`;
+      nodes[clipId] = { kind: "crop", input: nodeRoot, region: rect };
+      nodeRoot = clipId;
+    }
+
+    if ((layer.opacity !== undefined && layer.opacity < 1) || (layer.blendMode !== undefined && layer.blendMode !== "normal")) {
+      const compId = `${layerPrefix}:composite`;
+      nodes[compId] = {
+        kind: "composite",
+        input: nodeRoot,
+        ...(layer.opacity !== undefined && layer.opacity < 1 ? { opacity: layer.opacity } : {}),
+        ...(layer.blendMode !== undefined && layer.blendMode !== "normal" ? { blendMode: layer.blendMode } : {}),
+      };
+      nodeRoot = compId;
+    }
+
+    layerRoots.push(nodeRoot);
+  }
+
+  if (layerRoots.length === 0) {
+    const emptyId = `${id}:scene-empty`;
+    nodes[emptyId] = { kind: "transparent", spatialDomain: sceneSpace };
+    return { root: emptyId, space: sceneSpace };
+  }
+  if (layerRoots.length === 1) {
+    return { root: layerRoots[0]!, space: sceneSpace };
+  }
+  const overId = `${id}:scene-over`;
+  nodes[overId] = { kind: "over", inputs: layerRoots };
+  return { root: overId, space: sceneSpace };
 }
 
 function sourceMap(item: NlePresentItem, local: LocalTemporalDomain, source: LocalTemporalDomain): TemporalMap {
@@ -307,17 +532,158 @@ function processContext(
   };
 }
 
+function mediaInputRate(speed: number | undefined): { readonly numerator: number; readonly denominator: number } {
+  if (speed === undefined || speed === 1) return { numerator: 1, denominator: 1 };
+  const denominator = 1000;
+  const numerator = Math.max(1, Math.round(speed * denominator));
+  return { numerator, denominator };
+}
+
+function fitPictureIntoDomain(
+  nodes: Record<string, PictureNode>,
+  input: string,
+  fittedId: string,
+  target: LocalSpatialDomain,
+  source: LocalSpatialDomain,
+  fit: "fill" | "contain" | "cover",
+): string {
+  const layout = resolveNlePictureLayout({
+    x: target.region.x,
+    y: target.region.y,
+    width: target.region.width,
+    height: target.region.height,
+    fit,
+  });
+  const content = fitNlePictureContent(layout, source.region);
+  const xx = source.region.width / content.width;
+  const yy = source.region.height / content.height;
+  const mapping = sealSpatialMap({
+    target,
+    source,
+    transform: {
+      kind: "affine",
+      xx,
+      xy: 0,
+      yx: 0,
+      yy,
+      tx: source.region.x - content.x * xx,
+      ty: source.region.y - content.y * yy,
+    },
+  });
+  nodes[fittedId] = { kind: "remap", input, mapping };
+  if (fit !== "cover") return fittedId;
+  const clipped = `${fittedId}:clip`;
+  nodes[clipped] = { kind: "crop", input: fittedId, region: target.region };
+  return clipped;
+}
+
+function lowerMediaInputNode(input: {
+  readonly prefix: string;
+  readonly mediaInput: NlePictureMediaInput;
+  readonly occurrences: Record<string, Occurrence>;
+  readonly nodes: Record<string, PictureNode>;
+  readonly parent: LocalTemporalDomain;
+  readonly start: ExactTemporalValue;
+  readonly duration: ExactTemporalValue;
+  readonly targetDomain: LocalSpatialDomain;
+  readonly defaultFit: "fill" | "contain" | "cover";
+}): string {
+  const { prefix, mediaInput, occurrences, nodes, parent, start, duration, targetDomain, defaultFit } = input;
+  const source = resolvedMediaSource(`${prefix}:source`, mediaInput.media, mediaInput.assetPath);
+  assert(source.picture !== undefined, `Media input ${prefix} requires a Picture stream.`);
+  const zero = exactTemporalZero();
+  const localTime = sealLocalTemporalDomain({ id: `${prefix}:time`, duration });
+  let picture: PictureRead;
+  if (source.picture.time === undefined) {
+    picture = { kind: "constant", spatialDomain: source.picture.spatialDomain };
+  } else {
+    const srcTime = source.picture.time;
+    const rawOffset = mediaInput.timing?.offset ?? zero;
+    const offset = compareExactTemporalValues(rawOffset, zero) >= 0 && compareExactTemporalValues(rawOffset, srcTime.duration) < 0
+      ? rawOffset : zero;
+    const mode = mediaInput.timing?.mode ?? "sync";
+    const rate = mode === "hold" ? { numerator: 0, denominator: 1 } : mediaInputRate(mediaInput.timing?.speed);
+    let pieces: TemporalMapPiece[];
+    if (mode === "loop" && compareExactTemporalValues(srcTime.duration, zero) > 0) {
+      pieces = [{
+        target: { start: zero, end: duration },
+        sourceAtStart: offset,
+        rate,
+        wrap: { start: zero, end: srcTime.duration },
+      }];
+    } else if (mode === "hold") {
+      pieces = [{
+        target: { start: zero, end: duration },
+        sourceAtStart: offset,
+        rate,
+      }];
+    } else {
+      const remaining = subtractExactTemporalValues(srcTime.duration, offset);
+      const maxSpan = scaleExactTemporalValue(remaining, { numerator: rate.denominator, denominator: rate.numerator });
+      const end = compareExactTemporalValues(maxSpan, duration) < 0 ? maxSpan : duration;
+      pieces = compareExactTemporalValues(end, zero) > 0
+        ? [{ target: { start: zero, end }, sourceAtStart: offset, rate }]
+        : [];
+    }
+    picture = {
+      kind: "signal",
+      spatialDomain: source.picture.spatialDomain,
+      mapping: sealTemporalMap({ stages: [{ target: localTime, source: srcTime, pieces }] }),
+    };
+  }
+  const occId = `${prefix}:occ`;
+  occurrences[occId] = {
+    id: occId,
+    content: source.content,
+    domain: localTime,
+    placement: { parent, start, active: { start: zero, end: duration } },
+    picture,
+  };
+  const useId = `${prefix}:use`;
+  nodes[useId] = { kind: "use", occurrence: occId };
+  return fitPictureIntoDomain(nodes, useId, `${prefix}:fit`, targetDomain, source.picture.spatialDomain, mediaInput.fit ?? defaultFit);
+}
+
+function lowerNamedMediaInputs(input: {
+  readonly prefix: string;
+  readonly mediaInputs: Readonly<Record<string, NlePictureMediaInput>> | undefined;
+  readonly occurrences: Record<string, Occurrence>;
+  readonly nodes: Record<string, PictureNode>;
+  readonly parent: LocalTemporalDomain;
+  readonly start: ExactTemporalValue;
+  readonly duration: ExactTemporalValue;
+  readonly targetDomain: LocalSpatialDomain;
+}): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const [name, mediaInput] of Object.entries(input.mediaInputs ?? {})) {
+    result[name] = lowerMediaInputNode({
+      prefix: `${input.prefix}:media:${name}`,
+      mediaInput,
+      occurrences: input.occurrences,
+      nodes: input.nodes,
+      parent: input.parent,
+      start: input.start,
+      duration: input.duration,
+      targetDomain: input.targetDomain,
+      defaultFit: "fill",
+    });
+  }
+  return result;
+}
+
 type PictureEffect = ReturnType<NleRenderResolver["resolvePictureOperator"]>;
 
 /** Apply one resolved Picture effect whose Control clock follows `controlTime` on its scope. */
 function pictureEffectNode(
   nodes: Record<string, PictureNode>,
+  occurrences: Record<string, Occurrence>,
   input: string,
   id: string,
   effect: PictureEffect,
   controlTime: NleProcessControlTime | undefined,
   context: ProcessContext,
   parent: LocalTemporalDomain,
+  targetDomain: LocalSpatialDomain,
   itemClock?: TemporalMap,
 ): string {
   const controls = (names: readonly string[] | undefined) => {
@@ -348,26 +714,61 @@ function pictureEffectNode(
   } else if ("temporal" in effect) {
     nodes[id] = { kind: "temporal", input, temporal: effect.temporal };
   } else if ("shader" in effect) {
-    nodes[id] = { kind: "shader", inputs: { signal: input }, shader: effect.shader, controlMappings: controls(effect.controls) };
+    const extraInputs = lowerNamedMediaInputs({
+      prefix: id,
+      mediaInputs: effect.mediaInputs,
+      occurrences,
+      nodes,
+      parent,
+      start: context.scope.start,
+      duration: context.scope.duration,
+      targetDomain,
+    });
+    nodes[id] = {
+      kind: "shader",
+      inputs: { ...extraInputs, signal: input },
+      shader: effect.shader,
+      controlMappings: controls(effect.controls),
+    };
+  } else if ("canvas" in effect) {
+    const extraInputs = lowerNamedMediaInputs({
+      prefix: id,
+      mediaInputs: effect.mediaInputs,
+      occurrences,
+      nodes,
+      parent,
+      start: context.scope.start,
+      duration: context.scope.duration,
+      targetDomain,
+    });
+    nodes[id] = {
+      kind: "canvas",
+      visual: effect.canvas,
+      inputs: { ...extraInputs, signal: input },
+      controlMappings: controls(effect.controls),
+      spatialDomain: targetDomain,
+    };
   } else {
-    nodes[id] = { kind: "apply", visual: effect.visual, inputs: { signal: input }, controlMappings: controls(effect.controls) };
+    throw new Error(`NLE Picture effect ${id} must be a GPU effect (rgbTransfer, spatial, shader, canvas, or temporal).`);
   }
   return id;
 }
 
 function pictureProcessNode(
   nodes: Record<string, PictureNode>,
+  occurrences: Record<string, Occurrence>,
   input: string,
   process: NleProcess | NleOperatorAdjustItem,
   context: ProcessContext,
   host: NleRenderResolver,
   parent: LocalTemporalDomain,
+  targetDomain: LocalSpatialDomain,
   itemClock?: TemporalMap,
   itemActiveRange?: TemporalRange,
 ): string {
   const effect = host.resolvePictureOperator(process, context, context.scope.id);
   const id = `${context.scope.id}:picture-operator:${process.id}`;
-  const applied = pictureEffectNode(nodes, input, id, effect, process.controlTime, context, parent, itemClock);
+  const applied = pictureEffectNode(nodes, occurrences, input, id, effect, process.controlTime, context, parent, targetDomain, itemClock);
   if (applied === input) return input;
   const activeRange = "activeRange" in process ? process.activeRange : undefined;
   if (activeRange === undefined || itemActiveRange === undefined) return applied;
@@ -682,7 +1083,7 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     for (const process of item.picture!.processes ?? []) {
       if (!process.enabled) continue;
       const { resolved, context: procCtx } = processContext(project, process, item, host);
-      const applied = pictureProcessNode(pictureNodes, root, resolved, procCtx, host, domain, placementClock, pictureRange);
+      const applied = pictureProcessNode(pictureNodes, occurrences, root, resolved, procCtx, host, domain, localPicture, placementClock, pictureRange);
       if (applied !== root) placements.set(applied, { kind: "bounds", item: id });
       root = applied;
     }
@@ -861,6 +1262,88 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     return finish();
   }
 
+  if (item.source === "component") {
+    const { picture: compPicture, duration: compDuration } = resolveComponentPicture(project, track, item, host);
+    assert(compPicture.region !== "intrinsic", `NLE Item ${id} requires a measured Picture extent.`);
+    const compStart = localRange === undefined ? item.start : pictureRange.start;
+    const compTime = localRange === undefined ? authoredTime : pictureTime;
+    const compWindow = itemClock === undefined || compDuration === undefined
+      ? undefined
+      : extendedSource(sealLocalTemporalDomain({ id: `${id}:source-time`, duration: compDuration }));
+
+    if (isNleComponentScene(compPicture.visual)) {
+      if (activePicture) {
+        const scene = lowerComponentSceneGraph({
+          id,
+          region: compPicture.region,
+          scene: compPicture.visual,
+          occurrences,
+          nodes: pictureNodes,
+          parent: domain,
+          start: compStart,
+          duration: compTime.duration,
+          item,
+          localTime: compTime,
+          sourceDuration: compDuration,
+          ...(placementClock === undefined ? {} : { itemClock: placementClock }),
+          ...(compWindow === undefined ? {} : { window: compWindow }),
+        });
+        placePicture(scene.root, scene.space);
+      }
+      return finish();
+    }
+
+    if (activePicture && compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0
+      && (isHtmlCanvasVisual(compPicture.visual) || isHtmlShaderVisual(compPicture.visual))) {
+      const compSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region: compPicture.region });
+      const compSourceTime = compDuration === undefined ? undefined : sealLocalTemporalDomain({ id: `${id}:source-time`, duration: compDuration });
+      const occId = localRange === undefined ? id : `${id}:picture-read`;
+      occurrences[occId] = {
+        id: occId,
+        content: { kind: "visual", visual: compPicture.visual },
+        domain: compTime,
+        placement: { parent: domain, start: compStart, active: { start: exactTemporalZero(), end: compTime.duration } },
+        picture: pictureRead(item, compTime, {
+          spatialDomain: compSpace,
+          ...(compSourceTime === undefined ? {} : { time: compSourceTime }),
+        }, undefined, compWindow),
+      };
+      const extraInputs = lowerNamedMediaInputs({
+        prefix: id,
+        mediaInputs: compPicture.mediaInputs,
+        occurrences,
+        nodes: pictureNodes,
+        parent: domain,
+        start: compStart,
+        duration: compTime.duration,
+        targetDomain: compSpace,
+      });
+      const rootNodeId = `${id}:picture`;
+      if (isHtmlCanvasVisual(compPicture.visual)) {
+        pictureNodes[rootNodeId] = {
+          kind: "canvas",
+          visual: compPicture.visual,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: compSpace,
+          sourceOccurrence: occId,
+        };
+      } else {
+        pictureNodes[rootNodeId] = {
+          kind: "shader",
+          shader: compPicture.visual.shader,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: compSpace,
+          sourceOccurrence: occId,
+          ...(compPicture.visual.dependencies === undefined ? {} : { dependencies: compPicture.visual.dependencies }),
+        };
+      }
+      placePicture(rootNodeId, compSpace);
+      return finish();
+    }
+  }
+
   const resolved = resolveItem(project, track, item, host);
   const picture = activePicture ? resolved.picture : undefined;
   const audio = needsAudio ? resolved.audio : undefined;
@@ -920,10 +1403,11 @@ export function lowerItem(project: NleProject, composition: NleComposition, trac
   context: NleItemLoweringContext, record?: RecordItemLowering): ReturnType<typeof lowerPresent> {
   if (item.kind === "present") return lowerPresent(project, composition, track, item, host, children, context, record);
   if (context.processInput === undefined) throw new Error(`NLE Adjust ${item.id} has no bound Picture input.`);
+  const occurrences: Record<string, Occurrence> = {};
   const pictureNodes: Record<string, PictureNode> = {};
   const { resolved, context: procCtx } = processContext(project, item, item, host);
-  const root = pictureProcessNode(pictureNodes, context.processInput, resolved, procCtx, host, context.domain);
-  return { occurrences: {}, pictureNodes, audioNodes: {}, itemPictureRoots: new Map([[item.id, root]]),
+  const root = pictureProcessNode(pictureNodes, occurrences, context.processInput, resolved, procCtx, host, context.domain, context.pictureDomain);
+  return { occurrences, pictureNodes, audioNodes: {}, itemPictureRoots: new Map([[item.id, root]]),
     itemAudioRoots: new Map(), placements: new Map(), movingRoom: new Map() };
 }
 
@@ -1079,10 +1563,21 @@ function lowerComposition(
       outgoing: resolveMatteRoot(value.outgoing),
       incoming: resolveMatteRoot(value.incoming),
     };
+    const extraInputs = lowerNamedMediaInputs({
+      prefix: applied,
+      mediaInputs: effect.mediaInputs,
+      occurrences,
+      nodes: pictureNodes,
+      parent: domain,
+      start,
+      duration: value.duration,
+      targetDomain: pictureDomain,
+    });
+    const allInputs = { ...extraInputs, ...inputs };
     const controlMappings = linearControlMappings(value.id, effect.controls, start, transitionDomain.duration);
     pictureNodes[applied] = "shader" in effect
-      ? { kind: "shader", shader: effect.shader, inputs, controlMappings }
-      : { kind: "apply", visual: effect.visual, inputs, controlMappings };
+      ? { kind: "shader", shader: effect.shader, inputs: allInputs, controlMappings }
+      : { kind: "canvas", visual: effect.canvas, inputs: allInputs, controlMappings, spatialDomain: pictureDomain };
     pictureNodes[restricted] = {
       kind: "restrict",
       input: applied,
@@ -1289,18 +1784,78 @@ export function lowerNleProject(project: NleProject, host: NleRenderResolver,
 /** Read one Component Picture on the owning Composition's clock, inside its own Picture extent. */
 export function lowerNleComponentPicture(project: NleProject, composition: NleComposition, track: NleTrack,
   item: NleComponentItem, host: NleRenderResolver): CompilationGraph {
-  const source = resolveItem(project, track, item, host);
-  assert(source.picture !== undefined, `NLE Component ${item.id} requires a Picture source.`);
+  const { picture: compPicture, duration: compDuration } = resolveComponentPicture(project, track, item, host);
+  assert(compPicture.region !== "intrinsic", `NLE Component ${item.id} requires a measured Picture extent.`);
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration: nleItemEnd(item) });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
-  const occurrence = {
+  const occurrences: Record<string, Occurrence> = {};
+  const pictureNodes: Record<string, PictureNode> = {};
+
+  if (isNleComponentScene(compPicture.visual)) {
+    const scene = lowerComponentSceneGraph({
+      id: item.id,
+      region: compPicture.region,
+      scene: compPicture.visual,
+      occurrences,
+      nodes: pictureNodes,
+      parent: domain,
+      start: item.start,
+      duration: item.duration,
+      item,
+      localTime,
+      sourceDuration: compDuration,
+    });
+    return sealCompilationGraph({
+      id: `${project.id}:${composition.id}:${item.id}`,
+      domain, pictureDomain: scene.space, occurrences,
+      picture: { root: scene.root, nodes: pictureNodes },
+    });
+  }
+
+  const source = resolveItem(project, track, item, host);
+  assert(source.picture !== undefined, `NLE Component ${item.id} requires a Picture source.`);
+  const occurrence: Occurrence = {
     id: item.id, domain: localTime, content: source.content,
     placement: { parent: domain, start: item.start, active: { start: exactTemporalZero(), end: item.duration } },
     picture: pictureRead(item, localTime, source.picture, undefined),
   };
+  occurrences[item.id] = occurrence;
+  if (compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0
+    && (isHtmlCanvasVisual(compPicture.visual) || isHtmlShaderVisual(compPicture.visual))) {
+    const extraInputs = lowerNamedMediaInputs({
+      prefix: item.id,
+      mediaInputs: compPicture.mediaInputs,
+      occurrences,
+      nodes: pictureNodes,
+      parent: domain,
+      start: item.start,
+      duration: item.duration,
+      targetDomain: source.picture.spatialDomain,
+    });
+    pictureNodes["component-picture"] = isHtmlCanvasVisual(compPicture.visual)
+      ? {
+          kind: "canvas",
+          visual: compPicture.visual,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: source.picture.spatialDomain,
+          sourceOccurrence: item.id,
+        }
+      : {
+          kind: "shader",
+          shader: compPicture.visual.shader,
+          inputs: extraInputs,
+          controlMappings: {},
+          spatialDomain: source.picture.spatialDomain,
+          sourceOccurrence: item.id,
+          ...(compPicture.visual.dependencies === undefined ? {} : { dependencies: compPicture.visual.dependencies }),
+        };
+  } else {
+    pictureNodes["component-picture"] = { kind: "use", occurrence: item.id };
+  }
   return sealCompilationGraph({
     id: `${project.id}:${composition.id}:${item.id}`,
-    domain, pictureDomain: source.picture.spatialDomain, occurrences: { [item.id]: occurrence },
-    picture: { root: "component-picture", nodes: { "component-picture": { kind: "use", occurrence: item.id } } },
+    domain, pictureDomain: source.picture.spatialDomain, occurrences,
+    picture: { root: "component-picture", nodes: pictureNodes },
   });
 }

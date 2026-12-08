@@ -72,6 +72,7 @@ import type {
 import { importNodeProjectFont, observeNodeProjectFonts } from "@hypit/project/node";
 import { captureStudioClipboard, planStudioPaste, type StudioClipboard } from "./clipboard.js";
 import { compositionEntry, planCompound, planCopyComposition, planExplodeComposition, planUniqueComposition, projectCompositionTabs } from "./composition-planning.js";
+import { nleSessionMessage } from "./messages.js";
 import {
   nleProjectOwnerProvider,
   nodeNleProjectSavedAt,
@@ -138,19 +139,10 @@ const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 function projectDeliveryService(
   project: ProjectHost,
   executor: HtmlVideoExecutor,
-  segmentStore?: HtmlRenderSegmentStore,
-  segmentScope?: string,
-  mediaTools?: LocalMediaToolchainOptions,
 ): NleDeliveryService {
   const existing = sharedDeliveryServices.get(project);
   if (existing !== undefined) return existing;
-  const service = openNleDeliveryService({
-    host: project,
-    executor,
-    ...(segmentStore === undefined ? {} : { segmentStore }),
-    ...(segmentScope === undefined ? {} : { segmentScope }),
-    ...(mediaTools === undefined ? {} : { mediaTools }),
-  });
+  const service = openNleDeliveryService({ host: project, executor });
   sharedDeliveryServices.set(project, service);
   return service;
 }
@@ -247,6 +239,7 @@ export class NleStudioProductSession {
   #fileGeneration = 0;
   #clipboard: StudioClipboard | undefined;
   #navigation: readonly NestedVisit[] = [];
+  #lastLocale: string | undefined;
   readonly #lifetime = new AbortController();
 
   get closed(): AbortSignal {
@@ -414,12 +407,12 @@ export class NleStudioProductSession {
   async reviewComments(composition: string, edit?: unknown) {
     this.#assertOpen();
     if (composition !== this.#editing.activeComposition) {
-      throw new Error("评论目标已经切换，请重新打开评论。");
+      throw new Error(nleSessionMessage(this.#lastLocale, "reviewTargetChanged"));
     }
     const lease = await openNodeFeedback(this.#project);
     try {
       this.#assertOpen();
-      if (composition !== this.#editing.activeComposition) throw new Error("评论目标已经切换，请重新打开评论。");
+      if (composition !== this.#editing.activeComposition) throw new Error(nleSessionMessage(this.#lastLocale, "reviewTargetChanged"));
       const subject = { document: this.#projectDocument, composition };
       return edit === undefined ? lease.service.observe(subject) : await lease.service.edit(subject, edit);
     } finally {
@@ -813,7 +806,7 @@ export class NleStudioProductSession {
     const duration = defaultMediaPlacementDuration(project, interpretation);
     const role = interpretation.picture === undefined ? "audio" : "picture";
     const placement = planMediaDropPlacement({ project, composition, lockedTracks: this.#editing.lockedTracks },
-      drop.target, role, at, duration);
+      drop.target, role, at, duration, this.#lastLocale);
     const item = `media-${randomUUID()}`;
     const { commands } = createMediaAssetMaterialization(placement.project, {
       itemId: item, asset, interpretation, track: placement.track, at, duration,
@@ -1021,6 +1014,8 @@ export class NleStudioProductSession {
 
   async observe(request: NleStudioObservationRequest, locale?: string): Promise<NleStudioObservation> {
     this.#assertOpen();
+    if (locale !== undefined) this.#lastLocale = locale;
+    const effectiveLocale = locale ?? this.#lastLocale;
     switch (request.kind) {
       case "open": return { kind: "open", value: await this.#openProjection(locale) };
       case "project": return { kind: "project", value: this.#projectProjection() };
@@ -1132,13 +1127,13 @@ export class NleStudioProductSession {
             return { available: false, diagnostic: error instanceof Error ? error.message : String(error) };
           }
         };
-        const compound = available(() => planCompound(project, composition, selection.items, "复合片段", locks));
+        const compound = available(() => planCompound(project, composition, selection.items, nleSessionMessage(effectiveLocale, "compoundDefaultName"), locks, effectiveLocale));
         const item = selection.items.length === 1 ? indexNleComposition(composition).item(selection.items[0]!)?.item : undefined;
         return { kind: request.kind, value: {
           compound, ...(item?.kind !== "present" || item.source !== "composition" ? {} : {
             nested: { item: item.id,
-              makeUnique: available(() => planUniqueComposition(project, composition, item.id, locks)),
-              explode: available(() => planExplodeComposition(project, composition, item.id, locks)) },
+              makeUnique: available(() => planUniqueComposition(project, composition, item.id, locks, effectiveLocale)),
+              explode: available(() => planExplodeComposition(project, composition, item.id, locks, effectiveLocale)) },
           }),
         } };
       }
@@ -1243,7 +1238,7 @@ export class NleStudioProductSession {
   async editMediaAsset(request: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
     await this.#project.assets.editAsset(request, async asset => {
-      if (this.#assertMediaUnused === undefined) throw new Error("素材删除需要项目引用检查。");
+      if (this.#assertMediaUnused === undefined) throw new Error(nleSessionMessage(this.#lastLocale, "mediaDeleteNeedsCheck"));
       await this.#assertMediaUnused(this.#project, asset);
     });
     return this.#observationReceipt(request.kind, request.kind === "asset.remove" ? ["media", "media-library"] : ["media", "timeline", "canvas", "inspector"]);
@@ -1631,7 +1626,7 @@ export class NleStudioProductSession {
         return commit([...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
       case "composition.compound": {
-        const plan = planCompound(project, composition, operation.items, operation.name, lockedTracks);
+        const plan = planCompound(project, composition, operation.items, operation.name, lockedTracks, this.#lastLocale);
         return commit(plan.commands, { item: plan.item, composition: plan.composition });
       }
       case "composition.duplicate": {
@@ -1639,11 +1634,11 @@ export class NleStudioProductSession {
         return commit(plan.commands, { composition: plan.composition });
       }
       case "composition.make-unique": {
-        const plan = planUniqueComposition(project, composition, operation.item, lockedTracks);
+        const plan = planUniqueComposition(project, composition, operation.item, lockedTracks, this.#lastLocale);
         return commit(plan.commands, { item: plan.item, composition: plan.composition });
       }
       case "composition.explode": {
-        const plan = planExplodeComposition(project, composition, operation.item, lockedTracks);
+        const plan = planExplodeComposition(project, composition, operation.item, lockedTracks, this.#lastLocale);
         return commit(plan.commands, { item: plan.item, count: plan.count });
       }
       case "composition.select":
@@ -1959,7 +1954,7 @@ export function createNleStudioProductProvider(
       };
       const segmentScope = options.segmentScope?.(project);
       const delivery = options.deliveryExecutor === undefined ? undefined
-        : projectDeliveryService(project, options.deliveryExecutor, options.segmentStore, segmentScope, options.mediaTools);
+        : projectDeliveryService(project, options.deliveryExecutor);
       return await openNleStudioProductSession({
         project,
         document: selected.document,

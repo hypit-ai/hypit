@@ -1,4 +1,5 @@
-import { defineComponent, definePack, h, p, rawHtml } from "@hypit/nle/sdk";
+import { defineComponent, definePack, h, msg, p, rawHtml } from "@hypit/nle/sdk";
+import { pictureElementsLocalization } from "./localization.js";
 
 const packageName = "@hypit/picture-elements";
 
@@ -16,33 +17,33 @@ const svgFillCss = ":scope > svg { position:absolute; inset:0; width:100%; heigh
 
 const hypitLogoSticker = defineComponent({
   id: "hypit-logo",
-  title: "Hypit Logo",
+  title: msg("logo.title", "Hypit Logo"),
   role: "sticker",
   duration: 5,
   props: {
     variant: p.select({
-      label: "样式",
+      label: msg("logo.variant", "Style"),
       default: "mark",
       display: "segments",
       options: [
         {
           value: "mark",
-          label: "图标",
+          label: msg("logo.variant.mark", "Mark"),
           icon: { path: hypitSymbolPath, viewBox: "50 180 262 234", fill: true },
         },
         {
           value: "lockup",
-          label: "完整标志",
+          label: msg("logo.variant.lockup", "Full lockup"),
           icon: { path: "M3 7h6v10H3ZM12 9h9M12 15h7", viewBox: "0 0 24 24" },
         },
       ],
     }),
-    color: p.color({ label: "主色", default: "#ffffff" }),
-    accent: p.color({ label: "点缀色", default: "#e4434d" }),
+    color: p.color({ label: msg("logo.color", "Primary color"), default: "#ffffff" }),
+    accent: p.color({ label: msg("logo.accent", "Accent color"), default: "#e4434d" }),
   },
   presets: [
-    { id: "hypit-mark", title: "Hypit 图标", props: { variant: "mark", color: "#ffffff", accent: "#e4434d" } },
-    { id: "hypit-lockup", title: "Hypit 标志", props: { variant: "lockup", color: "#ffffff", accent: "#e4434d" } },
+    { id: "hypit-mark", title: msg("logo.preset.mark", "Hypit Mark"), props: { variant: "mark", color: "#ffffff", accent: "#e4434d" } },
+    { id: "hypit-lockup", title: msg("logo.preset.lockup", "Hypit Logo"), props: { variant: "lockup", color: "#ffffff", accent: "#e4434d" } },
   ],
   render: ({ props }) => {
     if (props.variant === "lockup") {
@@ -87,44 +88,44 @@ const capsuleIcon = {
 
 const shape = defineComponent({
   id: "shape",
-  title: "形状",
+  title: msg("shape.title", "Shape"),
   role: "shape",
   duration: 5,
   props: {
     kind: p.select({
-      label: "类型",
+      label: msg("shape.kind", "Type"),
       default: "rectangle",
       display: "segments",
       options: [
-        { value: "rectangle", label: "矩形", icon: "square" },
-        { value: "circle", label: "圆形", icon: "circle" },
-        { value: "triangle", label: "三角形", icon: "triangle" },
-        { value: "star", label: "星形", icon: "star" },
-        { value: "capsule", label: "胶囊", icon: capsuleIcon },
+        { value: "rectangle", label: msg("shape.kind.rectangle", "Rectangle"), icon: "square" },
+        { value: "circle", label: msg("shape.kind.circle", "Circle"), icon: "circle" },
+        { value: "triangle", label: msg("shape.kind.triangle", "Triangle"), icon: "triangle" },
+        { value: "star", label: msg("shape.kind.star", "Star"), icon: "star" },
+        { value: "capsule", label: msg("shape.kind.capsule", "Capsule"), icon: capsuleIcon },
       ],
     }),
     fill: p.group({
-      label: "填充",
+      label: msg("shape.fill", "Fill"),
       fields: {
-        color: p.color({ label: "颜色", default: "#ffffff" }),
-        opacity: p.number({ label: "不透明度", default: 1, min: 0, max: 1, step: 0.01, slider: true }),
+        color: p.color({ label: msg("shape.color", "Color"), default: "#ffffff" }),
+        opacity: p.number({ label: msg("shape.opacity", "Opacity"), default: 1, min: 0, max: 1, step: 0.01, slider: true }),
       },
     }),
     stroke: p.group({
-      label: "描边",
+      label: msg("shape.stroke", "Stroke"),
       collapsed: true,
       fields: {
-        color: p.color({ label: "颜色", default: "#e4434d" }),
-        width: p.number({ label: "宽度", default: 0, min: 0, max: 64, step: 1, unit: "px", slider: true }),
+        color: p.color({ label: msg("shape.color", "Color"), default: "#e4434d" }),
+        width: p.number({ label: msg("shape.stroke.width", "Width"), default: 0, min: 0, max: 64, step: 1, unit: "px", slider: true }),
       },
     }),
   },
   presets: [
-    { id: "rectangle", title: "矩形", props: { kind: "rectangle" } },
-    { id: "circle", title: "圆形", props: { kind: "circle" } },
-    { id: "triangle", title: "三角形", props: { kind: "triangle" } },
-    { id: "star", title: "星形", props: { kind: "star" } },
-    { id: "capsule", title: "胶囊", props: { kind: "capsule" } },
+    { id: "rectangle", title: msg("shape.kind.rectangle", "Rectangle"), props: { kind: "rectangle" } },
+    { id: "circle", title: msg("shape.kind.circle", "Circle"), props: { kind: "circle" } },
+    { id: "triangle", title: msg("shape.kind.triangle", "Triangle"), props: { kind: "triangle" } },
+    { id: "star", title: msg("shape.kind.star", "Star"), props: { kind: "star" } },
+    { id: "capsule", title: msg("shape.kind.capsule", "Capsule"), props: { kind: "capsule" } },
   ],
   render: ({ props, sourceSize }) => {
     const width = sourceSize?.width ?? 200;
@@ -185,5 +186,6 @@ const shape = defineComponent({
 
 export const hypitPackage = definePack({
   package: packageName,
+  localization: pictureElementsLocalization,
   entries: [hypitLogoSticker, shape],
 });

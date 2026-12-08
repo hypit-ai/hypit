@@ -35,7 +35,7 @@ export function pictureInputs(node: PictureNode): readonly string[] {
     case "over": return node.inputs;
     case "alpha-mask": return [node.content, node.matte];
     case "alpha-mix": return [node.input, node.effect, node.matte];
-    case "shader": case "apply": return Object.values(node.inputs);
+    case "shader": case "canvas": return Object.values(node.inputs);
   }
 }
 
@@ -56,8 +56,20 @@ function assertNode(id: string, node: PictureNode, program: CompilationGraph): v
 
     case "over": assert(node.inputs.length > 0, `Picture over ${id} has no inputs.`); return;
     case "alpha-mask": case "composite": case "rgb-transfer": case "spatial": case "temporal": return;
-    case "shader": assert(Object.keys(node.inputs).length > 0, `Picture shader ${id} has no inputs.`); return;
-    case "apply": assert(Object.keys(node.inputs).length > 0, `Picture apply ${id} has no inputs.`); return;
+    case "shader":
+      assert(node.spatialDomain !== undefined || Object.keys(node.inputs).length > 0, `Picture shader ${id} has no inputs or spatial domain.`);
+      if (node.sourceOccurrence !== undefined) {
+        assert(program.occurrences[node.sourceOccurrence]?.picture !== undefined,
+          `Picture shader ${id} requires a Picture read on ${node.sourceOccurrence}.`);
+      }
+      return;
+    case "canvas":
+      assert(node.spatialDomain !== undefined || Object.keys(node.inputs).length > 0, `Picture canvas ${id} has no inputs or spatial domain.`);
+      if (node.sourceOccurrence !== undefined) {
+        assert(program.occurrences[node.sourceOccurrence]?.picture !== undefined,
+          `Picture canvas ${id} requires a Picture read on ${node.sourceOccurrence}.`);
+      }
+      return;
   }
 }
 
@@ -103,8 +115,16 @@ export function pictureNodeSpatialDomains(
       case "over": domain = commonDomain(node.inputs.map(domainOf), `Picture over ${id}`); break;
       case "alpha-mask": domain = commonDomain([domainOf(node.content), domainOf(node.matte)], `Picture alpha mask ${id}`); break;
       case "alpha-mix": domain = commonDomain(pictureInputs(node).map(domainOf), `Picture alpha mix ${id}`); break;
-      case "shader": domain = commonDomain(Object.values(node.inputs).map(domainOf), `Picture shader ${id}`); break;
-      case "apply": domain = commonDomain(Object.values(node.inputs).map(domainOf), `Picture apply ${id}`); break;
+      case "shader":
+        domain = node.spatialDomain !== undefined
+          ? node.spatialDomain
+          : commonDomain(Object.values(node.inputs).map(domainOf), `Picture shader ${id}`);
+        break;
+      case "canvas":
+        domain = node.spatialDomain !== undefined
+          ? node.spatialDomain
+          : commonDomain(Object.values(node.inputs).map(domainOf), `Picture canvas ${id}`);
+        break;
     }
     domains.set(id, domain);
     return domain;
@@ -125,5 +145,11 @@ export function assertPictureGraph(value: PictureGraph, program: CompilationGrap
 }
 
 export function pictureGraphUses(value: PictureGraph): Set<string> {
-  return new Set(Object.values(value.nodes).flatMap(node => node.kind === "use" ? [node.occurrence] : []));
+  return new Set(Object.values(value.nodes).flatMap(node => {
+    if (node.kind === "use") return [node.occurrence];
+    if ((node.kind === "shader" || node.kind === "canvas") && node.sourceOccurrence !== undefined) {
+      return [node.sourceOccurrence];
+    }
+    return [];
+  }));
 }

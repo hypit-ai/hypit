@@ -2,6 +2,7 @@ import { assertNleTextTypography } from "@hypit/nle/delivery";
 import type {
   NleInspectorFieldDraft,
   NleInspectorFormDraft,
+  NleInspectorText,
 } from "@hypit/nle/surface";
 import { captionMotionRate, captionTypographyDefaults, oneShotMotions } from "./component.js";
 
@@ -10,8 +11,14 @@ type NleInspectorToggleRow = NonNullable<NleInspectorFormDraft["toggleRows"]>[nu
 
 type StyleRecord = Record<string, any>;
 
-type NumberOptions = {
-  readonly label: string;
+type LabelRef = {
+  readonly key: string;
+  readonly fallback: string;
+};
+
+type NumberSpec = {
+  readonly key: string;
+  readonly fallback: string;
   readonly minimum?: number;
   readonly maximum?: number;
   readonly step?: number;
@@ -26,114 +33,160 @@ const styleButtons: NleInspectorToggleRow["buttons"] = [
   { field: "strikethrough", icon: "strikethrough" },
 ];
 const alignments = [
-  { value: "left", label: "左对齐", icon: "align-left" as const },
-  { value: "center", label: "居中", icon: "align-center" as const },
-  { value: "right", label: "右对齐", icon: "align-right" as const },
+  { value: "left", key: "text.align.left", fallback: "Align left", icon: "align-left" as const },
+  { value: "center", key: "text.align.center", fallback: "Center", icon: "align-center" as const },
+  { value: "right", key: "text.align.right", fallback: "Align right", icon: "align-right" as const },
 ];
 const karaokeModes = [
-  { value: "off", label: "关闭" },
-  { value: "current", label: "当前段" },
-  { value: "trail", label: "已读段" },
+  { value: "off", key: "caption.mode.off", fallback: "Off" },
+  { value: "current", key: "caption.mode.current", fallback: "Current" },
+  { value: "trail", key: "caption.mode.trail", fallback: "Spoken" },
 ];
 const karaokeTransitions = [
-  { value: "step", label: "切换" },
-  { value: "wipe", label: "扫过" },
+  { value: "step", key: "caption.karaoke.transition.step", fallback: "Step" },
+  { value: "wipe", key: "caption.karaoke.transition.wipe", fallback: "Wipe" },
 ];
 const revealModes = [
-  { value: "all", label: "整句" },
-  { value: "on-start", label: "逐段" },
-  { value: "typewriter", label: "逐字" },
+  { value: "all", key: "caption.reveal.all", fallback: "Whole cue" },
+  { value: "on-start", key: "caption.reveal.onStart", fallback: "Per segment" },
+  { value: "typewriter", key: "caption.reveal.typewriter", fallback: "Typewriter" },
 ];
 const boxContinuity = [
-  { value: "isolated", label: "分段" },
-  { value: "joined", label: "连成一片" },
+  { value: "isolated", key: "caption.wordBox.continuity.isolated", fallback: "Per segment" },
+  { value: "joined", key: "caption.wordBox.continuity.joined", fallback: "Joined" },
 ];
-const underlineWidth: NumberOptions = { label: "线宽", minimum: 0, maximum: 40, step: 0.1 };
-const boxNumbers: Record<string, NumberOptions> = {
-  paddingX: { label: "横向留白", minimum: 0, maximum: 200, step: 1 },
-  paddingY: { label: "纵向留白", minimum: 0, maximum: 200, step: 1 },
-  borderRadius: { label: "圆角", minimum: 0, maximum: 200, step: 1 },
+const underlineWidth: NumberSpec = { key: "caption.activeUnderline.width", fallback: "Line width", minimum: 0, maximum: 40, step: 0.1 };
+const boxNumbers: Record<string, NumberSpec> = {
+  paddingX: { key: "backdrop.paddingX", fallback: "Horizontal padding", minimum: 0, maximum: 200, step: 1 },
+  paddingY: { key: "backdrop.paddingY", fallback: "Vertical padding", minimum: 0, maximum: 200, step: 1 },
+  borderRadius: { key: "backdrop.radius", fallback: "Corner radius", minimum: 0, maximum: 200, step: 1 },
 };
-const motionLabels: Record<string, string> = {
-  none: "无", fade: "淡化", pop: "弹跳", scale: "缩放", spring: "回弹", bounce: "反弹", elastic: "弹性",
-  stamp: "盖印", tilt: "倾斜", "zoom-blur": "缩放模糊", "flip-x": "横轴翻转", "flip-y": "纵轴翻转",
-  spin: "旋转", squash: "挤压", stretch: "拉伸", "slide-left": "左滑", "slide-right": "右滑",
-  "slide-up": "上滑", "slide-down": "下滑", "blur-in": "模糊", "wipe-left": "向左擦除",
-  "wipe-right": "向右擦除", "wipe-up": "向上擦除", "wipe-down": "向下擦除",
+const motionLabels: Record<string, LabelRef> = {
+  none: { key: "motion.none", fallback: "None" },
+  fade: { key: "motion.fade", fallback: "Fade" },
+  pop: { key: "motion.pop", fallback: "Pop" },
+  scale: { key: "motion.scale", fallback: "Scale" },
+  spring: { key: "motion.spring", fallback: "Spring" },
+  bounce: { key: "motion.bounce", fallback: "Bounce" },
+  elastic: { key: "motion.elastic", fallback: "Elastic" },
+  stamp: { key: "motion.stamp", fallback: "Stamp" },
+  tilt: { key: "motion.tilt", fallback: "Tilt" },
+  "zoom-blur": { key: "motion.zoom-blur", fallback: "Zoom blur" },
+  "flip-x": { key: "motion.flip-x", fallback: "Flip X" },
+  "flip-y": { key: "motion.flip-y", fallback: "Flip Y" },
+  spin: { key: "motion.spin", fallback: "Spin" },
+  squash: { key: "motion.squash", fallback: "Squash" },
+  stretch: { key: "motion.stretch", fallback: "Stretch" },
+  "slide-left": { key: "motion.slide-left", fallback: "Slide left" },
+  "slide-right": { key: "motion.slide-right", fallback: "Slide right" },
+  "slide-up": { key: "motion.slide-up", fallback: "Slide up" },
+  "slide-down": { key: "motion.slide-down", fallback: "Slide down" },
+  "blur-in": { key: "motion.blur-in", fallback: "Blur in" },
+  "wipe-left": { key: "motion.wipe-left", fallback: "Wipe left" },
+  "wipe-right": { key: "motion.wipe-right", fallback: "Wipe right" },
+  "wipe-up": { key: "motion.wipe-up", fallback: "Wipe up" },
+  "wipe-down": { key: "motion.wipe-down", fallback: "Wipe down" },
 };
 const cueMotions = ["none", "fade", "scale", "slide-left", "slide-right", "slide-up", "slide-down"];
-const enterLabels: Record<string, string> = {
-  fade: "淡入", "slide-left": "从左滑入", "slide-right": "从右滑入", "slide-up": "从上滑入", "slide-down": "从下滑入",
+const enterLabels: Record<string, LabelRef> = {
+  fade: { key: "motion.enter.fade", fallback: "Fade in" },
+  "slide-left": { key: "motion.enter.slide-left", fallback: "Slide in from left" },
+  "slide-right": { key: "motion.enter.slide-right", fallback: "Slide in from right" },
+  "slide-up": { key: "motion.enter.slide-up", fallback: "Slide in from top" },
+  "slide-down": { key: "motion.enter.slide-down", fallback: "Slide in from bottom" },
 };
-const exitLabels: Record<string, string> = {
-  fade: "淡出", "slide-left": "向左滑出", "slide-right": "向右滑出", "slide-up": "向上滑出", "slide-down": "向下滑出",
+const exitLabels: Record<string, LabelRef> = {
+  fade: { key: "motion.exit.fade", fallback: "Fade out" },
+  "slide-left": { key: "motion.exit.slide-left", fallback: "Slide out left" },
+  "slide-right": { key: "motion.exit.slide-right", fallback: "Slide out right" },
+  "slide-up": { key: "motion.exit.slide-up", fallback: "Slide out up" },
+  "slide-down": { key: "motion.exit.slide-down", fallback: "Slide out down" },
 };
 type MotionSpec = {
-  readonly label: string;
+  readonly label: LabelRef;
+  readonly durationLabel: LabelRef;
   readonly choices: readonly string[];
   readonly initialFrames: number;
-  readonly labels?: Record<string, string>;
+  readonly labels?: Record<string, LabelRef>;
   readonly styleKey?: string;
   readonly kindKey?: string;
   readonly framesKey?: string;
 };
 const motions: Record<string, MotionSpec> = {
-  activeResponse: { label: "强调", choices: ["none", "pop", "scale", "spring"], initialFrames: 6 },
-  segmentEntry: { label: "入场", choices: cueMotions, initialFrames: 4, labels: enterLabels,
-    styleKey: "atom", kindKey: "enter", framesKey: "enterFrames" },
-  segmentExit: { label: "出场", choices: cueMotions, initialFrames: 4, labels: exitLabels,
-    styleKey: "atom", kindKey: "exit", framesKey: "exitFrames" },
+  activeResponse: {
+    label: { key: "caption.motion.activeResponse", fallback: "Emphasis" },
+    durationLabel: { key: "caption.motion.activeResponse.duration", fallback: "Emphasis duration" },
+    choices: ["none", "pop", "scale", "spring"], initialFrames: 6,
+  },
+  segmentEntry: {
+    label: { key: "caption.motion.segmentEntry", fallback: "Entrance" },
+    durationLabel: { key: "caption.motion.segmentEntry.duration", fallback: "Entrance duration" },
+    choices: cueMotions, initialFrames: 4, labels: enterLabels,
+    styleKey: "atom", kindKey: "enter", framesKey: "enterFrames",
+  },
+  segmentExit: {
+    label: { key: "caption.motion.segmentExit", fallback: "Exit" },
+    durationLabel: { key: "caption.motion.segmentExit.duration", fallback: "Exit duration" },
+    choices: cueMotions, initialFrames: 4, labels: exitLabels,
+    styleKey: "atom", kindKey: "exit", framesKey: "exitFrames",
+  },
 };
 const motionFrames = { minimum: 0, maximum: 120, step: 1, unit: "f" };
-const responseScale: NumberOptions = { label: "缩放", minimum: 1, maximum: 1000, step: 1, unit: "%" };
-const typographyFields: Record<string, NumberOptions> = {
-  fontSizePx: { label: "字号", minimum: 1, step: 1 },
-  fontWeight: { label: "字重", minimum: 1, maximum: 1000, step: 1 },
-  letterSpacingPx: { label: "字间距", step: 0.1 },
-  wordSpacingPx: { label: "词间空格", step: 0.1 },
-  lineHeight: { label: "行高", minimum: 0.01, step: 0.01 },
+const responseScale: NumberSpec = { key: "caption.motion.activeResponse.scale", fallback: "Scale", minimum: 1, maximum: 1000, step: 1, unit: "%" };
+const typographyFields: Record<string, NumberSpec> = {
+  fontSizePx: { key: "text.fontSize", fallback: "Font size", minimum: 1, step: 1 },
+  fontWeight: { key: "text.fontWeight", fallback: "Weight", minimum: 1, maximum: 1000, step: 1 },
+  letterSpacingPx: { key: "text.letterSpacing", fallback: "Letter spacing", step: 0.1 },
+  wordSpacingPx: { key: "text.wordSpacing", fallback: "Word spacing", step: 0.1 },
+  lineHeight: { key: "text.lineHeight", fallback: "Line height", minimum: 0.01, step: 0.01 },
 };
 
-const diffusionFields: Record<string, NumberOptions> = {
-  blur: { label: "模糊", minimum: 0, maximum: 100, slider: {} },
-  spread: { label: "扩展", minimum: 0, maximum: 100, slider: {} },
+const diffusionFields: Record<string, NumberSpec> = {
+  blur: { key: "paint.blur", fallback: "Blur", minimum: 0, maximum: 100, slider: {} },
+  spread: { key: "paint.spread", fallback: "Spread", minimum: 0, maximum: 100, slider: {} },
 };
-const shadowFields: Record<string, NumberOptions> = {
+const shadowFields: Record<string, NumberSpec> = {
   shadowBlur: diffusionFields.blur!,
   shadowSpread: diffusionFields.spread!,
-  shadowOffsetX: { label: "水平偏移", minimum: -100, maximum: 100 },
-  shadowOffsetY: { label: "垂直偏移", minimum: -100, maximum: 100 },
+  shadowOffsetX: { key: "paint.offsetX", fallback: "Offset X", minimum: -100, maximum: 100 },
+  shadowOffsetY: { key: "paint.offsetY", fallback: "Offset Y", minimum: -100, maximum: 100 },
 };
-const appearanceFields: Record<string, NumberOptions> = {
-  outlineWidth: { label: "宽度", minimum: 0, maximum: 40, slider: {} },
+const appearanceFields: Record<string, NumberSpec> = {
+  outlineWidth: { key: "paint.strokeWidth", fallback: "Width", minimum: 0, maximum: 40, slider: {} },
   ...shadowFields,
 };
 
+type PairSpec = {
+  readonly label: LabelRef;
+  readonly fields: readonly [string, string];
+  readonly prefixes: readonly [string, string];
+};
+
 type SoftEffectDescriptor = {
-  readonly label: string;
-  readonly numbers: Record<string, NumberOptions>;
+  readonly label: LabelRef;
+  readonly numbers: Record<string, NumberSpec>;
   readonly starter: Record<string, number>;
-  readonly pairs?: readonly NleInspectorFieldPair[];
+  readonly pairs?: readonly PairSpec[];
 };
 
 const softEffects: Record<string, SoftEffectDescriptor> = {
   glow: {
-    label: "外发光",
+    label: { key: "paint.glow", fallback: "Outer glow" },
     numbers: { ...diffusionFields, blur: { ...diffusionFields.blur!, maximum: 200 } },
     starter: { blur: 8, spread: 1, opacity: 0 },
   },
   longShadow: {
-    label: "长阴影",
+    label: { key: "paint.longShadow", fallback: "Long shadow" },
     numbers: {
-      distance: { label: "距离", minimum: 0, maximum: 500 },
-      angleDeg: { label: "方向", minimum: -3600, maximum: 3600, unit: "°" },
+      distance: { key: "paint.distance", fallback: "Distance", minimum: 0, maximum: 500 },
+      angleDeg: { key: "paint.angle", fallback: "Angle", minimum: -3600, maximum: 3600, unit: "°" },
     },
     starter: { distance: 12, angleDeg: 45, opacity: 0 },
-    pairs: [{ label: "延伸", fields: ["distance", "angleDeg"], prefixes: ["D", "∠"] }],
+    pairs: [{ label: { key: "paint.extension", fallback: "Extension" }, fields: ["distance", "angleDeg"], prefixes: ["D", "∠"] }],
   },
 };
 
-const shadowPair: NleInspectorFieldPair = { label: "偏移", fields: ["shadowOffsetX", "shadowOffsetY"], prefixes: ["X", "Y"] };
+const shadowPair: PairSpec = { label: { key: "paint.offset", fallback: "Offset" }, fields: ["shadowOffsetX", "shadowOffsetY"], prefixes: ["X", "Y"] };
 const hexPattern = /^#[\da-f]{6}$/iu;
 const rgb = (color: string) => color.slice(0, 7);
 const alpha = (color: string) => color.length === 7 ? 255 : Number.parseInt(color.slice(7), 16);
@@ -143,8 +196,20 @@ const isNumber = (value: unknown, bounds: { readonly minimum?: number; readonly 
   typeof value === "number" && Number.isFinite(value)
     && value >= (bounds.minimum ?? -Infinity) && value <= (bounds.maximum ?? Infinity);
 
-function numberField(id: string, options: NumberOptions, value: number, operation: (next: unknown) => unknown): NleInspectorFieldDraft {
-  return { id, ...options, value, control: "number", operation };
+function resolveLabel(ref: LabelRef, text: NleInspectorText): string {
+  return text(ref.key, ref.fallback);
+}
+
+function resolveOptions<T extends { readonly value: string; readonly key: string; readonly fallback: string }>(
+  options: readonly T[],
+  text: NleInspectorText,
+) {
+  return options.map(({ key, fallback, ...rest }) => ({ ...rest, label: text(key, fallback) }));
+}
+
+function numberField(id: string, spec: NumberSpec, value: number, operation: (next: unknown) => unknown, text: NleInspectorText): NleInspectorFieldDraft {
+  const { key, fallback, ...options } = spec;
+  return { id, ...options, label: text(key, fallback), value, control: "number", operation };
 }
 
 function rgbaColorField(id: string, label: string, color: string, operation: (next: unknown) => unknown): NleInspectorFieldDraft {
@@ -153,8 +218,8 @@ function rgbaColorField(id: string, label: string, color: string, operation: (ne
 
 const opacityBounds = { minimum: 0, maximum: 100 };
 
-function opacityField(value: number, operation: (next: unknown) => unknown, id = "opacity"): NleInspectorFieldDraft {
-  return numberField(id, { label: "不透明度", ...opacityBounds, step: 1, unit: "%", slider: {} }, value, operation);
+function opacityField(value: number, operation: (next: unknown) => unknown, text: NleInspectorText, id = "opacity"): NleInspectorFieldDraft {
+  return numberField(id, { key: "paint.opacity", fallback: "Opacity", ...opacityBounds, step: 1, unit: "%", slider: {} }, value, operation, text);
 }
 
 function shadowDefaults(style: StyleRecord) {
@@ -175,26 +240,27 @@ function effectDefaults(style: StyleRecord, kind: string): Record<string, any> {
     : { blur: 0, spread: 0, distance: 0, angleDeg: 45, opacity: 0, color, ...authored };
 }
 
-function motionFields(style: StyleRecord, target: string): NleInspectorFieldDraft[] {
+function motionFields(style: StyleRecord, target: string, text: NleInspectorText): NleInspectorFieldDraft[] {
   const spec = motions[target]!;
-  const { label, choices, labels, styleKey = target, kindKey = "kind", framesKey = "frames" } = spec;
+  const { label, durationLabel, choices, labels, styleKey = target, kindKey = "kind", framesKey = "frames" } = spec;
   const motion = style[styleKey] ?? {};
   const kind = (motion[kindKey] as string | undefined) ?? "none";
-  const options = [...new Set([...choices, kind])].map(value => ({
-    value, label: labels?.[value] ?? motionLabels[value] ?? value,
-  }));
+  const options = [...new Set([...choices, kind])].map(value => {
+    const ref = labels?.[value] ?? motionLabels[value];
+    return { value, label: ref === undefined ? value : resolveLabel(ref, text) };
+  });
   const operation = (field: string) => (value: unknown) => ({ kind: "motion.set", target, field, value });
   const fields: NleInspectorFieldDraft[] = [
-    { id: `${target}:kind`, label, control: "select", value: kind, options, operation: operation("kind") },
+    { id: `${target}:kind`, label: resolveLabel(label, text), control: "select", value: kind, options, operation: operation("kind") },
   ];
   if (kind === "none") return fields;
   const response = target === "activeResponse";
   if (!response || kind !== "scale") {
-    fields.push(numberField(`${target}:frames`, { ...motionFrames, label: `${label}时长` },
-      motion[framesKey] ?? (response ? motions.activeResponse!.initialFrames : 0), operation("frames")));
+    fields.push(numberField(`${target}:frames`, { ...motionFrames, ...durationLabel },
+      motion[framesKey] ?? (response ? motions.activeResponse!.initialFrames : 0), operation("frames"), text));
   }
   if (response && ["pop", "scale", "spring"].includes(kind)) {
-    fields.push(numberField(`${target}:scale`, responseScale, pct(motion.scale ?? 1.08), operation("scale")));
+    fields.push(numberField(`${target}:scale`, responseScale, pct(motion.scale ?? 1.08), operation("scale"), text));
   }
   return fields;
 }
@@ -204,44 +270,45 @@ function captionReveal(style: StyleRecord): string {
   return reveal === "all" && (style.atom?.enter ?? "none") !== "none" ? "on-start" : reveal;
 }
 
-function segmentMotionFields(style: StyleRecord): NleInspectorFieldDraft[] {
+function segmentMotionFields(style: StyleRecord, text: NleInspectorText): NleInspectorFieldDraft[] {
   const reveal = captionReveal(style);
   const fields: NleInspectorFieldDraft[] = [{
-    id: "atom:reveal", label: "显现", control: "select", value: reveal,
-    options: revealModes, operation: value => ({ kind: "reveal.set", value }),
+    id: "atom:reveal", label: text("caption.reveal", "Reveal"), control: "select", value: reveal,
+    options: resolveOptions(revealModes, text), operation: value => ({ kind: "reveal.set", value }),
   }];
-  if (reveal !== "all") fields.push(...motionFields(style, "segmentEntry"));
-  fields.push(...motionFields(style, "activeResponse"), ...motionFields(style, "segmentExit"));
+  if (reveal !== "all") fields.push(...motionFields(style, "segmentEntry", text));
+  fields.push(...motionFields(style, "activeResponse", text), ...motionFields(style, "segmentExit", text));
   return fields;
 }
 
-function highlightFields(style: StyleRecord): NleInspectorFieldDraft[] {
+function highlightFields(style: StyleRecord, text: NleInspectorText): NleInspectorFieldDraft[] {
   const karaoke = style.karaoke ?? {};
   const line = style.activeUnderline ?? {};
   const operation = (field: string) => (value: unknown) => ({ kind: "karaoke.set", field, value });
   const lineOperation = (field: string) => (value: unknown) => ({ kind: "active-underline.set", field, value });
+  const modeOptions = resolveOptions(karaokeModes, text);
   const fields: NleInspectorFieldDraft[] = [{
-    id: "karaoke:mode", label: "变色", control: "select", value: karaoke.mode ?? "off",
-    options: karaokeModes, operation: operation("mode"),
+    id: "karaoke:mode", label: text("caption.karaoke.mode", "Color highlight"), control: "select", value: karaoke.mode ?? "off",
+    options: modeOptions, operation: operation("mode"),
   }];
   if (karaoke.mode !== undefined && karaoke.mode !== "off") {
     fields.push({
-      id: "karaoke:transition", label: "方式", control: "select", value: karaoke.transition ?? "step",
-      options: karaokeTransitions, operation: operation("transition"),
+      id: "karaoke:transition", label: text("caption.karaoke.transition", "Transition"), control: "select", value: karaoke.transition ?? "step",
+      options: resolveOptions(karaokeTransitions, text), operation: operation("transition"),
     });
     if (style.activePaint?.gradient == null) {
-      fields.push(rgbaColorField("karaoke:activeColor", "颜色", style.activePaint?.color ?? karaoke.activeColor ?? "#ffd54a",
+      fields.push(rgbaColorField("karaoke:activeColor", text("paint.color", "Color"), style.activePaint?.color ?? karaoke.activeColor ?? "#ffd54a",
         operation("activeColor")));
     }
   }
   fields.push({
-    id: "activeUnderline:mode", label: "下划线", control: "select", value: line.mode ?? "off",
-    options: karaokeModes, operation: lineOperation("mode"),
+    id: "activeUnderline:mode", label: text("caption.activeUnderline.mode", "Underline"), control: "select", value: line.mode ?? "off",
+    options: modeOptions, operation: lineOperation("mode"),
   });
   if (line.mode !== undefined && line.mode !== "off") {
     fields.push(
-      rgbaColorField("activeUnderline:color", "线色", line.color ?? karaoke.activeColor ?? "#ffd54a", lineOperation("color")),
-      numberField("activeUnderline:thickness", underlineWidth, line.thickness ?? 3, lineOperation("thickness")),
+      rgbaColorField("activeUnderline:color", text("caption.activeUnderline.color", "Line color"), line.color ?? karaoke.activeColor ?? "#ffd54a", lineOperation("color")),
+      numberField("activeUnderline:thickness", underlineWidth, line.thickness ?? 3, lineOperation("thickness"), text),
     );
   }
   return fields;
@@ -253,59 +320,60 @@ function boxPaintFields(
   backgroundDefault: string,
   radiusDefault: number,
   operation: (field: string) => (value: unknown) => unknown,
+  text: NleInspectorText,
 ): { readonly fields: NleInspectorFieldDraft[]; readonly pairs: readonly NleInspectorFieldPair[] } {
   const fieldId = (field: string) => `${id}:${field}`;
   const background = (box.background as string | undefined) ?? backgroundDefault;
   return {
     fields: [
-      rgbaColorField(fieldId("background"), "底色", background, operation("background")),
-      opacityField(Math.round(alpha(background) * 100 / 255), operation("opacity"), fieldId("opacity")),
+      rgbaColorField(fieldId("background"), text("backdrop.color", "Background"), background, operation("background")),
+      opacityField(Math.round(alpha(background) * 100 / 255), operation("opacity"), text, fieldId("opacity")),
       ...Object.entries(boxNumbers).map(([field, options]) => numberField(fieldId(field), options,
-        box[field] ?? (field === "borderRadius" ? radiusDefault : 0), operation(field))),
+        box[field] ?? (field === "borderRadius" ? radiusDefault : 0), operation(field), text)),
     ],
-    pairs: [{ label: "留白", fields: [fieldId("paddingX"), fieldId("paddingY")], prefixes: ["X", "Y"] }],
+    pairs: [{ label: text("backdrop.padding", "Padding"), fields: [fieldId("paddingX"), fieldId("paddingY")], prefixes: ["X", "Y"] }],
   };
 }
 
-function wordBoxFields(style: StyleRecord): { readonly fields: NleInspectorFieldDraft[]; readonly pairs: readonly NleInspectorFieldPair[] } {
+function wordBoxFields(style: StyleRecord, text: NleInspectorText): { readonly fields: NleInspectorFieldDraft[]; readonly pairs: readonly NleInspectorFieldPair[] } {
   const box = style.activeBox ?? {};
   const mode = (box.mode as string | undefined) ?? "off";
   const operation = (field: string) => (value: unknown) => ({ kind: "active-box.set", field, value });
   const fields: NleInspectorFieldDraft[] = [{
-    id: "activeBox:mode", label: "范围", control: "select", value: mode,
-    options: karaokeModes, operation: operation("mode"),
+    id: "activeBox:mode", label: text("caption.wordBox.scope", "Scope"), control: "select", value: mode,
+    options: resolveOptions(karaokeModes, text), operation: operation("mode"),
   }];
   if (mode === "off") return { fields, pairs: [] };
   if (mode === "trail") {
     fields.push({
-      id: "activeBox:continuity", label: "连接", control: "select", value: box.continuity ?? "isolated",
-      options: boxContinuity, operation: operation("continuity"),
+      id: "activeBox:continuity", label: text("caption.wordBox.continuity", "Continuity"), control: "select", value: box.continuity ?? "isolated",
+      options: resolveOptions(boxContinuity, text), operation: operation("continuity"),
     });
   }
-  const paint = boxPaintFields("activeBox", box, "#ffd54a", 8, operation);
+  const paint = boxPaintFields("activeBox", box, "#ffd54a", 8, operation, text);
   return { fields: [...fields, ...paint.fields], pairs: paint.pairs };
 }
 
-export function styleInspector(style: StyleRecord): NleInspectorFormDraft {
+export function styleInspector(style: StyleRecord, text: NleInspectorText): NleInspectorFormDraft {
   const motionRate = captionMotionRate(style.motionRate);
   const typography: Record<string, any> = { ...captionTypographyDefaults, ...style.typography };
   assertNleTextTypography(style.typography ?? {});
   const typographyOperation = (field: string) => (value: unknown) => ({ kind: "typography.set", field, value });
-  const metric = (id: string) => numberField(id, typographyFields[id]!, typography[id], typographyOperation(id));
+  const metric = (id: string) => numberField(id, typographyFields[id]!, typography[id], typographyOperation(id), text);
   const fields: NleInspectorFieldDraft[] = [
-    { id: "fonts", label: "字体", control: "font-stack", value: typography.fonts,
+    { id: "fonts", label: text("text.fonts", "Font"), control: "font-stack", value: typography.fonts,
       fontOperation: value => ({ kind: "fonts.set", value }) },
     metric("fontSizePx"), metric("fontWeight"),
-    { id: "bold", label: "粗体", control: "boolean", value: typography.fontWeight >= 700,
+    { id: "bold", label: text("text.bold", "Bold"), control: "boolean", value: typography.fontWeight >= 700,
       operation: value => typographyOperation("fontWeight")(value === true ? 700 : 400) },
-    { id: "italic", label: "斜体", control: "boolean", value: typography.fontStyle !== "normal",
+    { id: "italic", label: text("text.italic", "Italic"), control: "boolean", value: typography.fontStyle !== "normal",
       operation: value => ({ kind: "italic.set", value }) },
-    { id: "underline", label: "下划线", control: "boolean", value: style.underline?.mode === "always",
+    { id: "underline", label: text("text.underline", "Underline"), control: "boolean", value: style.underline?.mode === "always",
       operation: value => ({ kind: "underline.set", value }) },
-    { id: "strikethrough", label: "删除线", control: "boolean", value: style.strikethrough === true,
+    { id: "strikethrough", label: text("text.strikethrough", "Strikethrough"), control: "boolean", value: style.strikethrough === true,
       operation: value => ({ kind: "strikethrough.set", value }) },
-    { id: "text-align", label: "文字对齐", control: "select", display: "segments", value: style.textAlign ?? "center",
-      options: alignments, operation: value => ({ kind: "alignment.set", value }) },
+    { id: "text-align", label: text("text.align", "Alignment"), control: "select", display: "segments", value: style.textAlign ?? "center",
+      options: resolveOptions(alignments, text), operation: value => ({ kind: "alignment.set", value }) },
   ];
   const spacing: NleInspectorFieldDraft[] = [
     metric("letterSpacingPx"),
@@ -313,57 +381,62 @@ export function styleInspector(style: StyleRecord): NleInspectorFormDraft {
     metric("lineHeight"),
   ];
   const wordLimit: NleInspectorFieldDraft[] = typeof style.maxWordsPerLine === "number" ? [
-    numberField("maxWordsPerLine", { label: "每行词数", minimum: 1, maximum: 10_000, step: 1 },
-      style.maxWordsPerLine, value => ({ kind: "words-per-line.set", value })),
+    numberField("maxWordsPerLine", { key: "text.maxWordsPerLine", fallback: "Words per line", minimum: 1, maximum: 10_000, step: 1 },
+      style.maxWordsPerLine, value => ({ kind: "words-per-line.set", value }), text),
   ] : [];
   const flatPaint = (field: string) => (value: unknown) => ({ kind: "paint.set", field, value });
   const outlineColor = (style.outlineColor as string | undefined) ?? "#000000";
   const outlineWidth = (style.outlineWidth as number | undefined) ?? 0;
   const fill = (style.color as string | undefined) ?? "#ffffff";
   const shadow = shadowDefaults(style);
+  const resolvePair = (pair: PairSpec): NleInspectorFieldPair => ({
+    label: resolveLabel(pair.label, text),
+    fields: pair.fields,
+    prefixes: pair.prefixes,
+  });
   const softEffect = (id: string) => {
     const descriptor = softEffects[id]!;
     const effect = effectDefaults(style, id);
     const editEffect = (field: string) => (value: unknown) => ({ kind: "effect.set", effect: id, field, value });
     return {
-      id, label: descriptor.label,
-      ...(descriptor.pairs === undefined ? {} : { pairs: descriptor.pairs }),
+      id, label: resolveLabel(descriptor.label, text),
+      ...(descriptor.pairs === undefined ? {} : { pairs: descriptor.pairs.map(resolvePair) }),
       fields: [
-        rgbaColorField("color", "颜色", effect.color, editEffect("color")),
-        opacityField(pct(effect.opacity * alpha(effect.color) / 255), editEffect("opacity")),
+        rgbaColorField("color", text("paint.color", "Color"), effect.color, editEffect("color")),
+        opacityField(pct(effect.opacity * alpha(effect.color) / 255), editEffect("opacity"), text),
         ...Object.entries(descriptor.numbers).map(([field, options]) =>
-          numberField(field, { ...options, step: 0.1 }, effect[field], editEffect(field))),
+          numberField(field, { ...options, step: 0.1 }, effect[field], editEffect(field), text)),
       ],
     };
   };
   const fillFields: NleInspectorFieldDraft[] = style.gradient === undefined ? [
-    rgbaColorField("color", "字色", fill, flatPaint("color")),
-    opacityField(Math.round(alpha(fill) * 100 / 255), flatPaint("fillOpacity")),
-  ] : [{ id: "color", label: "字色", control: "readout", value: "渐变" }];
-  const highlights = highlightFields(style);
+    rgbaColorField("color", text("paint.textColor", "Text color"), fill, flatPaint("color")),
+    opacityField(Math.round(alpha(fill) * 100 / 255), flatPaint("fillOpacity"), text),
+  ] : [{ id: "color", label: text("paint.textColor", "Text color"), control: "readout", value: text("paint.gradient", "Gradient") }];
+  const highlights = highlightFields(style, text);
   const backdrop = boxPaintFields("cueBox", style.cueBox ?? {}, "#00000000", 0,
-    field => value => ({ kind: "cue-box.set", field, value }));
-  const wordBox = wordBoxFields(style);
+    field => value => ({ kind: "cue-box.set", field, value }), text);
+  const wordBox = wordBoxFields(style, text);
   const segmentMotion: NleInspectorFieldDraft[] = [
-    numberField("motionRate", { label: "动画帧率", minimum: 1, maximum: 240, step: 1 },
+    numberField("motionRate", { key: "caption.motionRate", fallback: "Animation FPS", minimum: 1, maximum: 240, step: 1 },
       motionRate.numerator / motionRate.denominator,
-      value => ({ kind: "motion-rate.set", value })),
-    ...segmentMotionFields(style),
+      value => ({ kind: "motion-rate.set", value }), text),
+    ...segmentMotionFields(style, text),
   ];
   const effects: { readonly id: string; readonly label: string; readonly pairs?: readonly NleInspectorFieldPair[]; readonly fields: NleInspectorFieldDraft[] }[] = [{
-    id: "stroke", label: "描边",
+    id: "stroke", label: text("paint.stroke", "Stroke"),
     fields: [
-      rgbaColorField("outlineColor", "颜色", outlineColor, flatPaint("outlineColor")),
-      opacityField(pct(alpha(outlineColor) / 255), flatPaint("outlineOpacity")),
-      numberField("outlineWidth", { ...appearanceFields.outlineWidth!, step: 0.1 }, outlineWidth, flatPaint("outlineWidth")),
+      rgbaColorField("outlineColor", text("paint.color", "Color"), outlineColor, flatPaint("outlineColor")),
+      opacityField(pct(alpha(outlineColor) / 255), flatPaint("outlineOpacity"), text),
+      numberField("outlineWidth", { ...appearanceFields.outlineWidth!, step: 0.1 }, outlineWidth, flatPaint("outlineWidth"), text),
     ],
   }, softEffect("glow"), {
-    id: "shadow", label: "阴影", pairs: [shadowPair],
+    id: "shadow", label: text("paint.shadow", "Shadow"), pairs: [resolvePair(shadowPair)],
     fields: [
-      rgbaColorField("shadowColor", "颜色", shadow.shadowColor, flatPaint("shadowColor")),
-      opacityField(pct(alpha(shadow.shadowColor) / 255), flatPaint("shadowOpacity")),
+      rgbaColorField("shadowColor", text("paint.color", "Color"), shadow.shadowColor, flatPaint("shadowColor")),
+      opacityField(pct(alpha(shadow.shadowColor) / 255), flatPaint("shadowOpacity"), text),
       ...Object.entries(shadowFields).map(([id, options]) =>
-        numberField(id, { ...options, step: 0.1 }, shadow[id as keyof typeof shadow] as number, flatPaint(id))),
+        numberField(id, { ...options, step: 0.1 }, shadow[id as keyof typeof shadow] as number, flatPaint(id), text)),
     ],
   }, softEffect("longShadow")];
   const localId = (effect: string, field: string) => `${effect}:${field}`;
@@ -373,17 +446,17 @@ export function styleInspector(style: StyleRecord): NleInspectorFormDraft {
       ...effects.flatMap(effect => effect.fields.map(field => ({ ...field, id: localId(effect.id, field.id) }))),
       ...highlights, ...wordBox.fields, ...segmentMotion,
     ],
-    toggleRows: [{ label: "字形", buttons: styleButtons }],
+    toggleRows: [{ label: text("text.fontStyle", "Style"), buttons: styleButtons }],
     groups: [
-      { id: "spacing", label: "间距", fields: spacing.map(field => field.id), collapsed: true as const },
-      { id: "backdrop", label: "底框", fields: backdrop.fields.map(field => field.id), collapsed: true as const },
+      { id: "spacing", label: text("text.spacing", "Spacing"), fields: spacing.map(field => field.id), collapsed: true as const },
+      { id: "backdrop", label: text("backdrop.group", "Backdrop"), fields: backdrop.fields.map(field => field.id), collapsed: true as const },
       ...effects.map(effect => ({
         id: effect.id, label: effect.label, collapsed: true as const,
         fields: effect.fields.map(field => localId(effect.id, field.id)),
       })),
-      { id: "highlight", label: "高亮", fields: highlights.map(field => field.id), collapsed: true as const },
-      { id: "word-box", label: "词盒", fields: wordBox.fields.map(field => field.id), collapsed: true as const },
-      { id: "segment-motion", label: "逐段动画", fields: segmentMotion.map(field => field.id), collapsed: true as const },
+      { id: "highlight", label: text("caption.group.highlight", "Highlight"), fields: highlights.map(field => field.id), collapsed: true as const },
+      { id: "word-box", label: text("caption.group.wordBox", "Word box"), fields: wordBox.fields.map(field => field.id), collapsed: true as const },
+      { id: "segment-motion", label: text("caption.group.segmentMotion", "Segment animation"), fields: segmentMotion.map(field => field.id), collapsed: true as const },
     ],
     pairs: [
       ...backdrop.pairs, ...wordBox.pairs,

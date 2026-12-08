@@ -24,8 +24,8 @@ export async function nleCommand(host: LocalHostClient, action: string, document
 }, signal: AbortSignal): Promise<CliResult> {
   const documentPath = await realpath(resolve(options.project ?? process.cwd(), document));
   const renderer = options.renderer;
-  if (renderer !== undefined && renderer !== "chromium" && renderer !== "electron") {
-    throw new CliUsageError("nle export --renderer must be chromium or electron.");
+  if (renderer !== undefined && renderer !== "chromium") {
+    throw new CliUsageError("nle export --renderer must be chromium.");
   }
   const root = options.project === undefined ? await projectRoot(dirname(documentPath)) : await realpath(options.project);
   const relativeDocument = projectPath(root, documentPath);
@@ -73,7 +73,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
     while (delivery.state === "queued" || delivery.state === "running") {
       const progress = delivery.state === "running" ? delivery.progress : undefined;
       const line = progress?.phase === "visual"
-        ? `${progress.attempt === "retry" ? "Retrying with Electron frame capture" : "Rendering picture"} ${progress.completedFrames}/${progress.totalFrames} frames`
+        ? `Rendering picture ${progress.completedFrames}/${progress.totalFrames} frames`
         : progress?.phase === "audio" ? "Processing audio" : progress?.phase === "mux" ? "Muxing MP4" : "Preparing export";
       if (options.progress && line !== previous) process.stderr.write(`${line}\n`);
       previous = line;

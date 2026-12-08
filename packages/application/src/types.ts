@@ -1,4 +1,5 @@
 import type {
+  LocalePreference,
   ProjectBoundary,
   ProjectExecutionClient,
   ProjectExecutionDiscovery,
@@ -11,6 +12,7 @@ export type ApplicationProjectLeaseHandle = string;
 export type ApplicationProductSessionHandle = string;
 
 export type ApplicationTheme = "light" | "dark" | "system";
+export type ApplicationLocale = LocalePreference;
 
 export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
 
@@ -100,7 +102,7 @@ export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
   readonly preferredPort: number;
   readonly theme: ApplicationTheme;
-  readonly locale: string;
+  readonly locale: ApplicationLocale;
   readonly registryUrl?: string;
   readonly storageOrigin?: string;
 };

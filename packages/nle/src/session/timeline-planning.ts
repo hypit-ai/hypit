@@ -15,6 +15,7 @@ import type { NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimeline
 import { planMatteBinding } from "./relation-sources.js";
 import { equalSpeed, materializeSpeedCurve, projectSpeedCurve } from "./speed-curve.js";
 import { studioFrameTime } from "./timeline-time.js";
+import { nleSessionMessage } from "./messages.js";
 
 function overlapsAfterMove(item: NleItem, other: NleItem, delta: ExactTemporalValue): boolean {
   return compareExactTemporalValues(addExactTemporalValues(item.start, delta), nleItemEnd(other)) < 0
@@ -437,7 +438,7 @@ export function planMediaOnNewTracks(project: NleProject, composition: NleCompos
 }
 
 export function planMediaDropPlacement(context: ActiveTimeline, target: NleStudioDropDestination,
-  medium: "picture" | "audio", start: ExactTemporalValue, duration: ExactTemporalValue) {
+  medium: "picture" | "audio", start: ExactTemporalValue, duration: ExactTemporalValue, locale?: string) {
   const placement = allocateTimelinePlacement(context, {
     medium, role: medium, target, start, duration, media: medium === "picture",
   });
@@ -452,7 +453,7 @@ export function planMediaDropPlacement(context: ActiveTimeline, target: NleStudi
     const shifted = commands.flatMap(command => command.kind === "item.move" ? command.ids : []);
     return { ...placement, commands, shifted };
   }
-  if (occupied) throw new Error("目标轨道没有足够的空白放入素材");
+  if (occupied) throw new Error(nleSessionMessage(locale, "dropNotEnoughRoom"));
   return { ...placement, shifted: [] as readonly string[] };
 }
 

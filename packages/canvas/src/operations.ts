@@ -11,7 +11,7 @@ import {
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
 import { NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import { mediaFileExtension } from "@hypit/render-local/media";
-import { errorCategory, type ProjectHostContext } from "@hypit/project";
+import { errorCategory, resolveDictionaryMessage, type ProjectHostContext } from "@hypit/project";
 import {
   CanvasError, bindingValues, identity, readAddress, readModelId, readMediaReference, readSelection, record, sameAddress, text,
   type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasRecipeNode,
@@ -93,13 +93,7 @@ function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefi
 }
 
 function localMessage(messages: CapabilityDescriptor["messages"], locale: string | undefined, key: string, fallback: string): string {
-  const parts = locale?.split("-") ?? [];
-  while (parts.length > 0) {
-    const table = messages?.[parts.join("-")];
-    if (table !== undefined && Object.hasOwn(table, key)) return table[key]!;
-    parts.pop();
-  }
-  return fallback;
+  return resolveDictionaryMessage(messages, locale, key, fallback);
 }
 
 /** The Endpoint a request uses: the chosen one, or the first that does not state it cannot run the model. */

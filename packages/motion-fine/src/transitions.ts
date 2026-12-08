@@ -1,25 +1,25 @@
-import { defineTransition, p } from "@hypit/nle/sdk";
+import { defineTransition, msg, p } from "@hypit/nle/sdk";
 
 const easingField = p.select({
-  label: "缓动",
+  label: msg("common.easing", "Easing"),
   default: "ease-in-out",
   options: [
-    { value: "linear", label: "线性" },
-    { value: "ease-in", label: "缓入" },
-    { value: "ease-out", label: "缓出" },
-    { value: "ease-in-out", label: "缓入缓出" },
+    { value: "linear", label: msg("common.easing.linear", "Linear") },
+    { value: "ease-in", label: msg("common.easing.easeIn", "Ease in") },
+    { value: "ease-out", label: msg("common.easing.easeOut", "Ease out") },
+    { value: "ease-in-out", label: msg("common.easing.easeInOut", "Ease in-out") },
   ],
 });
 
 const wipeDirectionField = p.select({
-  label: "方向",
+  label: msg("common.direction", "Direction"),
   default: "right",
   display: "segments",
   options: [
-    { value: "right", label: "向右", icon: "arrow-right" },
-    { value: "left", label: "向左", icon: "arrow-left" },
-    { value: "down", label: "向下", icon: "arrow-down" },
-    { value: "up", label: "向上", icon: "arrow-up" },
+    { value: "right", label: msg("common.direction.right", "Right"), icon: "arrow-right" },
+    { value: "left", label: msg("common.direction.left", "Left"), icon: "arrow-left" },
+    { value: "down", label: msg("common.direction.down", "Down"), icon: "arrow-down" },
+    { value: "up", label: msg("common.direction.up", "Up"), icon: "arrow-up" },
   ],
 });
 
@@ -62,7 +62,7 @@ const ease = (x, kind) => kind === 'ease-in' ? x * x
 
 export const dissolveTransition = defineTransition({
   id: "dissolve",
-  title: "叠化",
+  title: msg("transition.dissolve.title", "Cross Dissolve"),
   subcategory: "dissolve",
   duration: { ticks: "1", timeBase: { numerator: 1, denominator: 2 } },
   props: {
@@ -85,12 +85,12 @@ return frame => {
 
 export const wipeTransition = defineTransition({
   id: "wipe",
-  title: "擦除转场",
+  title: msg("transition.wipe.title", "Wipe"),
   subcategory: "wipe",
   duration: { ticks: "1", timeBase: { numerator: 1, denominator: 2 } },
   props: {
     direction: wipeDirectionField,
-    softness: p.number({ label: "边缘羽化", default: 8, min: 0, max: 50, step: 1, unit: "%", slider: true }),
+    softness: p.number({ label: msg("transition.wipe.softness", "Edge feather"), default: 8, min: 0, max: 50, step: 1, unit: "%", slider: true }),
     easing: easingField,
   },
   render: ({ props, domain }) => {

@@ -395,11 +395,22 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
                 return {
                   region: { x: 0, y: 0, width, height },
                   visual: {
-                    html: `<img src="hypit-dependency://overlay_asset" alt="${escapeHtmlAttr(cfg.title!)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:${intensity};mix-blend-mode:${blend};">`,
-                    dependencies: [{
-                      id: "overlay_asset",
-                      kind: "data",
-                      resource: { address: resolved.address, mediaType: resolved.mediaType },
+                    kind: "scene",
+                    layers: [{
+                      id: "overlay",
+                      opacity: intensity,
+                      blendMode: blend,
+                      content: {
+                        kind: "html",
+                        visual: {
+                          html: `<img src="hypit-dependency://overlay_asset" alt="${escapeHtmlAttr(cfg.title!)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;">`,
+                          dependencies: [{
+                            id: "overlay_asset",
+                            kind: "data",
+                            resource: { address: resolved.address, mediaType: resolved.mediaType },
+                          }],
+                        },
+                      },
                     }],
                   },
                 };
@@ -505,8 +516,36 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
               return {
                 region: { x: 0, y: 0, width, height },
                 visual: {
-                  html: `<div data-hypit-lottie="hypit-dependency://lottie_data" style="position:absolute;inset:0;width:100%;height:100%;"></div>`,
-                  data: { speed, loop, asset: "hypit-dependency://lottie_data" },
+                  kind: "canvas",
+                  temporal: { mode: "pure" },
+                  data: { speed, loop, width, height },
+                  prepare: `
+const res = await fetch(context.resource('lottie_data'), { signal: context.signal });
+if (!res.ok) throw new Error('Failed to load Lottie JSON (' + res.status + ').');
+return await res.json();`,
+                  setup: `
+const anim = context.prepared;
+const ctx = canvas.getContext('2d');
+const fps = Number(anim?.fr) > 0 ? Number(anim.fr) : 30;
+const ip = Number(anim?.ip) || 0;
+const op = Number(anim?.op) > ip ? Number(anim.op) : ip + fps;
+const span = Math.max(1, op - ip);
+const seconds = v => Number(v.ticks) * v.timeBase.numerator / v.timeBase.denominator;
+let player = null;
+if (typeof window.__hypitCreateLottieCanvasPlayer === 'function') {
+  player = window.__hypitCreateLottieCanvasPlayer(canvas, anim);
+  context.onDispose(() => player?.destroy?.());
+}
+return sourceTime => {
+  const rawFrame = seconds(sourceTime) * fps * (data.speed || 1);
+  const frame = data.loop ? ip + (((rawFrame % span) + span) % span) : Math.min(op - 1, ip + Math.max(0, rawFrame));
+  if (player) {
+    player.goToAndStop(frame, true);
+    return;
+  }
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+};`,
                   dependencies: [{
                     id: "lottie_data",
                     kind: "data",

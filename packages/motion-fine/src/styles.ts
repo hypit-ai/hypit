@@ -1,4 +1,4 @@
-import { defineProcess, p } from "@hypit/nle/sdk";
+import { defineProcess, msg, p } from "@hypit/nle/sdk";
 
 function hexRgb(hex: string): readonly [number, number, number] {
   return [
@@ -45,16 +45,24 @@ uniform sampler2D u_signal;
 uniform float u_blur;
 void main() {
   if (u_blur <= 0.01) { fragColor = vec4(0.0, 0.0, 0.0, texture(u_signal, v_uv).a); return; }
-  float stepX = (u_blur * 0.5) / u_region.z;
-  float weights[5] = float[](0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
-  float acc = texture(u_signal, v_uv).a * weights[0];
-  for (int i = 1; i < 5; i++) {
-    float off = stepX * float(i);
+  float sigma = max(u_blur * 0.5, 0.25);
+  float maxRadius = sigma * 3.0;
+  int taps = clamp(int(ceil(maxRadius * max(u_density, 0.125))), 1, 48);
+  float stepPx = maxRadius / float(taps);
+  float invSigma2 = 1.0 / (sigma * sigma);
+  float acc = texture(u_signal, v_uv).a;
+  float wSum = 1.0;
+  for (int i = 1; i <= 48; i++) {
+    if (i > taps) break;
+    float d = stepPx * float(i);
+    float w = exp(-0.5 * (d * d) * invSigma2);
+    float off = d / max(u_region.z, 1.0);
     float a1 = (v_uv.x + off <= 1.0) ? texture(u_signal, vec2(v_uv.x + off, v_uv.y)).a : 0.0;
     float a2 = (v_uv.x - off >= 0.0) ? texture(u_signal, vec2(v_uv.x - off, v_uv.y)).a : 0.0;
-    acc += (a1 + a2) * weights[i];
+    acc += (a1 + a2) * w;
+    wSum += 2.0 * w;
   }
-  fragColor = vec4(0.0, 0.0, 0.0, acc);
+  fragColor = vec4(0.0, 0.0, 0.0, acc / wSum);
 }`;
 
 const shadowBlurYFragment = `
@@ -62,16 +70,24 @@ uniform sampler2D u_blurX;
 uniform float u_blur;
 void main() {
   if (u_blur <= 0.01) { fragColor = texture(u_blurX, v_uv); return; }
-  float stepY = (u_blur * 0.5) / u_region.w;
-  float weights[5] = float[](0.22702703, 0.19459459, 0.12162162, 0.05405405, 0.01621622);
-  float acc = texture(u_blurX, v_uv).a * weights[0];
-  for (int i = 1; i < 5; i++) {
-    float off = stepY * float(i);
+  float sigma = max(u_blur * 0.5, 0.25);
+  float maxRadius = sigma * 3.0;
+  int taps = clamp(int(ceil(maxRadius * max(u_density, 0.125))), 1, 48);
+  float stepPx = maxRadius / float(taps);
+  float invSigma2 = 1.0 / (sigma * sigma);
+  float acc = texture(u_blurX, v_uv).a;
+  float wSum = 1.0;
+  for (int i = 1; i <= 48; i++) {
+    if (i > taps) break;
+    float d = stepPx * float(i);
+    float w = exp(-0.5 * (d * d) * invSigma2);
+    float off = d / max(u_region.w, 1.0);
     float a1 = (v_uv.y + off <= 1.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y + off)).a : 0.0;
     float a2 = (v_uv.y - off >= 0.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y - off)).a : 0.0;
-    acc += (a1 + a2) * weights[i];
+    acc += (a1 + a2) * w;
+    wSum += 2.0 * w;
   }
-  fragColor = vec4(0.0, 0.0, 0.0, acc);
+  fragColor = vec4(0.0, 0.0, 0.0, acc / wSum);
 }`;
 
 const shadowCompositeFragment = `
@@ -90,12 +106,12 @@ void main() {
 
 export const roundingStyle = defineProcess({
   id: "rounding",
-  title: "圆角",
+  title: msg("style.rounding.title", "Rounded Corners"),
   category: "style",
   subcategory: "edge",
   processTiming: false,
   props: {
-    radius: p.number({ label: "半径", default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true }),
+    radius: p.number({ label: msg("style.rounding.radius", "Radius"), default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true }),
   },
   render: ({ props }) => ({
     shader: {
@@ -108,13 +124,13 @@ export const roundingStyle = defineProcess({
 
 export const borderStyle = defineProcess({
   id: "border",
-  title: "描边",
+  title: msg("style.border.title", "Border"),
   category: "style",
   subcategory: "edge",
   processTiming: false,
   props: {
-    color: p.color({ label: "颜色", default: "#ffffff" }),
-    width: p.number({ label: "宽度", default: 4, min: 0, max: 128, step: 0.5, unit: "px", slider: true }),
+    color: p.color({ label: msg("common.color", "Color"), default: "#ffffff" }),
+    width: p.number({ label: msg("common.width", "Width"), default: 4, min: 0, max: 128, step: 0.5, unit: "px", slider: true }),
   },
   render: ({ props }) => ({
     shader: {
@@ -127,15 +143,15 @@ export const borderStyle = defineProcess({
 
 export const shadowStyle = defineProcess({
   id: "shadow",
-  title: "阴影",
+  title: msg("style.shadow.title", "Drop Shadow"),
   category: "style",
   subcategory: "appearance",
   processTiming: false,
   props: {
-    color: p.color({ label: "颜色", default: "#000000" }),
-    opacity: p.number({ label: "不透明度", default: 75, min: 0, max: 100, step: 1, unit: "%", slider: true }),
-    offset: p.vec2({ label: "偏移", default: [0, 18], prefixes: ["X", "Y"], min: -512, max: 512, step: 1, unit: "px" }),
-    blur: p.number({ label: "模糊", default: 34, min: 0, max: 256, step: 1, unit: "px", slider: true }),
+    color: p.color({ label: msg("common.color", "Color"), default: "#000000" }),
+    opacity: p.number({ label: msg("common.opacity", "Opacity"), default: 75, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    offset: p.vec2({ label: msg("common.offset", "Offset"), default: [0, 18], prefixes: ["X", "Y"], min: -512, max: 512, step: 1, unit: "px" }),
+    blur: p.number({ label: msg("common.blur", "Blur"), default: 34, min: 0, max: 256, step: 1, unit: "px", slider: true }),
   },
   render: ({ props }) => {
     const [x, y] = props.offset;
@@ -146,11 +162,12 @@ export const shadowStyle = defineProcess({
       top: Math.max(0, 3 * blur - y),
       bottom: Math.max(0, 3 * blur + y),
     };
+    const blurScale = blur > 64 ? 0.25 : blur > 16 ? 0.5 : 1;
     return {
       shader: {
         passes: [
-          { id: "blurX", fragment: shadowBlurXFragment, inputs: { u_signal: "signal" }, outset },
-          { id: "blurY", fragment: shadowBlurYFragment, inputs: { u_blurX: "blurX" } },
+          { id: "blurX", fragment: shadowBlurXFragment, inputs: { u_signal: "signal" }, outset, ...(blurScale < 1 ? { scale: blurScale } : {}) },
+          { id: "blurY", fragment: shadowBlurYFragment, inputs: { u_blurX: "blurX" }, ...(blurScale < 1 ? { scale: blurScale } : {}) },
           { id: "composite", fragment: shadowCompositeFragment, inputs: { u_signal: "signal", u_blurY: "blurY" } },
         ],
         uniforms: {

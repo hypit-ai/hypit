@@ -1,5 +1,5 @@
 import type { HtmlTextPaintLayer } from "@hypit/picture-program";
-import type { NleInspectorFieldDraft, NleInspectorFormDraft } from "@hypit/nle/surface";
+import type { NleInspectorFieldDraft, NleInspectorFormDraft, NleInspectorText } from "@hypit/nle/surface";
 import type { TextFineBackdrop } from "./types.js";
 
 type Effect = Extract<HtmlTextPaintLayer, { kind: "shadow" | "glow" | "long-shadow" }>;
@@ -19,22 +19,26 @@ const colorWith = (color: string, opacity: number) => opacity === 255 ? channel(
   : channel(color) + opacity.toString(16).padStart(2, "0");
 
 const initialBackdrop: TextFineBackdrop = { background: "#00000000", paddingX: 16, paddingY: 8, borderRadius: 8 };
-const backdropGeometry = { paddingX: "横向留白", paddingY: "纵向留白", borderRadius: "圆角" } as const;
+const backdropGeometry = {
+  paddingX: { key: "backdrop.paddingX", fallback: "Horizontal padding" },
+  paddingY: { key: "backdrop.paddingY", fallback: "Vertical padding" },
+  borderRadius: { key: "backdrop.radius", fallback: "Corner radius" },
+} as const;
 
-export function textBackdropControls(backdrop = initialBackdrop) {
+export function textBackdropControls(text: NleInspectorText, backdrop = initialBackdrop) {
   const prefix = (field: string) => `backdrop:${field}`;
   const operation = (field: string) => (value: string | number | boolean) => ({ kind: "backdrop.set", field, value });
   const fields: NleInspectorFieldDraft[] = [
-    { id: prefix("background"), label: "底色", control: "color", value: channel(backdrop.background), operation: operation("background") },
-    { id: prefix("opacity"), label: "不透明度", control: "number", value: Math.round(alpha(backdrop.background) * 100 / 255),
+    { id: prefix("background"), label: text("backdrop.color", "Background"), control: "color", value: channel(backdrop.background), operation: operation("background") },
+    { id: prefix("opacity"), label: text("paint.opacity", "Opacity"), control: "number", value: Math.round(alpha(backdrop.background) * 100 / 255),
       minimum: 0, maximum: 100, step: 1, unit: "%", slider: {}, operation: operation("opacity") },
     ...Object.entries(backdropGeometry).map(([field, label]) => ({
-      id: prefix(field), label, control: "number" as const, value: backdrop[field as keyof typeof backdropGeometry],
+      id: prefix(field), label: text(label.key, label.fallback), control: "number" as const, value: backdrop[field as keyof typeof backdropGeometry],
       minimum: 0, maximum: 200, step: 1, operation: operation(field),
     })),
   ];
-  return { fields, group: { id: "backdrop", label: "底框", fields: fields.map(field => field.id), collapsed: true as const },
-    pair: { label: "留白", fields: [prefix("paddingX"), prefix("paddingY")], prefixes: ["X", "Y"] } as const };
+  return { fields, group: { id: "backdrop", label: text("backdrop.group", "Backdrop"), fields: fields.map(field => field.id), collapsed: true as const },
+    pair: { label: text("backdrop.padding", "Padding"), fields: [prefix("paddingX"), prefix("paddingY")], prefixes: ["X", "Y"] } as const };
 }
 
 export function editTextBackdrop(backdrop = initialBackdrop, field: unknown, value: unknown): TextFineBackdrop {
@@ -52,17 +56,17 @@ export function editTextBackdrop(backdrop = initialBackdrop, field: unknown, val
   throw new Error("Fine Text backdrop edit is invalid.");
 }
 
-const strokeWidth = { label: "宽度", minimum: 0, maximum: 40, step: 0.1, slider: {} } as const;
+const strokeWidth = { key: "paint.strokeWidth", fallback: "Width", minimum: 0, maximum: 40, step: 0.1, slider: {} } as const;
 const diffusionFields = {
-  blurPx: { label: "模糊", minimum: 0, maximum: 100, slider: {} },
-  spreadPx: { label: "扩展", minimum: 0, maximum: 100, slider: {} },
+  blurPx: { key: "paint.blur", fallback: "Blur", minimum: 0, maximum: 100, slider: {} },
+  spreadPx: { key: "paint.spread", fallback: "Spread", minimum: 0, maximum: 100, slider: {} },
 } as const;
 
 const effectNumbers = {
   shadow: { ...diffusionFields,
-    offsetX: { label: "水平偏移" }, offsetY: { label: "垂直偏移" } },
+    offsetX: { key: "paint.offsetX", fallback: "Offset X" }, offsetY: { key: "paint.offsetY", fallback: "Offset Y" } },
   glow: { ...diffusionFields, blurPx: { ...diffusionFields.blurPx, maximum: 200 } },
-  "long-shadow": { distancePx: { label: "距离", minimum: 0 }, angleDeg: { label: "方向", unit: "°" } },
+  "long-shadow": { distancePx: { key: "paint.distance", fallback: "Distance", minimum: 0 }, angleDeg: { key: "paint.angle", fallback: "Angle", unit: "°" } },
 } as const;
 
 const paintFieldId = (layer: HtmlTextPaintLayer["kind"], id: string) => `${layer}:${id}`;
@@ -71,10 +75,10 @@ function paintField(layer: HtmlTextPaintLayer["kind"], id: string, field: Omit<N
   return { ...field, id: paintFieldId(layer, id), operation: value => ({ kind: "paint.set", layer, field: id, value }) };
 }
 
-function effectColorFields(layer: Effect["kind"] | "stroke", color: string) {
+function effectColorFields(layer: Effect["kind"] | "stroke", color: string, text: NleInspectorText) {
   return [
-    paintField(layer, "color", { label: "颜色", control: "color", value: channel(color) }),
-    paintField(layer, "opacity", { label: "不透明度", control: "number",
+    paintField(layer, "color", { label: text("paint.color", "Color"), control: "color", value: channel(color) }),
+    paintField(layer, "opacity", { label: text("paint.opacity", "Opacity"), control: "number",
       value: Number((alpha(color) * 100 / 255).toFixed(1)), minimum: 0, maximum: 100, step: 1, unit: "%", slider: {} }),
   ];
 }
@@ -84,32 +88,39 @@ export function textFillColor(paints: readonly HtmlTextPaintLayer[]): string {
   return fill?.kind === "solid" ? fill.color : fill?.stops[0]?.color ?? defaultFill.paint.color;
 }
 
-export function textPaintControls(paints: readonly HtmlTextPaintLayer[]) {
+export function textPaintControls(paints: readonly HtmlTextPaintLayer[], text: NleInspectorText) {
   const fill = paints.findLast(paint => paint.kind === "fill")?.paint ?? defaultFill.paint;
   const stroke = paints.findLast(paint => paint.kind === "stroke") ?? initialStroke;
+  const { key: strokeWidthKey, fallback: strokeWidthFallback, ...strokeWidthSpec } = strokeWidth;
   const strokeFields = [
-    ...(stroke.paint.kind === "solid" ? effectColorFields("stroke", stroke.paint.color) : []),
-    paintField("stroke", "widthPx", { ...strokeWidth, control: "number", value: stroke.widthPx }),
+    ...(stroke.paint.kind === "solid" ? effectColorFields("stroke", stroke.paint.color, text) : []),
+    paintField("stroke", "widthPx", { ...strokeWidthSpec, label: text(strokeWidthKey, strokeWidthFallback), control: "number", value: stroke.widthPx }),
   ];
-  const labels = { shadow: "阴影", glow: "外发光", "long-shadow": "长阴影" };
+  const labels = {
+    shadow: text("paint.shadow", "Shadow"),
+    glow: text("paint.glow", "Outer glow"),
+    "long-shadow": text("paint.longShadow", "Long shadow"),
+  };
   const effects = Object.values(effectDefaults).map(initial => {
     const effect = paints.findLast((paint): paint is Effect => paint.kind === initial.kind) ?? initial;
     const values: Readonly<Record<string, string | number | undefined>> = { spreadPx: 0, ...effect };
     return {
       id: effect.kind, label: labels[effect.kind],
       fields: [
-        ...effectColorFields(effect.kind, effect.color),
-        ...Object.entries(effectNumbers[effect.kind]).map(([id, options]) =>
-          paintField(effect.kind, id, { ...options, control: "number", value: Number(values[id] ?? 0), step: 0.1 })),
+        ...effectColorFields(effect.kind, effect.color, text),
+        ...Object.entries(effectNumbers[effect.kind]).map(([id, options]) => {
+          const { key, fallback, ...rest } = options;
+          return paintField(effect.kind, id, { ...rest, label: text(key, fallback), control: "number", value: Number(values[id] ?? 0), step: 0.1 });
+        }),
       ],
     };
   });
-  const groups = [{ id: "stroke", label: "描边", fields: strokeFields }, ...effects];
+  const groups = [{ id: "stroke", label: text("paint.stroke", "Stroke"), fields: strokeFields }, ...effects];
   const fillFields: readonly NleInspectorFieldDraft[] = fill.kind === "solid" ? [
-    paintField("fill", "color", { label: "字色", control: "color", value: channel(fill.color) }),
-    paintField("fill", "opacity", { label: "不透明度", control: "number", value: Math.round(alpha(fill.color) * 100 / 255),
+    paintField("fill", "color", { label: text("paint.textColor", "Text color"), control: "color", value: channel(fill.color) }),
+    paintField("fill", "opacity", { label: text("paint.opacity", "Opacity"), control: "number", value: Math.round(alpha(fill.color) * 100 / 255),
       minimum: 0, maximum: 100, step: 1, unit: "%", slider: {} }),
-  ] : [{ id: paintFieldId("fill", "color"), label: "字色", control: "readout", value: "渐变" }];
+  ] : [{ id: paintFieldId("fill", "color"), label: text("paint.textColor", "Text color"), control: "readout", value: text("paint.gradient", "Gradient") }];
   return {
     fillFields,
     effectFields: groups.flatMap(group => group.fields),
@@ -117,8 +128,8 @@ export function textPaintControls(paints: readonly HtmlTextPaintLayer[]) {
       ...group, fields: fields.map(field => field.id), collapsed: true as const,
     })),
     pairs: [
-      { label: "偏移", fields: [paintFieldId("shadow", "offsetX"), paintFieldId("shadow", "offsetY")], prefixes: ["X", "Y"] },
-      { label: "延伸", fields: [paintFieldId("long-shadow", "distancePx"), paintFieldId("long-shadow", "angleDeg")], prefixes: ["D", "∠"] },
+      { label: text("paint.offset", "Offset"), fields: [paintFieldId("shadow", "offsetX"), paintFieldId("shadow", "offsetY")], prefixes: ["X", "Y"] },
+      { label: text("paint.extension", "Extension"), fields: [paintFieldId("long-shadow", "distancePx"), paintFieldId("long-shadow", "angleDeg")], prefixes: ["D", "∠"] },
     ] satisfies NonNullable<NleInspectorFormDraft["pairs"]>,
   };
 }
@@ -169,7 +180,7 @@ export function editTextPaint(
   let replacement: Effect;
   if (effectColor !== undefined) replacement = { ...effect, color: effectColor };
   else {
-    const options: Readonly<Record<string, Pick<NleInspectorFieldDraft, "label" | "minimum" | "maximum">>> = effectNumbers[layer];
+    const options: Readonly<Record<string, { readonly key: string; readonly minimum?: number; readonly maximum?: number }>> = effectNumbers[layer];
     const bounds = typeof field === "string" && Object.hasOwn(options, field) ? options[field] : undefined;
     if (typeof field !== "string" || bounds === undefined || number === undefined
       || number < (bounds.minimum ?? -Infinity) || number > (bounds.maximum ?? Infinity)) {

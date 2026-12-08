@@ -207,7 +207,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     if (detail.state === "failed") {
       player.pausePlayback();
       if (active) active.controller.abort();
-      const message = detail.message ?? "预览画面暂时中断，请点击重新加载预览。";
+      const message = detail.message ?? "Preview interrupted; click Reload preview.";
       if (deferredRequest) {
         const failed = deferredRequest;
         deferredRequest = undefined;
@@ -236,7 +236,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     const response = await fetch(`${base}installed?window=${encodeURIComponent(coverage.key)}`, { method: "POST", signal });
     if (!response.ok) {
       const issue = await response.json().catch(() => undefined) as { error?: string } | undefined;
-      throw new Error(issue?.error ?? "无法确认预览窗口。");
+      throw new Error(issue?.error ?? "Unable to confirm preview window.");
     }
     installationConfirmed = true;
   }
@@ -251,7 +251,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     const response = await fetch(`${targetBase}update.json?${query}`, { signal });
     if (!response.ok) {
       const issue = await response.json().catch(() => undefined) as { error?: string } | undefined;
-      throw new Error(issue?.error ?? "无法准备预览窗口。");
+      throw new Error(issue?.error ?? "Unable to prepare preview window.");
     }
     const next = await response.json() as {
       readonly generation: string;

@@ -1,5 +1,6 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
+import type { AudioProgram } from "@hypit/picture-program/audio";
 import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
@@ -41,6 +42,100 @@ export type NleStudioProgrammeSegmentOptions = {
   readonly store?: HtmlRenderSegmentStore;
   readonly scope?: string;
 };
+
+export type ProgrammeWebAudioCue = {
+  readonly url: string;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly sourceOffsetSec: number;
+  readonly playbackRate: number;
+  readonly gain: number;
+};
+
+export type ProgrammeAudioPlan =
+  | { readonly kind: "silent" }
+  | { readonly kind: "webaudio"; readonly durationSec: number; readonly cues: readonly ProgrammeWebAudioCue[] }
+  | { readonly kind: "server-wav" };
+
+const SIMPLE_VOLUME_FILTER = /^\{\{input:signal\}\}volume=([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\{\{output\}\}$/u;
+
+function exactSeconds(value: ExactTemporalValue): number {
+  return Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
+}
+
+function buildWebAudioPlan(
+  program: AudioProgram,
+  leaseResource: (resource: MediaResource) => string,
+): ProgrammeAudioPlan {
+  const durationSec = exactSeconds(program.domain.duration);
+  if (!(durationSec > 0)) return { kind: "silent" };
+  const cues: ProgrammeWebAudioCue[] = [];
+
+  const visit = (nodeId: string, clipStart: number, clipEnd: number, gain: number): boolean => {
+    if (clipEnd <= clipStart) return true;
+    const node = program.nodes[nodeId];
+    if (node === undefined) return false;
+    switch (node.kind) {
+      case "silence":
+        return true;
+      case "mix":
+        for (const input of node.inputs) {
+          if (!visit(input, clipStart, clipEnd, gain)) return false;
+        }
+        return true;
+      case "restrict": {
+        const rStart = Math.max(clipStart, exactSeconds(node.range.start));
+        const rEnd = Math.min(clipEnd, exactSeconds(node.range.end));
+        return visit(node.input, rStart, rEnd, gain);
+      }
+      case "process": {
+        if (Object.keys(node.program.controls).length > 0) return false;
+        const inputKeys = Object.keys(node.inputs);
+        if (inputKeys.length !== 1 || inputKeys[0] !== "signal") return false;
+        const match = SIMPLE_VOLUME_FILTER.exec(node.program.filter.trim());
+        if (match === null) return false;
+        const factor = Number(match[1]);
+        if (!Number.isFinite(factor) || factor < 0) return false;
+        return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor);
+      }
+      case "media": {
+        if (node.mapping.stages.length !== 1) return false;
+        const stage = node.mapping.stages[0]!;
+        if (stage.pieces.length !== 1) return false;
+        const piece = stage.pieces[0]!;
+        if (!("rate" in piece) || piece.wrap !== undefined) return false;
+        const rate = piece.rate.numerator / piece.rate.denominator;
+        if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) return false;
+        const baseStart = exactSeconds(node.targetStart);
+        const pieceStart = baseStart + exactSeconds(piece.target.start);
+        const pieceEnd = baseStart + exactSeconds(piece.target.end);
+        const rangeStart = Math.max(clipStart, exactSeconds(node.targetRange.start), pieceStart);
+        const rangeEnd = Math.min(clipEnd, exactSeconds(node.targetRange.end), pieceEnd);
+        if (rangeEnd <= rangeStart) return true;
+        const sourceOffsetSec = exactSeconds(piece.sourceAtStart) + (rangeStart - pieceStart) * rate;
+        if (sourceOffsetSec < -1e-4) return false;
+        if (gain > 1e-6) {
+          cues.push({
+            url: leaseResource(node.media.resource),
+            startSec: rangeStart,
+            endSec: rangeEnd,
+            sourceOffsetSec: Math.max(0, sourceOffsetSec),
+            playbackRate: rate,
+            gain,
+          });
+        }
+        return true;
+      }
+      case "composition":
+        return false;
+    }
+  };
+
+  if (!visit(program.root, 0, durationSec, 1)) return { kind: "server-wav" };
+  if (cues.length === 0) return { kind: "silent" };
+  cues.sort((a, b) => a.startSec - b.startSec);
+  return { kind: "webaudio", durationSec, cues };
+}
 
 type PictureWindow = {
   readonly key: string;
@@ -731,10 +826,16 @@ export class NleStudioProgramme {
     return entry.resource;
   }
 
-  async audioBuffer(generation: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array | undefined> {
-    const value = this.#find(generation);
-    const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
-    const duration = nleCompositionDuration(value.snapshot, composition);
+  #leaseAudioResource(resource: MediaResource): string {
+    const info = statSync(resource.address);
+    const key = createHash("sha256").update(JSON.stringify([resource, info.dev, info.ino, info.mtimeMs, info.ctimeMs])).digest("hex");
+    if (!this.#resources.has(key)) {
+      this.#resources.set(key, { resource, owners: new Set<PictureWindow>() });
+    }
+    return `../../programme-assets/${key}`;
+  }
+
+  #ensureSharedAudio(value: Programme): SharedAudio {
     const signature = audioSignature(value.snapshot, value.projection.composition, value.rate);
     let shared = this.#sharedAudio;
     if (shared === undefined || shared.signature !== signature || !shared.files.isCurrent() || shared.controller.signal.aborted) {
@@ -759,6 +860,25 @@ export class NleStudioProgramme {
       shared = nextShared;
       this.#sharedAudio = shared;
     }
+    return shared;
+  }
+
+  async audioPlan(generation: string, requestSignal: AbortSignal): Promise<ProgrammeAudioPlan> {
+    const value = this.#find(generation);
+    const shared = this.#ensureSharedAudio(value);
+    const signal = AbortSignal.any([value.controller.signal, shared.controller.signal, requestSignal]);
+    signal.throwIfAborted();
+    const audio = await shared.audio;
+    signal.throwIfAborted();
+    if (audio === undefined) return { kind: "silent" };
+    return buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
+  }
+
+  async audioBuffer(generation: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array | undefined> {
+    const value = this.#find(generation);
+    const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
+    const duration = nleCompositionDuration(value.snapshot, composition);
+    const shared = this.#ensureSharedAudio(value);
     const signal = AbortSignal.any([value.controller.signal, shared.controller.signal, requestSignal]);
     signal.throwIfAborted();
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= exactTemporalFrameCount(duration, value.rate)) throw new Error("Studio Programme audio frame is outside the Programme.");

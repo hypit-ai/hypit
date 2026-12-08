@@ -31,18 +31,18 @@ const areaFields = {
 } as const satisfies Readonly<Record<string, readonly ColorFineNumber[]>>;
 
 const fieldFallbacks: Readonly<Record<ColorFineNumber, string>> = {
-  exposure: "曝光", contrast: "对比度", highlights: "高光", shadows: "阴影", whites: "白位", blacks: "黑位",
-  temperature: "色温", tint: "色调", saturation: "饱和度", vibrance: "自然饱和度",
-  sharpen: "锐化", grain: "颗粒", fade: "褪色", clarity: "清晰度", vignette: "暗角",
+  exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks",
+  temperature: "Temperature", tint: "Tint", saturation: "Saturation", vibrance: "Vibrance",
+  sharpen: "Sharpen", grain: "Grain", fade: "Fade", clarity: "Clarity", vignette: "Vignette",
 };
-const hslFallbacks = { hue: "色相偏移", saturation: "饱和度", lightness: "明度" } as const;
+const hslFallbacks = { hue: "Hue shift", saturation: "Saturation", lightness: "Lightness" } as const;
 const wheelFallbacks: Readonly<Record<ColorFineWheelName, string>> = {
-  global: "全局", shadows: "阴影", midtones: "中间调", highlights: "高光",
+  global: "Global", shadows: "Shadows", midtones: "Midtones", highlights: "Highlights",
 };
 const curveFallbacks: Readonly<Record<ColorFineCurveName, string>> = {
-  luma: "明度", red: "红", green: "绿", blue: "蓝",
-  hueToHue: "色相 → 色相", hueToSaturation: "色相 → 饱和度", hueToLightness: "色相 → 明度",
-  lightnessToSaturation: "明度 → 饱和度", saturationToSaturation: "饱和度 → 饱和度", saturationToLightness: "饱和度 → 明度",
+  luma: "Luma", red: "Red", green: "Green", blue: "Blue",
+  hueToHue: "Hue vs hue", hueToSaturation: "Hue vs saturation", hueToLightness: "Hue vs lightness",
+  lightnessToSaturation: "Lightness vs saturation", saturationToSaturation: "Saturation vs saturation", saturationToLightness: "Saturation vs lightness",
 };
 
 const colorRails: Readonly<Partial<Record<ColorFineNumber, NleInspectorSlider["rail"]>>> = {
@@ -194,22 +194,22 @@ export function projectColorFine(parameters: Readonly<Record<string, unknown>>, 
     operation: value => ({ group: "lut", field: "path", value }),
   }];
   if (grade.lut !== undefined) lutFields.push({
-    id: "amount", label: text("grade.lut.amount", "强度"), control: "number", value: grade.lut.amount * 100,
+    id: "amount", label: text("grade.lut.amount", "Amount"), control: "number", value: grade.lut.amount * 100,
     minimum: 0, maximum: 100, step: 1, unit: "%", slider: { origin: 0 },
     operation: value => ({ group: "lut", field: "amount", value: Number(value) / 100 }),
   });
   const wheelValues = colorFineWheelValues;
   return [
-    { id: "light", label: text("area.light", "明暗"), ...numbers(grade, areaFields.light, text) },
-    { id: "color", label: text("area.color", "色彩"), ...numbers(grade, areaFields.color, text) },
-    { id: "detail", label: text("area.detail", "细节与质感"), ...numbers(grade, areaFields.detail, text) },
+    { id: "light", label: text("area.light", "Light"), ...numbers(grade, areaFields.light, text) },
+    { id: "color", label: text("area.color", "Color"), ...numbers(grade, areaFields.color, text) },
+    { id: "detail", label: text("area.detail", "Detail & texture"), ...numbers(grade, areaFields.detail, text) },
     { id: "lut", label: text("area.lut", "LUT"), collapsed: true, fields: lutFields },
     {
       id: "hsl", label: text("area.hsl", "HSL"), collapsed: true, fields: [],
       collections: [{
-        id: "ranges", label: text("grade.hsl.ranges", "色域"), display: "swatches",
+        id: "ranges", label: text("grade.hsl.ranges", "Color ranges"), display: "swatches",
         sample: {
-          id: "hsl-add", label: text("grade.hsl.add", "取色并添加色域"), control: "color", value: "#808080",
+          id: "hsl-add", label: text("grade.hsl.add", "Pick a color to add a range"), control: "color", value: "#808080",
           operation: value => ({ group: "hsl", action: "add", value }),
         },
         rows: (grade.hsl ?? []).map(range => ({
@@ -221,15 +221,15 @@ export function projectColorFine(parameters: Readonly<Record<string, unknown>>, 
             { color: range.color, channel: field === "saturation" ? "chroma" : field }, field === "hue" ? "°" : undefined,
           )),
           ...(range.hue || range.saturation || range.lightness ? { modified: true } : {}),
-          actions: [{ id: "remove", label: text("grade.hsl.remove", "删除色域"), icon: "trash",
+          actions: [{ id: "remove", label: text("grade.hsl.remove", "Remove range"), icon: "trash",
             operation: () => ({ group: "hsl", row: range.id, action: "remove" }) }],
         })),
       }],
     },
-    { id: "curves", label: text("area.curves", "明度与 RGB 曲线"), collapsed: true, ...curvePlot(grade, toneCurveNames, text) },
-    { id: "selective-curves", label: text("area.selective-curves", "选择性曲线"), collapsed: true, ...curvePlot(grade, selectionCurveNames, text, "stacked") },
+    { id: "curves", label: text("area.curves", "Luma & RGB curves"), collapsed: true, ...curvePlot(grade, toneCurveNames, text) },
+    { id: "selective-curves", label: text("area.selective-curves", "Selective curves"), collapsed: true, ...curvePlot(grade, selectionCurveNames, text, "stacked") },
     {
-      id: "wheels", label: text("area.wheels", "色轮"), collapsed: true, fields: [],
+      id: "wheels", label: text("area.wheels", "Color wheels"), collapsed: true, fields: [],
       colorWheels: {
         amount: grade.wheels?.amount ?? 1,
         offsetMaximum: wheelValues.a.maximum, offsetStep: 0.001,

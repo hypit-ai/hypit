@@ -15,7 +15,7 @@ import {
 } from "@hypit/temporal/algebra";
 import type { CompilationGraph, Occurrence, PictureNode, PictureNodeId } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 2;
+const SEGMENT_SIGNATURE_VERSION = 3;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -150,7 +150,7 @@ function collectBoundaryFrames(
           visit(node.matte);
           break;
         case "shader":
-        case "apply":
+        case "canvas":
           for (const child of Object.values(node.inputs)) visit(child);
           break;
         case "transparent":
@@ -270,7 +270,7 @@ function normalizeSegmentFromGraph(
   let videoCount = 0;
   let hasDynamicVisual = false;
   let hasAnimatedNode = false;
-  let hasEffectOrComposite = false;
+  let hasHeavyDynamic = false;
   let hasSequential = false;
 
   const normalizeOccurrence = (occ: Occurrence, origin: Rational | undefined): unknown => {
@@ -322,6 +322,7 @@ function normalizeSegmentFromGraph(
     if (isHtmlCanvasVisual(visual)) {
       hasDynamicVisual = true;
       if (visual.temporal?.mode === "sequential") hasSequential = true;
+      if (visual.prepare !== undefined || visual.temporal?.mode === "sequential") hasHeavyDynamic = true;
       return {
         kind: "canvas-visual",
         relStart,
@@ -339,6 +340,7 @@ function normalizeSegmentFromGraph(
 
     if (isHtmlShaderVisual(visual)) {
       hasDynamicVisual = true;
+      if (visual.shader.passes.length >= 3) hasHeavyDynamic = true;
       return {
         kind: "shader-visual",
         relStart,
@@ -426,15 +428,11 @@ function normalizeSegmentFromGraph(
       case "composite": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        if ((node.blendMode !== undefined && node.blendMode !== "normal") || (node.opacity !== undefined && node.opacity < 1)) {
-          hasEffectOrComposite = true;
-        }
         return { kind: "composite", opacity: node.opacity, blendMode: node.blendMode, input: child };
       }
       case "alpha-mask": {
         const content = normalizeNode(currentGraph, node.content, origin, activeStart, activeEnd);
         if (content === null) return null;
-        hasEffectOrComposite = true;
         const matte = normalizeNode(currentGraph, node.matte, origin, activeStart, activeEnd);
         return { kind: "alpha-mask", mode: node.mode, invert: node.invert, content, matte };
       }
@@ -447,7 +445,6 @@ function normalizeSegmentFromGraph(
             return normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
           }
         }
-        hasEffectOrComposite = true;
         hasAnimatedNode = true;
         return {
           kind: "alpha-mix",
@@ -462,7 +459,6 @@ function normalizeSegmentFromGraph(
       case "rgb-transfer": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        hasEffectOrComposite = true;
         if (node.evaluate !== undefined) hasAnimatedNode = true;
         return {
           kind: "rgb-transfer",
@@ -476,7 +472,6 @@ function normalizeSegmentFromGraph(
       case "spatial": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        hasEffectOrComposite = true;
         hasAnimatedNode = true;
         return {
           kind: "spatial",
@@ -488,7 +483,7 @@ function normalizeSegmentFromGraph(
       case "temporal": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        hasEffectOrComposite = true;
+        hasHeavyDynamic = true;
         hasAnimatedNode = true;
         return {
           kind: "temporal",
@@ -501,25 +496,50 @@ function normalizeSegmentFromGraph(
           k,
           normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
         ]);
-        if (entries.every(([, v]) => v === null)) return null;
-        hasEffectOrComposite = true;
+        if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
+        if (node.sourceOccurrence !== undefined) {
+          const occ = currentGraph.occurrences[node.sourceOccurrence];
+          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
+            const oStart = exactTemporalRational(occ.placement.active.start);
+            const oEnd = exactTemporalRational(occ.placement.active.end);
+            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+          }
+        }
+        if (node.shader.passes.length >= 3) hasHeavyDynamic = true;
         hasAnimatedNode = true;
+        const deps = (node.dependencies ?? []).map(dep => ({
+          id: dep.id,
+          kind: dep.kind,
+          mediaType: dep.resource.mediaType,
+          address: dep.resource.address,
+          fingerprint: trackResource(dep.resource.address),
+        }));
         return {
           kind: "shader",
           shader: node.shader,
           controls: normalizeControlMappings(node.controlMappings),
+          deps,
           inputs: entries,
         };
       }
-      case "apply": {
+      case "canvas": {
         const entries = Object.keys(node.inputs).sort().map(k => [
           k,
           normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
         ]);
-        if (entries.every(([, v]) => v === null)) return null;
-        hasEffectOrComposite = true;
+        if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
+        if (node.sourceOccurrence !== undefined) {
+          const occ = currentGraph.occurrences[node.sourceOccurrence];
+          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
+            const oStart = exactTemporalRational(occ.placement.active.start);
+            const oEnd = exactTemporalRational(occ.placement.active.end);
+            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+          }
+        }
         hasDynamicVisual = true;
         hasAnimatedNode = true;
+        if (node.visual.temporal?.mode === "sequential") hasSequential = true;
+        if (node.visual.prepare !== undefined || node.visual.temporal?.mode === "sequential") hasHeavyDynamic = true;
         const deps = (node.visual.dependencies ?? []).map(dep => ({
           id: dep.id,
           kind: dep.kind,
@@ -528,8 +548,8 @@ function normalizeSegmentFromGraph(
           fingerprint: trackResource(dep.resource.address),
         }));
         return {
-          kind: "apply",
-          visual: { html: node.visual.html, css: node.visual.css, setup: node.visual.setup, data: node.visual.data, deps },
+          kind: "canvas",
+          visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, temporal: node.visual.temporal, deps },
           controls: normalizeControlMappings(node.controlMappings),
           inputs: entries,
         };
@@ -541,7 +561,6 @@ function normalizeSegmentFromGraph(
           const cEnd = exactTemporalRational(addExactTemporalValues(node.start, stage0.target.duration));
           if (!rangesOverlap(cStart, cEnd, activeStart, activeEnd)) return null;
         }
-        hasEffectOrComposite = true;
         hasAnimatedNode = true;
         const childGraph = node.child;
         const childTree = childGraph.picture === undefined
@@ -574,7 +593,7 @@ function normalizeSegmentFromGraph(
   let kind: NleRenderSegmentKind;
   if (videoCount === 0 && !hasDynamicVisual && !hasAnimatedNode) {
     kind = "still";
-  } else if (videoCount <= 1 && !hasDynamicVisual && !hasAnimatedNode && !hasEffectOrComposite) {
+  } else if (!hasSequential && !hasHeavyDynamic && videoCount <= 3) {
     kind = "light";
   } else {
     kind = "heavy";

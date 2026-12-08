@@ -14,6 +14,7 @@ import type { NleEditingSurfaceCommand } from "../surface/index.js";
 import { maximumProjectFontBytes } from "@hypit/project/node";
 import { assertExactTemporalValue } from "@hypit/temporal/algebra";
 import { NleStudioProductSession, nleStudioProduct } from "./host.js";
+import { nleSessionMessage } from "./messages.js";
 import { isNleStudioPreviewTier } from "./programme-transport.js";
 import type {
   NleStudioActionRequest,
@@ -85,7 +86,7 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
   }
   if (request.kind === "composition-actions") {
     const input = record(request.selection, "NLE Studio Composition selection");
-    const operation = operationRequest({ ...input, kind: "composition.compound", name: "复合片段" });
+    const operation = operationRequest({ ...input, kind: "composition.compound", name: "Compound clip" });
     if (keys.length !== 2 || "kind" in input || "name" in input || operation.kind !== "composition.compound") {
       throw new Error("NLE Studio Composition actions observation is invalid.");
     }
@@ -429,7 +430,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     Object.keys(entry).every(key => keys.includes(key));
   const integer = (entry: unknown, minimum = 0) =>
     typeof entry === "number" && Number.isSafeInteger(entry) && entry >= minimum;
-  const renderer = (entry: unknown) => entry === undefined || entry === "chromium" || entry === "electron";
+  const renderer = (entry: unknown) => entry === undefined || entry === "chromium";
   const exact = (entry: unknown) => {
     const temporal = record(entry, "NLE Studio Media time");
     const base = record(temporal.timeBase, "NLE Studio Media time base");
@@ -585,6 +586,10 @@ async function sendResource(
       "content-range": `bytes */${information.size}`,
       "accept-ranges": "bytes",
       "cache-control": "no-store",
+      ...(cors ? {
+        "access-control-allow-origin": "*",
+        "access-control-expose-headers": "content-range, content-length, accept-ranges",
+      } : {}),
     });
     response.end();
     return;
@@ -596,7 +601,10 @@ async function sendResource(
     "content-length": length,
     "accept-ranges": "bytes",
     "cache-control": immutable ? "public, max-age=31536000, immutable" : "no-store",
-    ...(cors ? { "access-control-allow-origin": "*" } : {}),
+    ...(cors ? {
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "content-range, content-length, accept-ranges",
+    } : {}),
     ...(range === undefined ? {} : { "content-range": `bytes ${range.start}-${range.end}/${information.size}` }),
   });
   if (request.method === "HEAD") {
@@ -686,6 +694,25 @@ async function sendProgramme(
       "cache-control": "no-store",
       "content-security-policy": `sandbox allow-scripts; default-src 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src ${assets} data: blob:; font-src ${assets} data:; media-src ${assets}; connect-src ${assets} ${segments} ${programmeRoot}`,
     }).end(html);
+    return true;
+  }
+  if (request.method === "GET" && route === "audio/plan.json") {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    response.once("close", abort);
+    try {
+      const plan = await programme.audioPlan(generation, controller.signal);
+      const payload = Buffer.from(JSON.stringify(plan), "utf8");
+      response.writeHead(200, {
+        "content-type": "application/json; charset=utf-8",
+        "content-length": payload.byteLength,
+        "cache-control": "no-store",
+      }).end(payload);
+    } catch (error) {
+      if (!controller.signal.aborted) throw error;
+    } finally {
+      response.off("close", abort);
+    }
     return true;
   }
   const audio = /^audio\/([0-9]+)\.wav$/u.exec(route);
@@ -804,7 +831,8 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         return true;
       }
       if (request.method === "POST" && pathname === "/api/fonts/import") {
-        const bytes = await requestBytes(request, maximumProjectFontBytes, "字体文件超过 32 MiB。");
+        const locale = url.searchParams.get("locale") ?? request.headers["accept-language"]?.split(",")[0];
+        const bytes = await requestBytes(request, maximumProjectFontBytes, nleSessionMessage(locale, "fontTooLarge"));
         sendJson(response, 200, await studio.importFontFile(url.searchParams.get("name") ?? "", bytes));
         return true;
       }

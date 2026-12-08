@@ -1,5 +1,6 @@
 import { assertNpmPackageName, assertProjectIdentity, assertProjectManifest, isLocalComponentPackage } from "./manifest.js";
 import { assertProjectRelativePath } from "./document-registry.js";
+import { isValidLocaleTag, resolvePackageMessage } from "./localization.js";
 import type {
   HypitPackageCatalogOffering,
   HypitPackageContribution,
@@ -16,9 +17,7 @@ function kind(value: unknown, label: string): asserts value is string {
 }
 
 function validLocale(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  try { return new Intl.Locale(value).baseName === value; }
-  catch { return false; }
+  return isValidLocaleTag(value);
 }
 
 function assertCatalogPreview(value: unknown, label: string): void {
@@ -191,16 +190,7 @@ export class ProjectPackageEnvironment {
   }
 
   message(packageName: string, locale: string | undefined, key: string, fallback: string): string {
-    const localization = this.#modules.get(packageName)?.localization;
-    if (localization === undefined) return fallback;
-    const parts = locale?.split("-") ?? [];
-    while (parts.length > 0) {
-      const dictionary = localization.messages[parts.join("-")];
-      if (dictionary !== undefined && Object.hasOwn(dictionary, key)) return dictionary[key]!;
-      parts.pop();
-    }
-    const dictionary = localization.messages[localization.defaultLocale];
-    return dictionary !== undefined && Object.hasOwn(dictionary, key) ? dictionary[key]! : fallback;
+    return resolvePackageMessage(this.#modules.get(packageName)?.localization, locale, key, fallback);
   }
 
   contributions(kindFilter?: string): readonly ProjectPackageContributionResolution[] {

@@ -21,6 +21,7 @@ import {
   defaultProjectWorkspaceMode,
   httpStatus,
   hypitError,
+  parseLocalePreference,
   type ErrorCategory,
   type ProjectHost,
   type ProjectWorkspaceMode,
@@ -674,11 +675,15 @@ export class NodeApplicationServer {
     }
     if (request.method === "PATCH" && url.pathname === "/api/application/settings") {
       const body = record(await jsonBody(request), "Application settings patch");
+      const parsedLocale = body.locale === undefined ? undefined : parseLocalePreference(body.locale);
+      if (body.locale !== undefined && parsedLocale === undefined) {
+        throw new Error(`Unsupported application locale: ${String(body.locale)}.`);
+      }
       const updated = await this.application.updateSettings({
         ...(typeof body.defaultProjectsDir === "string" ? { defaultProjectsDir: body.defaultProjectsDir } : {}),
         ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
-        ...(typeof body.locale === "string" && body.locale.trim().length > 0 ? { locale: body.locale.trim() } : {}),
+        ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
         ...(typeof body.storageOrigin === "string" ? { storageOrigin: body.storageOrigin } : {}),
       });

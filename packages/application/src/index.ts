@@ -38,6 +38,7 @@ export type {
   ApplicationCapabilities,
   ApplicationEvent,
   ApplicationEventListener,
+  ApplicationLocale,
   ApplicationProductProvider,
   ApplicationProductLaunchParameter,
   ApplicationProductSession,

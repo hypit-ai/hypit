@@ -1,3 +1,4 @@
+export { msg, type LocalizedLabel, type LocalizedMessageRef, type LocalizedText } from "@hypit/project";
 export { Fragment, h, rawHtml, type HypitJsxChild, type HypitJsxComponent, type HypitRawHtml } from "./jsx.js";
 export {
   p,
@@ -40,10 +41,16 @@ export {
   type SdkAdjustRole,
   type SdkAdjustSpec,
   type SdkComponentHtmlResult,
+  type SdkComponentSceneResult,
   type SdkComponentPreset,
   type SdkComponentRenderContext,
   type SdkComponentRenderResult,
   type SdkComponentSpec,
+  type NleComponentScene,
+  type NleComponentSceneLayer,
+  type NlePictureCanvasEffect,
+  type NlePictureMediaInput,
+  type NlePictureMediaInputTiming,
   type SdkDuration,
   type SdkPackageAssetHandle,
   type SdkPreview,

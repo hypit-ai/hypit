@@ -1,3 +1,4 @@
+import { resolveLocalizedLabel, type LocalizedLabel } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
   NleComponentMediaInput,
@@ -14,20 +15,20 @@ import type {
 
 export type SdkTextField = {
   readonly kind: "text";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: string;
   readonly size?: "short" | "long";
 };
 
 export type SdkMultilineField = {
   readonly kind: "multiline";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: string;
 };
 
 export type SdkNumberField = {
   readonly kind: "number";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: number;
   readonly min?: number;
   readonly max?: number;
@@ -38,19 +39,19 @@ export type SdkNumberField = {
 
 export type SdkBooleanField = {
   readonly kind: "boolean";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: boolean;
 };
 
 export type SdkSelectOption<T extends string = string> = {
   readonly value: T;
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly icon?: NleInspectorButtonIcon;
 };
 
 export type SdkSelectField<T extends string = string> = {
   readonly kind: "select";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: T;
   readonly options: readonly SdkSelectOption<T>[];
   readonly display?: "segments";
@@ -58,19 +59,19 @@ export type SdkSelectField<T extends string = string> = {
 
 export type SdkColorField = {
   readonly kind: "color";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: string;
 };
 
 export type SdkFontField = {
   readonly kind: "font";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: readonly string[];
 };
 
 export type SdkTimeField = {
   readonly kind: "time";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: ExactTemporalValue;
   readonly unit?: "frames";
   readonly positive?: true;
@@ -78,13 +79,13 @@ export type SdkTimeField = {
 
 export type SdkTimeRangeField = {
   readonly kind: "timeRange";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: NleInspectorTimeRange | null;
 };
 
 export type SdkAssetField = {
   readonly kind: "asset";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: string;
   readonly kinds?: readonly NleInspectorAssetKind[];
   readonly mediaSlot?: boolean;
@@ -95,9 +96,9 @@ export type SdkAssetField = {
 
 export type SdkVec2Field = {
   readonly kind: "vec2";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: readonly [number, number];
-  readonly prefixes: readonly [string, string];
+  readonly prefixes: readonly [LocalizedLabel, LocalizedLabel];
   readonly min?: number;
   readonly max?: number;
   readonly step?: number;
@@ -119,7 +120,7 @@ export type SdkLeafField =
 
 export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
   readonly kind: "group";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly collapsed?: true;
   readonly fields: Fields;
 };
@@ -128,14 +129,14 @@ export type SdkListItemField = SdkLeafField | SdkVariantField;
 
 export type SdkListField<Item extends Record<string, SdkListItemField> = Record<string, SdkListItemField>> = {
   readonly kind: "list";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly item: Item;
   readonly default?: readonly Record<string, unknown>[];
   readonly minItems?: number;
 };
 
 export type SdkVariantBranch<Fields extends Record<string, SdkLeafField> = Record<string, SdkLeafField>> = {
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly icon?: NleInspectorButtonIcon;
   readonly fields?: Fields;
 };
@@ -144,7 +145,7 @@ export type SdkVariantField<
   Branches extends Record<string, SdkVariantBranch> = Record<string, SdkVariantBranch>,
 > = {
   readonly kind: "variant";
-  readonly label: string;
+  readonly label: LocalizedLabel;
   readonly default: Extract<keyof Branches, string>;
   readonly options: Branches;
   readonly display?: "segments";
@@ -195,7 +196,7 @@ export type InferSchema<S extends SdkSchemaShape> = {
 
 /** Declarative parameter schema builders for `@hypit/sdk`. */
 export const p = {
-  text(options: { readonly label: string; readonly default?: string; readonly size?: "short" | "long" }): SdkTextField {
+  text(options: { readonly label: LocalizedLabel; readonly default?: string; readonly size?: "short" | "long" }): SdkTextField {
     return {
       kind: "text",
       label: options.label,
@@ -203,11 +204,11 @@ export const p = {
       ...(options.size === undefined ? {} : { size: options.size }),
     };
   },
-  multiline(options: { readonly label: string; readonly default?: string }): SdkMultilineField {
+  multiline(options: { readonly label: LocalizedLabel; readonly default?: string }): SdkMultilineField {
     return { kind: "multiline", label: options.label, default: options.default ?? "" };
   },
   number(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default: number;
     readonly min?: number;
     readonly max?: number;
@@ -226,11 +227,11 @@ export const p = {
       ...(options.slider === undefined ? {} : { slider: options.slider }),
     };
   },
-  boolean(options: { readonly label: string; readonly default: boolean }): SdkBooleanField {
+  boolean(options: { readonly label: LocalizedLabel; readonly default: boolean }): SdkBooleanField {
     return { kind: "boolean", label: options.label, default: options.default };
   },
   select<const T extends string>(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default: T;
     readonly options: readonly SdkSelectOption<T>[];
     readonly display?: "segments";
@@ -243,14 +244,14 @@ export const p = {
       ...(options.display === undefined ? {} : { display: options.display }),
     };
   },
-  color(options: { readonly label: string; readonly default: string }): SdkColorField {
+  color(options: { readonly label: LocalizedLabel; readonly default: string }): SdkColorField {
     return { kind: "color", label: options.label, default: options.default };
   },
-  font(options: { readonly label: string; readonly default?: readonly string[] }): SdkFontField {
+  font(options: { readonly label: LocalizedLabel; readonly default?: readonly string[] }): SdkFontField {
     return { kind: "font", label: options.label, default: options.default ?? ["sans-serif"] };
   },
   time(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default: ExactTemporalValue;
     readonly unit?: "frames";
     readonly positive?: true;
@@ -263,11 +264,11 @@ export const p = {
       ...(options.positive === undefined ? {} : { positive: options.positive }),
     };
   },
-  timeRange(options: { readonly label: string; readonly default?: NleInspectorTimeRange | null }): SdkTimeRangeField {
+  timeRange(options: { readonly label: LocalizedLabel; readonly default?: NleInspectorTimeRange | null }): SdkTimeRangeField {
     return { kind: "timeRange", label: options.label, default: options.default ?? null };
   },
   asset(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default?: string;
     readonly kinds?: readonly NleInspectorAssetKind[];
     readonly mediaSlot?: boolean;
@@ -287,9 +288,9 @@ export const p = {
     };
   },
   vec2(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default: readonly [number, number];
-    readonly prefixes?: readonly [string, string];
+    readonly prefixes?: readonly [LocalizedLabel, LocalizedLabel];
     readonly min?: number;
     readonly max?: number;
     readonly step?: number;
@@ -307,7 +308,7 @@ export const p = {
     };
   },
   group<Fields extends SdkSchemaShape>(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly collapsed?: true;
     readonly fields: Fields;
   }): SdkGroupField<Fields> {
@@ -319,7 +320,7 @@ export const p = {
     };
   },
   list<Item extends Record<string, SdkListItemField>>(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly item: Item;
     readonly default?: readonly Partial<InferListItemRecord<Item>>[];
     readonly minItems?: number;
@@ -333,7 +334,7 @@ export const p = {
     };
   },
   variant<Branches extends Record<string, SdkVariantBranch>>(options: {
-    readonly label: string;
+    readonly label: LocalizedLabel;
     readonly default: Extract<keyof Branches, string>;
     readonly options: Branches;
     readonly display?: "segments";
@@ -505,17 +506,21 @@ type SdkOp =
   | { readonly kind: "list-variant-text"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly branchField: string; readonly edit: NleInspectorTextEdit }
   | { readonly kind: "list-variant-vec2"; readonly path: readonly string[]; readonly rowId: string; readonly field: string; readonly branchField: string; readonly index: 0 | 1; readonly value: number };
 
+export type SdkLabelResolver = (label: LocalizedLabel) => string;
+
 function projectLeafField(
   id: string,
   field: SdkLeafField,
   value: unknown,
   path: readonly string[],
+  resolveLabel: SdkLabelResolver,
   listRow?: { readonly rowId: string; readonly fieldKey: string; readonly branchField?: string },
   mediaSlotId?: string,
 ): {
   readonly fields: readonly NleInspectorFieldDraft[];
   readonly pair?: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] };
 } {
+  const fieldLabel = resolveLabel(field.label);
   const setOp = (next: unknown): SdkOp => listRow === undefined
     ? { kind: "set", path, value: next }
     : listRow.branchField !== undefined
@@ -526,7 +531,7 @@ function projectLeafField(
     case "text":
       return {
         fields: [{
-          id, label: field.label, control: "text", value: String(value),
+          id, label: fieldLabel, control: "text", value: String(value),
           ...(field.size === undefined ? {} : { textSize: field.size }),
           operation: next => setOp(String(next)),
         }],
@@ -534,7 +539,7 @@ function projectLeafField(
     case "multiline":
       return {
         fields: [{
-          id, label: field.label, control: "multiline", value: String(value),
+          id, label: fieldLabel, control: "multiline", value: String(value),
           textOperation: edit => listRow === undefined
             ? { kind: "text", path, edit }
             : listRow.branchField !== undefined
@@ -550,7 +555,7 @@ function projectLeafField(
         : (typeof field.slider === "object" ? field.slider : undefined);
       return {
         fields: [{
-          id, label: field.label, control: "number", value: Number(value),
+          id, label: fieldLabel, control: "number", value: Number(value),
           ...(field.min === undefined ? {} : { minimum: field.min }),
           ...(field.max === undefined ? {} : { maximum: field.max }),
           step,
@@ -563,17 +568,17 @@ function projectLeafField(
     case "boolean":
       return {
         fields: [{
-          id, label: field.label, control: "boolean", value: Boolean(value),
+          id, label: fieldLabel, control: "boolean", value: Boolean(value),
           operation: next => setOp(Boolean(next)),
         }],
       };
     case "select":
       return {
         fields: [{
-          id, label: field.label, control: "select", value: String(value),
+          id, label: fieldLabel, control: "select", value: String(value),
           options: field.options.map(option => ({
             value: option.value,
-            label: option.label,
+            label: resolveLabel(option.label),
             ...(option.icon === undefined ? {} : { icon: option.icon }),
           })),
           ...(field.display === undefined ? {} : { display: field.display }),
@@ -583,21 +588,21 @@ function projectLeafField(
     case "color":
       return {
         fields: [{
-          id, label: field.label, control: "color", value: String(value),
+          id, label: fieldLabel, control: "color", value: String(value),
           operation: next => setOp(String(next)),
         }],
       };
     case "font":
       return {
         fields: [{
-          id, label: field.label, control: "font-stack", value: value as readonly string[],
+          id, label: fieldLabel, control: "font-stack", value: value as readonly string[],
           fontOperation: sources => setOp([...sources]),
         }],
       };
     case "time":
       return {
         fields: [{
-          id, label: field.label, control: "exact-time", value: value as ExactTemporalValue,
+          id, label: fieldLabel, control: "exact-time", value: value as ExactTemporalValue,
           ...(field.unit === undefined ? {} : { timeUnit: field.unit }),
           ...(field.positive === undefined ? {} : { positiveTime: field.positive }),
           timeOperation: next => setOp(next),
@@ -606,7 +611,7 @@ function projectLeafField(
     case "timeRange":
       return {
         fields: [{
-          id, label: field.label, control: "exact-time-range", value: value as NleInspectorTimeRange | null,
+          id, label: fieldLabel, control: "exact-time-range", value: value as NleInspectorTimeRange | null,
           timeRangeOperation: next => setOp(next),
         }],
       };
@@ -614,14 +619,14 @@ function projectLeafField(
       if (field.mediaSlot === true) {
         return {
           fields: [{
-            id, label: field.label, control: "media-input", value: "",
+            id, label: fieldLabel, control: "media-input", value: "",
             mediaSlot: mediaSlotId ?? path.join("."),
           }],
         };
       }
       return {
         fields: [{
-          id, label: field.label, control: "asset-input", value: String(value),
+          id, label: fieldLabel, control: "asset-input", value: String(value),
           ...(field.kinds === undefined ? {} : { assetKinds: field.kinds }),
           operation: next => setOp(String(next)),
         }],
@@ -630,6 +635,8 @@ function projectLeafField(
       const tuple = value as readonly [number, number];
       const firstId = `${id}.0`;
       const secondId = `${id}.1`;
+      const prefix0 = resolveLabel(field.prefixes[0]);
+      const prefix1 = resolveLabel(field.prefixes[1]);
       const vecOp = (index: 0 | 1) => (next: string | number | boolean): SdkOp =>
         listRow === undefined
           ? { kind: "vec2", path, index, value: Number(next) }
@@ -639,7 +646,7 @@ function projectLeafField(
       return {
         fields: [
           {
-            id: firstId, label: `${field.label} ${field.prefixes[0]}`, control: "number", value: tuple[0],
+            id: firstId, label: `${fieldLabel} ${prefix0}`, control: "number", value: tuple[0],
             ...(field.min === undefined ? {} : { minimum: field.min }),
             ...(field.max === undefined ? {} : { maximum: field.max }),
             ...(field.step === undefined ? {} : { step: field.step }),
@@ -647,7 +654,7 @@ function projectLeafField(
             operation: vecOp(0),
           },
           {
-            id: secondId, label: `${field.label} ${field.prefixes[1]}`, control: "number", value: tuple[1],
+            id: secondId, label: `${fieldLabel} ${prefix1}`, control: "number", value: tuple[1],
             ...(field.min === undefined ? {} : { minimum: field.min }),
             ...(field.max === undefined ? {} : { maximum: field.max }),
             ...(field.step === undefined ? {} : { step: field.step }),
@@ -655,7 +662,7 @@ function projectLeafField(
             operation: vecOp(1),
           },
         ],
-        pair: { label: field.label, fields: [firstId, secondId], prefixes: field.prefixes },
+        pair: { label: fieldLabel, fields: [firstId, secondId], prefixes: [prefix0, prefix1] },
       };
     }
   }
@@ -664,6 +671,7 @@ function projectLeafField(
 export function projectSchemaForm<S extends SdkSchemaShape>(
   schema: S,
   raw: Readonly<Record<string, unknown>>,
+  resolveLabel: SdkLabelResolver = (label) => resolveLocalizedLabel(label, undefined),
 ): NleInspectorFormDraft | undefined {
   const values = readSchemaValues(schema, raw) as Record<string, unknown>;
   const fields: NleInspectorFieldDraft[] = [];
@@ -683,7 +691,7 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
         if (groupFieldIds.length > 0) {
           groups.push({
             id: fieldId,
-            label: field.label,
+            label: resolveLabel(field.label),
             fields: groupFieldIds,
             ...(field.collapsed === true ? { collapsed: true as const } : {}),
           });
@@ -692,7 +700,7 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
         const rows = (value as readonly Record<string, unknown>[]) ?? [];
         collections.push({
           id: fieldId,
-          label: field.label,
+          label: resolveLabel(field.label),
           display: "disclosures",
           listEdits: {
             operation: edit => ({ kind: "list", path, edit } satisfies SdkOp),
@@ -706,12 +714,12 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
                 const activeKind = String(record.kind ?? itemField.default);
                 rowFields.push({
                   id: `${fieldId}.${rowId}.${itemKey}.kind`,
-                  label: itemField.label,
+                  label: resolveLabel(itemField.label),
                   control: "select",
                   value: activeKind,
                   options: Object.entries(itemField.options).map(([variantKey, branch]) => ({
                     value: variantKey,
-                    label: branch.label,
+                    label: resolveLabel(branch.label),
                     ...(branch.icon === undefined ? {} : { icon: branch.icon }),
                   })),
                   ...(itemField.display === undefined ? {} : { display: itemField.display }),
@@ -725,6 +733,7 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
                       branchField,
                       record[branchKey],
                       path,
+                      resolveLabel,
                       { rowId, fieldKey: itemKey, branchField: branchKey },
                       `${fieldId}.${rowId}.${itemKey}.${branchKey}`,
                     );
@@ -737,6 +746,7 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
                   itemField,
                   row[itemKey],
                   path,
+                  resolveLabel,
                   { rowId, fieldKey: itemKey },
                   `${fieldId}.${rowId}.${itemKey}`,
                 );
@@ -751,12 +761,12 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
         const activeKind = String(record.kind);
         fields.push({
           id: `${fieldId}.kind`,
-          label: field.label,
+          label: resolveLabel(field.label),
           control: "select",
           value: activeKind,
           options: Object.entries(field.options).map(([variantKey, branch]) => ({
             value: variantKey,
-            label: branch.label,
+            label: resolveLabel(branch.label),
             ...(branch.icon === undefined ? {} : { icon: branch.icon }),
           })),
           ...(field.display === undefined ? {} : { display: field.display }),
@@ -770,13 +780,14 @@ export function projectSchemaForm<S extends SdkSchemaShape>(
               branchField,
               record[branchKey],
               [...path, branchKey],
+              resolveLabel,
             );
             fields.push(...projected.fields);
             if (projected.pair !== undefined) pairs.push(projected.pair);
           }
         }
       } else {
-        const projected = projectLeafField(fieldId, field, value, path);
+        const projected = projectLeafField(fieldId, field, value, path, resolveLabel);
         fields.push(...projected.fields);
         if (projected.pair !== undefined) pairs.push(projected.pair);
       }
@@ -997,7 +1008,7 @@ export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
 
   const toMediaInput = (slot: string, field: SdkAssetField): NleComponentMediaInput => ({
     slot,
-    label: field.label,
+    label: resolveLocalizedLabel(field.label, undefined),
     required: field.required ?? false,
     ...(field.picture === undefined && field.audio === undefined
       ? { picture: "any" as const }

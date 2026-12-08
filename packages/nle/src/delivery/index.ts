@@ -12,10 +12,6 @@ export {
   type PlanNleRenderSegmentsOptions,
 } from "./segment-plan.js";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { concatLocalVideoSegments, muxLocalVideo, renderAudioProgramLocally, type LocalMediaToolchainOptions } from "@hypit/render-local/media";
 import type { AudioProgram } from "@hypit/picture-program/audio";
 import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest, type HtmlVisual } from "@hypit/picture-program";
 import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
@@ -29,17 +25,16 @@ import { createProjectFontResolver } from "./project-fonts.js";
 import { createProjectLutResolver } from "./project-lut.js";
 export { assertNleTextFragment, assertNleTextTypography, nleTextFragment, readNleTextFontSource } from "./text.js";
 export type { NleTextNode, NleTextTypography, ResolveNleTextFont } from "./text.js";
-import { nleRenderContributionKind, type NleRenderContribution } from "./render-contribution.js";
-export { nleRenderContributionKind } from "./render-contribution.js";
+import { isNleComponentScene, nleRenderContributionKind, type NleRenderContribution } from "./render-contribution.js";
+export { isNleComponentScene, nleRenderContributionKind } from "./render-contribution.js";
 export type {
-  NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentVisual,
-  NlePictureEffect, NlePictureProcessEffect, NlePictureReconstructionContext, NlePictureTemporalEffect,
-  NleProcessRenderContext, NleRenderContribution,
+  NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentScene, NleComponentSceneLayer, NleComponentVisual,
+  NlePictureCanvasEffect, NlePictureMediaInput, NlePictureMediaInputTiming, NlePictureProcessEffect,
+  NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
+  NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution,
   NleRenderValue, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
-  type HtmlRenderSegmentArtifact,
-  type HtmlRenderSegmentStore,
   type HtmlVideoCapabilities,
   type HtmlVideoDeliveryPlan,
   type HtmlVideoDeliveryProfile,
@@ -198,7 +193,8 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   }, resolveFont, resolveLut, files, input.cache, resolvePackageResource);
   const intrinsic = components.flatMap(({ track, item }) => {
     const { value: { picture }, dependencies } = files.capture(() => resolveComponentPicture(project, track, item, resolver));
-    return picture.region === "intrinsic" && !isHtmlCanvasVisual(picture.visual) && !isHtmlShaderVisual(picture.visual)
+    return picture.region === "intrinsic" && !isNleComponentScene(picture.visual)
+      && !isHtmlCanvasVisual(picture.visual) && !isHtmlShaderVisual(picture.visual)
       ? [{ id: item.id, visual: picture.visual, dependencies }] : [];
   });
   if (intrinsic.length === 0) return resolver;
@@ -240,14 +236,16 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const resolver = await prepareRenderResolver(input, files, project, Object.values(item.media ?? {}), [{ composition, track, item }]);
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
-  const occurrence = program.occurrences[item.id]!;
-  const isStaticVisual = occurrence.content.kind === "visual"
+  const occurrence = program.occurrences[item.id];
+  const isStaticVisual = occurrence !== undefined
+    && occurrence.content.kind === "visual"
     && !isHtmlCanvasVisual(occurrence.content.visual)
     && !isHtmlShaderVisual(occurrence.content.visual)
-    && occurrence.content.visual.setup === undefined;
+    && occurrence.content.visual.setup === undefined
+    && Object.keys(program.occurrences).length === 1;
   return {
     region: program.pictureDomain!.region,
-    constant: occurrence.picture?.kind === "constant" && isStaticVisual,
+    constant: occurrence?.picture?.kind === "constant" && isStaticVisual,
     compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
@@ -425,24 +423,12 @@ type Action = {
 class ProjectNleDeliveryService implements NleDeliveryService {
   readonly #host: ProjectHost;
   readonly #executor: HtmlVideoExecutor;
-  readonly #segmentStore: HtmlRenderSegmentStore | undefined;
-  readonly #segmentScope: string | undefined;
-  readonly #mediaTools: LocalMediaToolchainOptions | undefined;
   readonly #actions = new Map<string, Action>();
   #closed = false;
 
-  constructor(
-    host: ProjectHost,
-    executor: HtmlVideoExecutor,
-    segmentStore?: HtmlRenderSegmentStore,
-    segmentScope?: string,
-    mediaTools?: LocalMediaToolchainOptions,
-  ) {
+  constructor(host: ProjectHost, executor: HtmlVideoExecutor) {
     this.#host = host;
     this.#executor = executor;
-    this.#segmentStore = segmentStore;
-    this.#segmentScope = segmentScope;
-    this.#mediaTools = mediaTools;
   }
 
   observeCapabilities(): Promise<HtmlVideoCapabilities> {
@@ -521,8 +507,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
         this.#executor.validateAudio?.bind(this.#executor),
       );
       action.abort.signal.throwIfAborted();
-      const smartResult = await this.#tryPartialSmartExport(action, request, compilation, plan, destination);
-      const result = smartResult ?? await execution.execute(plan, {
+      const result = await execution.execute(plan, {
         destination,
         signal: action.abort.signal,
         onProgress: progress => {
@@ -539,232 +524,11 @@ class ProjectNleDeliveryService implements NleDeliveryService {
           diagnostic: error instanceof Error ? error.message : String(error) });
     }
   }
-
-  /**
-   * Partial Smart Export: checks SegmentDiskStore per cut-aligned segment, reuses every hit
-   * with zero re-encoding, renders only missing segments (persisting them back atomically),
-   * stream-copy concatenates all segments, and muxes audio.
-   */
-  async #tryPartialSmartExport(
-    action: Action,
-    request: NleDeliveryRequest,
-    compilation: PreparedNleCompilation,
-    plan: HtmlVideoDeliveryPlan,
-    destination: string,
-  ): Promise<HtmlVideoExecutionResult | undefined> {
-    if (this.#segmentStore === undefined || this.#segmentScope === undefined) return undefined;
-    if (plan.range !== undefined) return undefined;
-    const pic = request.profile.picture;
-    const segmentPlan = compilation.planSegments({
-      frameRate: pic.frameRate,
-      canvas: { width: pic.width, height: pic.height, background: pic.background },
-      quality: pic.quality,
-    });
-    if (segmentPlan.segments.length === 0) return undefined;
-
-    const handle = action.observation.handle;
-    const preChecked: { readonly seg: typeof segmentPlan.segments[number]; hit: HtmlRenderSegmentArtifact | undefined }[] =
-      segmentPlan.segments.map(seg => ({ seg, hit: undefined }));
-
-    // Bounded disk lookup (concurrency = 16) for cacheable (non-light) segments only.
-    const lookupCandidates = preChecked.filter(entry => entry.seg.kind !== "light");
-    const lookupConcurrency = Math.min(16, lookupCandidates.length);
-    let lookupCursor = 0;
-    await Promise.all(Array.from({ length: lookupConcurrency }, async () => {
-      while (!action.abort.signal.aborted) {
-        const entry = lookupCandidates[lookupCursor++];
-        if (entry === undefined) break;
-        const hit = await this.#segmentStore!.lookup(this.#segmentScope!, entry.seg.signature);
-        if (
-          hit !== undefined
-          && hit.width === pic.width
-          && hit.height === pic.height
-          && hit.frameCount === entry.seg.frameCount
-          && hit.frameRate.numerator === pic.frameRate.numerator
-          && hit.frameRate.denominator === pic.frameRate.denominator
-          && hit.quality === pic.quality
-        ) {
-          entry.hit = hit;
-        }
-      }
-    }));
-    action.abort.signal.throwIfAborted();
-
-    const hitFrames = preChecked.reduce((sum, entry) => sum + (entry.hit === undefined ? 0 : entry.seg.frameCount), 0);
-    // Industry-standard fast path: when zero cached segments hit (e.g. a 1-hour plain video or fresh project),
-    // fall back to single-pass continuous delivery (1 encoder, 0 concat, 0 preview cache writes, Electron eligible).
-    if (hitFrames === 0) return undefined;
-    // If the caller explicitly requested Electron zero-copy delivery and segments still need rendering,
-    // let Electron render the full timeline continuously.
-    if (request.renderer === "electron" && hitFrames < segmentPlan.totalFrames) {
-      return undefined;
-    }
-
-    const endExport = this.#segmentStore.beginExport?.();
-    const workDir = await mkdtemp(join(tmpdir(), "hypit-smart-export-"));
-    const artifacts: HtmlRenderSegmentArtifact[] = [];
-    let completedFrames = 0;
-    let runIndex = 0;
-
-    try {
-      for (let i = 0; i < preChecked.length; i += 1) {
-        action.abort.signal.throwIfAborted();
-        const entry = preChecked[i]!;
-        if (entry.hit !== undefined) {
-          artifacts.push(entry.hit);
-          completedFrames += entry.seg.frameCount;
-          this.#publish(action, {
-            handle,
-            state: "running",
-            progress: { phase: "visual", attempt: "initial", completedFrames, totalFrames: segmentPlan.totalFrames },
-          });
-          continue;
-        }
-
-        // Missing `heavy` segment: render into the shared segment store so subsequent exports reuse it too.
-        if (entry.seg.kind === "heavy") {
-          const seg = entry.seg;
-          const frames = Array.from({ length: seg.frameCount }, (_, idx) => seg.startFrame + idx);
-          const rendered = await this.#segmentStore.renderImmediate({
-            scope: this.#segmentScope,
-            signature: seg.signature,
-            kind: "video",
-            width: pic.width,
-            height: pic.height,
-            frameCount: seg.frameCount,
-            frameRate: pic.frameRate,
-            quality: pic.quality,
-            spanKey: seg.spanKey,
-            compileProgram: async signal => {
-              signal.throwIfAborted();
-              return compilation.compilePicture({
-                frameRate: pic.frameRate,
-                frames,
-                canvas: { width: pic.width, height: pic.height, background: pic.background },
-              });
-            },
-          }, action.abort.signal);
-          artifacts.push(rendered);
-          completedFrames += seg.frameCount;
-          this.#publish(action, {
-            handle,
-            state: "running",
-            progress: { phase: "visual", attempt: "initial", completedFrames, totalFrames: segmentPlan.totalFrames },
-          });
-          continue;
-        }
-
-        // Missing `light` / `still` span(s): coalesce adjacent non-heavy misses into ONE contiguous run and render
-        // straight to an ephemeral file in `workDir` — never fragmenting long plain videos or polluting the 4GB cache.
-        const runStart = entry.seg.startFrame;
-        let runEnd = entry.seg.endFrameExclusive;
-        let runAllStill = entry.seg.kind === "still";
-        while (i + 1 < preChecked.length && preChecked[i + 1]!.hit === undefined && preChecked[i + 1]!.seg.kind !== "heavy") {
-          i += 1;
-          runEnd = preChecked[i]!.seg.endFrameExclusive;
-          if (preChecked[i]!.seg.kind !== "still") runAllStill = false;
-        }
-        const runFrameCount = runEnd - runStart;
-        const baseCompleted = completedFrames;
-        const runPath = join(workDir, `run-${runIndex++}.mp4`);
-        const runJob = {
-          scope: this.#segmentScope,
-          signature: `ephemeral-${runStart}-${runEnd}`,
-          kind: (runAllStill ? "still" : "video") as "still" | "video",
-          width: pic.width,
-          height: pic.height,
-          frameCount: runFrameCount,
-          frameRate: pic.frameRate,
-          quality: pic.quality,
-          compileProgram: async (signal: AbortSignal) => {
-            signal.throwIfAborted();
-            const frames = Array.from({ length: runFrameCount }, (_, idx) => runStart + idx);
-            return compilation.compilePicture({
-              frameRate: pic.frameRate,
-              frames,
-              canvas: { width: pic.width, height: pic.height, background: pic.background },
-            });
-          },
-        };
-        let lastProgressAt = 0;
-        const rendered = this.#segmentStore.renderToFile !== undefined
-          ? await this.#segmentStore.renderToFile(runJob, runPath, {
-            signal: action.abort.signal,
-            onProgress: (doneInRun) => {
-              const now = performance.now();
-              if (doneInRun < runFrameCount && now - lastProgressAt < 200) return;
-              lastProgressAt = now;
-              this.#publish(action, {
-                handle,
-                state: "running",
-                progress: {
-                  phase: "visual",
-                  attempt: "initial",
-                  completedFrames: baseCompleted + doneInRun,
-                  totalFrames: segmentPlan.totalFrames,
-                },
-              });
-            },
-          })
-          : await this.#segmentStore.renderImmediate(runJob, action.abort.signal);
-        artifacts.push(rendered);
-        completedFrames = baseCompleted + runFrameCount;
-        this.#publish(action, {
-          handle,
-          state: "running",
-          progress: { phase: "visual", attempt: "initial", completedFrames, totalFrames: segmentPlan.totalFrames },
-        });
-      }
-
-      action.abort.signal.throwIfAborted();
-      const visualPath = plan.audio === undefined ? destination : join(workDir, "visual.mp4");
-      const visualResource = await concatLocalVideoSegments({
-        segments: artifacts.map(a => a.resource.address),
-        destination: visualPath,
-        ...(this.#mediaTools?.ffmpegPath === undefined ? {} : { ffmpegPath: this.#mediaTools.ffmpegPath }),
-        signal: action.abort.signal,
-      });
-      let finalResource = visualResource;
-      if (plan.audio !== undefined) {
-        this.#publish(action, { handle, state: "running", progress: { phase: "audio" } });
-        const audio = await renderAudioProgramLocally({
-          program: plan.audio,
-          destination: join(workDir, "audio.wav"),
-          ...(this.#mediaTools?.ffmpegPath === undefined ? {} : { ffmpegPath: this.#mediaTools.ffmpegPath }),
-          signal: action.abort.signal,
-        });
-        this.#publish(action, { handle, state: "running", progress: { phase: "mux" } });
-        finalResource = await muxLocalVideo({
-          visual: { resource: visualResource, width: pic.width, height: pic.height, frameCount: segmentPlan.totalFrames, frameRate: pic.frameRate },
-          audio,
-          destination,
-          ...(this.#mediaTools?.ffmpegPath === undefined ? {} : { ffmpegPath: this.#mediaTools.ffmpegPath }),
-          signal: action.abort.signal,
-        });
-      }
-      const reportedArtifact = artifacts.find(a => a.encoder !== undefined);
-      return {
-        resource: finalResource,
-        execution: {
-          renderer: request.renderer ?? "chromium",
-          capture: "raw-rgba",
-          encoder: reportedArtifact?.encoder ?? "libx264",
-          hardwareEncoder: reportedArtifact?.hardwareEncoder ?? false,
-        },
-      };
-    } finally {
-      await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
-      endExport?.();
-    }
-  }
 }
 
 export function openNleDeliveryService(input: {
   readonly host: ProjectHost;
   readonly executor: HtmlVideoExecutor;
-  readonly segmentStore?: HtmlRenderSegmentStore;
-  readonly segmentScope?: string;
-  readonly mediaTools?: LocalMediaToolchainOptions;
 }): NleDeliveryService {
-  return new ProjectNleDeliveryService(input.host, input.executor, input.segmentStore, input.segmentScope, input.mediaTools);
+  return new ProjectNleDeliveryService(input.host, input.executor);
 }

@@ -1,5 +1,6 @@
 import type { AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
+  HtmlCanvasVisual,
   HtmlContentVisual,
   HtmlPictureBlendMode,
   HtmlPictureReconstruction,
@@ -7,7 +8,7 @@ import type {
   HtmlPictureSpatialProgram,
   HtmlPictureTemporalProgram,
   HtmlRgbTransfer,
-  HtmlVisual,
+  HtmlVisualDependency,
 } from "@hypit/picture-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type { NlePictureRect } from "../../index.js";
@@ -98,12 +99,17 @@ export type PictureNode =
       readonly inputs: Readonly<Record<string, PictureNodeId>>;
       readonly shader: HtmlPictureShaderProgram;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly spatialDomain?: LocalSpatialDomain;
+      readonly sourceOccurrence?: string;
+      readonly dependencies?: readonly HtmlVisualDependency[];
     }
   | {
-      readonly kind: "apply";
-      readonly visual: HtmlVisual;
+      readonly kind: "canvas";
+      readonly visual: HtmlCanvasVisual;
       readonly inputs: Readonly<Record<string, PictureNodeId>>;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly spatialDomain?: LocalSpatialDomain;
+      readonly sourceOccurrence?: string;
     };
 
 export type NlePicturePlacementPart = {

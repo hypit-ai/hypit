@@ -1,25 +1,25 @@
-import { defineProcess, p } from "@hypit/nle/sdk";
+import { defineProcess, msg, p } from "@hypit/nle/sdk";
 
 const easingField = p.select({
-  label: "缓动",
+  label: msg("common.easing", "Easing"),
   default: "ease-out",
   options: [
-    { value: "linear", label: "线性" },
-    { value: "ease-in", label: "缓入" },
-    { value: "ease-out", label: "缓出" },
-    { value: "ease-in-out", label: "缓入缓出" },
+    { value: "linear", label: msg("common.easing.linear", "Linear") },
+    { value: "ease-in", label: msg("common.easing.easeIn", "Ease in") },
+    { value: "ease-out", label: msg("common.easing.easeOut", "Ease out") },
+    { value: "ease-in-out", label: msg("common.easing.easeInOut", "Ease in-out") },
   ],
 });
 
 const directionField = p.select({
-  label: "方向",
+  label: msg("common.direction", "Direction"),
   default: "right",
   display: "segments",
   options: [
-    { value: "right", label: "向右", icon: "arrow-right" },
-    { value: "left", label: "向左", icon: "arrow-left" },
-    { value: "down", label: "向下", icon: "arrow-down" },
-    { value: "up", label: "向上", icon: "arrow-up" },
+    { value: "right", label: msg("common.direction.right", "Right"), icon: "arrow-right" },
+    { value: "left", label: msg("common.direction.left", "Left"), icon: "arrow-left" },
+    { value: "down", label: msg("common.direction.down", "Down"), icon: "arrow-down" },
+    { value: "up", label: msg("common.direction.up", "Up"), icon: "arrow-up" },
   ],
 });
 
@@ -49,16 +49,16 @@ const progressAt = frame => duration > 0
 
 export const fadeAnimation = defineProcess({
   id: "fade",
-  title: "淡变",
+  title: msg("anim.fade.title", "Fade"),
   category: "animation",
   props: {
-    from: p.number({ label: "起点", default: 0, min: 0, max: 100, step: 1, unit: "%", slider: true }),
-    to: p.number({ label: "终点", default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    from: p.number({ label: msg("common.from", "Start"), default: 0, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    to: p.number({ label: msg("common.to", "End"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
     easing: easingField,
   },
   presets: [
-    { id: "fade-in", title: "淡入", subcategory: "entrance", timing: edgeTiming("start"), props: { from: 0, to: 100, easing: "ease-out" } },
-    { id: "fade-out", title: "淡出", subcategory: "exit", timing: edgeTiming("end"), props: { from: 100, to: 0, easing: "ease-in" } },
+    { id: "fade-in", title: msg("anim.fade.preset.in", "Fade in"), subcategory: "entrance", timing: edgeTiming("start"), props: { from: 0, to: 100, easing: "ease-out" } },
+    { id: "fade-out", title: msg("anim.fade.preset.out", "Fade out"), subcategory: "exit", timing: edgeTiming("end"), props: { from: 100, to: 0, easing: "ease-in" } },
   ],
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
@@ -75,16 +75,16 @@ return frame => {
 
 export const slideAnimation = defineProcess({
   id: "slide",
-  title: "滑动",
+  title: msg("anim.slide.title", "Slide"),
   category: "animation",
   props: {
-    from: p.vec2({ label: "起点偏移", default: [-120, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-    to: p.vec2({ label: "终点偏移", default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    from: p.vec2({ label: msg("anim.slide.fromOffset", "Start offset"), default: [-120, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    to: p.vec2({ label: msg("anim.slide.toOffset", "End offset"), default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
     easing: easingField,
   },
   presets: [
-    { id: "slide-in", title: "滑入", subcategory: "entrance", timing: edgeTiming("start"), props: { from: [-120, 0], to: [0, 0], easing: "ease-out" } },
-    { id: "slide-out", title: "滑出", subcategory: "exit", timing: edgeTiming("end"), props: { from: [0, 0], to: [120, 0], easing: "ease-in" } },
+    { id: "slide-in", title: msg("anim.slide.preset.in", "Slide in"), subcategory: "entrance", timing: edgeTiming("start"), props: { from: [-120, 0], to: [0, 0], easing: "ease-out" } },
+    { id: "slide-out", title: msg("anim.slide.preset.out", "Slide out"), subcategory: "exit", timing: edgeTiming("end"), props: { from: [0, 0], to: [120, 0], easing: "ease-in" } },
   ],
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
@@ -103,16 +103,16 @@ return frame => {
 
 export const scaleAnimation = defineProcess({
   id: "scale",
-  title: "缩放",
+  title: msg("anim.scale.title", "Scale"),
   category: "animation",
   props: {
-    from: p.number({ label: "起点", default: 70, min: 0, max: 400, step: 1, unit: "%", slider: true }),
-    to: p.number({ label: "终点", default: 100, min: 0, max: 400, step: 1, unit: "%", slider: true }),
+    from: p.number({ label: msg("common.from", "Start"), default: 70, min: 0, max: 400, step: 1, unit: "%", slider: true }),
+    to: p.number({ label: msg("common.to", "End"), default: 100, min: 0, max: 400, step: 1, unit: "%", slider: true }),
     easing: easingField,
   },
   presets: [
-    { id: "scale-in", title: "缩放入场", subcategory: "entrance", timing: edgeTiming("start"), props: { from: 70, to: 100, easing: "ease-out" } },
-    { id: "scale-out", title: "缩放出场", subcategory: "exit", timing: edgeTiming("end"), props: { from: 100, to: 70, easing: "ease-in" } },
+    { id: "scale-in", title: msg("anim.scale.preset.in", "Scale in"), subcategory: "entrance", timing: edgeTiming("start"), props: { from: 70, to: 100, easing: "ease-out" } },
+    { id: "scale-out", title: msg("anim.scale.preset.out", "Scale out"), subcategory: "exit", timing: edgeTiming("end"), props: { from: 100, to: 70, easing: "ease-in" } },
   ],
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
@@ -132,17 +132,17 @@ return frame => {
 
 export const wipeAnimation = defineProcess({
   id: "wipe",
-  title: "擦拭",
+  title: msg("anim.wipe.title", "Wipe"),
   category: "animation",
   props: {
     direction: directionField,
-    from: p.number({ label: "起点", default: 0, min: 0, max: 100, step: 1, unit: "%", slider: true }),
-    to: p.number({ label: "终点", default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    from: p.number({ label: msg("common.from", "Start"), default: 0, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    to: p.number({ label: msg("common.to", "End"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
     easing: easingField,
   },
   presets: [
-    { id: "wipe-in", title: "擦入", subcategory: "entrance", timing: edgeTiming("start", halfSecond), props: { direction: "right", from: 0, to: 100, easing: "ease-out" } },
-    { id: "wipe-out", title: "擦出", subcategory: "exit", timing: edgeTiming("end", halfSecond), props: { direction: "right", from: 100, to: 0, easing: "ease-in" } },
+    { id: "wipe-in", title: msg("anim.wipe.preset.in", "Wipe in"), subcategory: "entrance", timing: edgeTiming("start", halfSecond), props: { direction: "right", from: 0, to: 100, easing: "ease-out" } },
+    { id: "wipe-out", title: msg("anim.wipe.preset.out", "Wipe out"), subcategory: "exit", timing: edgeTiming("end", halfSecond), props: { direction: "right", from: 100, to: 0, easing: "ease-in" } },
   ],
   render: ({ props, controlDuration }) => ({
     controls: ["control"],
@@ -163,16 +163,16 @@ return frame => {
 
 export const motionPathAnimation = defineProcess({
   id: "motion-path",
-  title: "运动轨迹",
+  title: msg("anim.motionPath.title", "Motion Path"),
   category: "animation",
   subcategory: "entrance",
   timing: edgeTiming("start", oneSecond),
   props: {
-    from: p.vec2({ label: "起点", default: [-240, 80], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-    c1: p.vec2({ label: "控制点 1", default: [-180, -160], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-    c2: p.vec2({ label: "控制点 2", default: [-40, -120], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-    to: p.vec2({ label: "终点", default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-    orientToPath: p.boolean({ label: "沿轨迹切线转向", default: false }),
+    from: p.vec2({ label: msg("common.from", "Start"), default: [-240, 80], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    c1: p.vec2({ label: msg("anim.motionPath.c1", "Control point 1"), default: [-180, -160], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    c2: p.vec2({ label: msg("anim.motionPath.c2", "Control point 2"), default: [-40, -120], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    to: p.vec2({ label: msg("common.to", "End"), default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+    orientToPath: p.boolean({ label: msg("anim.motionPath.orientToPath", "Orient along path"), default: false }),
     easing: easingField,
   },
   render: ({ props, controlDuration }) => ({
@@ -197,35 +197,35 @@ return frame => {
 
 export const perspectiveFlightAnimation = defineProcess({
   id: "perspective-flight",
-  title: "透视飞入",
+  title: msg("anim.perspectiveFlight.title", "Perspective Fly-In"),
   category: "animation",
   subcategory: "entrance",
   timing: edgeTiming("start", oneSecond),
   props: {
-    perspective: p.number({ label: "透视距离", default: 1200, min: 100, max: 8000, step: 10, unit: "px" }),
-    origin: p.vec2({ label: "透视中心", default: [50, 50], prefixes: ["X", "Y"], min: 0, max: 100, step: 1, unit: "%" }),
+    perspective: p.number({ label: msg("anim.perspectiveFlight.perspective", "Perspective"), default: 1200, min: 100, max: 8000, step: 10, unit: "px" }),
+    origin: p.vec2({ label: msg("anim.perspectiveFlight.origin", "Vanishing point"), default: [50, 50], prefixes: ["X", "Y"], min: 0, max: 100, step: 1, unit: "%" }),
     easing: easingField,
     from: p.group({
-      label: "起始姿态",
+      label: msg("anim.perspectiveFlight.fromPose", "Start pose"),
       fields: {
-        offset: p.vec2({ label: "平面位移", default: [-160, 60], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-        z: p.number({ label: "纵深位移", default: -900, min: -4096, max: 4096, step: 10, unit: "px" }),
-        rotateX: p.number({ label: "X 轴倾斜", default: -15, min: -360, max: 360, step: 1, unit: "°" }),
-        rotateY: p.number({ label: "Y 轴倾斜", default: 65, min: -360, max: 360, step: 1, unit: "°" }),
-        rotateZ: p.number({ label: "平面旋转", default: -12, min: -360, max: 360, step: 1, unit: "°" }),
-        scale: p.number({ label: "缩放", default: 100, min: 0, max: 400, step: 1, unit: "%" }),
+        offset: p.vec2({ label: msg("anim.perspectiveFlight.offsetXY", "2D offset"), default: [-160, 60], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+        z: p.number({ label: msg("anim.perspectiveFlight.z", "Depth (Z)"), default: -900, min: -4096, max: 4096, step: 10, unit: "px" }),
+        rotateX: p.number({ label: msg("anim.perspectiveFlight.rotateX", "Rotate X"), default: -15, min: -360, max: 360, step: 1, unit: "°" }),
+        rotateY: p.number({ label: msg("anim.perspectiveFlight.rotateY", "Rotate Y"), default: 65, min: -360, max: 360, step: 1, unit: "°" }),
+        rotateZ: p.number({ label: msg("anim.perspectiveFlight.rotateZ", "Rotate Z"), default: -12, min: -360, max: 360, step: 1, unit: "°" }),
+        scale: p.number({ label: msg("common.scale", "Scale"), default: 100, min: 0, max: 400, step: 1, unit: "%" }),
       },
     }),
     to: p.group({
-      label: "终点姿态",
+      label: msg("anim.perspectiveFlight.toPose", "End pose"),
       collapsed: true,
       fields: {
-        offset: p.vec2({ label: "平面位移", default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
-        z: p.number({ label: "纵深位移", default: 0, min: -4096, max: 4096, step: 10, unit: "px" }),
-        rotateX: p.number({ label: "X 轴倾斜", default: 0, min: -360, max: 360, step: 1, unit: "°" }),
-        rotateY: p.number({ label: "Y 轴倾斜", default: 0, min: -360, max: 360, step: 1, unit: "°" }),
-        rotateZ: p.number({ label: "平面旋转", default: 0, min: -360, max: 360, step: 1, unit: "°" }),
-        scale: p.number({ label: "缩放", default: 100, min: 0, max: 400, step: 1, unit: "%" }),
+        offset: p.vec2({ label: msg("anim.perspectiveFlight.offsetXY", "2D offset"), default: [0, 0], prefixes: ["X", "Y"], min: -4096, max: 4096, step: 1, unit: "px" }),
+        z: p.number({ label: msg("anim.perspectiveFlight.z", "Depth (Z)"), default: 0, min: -4096, max: 4096, step: 10, unit: "px" }),
+        rotateX: p.number({ label: msg("anim.perspectiveFlight.rotateX", "Rotate X"), default: 0, min: -360, max: 360, step: 1, unit: "°" }),
+        rotateY: p.number({ label: msg("anim.perspectiveFlight.rotateY", "Rotate Y"), default: 0, min: -360, max: 360, step: 1, unit: "°" }),
+        rotateZ: p.number({ label: msg("anim.perspectiveFlight.rotateZ", "Rotate Z"), default: 0, min: -360, max: 360, step: 1, unit: "°" }),
+        scale: p.number({ label: msg("common.scale", "Scale"), default: 100, min: 0, max: 400, step: 1, unit: "%" }),
       },
     }),
   },

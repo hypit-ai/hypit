@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import {
   defaultProjectWorkspaceMode,
+  parseLocalePreference,
   type ProjectHost,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
@@ -145,7 +146,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     defaultProjectsDir: "",
     preferredPort: defaultApplicationPort,
     theme: "system",
-    locale: "zh-CN",
+    locale: "system",
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
@@ -166,7 +167,8 @@ function createMemoryStateStore(): ApplicationStateStore {
   return {
     settings: () => ({ ...currentSettings }),
     async updateSettings(patch) {
-      currentSettings = { ...currentSettings, ...patch };
+      const nextLocale = patch.locale === undefined ? currentSettings.locale : (parseLocalePreference(patch.locale) ?? currentSettings.locale);
+      currentSettings = { ...currentSettings, ...patch, locale: nextLocale };
       return { ...currentSettings };
     },
     listProjects: () => [...projects.values()].map(listed),

@@ -1,4 +1,4 @@
-import { readProjectFontSource } from "@hypit/project";
+import { negotiateLocale, readProjectFontSource } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
@@ -46,7 +46,7 @@ import type {
 
 export const nleInspectorPresentationContributionKind = "hypit.nle-inspector-presentation";
 
-type NleInspectorText = (key: string, fallback: string) => string;
+export type NleInspectorText = ((key: string, fallback: string) => string) & { readonly locale?: string };
 export type NleInspectorPackageMessage = (packageName: string, locale: string | undefined, key: string, fallback: string) => string;
 
 export type NleInspectorComponentPresentation = {
@@ -134,37 +134,101 @@ const inspectorMessages = {
   "zh-CN": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "源取样时间",
     "placement": "画面布局", "width": "宽度", "height": "高度", "rotation": "旋转", "anchorX": "锚点 X", "anchorY": "锚点 Y",
-    "mirrored": "镜像", "mirrored.value": "已镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
+    "mirrored": "镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
     "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "正片叠底", "blend.screen": "滤色", "blend.overlay": "叠加", "blend.darken": "变暗",
     "blend.lighten": "变亮", "blend.add": "线性减淡 (相加)", "blend.difference": "差值", "blend.soft-light": "柔光",
     "blend.hard-light": "强光", "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧",
   },
+  "zh-TW": {
+    "frame": "定格", "frame.asset": "素材", "frame.sample": "來源取樣時間",
+    "placement": "畫面版面", "width": "寬度", "height": "高度", "rotation": "旋轉", "anchorX": "錨點 X", "anchorY": "錨點 Y",
+    "mirrored": "鏡像", "fit": "適配方式", "fit.fill": "拉伸填滿", "fit.contain": "等比適應",
+    "fit.cover": "等比鋪滿", "contentX": "內容水平對齊", "contentY": "內容垂直對齊", "opacity": "不透明度", "blend": "混合模式",
+    "blend.normal": "正常", "blend.multiply": "色彩增值", "blend.screen": "濾色", "blend.overlay": "覆蓋", "blend.darken": "變暗",
+    "blend.lighten": "變亮", "blend.add": "線性加亮 (相加)", "blend.difference": "差異化", "blend.soft-light": "柔光",
+    "blend.hard-light": "強光", "crop": "裁切", "crop.left": "左側", "crop.top": "上側", "crop.right": "右側", "crop.bottom": "下側",
+  },
   en: {
     "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
     "placement": "Placement", "width": "Width", "height": "Height", "rotation": "Rotation", "anchorX": "Anchor X", "anchorY": "Anchor Y",
-    "mirrored": "Mirror", "mirrored.value": "Mirrored", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
+    "mirrored": "Mirror", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
     "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
     "opacity": "Opacity", "blend": "Blend mode", "blend.normal": "Normal", "blend.multiply": "Multiply", "blend.screen": "Screen",
     "blend.overlay": "Overlay", "blend.darken": "Darken", "blend.lighten": "Lighten", "blend.add": "Linear dodge (add)",
     "blend.difference": "Difference", "blend.soft-light": "Soft light", "blend.hard-light": "Hard light", "crop": "Crop",
     "crop.left": "Left", "crop.top": "Top", "crop.right": "Right", "crop.bottom": "Bottom",
   },
+  ja: {
+    "frame": "フリーズフレーム", "frame.asset": "メディア", "frame.sample": "ソースサンプル時間",
+    "placement": "配置", "width": "幅", "height": "高さ", "rotation": "回転", "anchorX": "アンカー X", "anchorY": "アンカー Y",
+    "mirrored": "反転", "fit": "フィット", "fit.fill": "引き伸ばして埋める", "fit.contain": "比率を維持して収める",
+    "fit.cover": "比率を維持して埋める", "contentX": "コンテンツ水平位置", "contentY": "コンテンツ垂直位置",
+    "opacity": "不透明度", "blend": "描画モード", "blend.normal": "通常", "blend.multiply": "乗算", "blend.screen": "スクリーン",
+    "blend.overlay": "オーバーレイ", "blend.darken": "比較 (暗)", "blend.lighten": "比較 (明)", "blend.add": "覆い焼きリニア (加算)",
+    "blend.difference": "差の絶対値", "blend.soft-light": "ソフトライト", "blend.hard-light": "ハードライト", "crop": "クロップ",
+    "crop.left": "左", "crop.top": "上", "crop.right": "右", "crop.bottom": "下",
+  },
+  ko: {
+    "frame": "정지 프레임", "frame.asset": "미디어", "frame.sample": "소스 샘플 시간",
+    "placement": "배치", "width": "너비", "height": "높이", "rotation": "회전", "anchorX": "앵커 X", "anchorY": "앵커 Y",
+    "mirrored": "좌우 반전", "fit": "맞춤", "fit.fill": "늘려서 채우기", "fit.contain": "비율에 맞게 맞추기",
+    "fit.cover": "채우고 자르기", "contentX": "콘텐츠 수평 정렬", "contentY": "콘텐츠 수직 정렬",
+    "opacity": "불투명도", "blend": "블렌드 모드", "blend.normal": "표준", "blend.multiply": "곱하기", "blend.screen": "스크린",
+    "blend.overlay": "오버레이", "blend.darken": "어둡게", "blend.lighten": "밝게", "blend.add": "선형 닷지 (더하기)",
+    "blend.difference": "차이", "blend.soft-light": "소프트 라이트", "blend.hard-light": "하드 라이트", "crop": "자르기",
+    "crop.left": "왼쪽", "crop.top": "위쪽", "crop.right": "오른쪽", "crop.bottom": "아래쪽",
+  },
+  es: {
+    "frame": "Congelar fotograma", "frame.asset": "Medios", "frame.sample": "Tiempo de muestra",
+    "placement": "Posición", "width": "Ancho", "height": "Alto", "rotation": "Rotación", "anchorX": "Ancla X", "anchorY": "Ancla Y",
+    "mirrored": "Reflejar", "fit": "Ajuste", "fit.fill": "Estirar para rellenar", "fit.contain": "Ajustar dentro",
+    "fit.cover": "Rellenar y recortar", "contentX": "Alineación horizontal", "contentY": "Alineación vertical",
+    "opacity": "Opacidad", "blend": "Modo de fusión", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Trama",
+    "blend.overlay": "Superponer", "blend.darken": "Oscurecer", "blend.lighten": "Aclarar", "blend.add": "Sobreexponer lineal (añadir)",
+    "blend.difference": "Diferencia", "blend.soft-light": "Luz suave", "blend.hard-light": "Luz fuerte", "crop": "Recorte",
+    "crop.left": "Izquierda", "crop.top": "Arriba", "crop.right": "Derecha", "crop.bottom": "Abajo",
+  },
+  fr: {
+    "frame": "Arrêt sur image", "frame.asset": "Média", "frame.sample": "Temps d’échantillonnage",
+    "placement": "Placement", "width": "Largeur", "height": "Hauteur", "rotation": "Rotation", "anchorX": "Ancrage X", "anchorY": "Ancrage Y",
+    "mirrored": "Miroir", "fit": "Ajustement", "fit.fill": "Étirer pour remplir", "fit.contain": "Adapter à l’intérieur",
+    "fit.cover": "Remplir et recadrer", "contentX": "Alignement horizontal", "contentY": "Alignement vertical",
+    "opacity": "Opacité", "blend": "Mode de fusion", "blend.normal": "Normal", "blend.multiply": "Produit", "blend.screen": "Superposition",
+    "blend.overlay": "Incrustation", "blend.darken": "Obscurcir", "blend.lighten": "Éclaircir", "blend.add": "Densité linéaire (ajout)",
+    "blend.difference": "Différence", "blend.soft-light": "Lumière tamisée", "blend.hard-light": "Lumière crue", "crop": "Recadrage",
+    "crop.left": "Gauche", "crop.top": "Haut", "crop.right": "Droite", "crop.bottom": "Bas",
+  },
+  de: {
+    "frame": "Standbild", "frame.asset": "Medien", "frame.sample": "Quell-Abtastzeit",
+    "placement": "Platzierung", "width": "Breite", "height": "Höhe", "rotation": "Drehung", "anchorX": "Anker X", "anchorY": "Anker Y",
+    "mirrored": "Spiegeln", "fit": "Anpassung", "fit.fill": "Strecken", "fit.contain": "Einpassen",
+    "fit.cover": "Ausfüllen & beschneiden", "contentX": "Horizontale Ausrichtung", "contentY": "Vertikale Ausrichtung",
+    "opacity": "Deckkraft", "blend": "Mischmodus", "blend.normal": "Normal", "blend.multiply": "Multiplizieren", "blend.screen": "Negativ multiplizieren",
+    "blend.overlay": "Ineinanderkopieren", "blend.darken": "Abdunkeln", "blend.lighten": "Aufhellen", "blend.add": "Linear abwedeln (Addieren)",
+    "blend.difference": "Differenz", "blend.soft-light": "Weiches Licht", "blend.hard-light": "Hartes Licht", "crop": "Zuschnitt",
+    "crop.left": "Links", "crop.top": "Oben", "crop.right": "Rechts", "crop.bottom": "Unten",
+  },
+  pt: {
+    "frame": "Congelar quadro", "frame.asset": "Mídia", "frame.sample": "Tempo de amostra",
+    "placement": "Posicionamento", "width": "Largura", "height": "Altura", "rotation": "Rotação", "anchorX": "Âncora X", "anchorY": "Âncora Y",
+    "mirrored": "Espelhar", "fit": "Ajuste", "fit.fill": "Esticar para preencher", "fit.contain": "Ajustar dentro",
+    "fit.cover": "Preencher e cortar", "contentX": "Alinhamento horizontal", "contentY": "Alinhamento vertical",
+    "opacity": "Opacidade", "blend": "Modo de mesclagem", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Divisão",
+    "blend.overlay": "Sobrepor", "blend.darken": "Escurecer", "blend.lighten": "Clarear", "blend.add": "Subexposição linear (adicionar)",
+    "blend.difference": "Diferença", "blend.soft-light": "Luz indireta", "blend.hard-light": "Luz direta", "crop": "Corte",
+    "crop.left": "Esquerda", "crop.top": "Superior", "crop.right": "Direita", "crop.bottom": "Inferior",
+  },
 } as const;
 type InspectorMessage = keyof typeof inspectorMessages["zh-CN"];
 
-/** NLE-owned Inspector text follows the requested locale; zh-CN is the default dictionary. */
+const inspectorMessageLocales = Object.keys(inspectorMessages);
+
+/** NLE-owned Inspector text follows the requested locale via the shared 4-tier negotiation protocol. */
 function inspectorText(locale: string | undefined): (key: InspectorMessage) => string {
-  const parts = locale?.split("-") ?? [];
-  while (parts.length > 0) {
-    const tag = parts.join("-");
-    if (Object.hasOwn(inspectorMessages, tag)) {
-      const dictionary = inspectorMessages[tag as keyof typeof inspectorMessages];
-      return key => dictionary[key];
-    }
-    parts.pop();
-  }
-  return key => inspectorMessages["zh-CN"][key];
+  const matched = negotiateLocale(locale, inspectorMessageLocales, "zh-CN") as keyof typeof inspectorMessages | undefined;
+  const dictionary = inspectorMessages[matched ?? "zh-CN"];
+  return key => dictionary[key];
 }
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -831,8 +895,10 @@ export function createNleInspectorPresentationHost(
       operators.set(key, entry);
     }
   }
-  const textFor = (symbol: PackageSymbol, locale?: string): NleInspectorText => (key, fallback) =>
-    packageMessage?.(symbol.package, locale, key, fallback) ?? fallback;
+  const textFor = (symbol: PackageSymbol, locale?: string): NleInspectorText => {
+    const fn = (key: string, fallback: string) => packageMessage?.(symbol.package, locale, key, fallback) ?? fallback;
+    return locale === undefined ? fn : Object.assign(fn, { locale });
+  };
   const titleFor = (symbol: PackageSymbol, presentation: { title: string; titleMessage?: string } | undefined, locale?: string) => {
     if (presentation === undefined || presentation.titleMessage === undefined) return presentation?.title;
     return textFor(symbol, locale)(presentation.titleMessage, presentation.title);
@@ -982,13 +1048,12 @@ export function createNleInspectorPresentationHost(
               ...(writable ? { editable: true as const } : {}) },
             { id: "rotationDegrees", label: t("rotation"), control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorX", label: t("anchorX"), control: "number", value: layout.anchorX ?? 0.5, step: 0.05,
+            { id: "anchorX", label: t("anchorX"), control: "number", value: (layout.anchorX ?? 0.5) * 100, unit: "%", step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorY", label: t("anchorY"), control: "number", value: layout.anchorY ?? 0.5, step: 0.05,
+            { id: "anchorY", label: t("anchorY"), control: "number", value: (layout.anchorY ?? 0.5) * 100, unit: "%", step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            ...(layout.mirrored === true ? [
-              { id: "mirrored", label: t("mirrored"), control: "readout" as const, value: t("mirrored.value") },
-            ] : []),
+            { id: "mirrored", label: t("mirrored"), control: "boolean", value: layout.mirrored === true,
+              ...(writable ? { editable: true as const } : {}) },
             { id: "fit", label: t("fit"), control: "select", value: layout.fit, options: [
               { value: "fill", label: t("fit.fill") }, { value: "contain", label: t("fit.contain") },
               { value: "cover", label: t("fit.cover") },
@@ -1057,12 +1122,24 @@ export function createNleInspectorPresentationHost(
           `NLE Item ${id} has no Picture layout.`);
         const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
-          || fieldId === "rotationDegrees" || fieldId === "anchorX" || fieldId === "anchorY"
-          || fieldId === "contentX" || fieldId === "contentY") {
+          || fieldId === "rotationDegrees" || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector layout ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
             kind: "layout.update", fields: { [fieldId]: value },
+          }, scope);
+        }
+        if (fieldId === "anchorX" || fieldId === "anchorY") {
+          assert(typeof value === "number" && Number.isFinite(value),
+            `NLE Inspector layout ${fieldId} requires a finite percentage.`);
+          return planNleSpatialEdit(project, id, {
+            kind: "layout.update", fields: { [fieldId]: value / 100 },
+          }, scope);
+        }
+        if (fieldId === "mirrored") {
+          assert(typeof value === "boolean", "NLE Inspector mirrored requires a boolean.");
+          return planNleSpatialEdit(project, id, {
+            kind: "layout.update", fields: { mirrored: value },
           }, scope);
         }
         if (fieldId === "fit") {

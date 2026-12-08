@@ -154,7 +154,7 @@ export class CanvasStudioProductSession {
     const edit = readProjectMediaAssetEdit(value);
     return await this.#project.assets.editAsset(edit, async asset => {
       if (this.mediaOptions.assertMediaUnused === undefined) {
-        throw new CanvasError("unsupported", "素材删除需要项目引用检查。");
+        throw new CanvasError("unsupported", "Removing Media requires a Project reference check.");
       }
       await this.mediaOptions.assertMediaUnused(this.#project, asset);
     });

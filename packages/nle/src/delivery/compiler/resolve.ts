@@ -1,12 +1,15 @@
 import type { ProjectFileReads } from "@hypit/project";
 import type { NleCompilationCache } from "../compilation-cache.js";
 import {
+  assertHtmlCanvasVisual,
   assertHtmlContentVisual,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
   assertHtmlRgbTransfer,
+  assertHtmlShaderVisual,
+  assertHtmlVisual,
   isHtmlCanvasVisual,
   isHtmlShaderVisual,
   type HtmlLut3d,
@@ -16,9 +19,12 @@ import {
   type NleComponentItem, type NleProcess, type NlePictureReconstruction,
   type NleTransition, type PackageSymbol,
 } from "../../index.js";
-import type {
-  NleComponentPicture, NleComponentPreparation, NlePictureProcessEffect, NlePictureReconstructionContext, NleProcessRenderContext,
-  NleRenderContribution, NleTransitionRenderContext, ResolveNleMedia, SelectedNleRenderContribution,
+import {
+  isNleComponentScene,
+  type NleComponentPicture, type NleComponentPreparation, type NleComponentScene,
+  type NlePictureMediaInput, type NlePictureProcessEffect, type NlePictureReconstructionContext,
+  type NleProcessRenderContext, type NleRenderContribution, type NleTransitionRenderContext,
+  type ResolveNleMedia, type SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
@@ -105,6 +111,74 @@ export function createNleRenderResolver(
       ...(effect.data === undefined ? {} : { data: effect.data }),
     };
   };
+  const assertMediaInputs = (inputs: Readonly<Record<string, NlePictureMediaInput>> | undefined, label: string): void => {
+    if (inputs === undefined) return;
+    if (inputs === null || typeof inputs !== "object" || Array.isArray(inputs)) {
+      throw new Error(`${label} mediaInputs must be an object.`);
+    }
+    for (const [name, entry] of Object.entries(inputs)) {
+      if (name.length === 0) throw new Error(`${label} media input name cannot be empty.`);
+      if (entry === null || typeof entry !== "object" || entry.media?.interpretation?.picture === undefined) {
+        throw new Error(`${label} media input ${name} requires a resolved Picture media asset.`);
+      }
+      if (entry.timing?.mode !== undefined && !["sync", "loop", "hold"].includes(entry.timing.mode)) {
+        throw new Error(`${label} media input ${name} has invalid timing mode.`);
+      }
+      if (entry.timing?.speed !== undefined && (!Number.isFinite(entry.timing.speed) || entry.timing.speed <= 0)) {
+        throw new Error(`${label} media input ${name} speed must be positive.`);
+      }
+    }
+  };
+  const validatePictureEffect = (effect: NlePictureProcessEffect, ownerPackage: string, label: string) => {
+    if ("rgbTransfer" in effect) return resolveRgbTransfer(effect, ownerPackage);
+    if ("spatial" in effect) {
+      assertHtmlPictureSpatialProgram(effect.spatial);
+      return effect;
+    }
+    if ("shader" in effect) {
+      assertHtmlPictureShaderProgram(effect.shader);
+      assertMediaInputs(effect.mediaInputs, label);
+      return effect;
+    }
+    if ("canvas" in effect) {
+      assertHtmlCanvasVisual(effect.canvas);
+      assertMediaInputs(effect.mediaInputs, label);
+      return effect;
+    }
+    if ("temporal" in effect) {
+      assertHtmlPictureTemporalProgram(effect.temporal);
+      return effect;
+    }
+    throw new Error(`${label} returned an unsupported GPU picture effect.`);
+  };
+  const resolveScene = (scene: NleComponentScene, ownerPackage: string, itemId: string): NleComponentScene => {
+    if (!Array.isArray(scene.layers)) throw new Error(`NLE Item ${itemId} scene requires layers.`);
+    const seen = new Set<string>();
+    const layers = scene.layers.map((layer, index) => {
+      if (typeof layer.id !== "string" || layer.id.length === 0 || seen.has(layer.id)) {
+        throw new Error(`NLE Item ${itemId} scene layer ${index} requires a unique non-empty id.`);
+      }
+      seen.add(layer.id);
+      if (layer.content.kind === "html") assertHtmlVisual(layer.content.visual);
+      else if (layer.content.kind === "canvas") {
+        assertHtmlCanvasVisual(layer.content.visual);
+        assertMediaInputs(layer.content.mediaInputs, `NLE Item ${itemId} scene layer ${layer.id}`);
+      } else if (layer.content.kind === "shader") {
+        assertHtmlShaderVisual(layer.content.visual);
+        assertMediaInputs(layer.content.mediaInputs, `NLE Item ${itemId} scene layer ${layer.id}`);
+      } else if (layer.content.kind === "media") {
+        assertMediaInputs({ media: layer.content.input }, `NLE Item ${itemId} scene layer ${layer.id}`);
+      } else {
+        throw new Error(`NLE Item ${itemId} scene layer ${layer.id} has an unsupported content kind.`);
+      }
+      if (layer.spatial !== undefined) assertHtmlPictureSpatialProgram(layer.spatial);
+      const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
+        validatePictureEffect(proc, ownerPackage, `NLE Item ${itemId} scene layer ${layer.id} process ${pIdx}`),
+      );
+      return processes === undefined ? layer : { ...layer, processes: processes as unknown as readonly NlePictureProcessEffect[] };
+    });
+    return { kind: "scene", layers };
+  };
 
   return {
     componentDefinitions,
@@ -137,8 +211,20 @@ export function createNleRenderResolver(
           }),
         },
       }));
-      if (Object.keys(picture).some(key => key !== "region" && key !== "visual")) {
+      if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
+      }
+      assertMediaInputs(picture.mediaInputs, `NLE Item ${item.id}`);
+      if (isNleComponentScene(picture.visual)) {
+        if (picture.region === "intrinsic") {
+          throw new Error(`NLE Item ${item.id} scene Component requires an explicit region.`);
+        }
+        const resolvedPicture: NleComponentPicture = {
+          ...picture,
+          visual: resolveScene(picture.visual, item.component.package, item.id),
+        };
+        rendered.set(item.id, resolvedPicture);
+        return resolvedPicture;
       }
       assertHtmlContentVisual(picture.visual);
       if (picture.region === "intrinsic" && (isHtmlCanvasVisual(picture.visual) || isHtmlShaderVisual(picture.visual))) {
@@ -176,13 +262,20 @@ export function createNleRenderResolver(
           }
           if ("shader" in rendered) {
             assertHtmlPictureShaderProgram(rendered.shader);
+            assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
+            return rendered;
+          }
+          if ("canvas" in rendered) {
+            assertHtmlCanvasVisual(rendered.canvas);
+            assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
             return rendered;
           }
           if ("temporal" in rendered) {
             assertHtmlPictureTemporalProgram(rendered.temporal);
             return rendered;
           }
-          return rendered;
+          if ("rgbTransfer" in rendered) return rendered;
+          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, or temporal).`);
         });
         return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {
@@ -210,8 +303,17 @@ export function createNleRenderResolver(
       const implementation = transition(value.operator, `Transition ${value.id}`);
       return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
         const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context));
-        if ("shader" in effect) assertHtmlPictureShaderProgram(effect.shader);
-        return effect;
+        if ("shader" in effect) {
+          assertHtmlPictureShaderProgram(effect.shader);
+          assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
+          return effect;
+        }
+        if ("canvas" in effect) {
+          assertHtmlCanvasVisual(effect.canvas);
+          assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
+          return effect;
+        }
+        throw new Error(`Transition ${value.id} must return a GPU shader or canvas effect.`);
       });
     },
     resolveAudioTransition(value: NleTransition, context: NleTransitionRenderContext) {

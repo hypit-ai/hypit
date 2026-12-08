@@ -38,7 +38,7 @@ const usage = `Usage: hypit <command> [options]
   execution resource <invocation> --output <name> --resource <name> --to <file>
   transcript align <transcript.json|-> --words <words.json|-> --end <seconds> [--start <seconds>] --to <file>
   nle open|inspect <file.svml> [--project <directory>]
-  nle export <file.svml> --to <project-relative.mp4> [--profile <file>] [--renderer chromium|electron]
+  nle export <file.svml> --to <project-relative.mp4> [--profile <file>] [--renderer chromium]
   canvas create <file.canvas.json> --name <name>
   canvas open|inspect|catalog <file.canvas.json> [--project <directory>]
   canvas node|history <file.canvas.json> <node>
