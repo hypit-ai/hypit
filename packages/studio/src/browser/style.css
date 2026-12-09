@@ -24,6 +24,16 @@ body {
   color: var(--studio-text);
   background: var(--studio-bg);
   -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+textarea,
+[contenteditable="true"],
+[contenteditable=""] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .spin { animation: studio-spin 0.9s linear infinite; }
