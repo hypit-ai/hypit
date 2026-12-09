@@ -84,6 +84,7 @@ export async function openStaged(
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
   let server: Awaited<ReturnType<typeof serveHtmlProgram>> | undefined;
   let sourceFramesPromise: Promise<Awaited<ReturnType<typeof createPreparedSourceFrames>>> | undefined;
+  let preparedSources: Awaited<ReturnType<typeof createPreparedSourceFrames>> | undefined;
   let boundRead: Awaited<ReturnType<PreviewSourceCache["bind"]>> | undefined;
   let sourceFailure: { readonly error: unknown } | undefined;
   const diagnostic = (error: unknown) => sourceFailure === undefined ? error : sourceFailure.error;
@@ -112,6 +113,7 @@ export async function openStaged(
       undefined,
       {
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
+        ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
         signal,
       },
     );
@@ -139,6 +141,7 @@ export async function openStaged(
         void sourceFramesPromise.catch(error => { sourceFailure = { error }; });
       }
       const prepared = await sourceFramesPromise;
+      preparedSources = prepared;
       boundRead = sourceCache === undefined
         ? prepared.read.bind(prepared)
         : await sourceCache.bind(program, prepared.read.bind(prepared));
@@ -155,6 +158,7 @@ export async function openStaged(
       ...files,
       url: server.url,
       registerExportStream: server.registerExportStream,
+      tierCSpawns: () => preparedSources?.stats().spawns ?? 0,
       close,
       diagnostic,
     };
@@ -197,6 +201,7 @@ async function tryZeroCopyWebCodecsExport(input: {
   const token = randomUUID();
   const h264Path = join(input.staged.directory, `export-${token}.h264`);
   const stream = input.staged.registerExportStream(token, h264Path, input.options.onProgress);
+  const tierCSpawnsBefore = input.staged.tierCSpawns?.() ?? 0;
 
   try {
     const summary = await input.worker.exportWebCodecs({
@@ -222,12 +227,19 @@ async function tryZeroCopyWebCodecsExport(input: {
     });
 
     const gpuInfo = input.worker.gpuInfo;
+    const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
+    const timings = summary.timings === undefined
+      ? undefined
+      : {
+          ...summary.timings,
+          ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
+        };
     input.options.onExecutionDetail?.({
       capture: "webcodecs",
       encoder: "webcodecs",
       codec: summary.codec,
       hardwareEncoder: summary.hardwareEncoder,
-      ...(summary.timings === undefined ? {} : { timings: summary.timings }),
+      ...(timings === undefined ? {} : { timings }),
       ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
       ...(gpuInfo === undefined ? {} : {
         gpuRenderer: gpuInfo.renderer,
@@ -426,6 +438,7 @@ async function renderVisualUnified(input: {
   readonly staged: StagedHtmlProgram;
   readonly destination: string;
   readonly options: LocalHtmlRenderOptions;
+  readonly skipWebCodecsReason?: string;
 }): Promise<RenderedVisual> {
   const controller = new AbortController();
   const signal = input.options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.options.signal]);
@@ -433,10 +446,11 @@ async function renderVisualUnified(input: {
   const worker = await input.backend.createWorker(input.request, input.staged, { ...input.options, signal });
   if (worker.gpuInfo !== undefined) input.options.onGpuObserved?.(worker.gpuInfo);
 
-  const canUseWebCodecs = input.request.picture.alpha !== "straight"
+  const canUseWebCodecs = input.skipWebCodecsReason === undefined
+    && input.request.picture.alpha !== "straight"
     && (input.options.videoEncoder === undefined || input.options.videoEncoder === "webcodecs");
 
-  let webcodecsFallbackReason: string | undefined;
+  let webcodecsFallbackReason: string | undefined = input.skipWebCodecsReason;
   if (canUseWebCodecs) {
     try {
       const result = await tryZeroCopyWebCodecsExport({
@@ -494,6 +508,35 @@ export async function renderHtmlVisualLocally(input: {
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const effectiveOptions: LocalHtmlRenderOptions = { ...input.options };
+  const canUseWarmWebCodecs = effectiveOptions.warmWorker !== undefined
+    && input.backend.id === effectiveOptions.warmWorker.backend.id
+    && input.request.picture.alpha !== "straight"
+    && (effectiveOptions.videoEncoder === undefined || effectiveOptions.videoEncoder === "webcodecs");
+
+  let skipWebCodecsReason: string | undefined;
+  if (canUseWarmWebCodecs) {
+    const controller = new AbortController();
+    const signal = effectiveOptions.signal === undefined
+      ? controller.signal
+      : AbortSignal.any([controller.signal, effectiveOptions.signal]);
+    try {
+      return await effectiveOptions.warmWorker!.run(input.request.program, signal, async ({ worker, stage }) => {
+        if (worker.gpuInfo !== undefined) effectiveOptions.onGpuObserved?.(worker.gpuInfo);
+        return await tryZeroCopyWebCodecsExport({
+          worker,
+          request: input.request,
+          staged: stage,
+          destination: input.destination,
+          options: effectiveOptions,
+          signal,
+        });
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      skipWebCodecsReason = error instanceof Error ? error.message : String(error);
+    }
+  }
+
   return await staged(input.request.program, [range], effectiveOptions, async (files) =>
     await renderVisualUnified({
       backend: input.backend,
@@ -501,6 +544,7 @@ export async function renderHtmlVisualLocally(input: {
       staged: files,
       destination: input.destination,
       options: effectiveOptions,
+      ...(skipWebCodecsReason === undefined ? {} : { skipWebCodecsReason }),
     }));
 }
 

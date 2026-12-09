@@ -187,6 +187,11 @@ export class SourceFrameStore {
         assert(Number.isSafeInteger(frame.bytes) && frame.bytes > 0, "Prepared Source decoder emitted an empty frame.");
         if (this.#resident.get(job.source)?.has(frame.frame)) continue;
         const hard = target.required.get(job.source)?.has(frame.frame) === true;
+        const wanted = hard || this.#preferredDemand(target).get(job.source)?.has(frame.frame) === true;
+        if (!wanted) {
+          if (frame.path !== undefined) await this.#remove(frame.path);
+          continue;
+        }
         retained = await this.#admit(job.source, frame, this.#requiredDemand(target),
           this.#preferredDemand(target), target, hard);
         if (!retained) break;
@@ -208,10 +213,21 @@ export class SourceFrameStore {
     for (const preferred of this.#activePreferred) for (const frame of preferred.get(source) ?? []) desired.add(frame);
     const busy = this.#inFlight.get(source);
     let endFrameExclusive = startFrame + 1;
-    while (endFrameExclusive - startFrame < this.#maxDecodeFrames
-      && desired.has(endFrameExclusive)
-      && !busy?.has(endFrameExclusive)
-      && !this.#resident.get(source)?.has(endFrameExclusive)) endFrameExclusive += 1;
+    // Allow bridging small inter-frame skips (e.g. 60fps->30fps or 2x-4x speed) within one FFmpeg spawn
+    // rather than degenerating to 1-frame spawns on non-contiguous desired ordinals.
+    const maxBridgeGap = 4;
+    let cursor = startFrame + 1;
+    let consecutiveGap = 0;
+    while (cursor - startFrame < this.#maxDecodeFrames && consecutiveGap <= maxBridgeGap) {
+      if (busy?.has(cursor) || this.#resident.get(source)?.has(cursor)) break;
+      if (desired.has(cursor)) {
+        endFrameExclusive = cursor + 1;
+        consecutiveGap = 0;
+      } else {
+        consecutiveGap += 1;
+      }
+      cursor += 1;
+    }
     return { source, startFrame, endFrameExclusive };
   }
 

@@ -24,7 +24,7 @@ export async function stageHtmlProgram(
   resources: "copy" | "reference" = "copy",
   writeDocument = true,
   materializer = new HtmlProgramMaterializer(),
-  remux?: { readonly ffmpegPath: string; readonly signal?: AbortSignal },
+  remux?: { readonly ffmpegPath: string; readonly cacheDir?: string; readonly signal?: AbortSignal },
 ): Promise<StagedHtmlFiles> {
   await mkdir(join(directory, "artifacts"), { recursive: true });
   const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
@@ -47,6 +47,7 @@ export async function stageHtmlProgram(
         sourcePath: artifact.resource.address,
         streamIndex,
         destinationPath: remuxTarget,
+        ...(remux.cacheDir === undefined ? {} : { cacheDir: remux.cacheDir }),
         ffmpegPath: remux.ffmpegPath,
         ...(remux.signal === undefined ? {} : { signal: remux.signal }),
       });

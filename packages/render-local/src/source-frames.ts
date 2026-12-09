@@ -1,6 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
@@ -209,39 +210,106 @@ function decodeFilters(source: HtmlVideoSource, format: "png" | "rgba"): string 
 const execFileAsync = promisify(execFile);
 
 const REMUX_CONTAINERS = new Set([".mkv", ".ts", ".mts", ".m2ts", ".flv", ".avi", ".mpg", ".mpeg"]);
+const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+const inFlightRemuxes = new Map<string, Promise<string | undefined>>();
+
+async function enforceRemuxCacheQuota(cacheDir: string, maxBytes = DEFAULT_REMUX_CACHE_MAX_BYTES): Promise<void> {
+  try {
+    const names = await readdir(cacheDir);
+    const entries: { readonly path: string; readonly size: number; readonly mtimeMs: number }[] = [];
+    let total = 0;
+    for (const name of names) {
+      if (!name.endsWith(".mp4") || name.startsWith(".")) continue;
+      const fullPath = join(cacheDir, name);
+      const info = await stat(fullPath).catch(() => undefined);
+      if (info === undefined || !info.isFile()) continue;
+      total += info.size;
+      entries.push({ path: fullPath, size: info.size, mtimeMs: info.mtimeMs });
+    }
+    if (total <= maxBytes) return;
+    const target = Math.floor(maxBytes * 0.85);
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const entry of entries) {
+      if (total <= target) break;
+      await unlink(entry.path).catch(() => undefined);
+      total -= entry.size;
+    }
+  } catch {
+    // Ignore transient cache eviction errors.
+  }
+}
 
 /**
  * Tier B lossless container remux: when a source video is in a non-MP4 container (e.g. MKV/TS/FLV)
  * carrying a WebCodecs-compatible H.264/HEVC stream, remux `-c:v copy` into a faststart MP4 in ~30ms
  * so Chromium can decode it zero-copy via Tier A WebCodecs instead of falling back to Tier C RGBA.
+ * When `cacheDir` is provided (ApplicationHost / LocalRenderRuntime), results are shared across
+ * preview, segment cache, and export (including component-private videos) with LRU eviction.
  */
 export async function maybeRemuxVideoSourceToMp4(input: {
   readonly sourcePath: string;
   readonly streamIndex: number;
   readonly destinationPath: string;
+  readonly cacheDir?: string;
   readonly ffmpegPath: string;
   readonly signal?: AbortSignal;
 }): Promise<string | undefined> {
   const ext = extname(input.sourcePath).toLowerCase();
   if (!REMUX_CONTAINERS.has(ext)) return undefined;
-  try {
-    await execFileAsync(input.ffmpegPath, [
-      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-      "-i", input.sourcePath,
-      "-map", `0:${input.streamIndex}`,
-      "-c:v", "copy", "-an", "-sn", "-dn",
-      "-movflags", "+faststart",
-      input.destinationPath,
-    ], {
-      timeout: 30_000,
-      windowsHide: true,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-    return input.destinationPath;
-  } catch {
-    await unlink(input.destinationPath).catch(() => undefined);
-    return undefined;
+
+  let finalPath = input.destinationPath;
+  if (input.cacheDir !== undefined && input.cacheDir.trim().length > 0) {
+    const version = await localVideoSourceVersion(input.sourcePath);
+    if (version !== undefined) {
+      const key = createHash("sha256").update(`${version}\u0000${input.streamIndex}`).digest("hex").slice(0, 32);
+      finalPath = join(input.cacheDir, `${key}.mp4`);
+      const existing = await stat(finalPath).catch(() => undefined);
+      if (existing !== undefined && existing.isFile() && existing.size > 0) {
+        return finalPath;
+      }
+      const pending = inFlightRemuxes.get(finalPath);
+      if (pending !== undefined) return await pending;
+    }
   }
+
+  const runRemux = async (): Promise<string | undefined> => {
+    const targetDir = finalPath === input.destinationPath ? undefined : input.cacheDir!;
+    if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
+    const tempPath = targetDir === undefined
+      ? finalPath
+      : join(targetDir, `.${randomUUID()}.remux.tmp.mp4`);
+    try {
+      await execFileAsync(input.ffmpegPath, [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        "-i", input.sourcePath,
+        "-map", `0:${input.streamIndex}`,
+        "-c:v", "copy", "-an", "-sn", "-dn",
+        "-movflags", "+faststart",
+        tempPath,
+      ], {
+        timeout: 30_000,
+        windowsHide: true,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      if (tempPath !== finalPath) {
+        await rename(tempPath, finalPath);
+        void enforceRemuxCacheQuota(targetDir!);
+      }
+      return finalPath;
+    } catch {
+      await unlink(tempPath).catch(() => undefined);
+      return undefined;
+    }
+  };
+
+  if (finalPath !== input.destinationPath) {
+    const task = runRemux().finally(() => {
+      if (inFlightRemuxes.get(finalPath) === task) inFlightRemuxes.delete(finalPath);
+    });
+    inFlightRemuxes.set(finalPath, task);
+    return await task;
+  }
+  return await runRemux();
 }
 
 type FrameDecodeInput = {
@@ -361,6 +429,238 @@ function preferredWindows(source: PreparedSource, outputFrame: number, preferred
   return [...frames].map((frame) => ({ source: source.decoder.id, startFrame: frame, endFrameExclusive: frame + 1 }));
 }
 
+function planStreamSeek(
+  index: LocalVideoFrameIndex,
+  startOrdinal: number,
+): { readonly inputArgs: readonly string[]; readonly selectFilter: string } | undefined {
+  if (!Number.isSafeInteger(startOrdinal) || startOrdinal < 48 || startOrdinal >= index.timestamps.length) return undefined;
+  let low = 0;
+  let high = index.keyframes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (index.keyframes[middle]! <= startOrdinal) low = middle + 1;
+    else high = middle;
+  }
+  const anchor = index.keyframes[low - 2];
+  if (anchor === undefined || anchor < 48) return undefined;
+  const targetPts = index.timestamps[startOrdinal]!;
+  if (
+    targetPts < -BigInt(Number.MAX_SAFE_INTEGER)
+    || targetPts > BigInt(Number.MAX_SAFE_INTEGER)
+    || index.timestamps[startOrdinal - 1] === targetPts
+    || index.timestamps[startOrdinal + 1] === targetPts
+  ) {
+    return undefined;
+  }
+  const micros = index.timestamps[anchor]! * index.timeBase.numerator * 1_000_000n / index.timeBase.denominator;
+  if (micros <= 0n) return undefined;
+  const seek = `${micros / 1_000_000n}.${String(micros % 1_000_000n).padStart(6, "0")}`;
+  return {
+    inputArgs: ["-copyts", "-seek_timestamp", "1", "-ss", seek, "-noaccurate_seek", "-xerror", "-err_detect", "explode"],
+    selectFilter: `select=gte(pts\\,${targetPts})`,
+  };
+}
+
+type LiveRgbaStream = {
+  readonly child: ChildProcessByStdio<null, Readable, Readable>;
+  readonly iterator: AsyncIterator<Buffer>;
+  readonly parser: RawRgbaFrameParser;
+  readonly pending: Buffer[];
+  nextOrdinal: number;
+  readonly diagnostic: () => string;
+  readonly completion: Promise<{ readonly code: number | null; readonly error?: Error }>;
+  close(): Promise<void>;
+};
+
+/**
+ * Persistent single-process sequential RGBA decoder for Tier C tracks during export/playback.
+ * Keeps at most one live FFmpeg process per track (streaming with native OS pipe backpressure)
+ * so 60fps->30fps frame skips or speed ramps never degenerate into per-frame FFmpeg spawns.
+ */
+class PersistentSequentialRgbaDecoder {
+  readonly #decoder: PreparedDecoder;
+  readonly #ffmpegPath: string;
+  readonly #lifecycleSignal: AbortSignal;
+  readonly #onSpawn: () => void;
+  readonly #width: number;
+  readonly #height: number;
+  readonly #frameBytes: number;
+  #active: LiveRgbaStream | undefined;
+  #lastFrame: { readonly ordinal: number; readonly buffer: Buffer } | undefined;
+  #serial: Promise<void> = Promise.resolve();
+  #closed = false;
+
+  constructor(
+    decoder: PreparedDecoder,
+    ffmpegPath: string,
+    lifecycleSignal: AbortSignal,
+    onSpawn: () => void,
+  ) {
+    this.#decoder = decoder;
+    this.#ffmpegPath = ffmpegPath;
+    this.#lifecycleSignal = lifecycleSignal;
+    this.#onSpawn = onSpawn;
+    const dims = decodedDimensions(decoder.source);
+    this.#width = dims.width;
+    this.#height = dims.height;
+    this.#frameBytes = dims.width * dims.height * 4;
+  }
+
+  get width(): number { return this.#width; }
+  get height(): number { return this.#height; }
+
+  #spawnStream(startOrdinal: number, seek?: ReturnType<typeof planStreamSeek>): LiveRgbaStream {
+    this.#onSpawn();
+    const baseFilter = decodeFilters(this.#decoder.source, "rgba");
+    const vf = seek === undefined ? baseFilter : `${seek.selectFilter},${baseFilter}`;
+    const child = spawn(this.#ffmpegPath, [
+      "-v", "error",
+      ...(seek?.inputArgs ?? []),
+      ...localPictureDecoderInputArgs(
+        this.#decoder.source.interpretation.picture,
+        this.#decoder.metadata.codec,
+        this.#decoder.source.streamIndex,
+      ),
+      "-noautorotate", "-i", this.#decoder.path,
+      "-map", `0:${this.#decoder.source.streamIndex}`,
+      "-vf", vf,
+      "-fps_mode", "passthrough",
+      "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+    ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+
+    let diag = "";
+    child.stderr.on("data", (chunk: Buffer) => {
+      diag = `${diag}${chunk.toString("utf8")}`.slice(-16_000);
+    });
+    const completion = new Promise<{ readonly code: number | null; readonly error?: Error }>((resolve) => {
+      child.once("error", (error) => resolve({ code: null, error }));
+      child.once("close", (code) => resolve({ code }));
+    });
+    const parser = new RawRgbaFrameParser(this.#frameBytes);
+    const iterator = child.stdout[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+    let closed = false;
+    const close = async () => {
+      if (closed) return;
+      closed = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await completion;
+    };
+    return {
+      child,
+      iterator,
+      parser,
+      pending: [],
+      nextOrdinal: seek === undefined ? 0 : startOrdinal,
+      diagnostic: () => diag.trim(),
+      completion,
+      close,
+    };
+  }
+
+  async #pullNext(stream: LiveRgbaStream, signal: AbortSignal): Promise<{ readonly ordinal: number; readonly buffer: Buffer }> {
+    while (stream.pending.length === 0) {
+      signal.throwIfAborted();
+      const nextChunk = await new Promise<IteratorResult<Buffer>>((resolve, reject) => {
+        const onAbort = () => reject(signal.reason);
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        stream.iterator.next().then(
+          (res) => { signal.removeEventListener("abort", onAbort); resolve(res); },
+          (err) => { signal.removeEventListener("abort", onAbort); reject(err); },
+        );
+      });
+      signal.throwIfAborted();
+      if (nextChunk.done) {
+        stream.parser.finish();
+        const result = await stream.completion;
+        if (result.error !== undefined) throw result.error;
+        throw new Error(
+          `Prepared Source sequential decoder ended early at frame ${stream.nextOrdinal} for ${this.#decoder.source.id}`
+          + (stream.diagnostic().length > 0 ? `: ${stream.diagnostic()}` : "."),
+        );
+      }
+      for (const frame of stream.parser.push(nextChunk.value)) {
+        stream.pending.push(frame);
+      }
+    }
+    const buffer = stream.pending.shift()!;
+    const ordinal = stream.nextOrdinal;
+    stream.nextOrdinal += 1;
+    return { ordinal, buffer };
+  }
+
+  async #advanceTo(ordinal: number, signal: AbortSignal): Promise<Buffer> {
+    if (this.#lastFrame !== undefined && this.#lastFrame.ordinal === ordinal) {
+      return this.#lastFrame.buffer;
+    }
+    const canContinue = this.#active !== undefined
+      && ordinal >= this.#active.nextOrdinal
+      && ordinal - this.#active.nextOrdinal <= 120;
+    if (!canContinue) {
+      await this.#active?.close();
+      this.#active = undefined;
+      const seek = planStreamSeek(this.#decoder.metadata, ordinal);
+      if (seek !== undefined) {
+        const seekStream = this.#spawnStream(ordinal, seek);
+        this.#active = seekStream;
+        try {
+          const frame = await this.#pullNext(seekStream, signal);
+          if (frame.ordinal === ordinal) {
+            this.#lastFrame = frame;
+            return frame.buffer;
+          }
+        } catch {
+          signal.throwIfAborted();
+          await seekStream.close();
+          if (this.#active === seekStream) this.#active = undefined;
+        }
+      }
+      if (this.#active === undefined) {
+        this.#active = this.#spawnStream(0);
+      }
+    }
+    const stream = this.#active!;
+    try {
+      while (true) {
+        const frame = await this.#pullNext(stream, signal);
+        this.#lastFrame = frame;
+        if (frame.ordinal === ordinal) return frame.buffer;
+      }
+    } catch (error) {
+      await stream.close();
+      if (this.#active === stream) this.#active = undefined;
+      throw error;
+    }
+  }
+
+  read(ordinal: number, requestSignal?: AbortSignal): Promise<Buffer> {
+    const combined = requestSignal === undefined
+      ? this.#lifecycleSignal
+      : AbortSignal.any([this.#lifecycleSignal, requestSignal]);
+    const op = this.#serial.then(async () => {
+      if (this.#closed) throw new Error("Prepared Source sequential decoder is closed.");
+      combined.throwIfAborted();
+      return await this.#advanceTo(ordinal, combined);
+    });
+    this.#serial = op.then(() => undefined, () => undefined);
+    return op;
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    await this.#serial;
+    const old = this.#active;
+    this.#active = undefined;
+    this.#lastFrame = undefined;
+    await old?.close();
+  }
+}
+
 /** Request-private exact Source-frame preparation shared by every local HTML capture backend. */
 export async function createPreparedSourceFrames(input: {
   readonly program: HtmlProgram;
@@ -384,6 +684,7 @@ export async function createPreparedSourceFrames(input: {
     readonly height?: number;
     readonly release: () => Promise<void>;
   }>;
+  readonly stats: () => { readonly spawns: number };
   readonly close: () => Promise<void>;
 }> {
   const format = input.format ?? "png";
@@ -392,10 +693,12 @@ export async function createPreparedSourceFrames(input: {
   const prepared = new Map<string, Promise<PreparedSource | undefined>>();
   const decodersByKey = new Map<string, PreparedDecoder>();
   const decodersById = new Map<string, PreparedDecoder>();
+  const sequentialDecoders = new Map<string, PersistentSequentialRgbaDecoder>();
   const metadata = new Map<string, Promise<LocalVideoFrameIndex>>();
   const indexVideoFrames = input.indexVideoFrames ?? indexLocalVideoFrames;
   const controller = new AbortController();
   const signal = input.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.signal]);
+  let spawns = 0;
   await mkdir(input.directory, { recursive: true });
   const sources = new Map(input.program.videoSources.map(source => [source.id, source]));
   const prepare = async (source: HtmlVideoSource): Promise<PreparedSource | undefined> => {
@@ -454,6 +757,7 @@ export async function createPreparedSourceFrames(input: {
     decode: (source, window) => {
       const decoder = decodersById.get(source);
       assert(decoder !== undefined, `Prepared Source decoder ${source} is outside this render request.`);
+      spawns += 1;
       return decodeSourceFrameWindow({ decoder, window, directory: input.directory,
         prefix: String(extraction++), format, ffmpegPath: input.ffmpegPath, signal });
     },
@@ -469,6 +773,28 @@ export async function createPreparedSourceFrames(input: {
       assert(source !== undefined, `Prepared Source ${sourceId} is outside this render request.`);
       const ordinal = source.outputOrdinals.get(outputFrame);
       assert(ordinal !== undefined, `Prepared Source ${sourceId} does not contribute at frame ${outputFrame}.`);
+
+      if (format === "rgba") {
+        let seq = sequentialDecoders.get(source.decoder.id);
+        if (seq === undefined) {
+          seq = new PersistentSequentialRgbaDecoder(
+            source.decoder,
+            input.ffmpegPath,
+            signal,
+            () => { spawns += 1; },
+          );
+          sequentialDecoders.set(source.decoder.id, seq);
+        }
+        const buffer = await seq.read(ordinal, requestSignal);
+        return {
+          stream: Readable.from([buffer]),
+          size: buffer.byteLength,
+          contentType: "application/octet-stream",
+          width: seq.width,
+          height: seq.height,
+          release: async () => {},
+        };
+      }
 
       const lease = await store.acquire(
         [{ source: source.decoder.id, startFrame: ordinal, endFrameExclusive: ordinal + 1 }],
@@ -507,9 +833,17 @@ export async function createPreparedSourceFrames(input: {
         throw error;
       }
     },
+    stats() {
+      return { spawns };
+    },
     async close() {
       controller.abort(new Error("Prepared Source Frame service is closed."));
-      await Promise.all([store.close(), Promise.allSettled(prepared.values())]);
+      await Promise.all([
+        store.close(),
+        ...[...sequentialDecoders.values()].map(seq => seq.close()),
+        Promise.allSettled(prepared.values()),
+      ]);
+      sequentialDecoders.clear();
     },
   };
 }

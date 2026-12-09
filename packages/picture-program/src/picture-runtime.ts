@@ -151,6 +151,7 @@ let videos=sourcePlans.map(createVideo);
 let videosById=new Map(videos.map(entry=>[entry.id,entry]));
 const selected=(element,selection)=>{if(selection===undefined)return true;const values=spans(element.closest('[data-hypit-element-id]')||element);return values.some(left=>selection.some(right=>left.start<right.endFrameExclusive&&right.startFrame<left.end));};
 const activate=selection=>{for(const element of document.querySelectorAll('[data-hypit-artifact-src]')){if(!selected(element,selection)||preparedSourceFrameBase!==undefined&&element.hasAttribute('data-hypit-video-source'))continue;element.src=element.dataset.hypitArtifactSrc;element.removeAttribute('data-hypit-artifact-src');}};
+let captureSequentialMode=false;
 async function drawSourceFrame(entry,frame,signal){
   signal.throwIfAborted();
   const sample=entry.frames[frame];
@@ -161,7 +162,7 @@ async function drawSourceFrame(entry,frame,signal){
   }
   const directUrl=entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src');
   if(videoPool.supported&&directUrl){
-    const acquired=await videoPool.decodeAtTime(directUrl,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id);
+    const acquired=await videoPool.decodeAtTime(directUrl,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,captureSequentialMode?'sequential':'scrub');
     if(acquired!==null){
       entry.currentFrameSource=acquired.frame;
       return ()=>{
@@ -434,7 +435,7 @@ async function prepareSeekSource(entry,frame,options,signal){
     entry.liveFrame=undefined;
   }
   if(videoPool.supported&&url){
-    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id);
+    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,'scrub');
     if(acquired!==null){
       return {entry,video:false,source:acquired.frame,release:acquired.release};
     }
@@ -526,7 +527,7 @@ async function preparePlayingSource(entry,frame,options,signal){
   }
   // Primary unified path: exact hardware WebCodecs VideoDecoder (zero HTML <video> playbackRate drift).
   if(videoPool.supported&&url){
-    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id);
+    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,'sequential');
     if(acquired!==null){
       return {entry,video:false,source:acquired.frame,release:acquired.release};
     }
@@ -773,7 +774,15 @@ function applyProgramUpdate(update){
     return createVideo(plan);
   });
   videosById=new Map(videos.map(entry=>[entry.id,entry]));
-  for(const entry of oldVideos.values()){pauseVideo(entry);releaseDecoder(entry);if(entry.preparedObjectUrl)URL.revokeObjectURL(entry.preparedObjectUrl);}
+  const liveVideoUrls=new Set(videos.map(entry=>entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src')).filter(Boolean));
+  for(const entry of oldVideos.values()){
+    pauseVideo(entry);
+    releaseDecoder(entry);
+    const oldUrl=entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src');
+    if(oldUrl&&!liveVideoUrls.has(oldUrl))videoPool.releaseUrl(oldUrl);
+    if(entry.preparedObjectUrl)URL.revokeObjectURL(entry.preparedObjectUrl);
+  }
+  if(liveVideoUrls.size===0)videoPool.clear();
   installStyles();
   installTransforms(previousTransforms);
   contributions=[...document.querySelectorAll('[data-hypit-element-id]')].map(element=>({element,spans:spans(element)}));
@@ -861,6 +870,10 @@ const webcodecsExporter=(${createWebCodecsExporter.toString()})({
   hasDynamicVisualAt(frame){
     return activeRenders(frame).length>0||videos.some(entry=>entry.frames[frame]!=null);
   },
+  resetDecodeStats(){videoPool.resetStats();},
+  getDecodeStats(){return videoPool.getStats();},
+  resetRenderStats(){try{gpuDevice.getCurrentCompositor()?.resetRenderStats?.();}catch{}},
+  getRenderStats(){try{return gpuDevice.getCurrentCompositor()?.getRenderStats?.()??{htmlLeafRasterizations:0};}catch{return {htmlLeafRasterizations:0};}},
 });
 window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
@@ -908,12 +921,14 @@ window.__hypitFrameProgram={
     const controller=new AbortController();
     captureController=controller;
     const signal=controller.signal;
+    captureSequentialMode=true;
     try{
       return await webcodecsExporter.exportRange(request,signal);
     }catch(error){
       if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportWebCodecs');
       throw error;
     }finally{
+      captureSequentialMode=false;
       if(captureController===controller)captureController=undefined;
     }
   }

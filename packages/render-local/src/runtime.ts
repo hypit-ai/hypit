@@ -10,12 +10,16 @@ import {
   type LocalMediaToolchainOptions,
 } from "./media/index.js";
 import { LocalRenderSegmentStore } from "./segment-store.js";
+import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle, type LocalHtmlVideoTools } from "./video/index.js";
+import { LocalWarmRenderWorker } from "./warm-worker.js";
 
 export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
   /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
   readonly segmentCacheRoot?: string;
   readonly maxSegmentCacheBytes?: number;
+  /** ApplicationHost-owned LRU cache directory for lossless container remuxes (e.g. `<cacheRoot>/render-remux`). */
+  readonly remuxCacheRoot?: string;
 };
 
 /**
@@ -28,16 +32,29 @@ export class LocalRenderRuntime {
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
+  readonly #warmWorker: LocalWarmRenderWorker;
   readonly #exportReleases: Array<() => void> = [];
   #observedGpu: GpuRendererInfo | undefined;
 
   constructor(tools: LocalRenderRuntimeOptions = {}) {
     this.tools = { ...tools };
+    const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
+    this.#warmWorker = new LocalWarmRenderWorker({
+      ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
+      ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
+      ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
+      ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
+      indexVideoFrames: sharedVideoIndexReader,
+      onGpuObserved: info => { this.#observedGpu = info; },
+    });
     if (tools.segmentCacheRoot !== undefined && tools.segmentCacheRoot.trim().length > 0) {
       this.#segmentStoreImpl = new LocalRenderSegmentStore({
         directory: tools.segmentCacheRoot,
         gate: this.gate,
+        warmWorker: this.#warmWorker,
+        indexVideoFrames: sharedVideoIndexReader,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
+        ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
         ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
         ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
         ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
@@ -47,6 +64,8 @@ export class LocalRenderRuntime {
     }
     this.video = createLocalHtmlVideoExecutor({
       ...this.tools,
+      warmWorker: this.#warmWorker,
+      ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
       onExportStart: () => {
         this.#exportReleases.push(this.gate.beginExport());
       },
@@ -55,6 +74,10 @@ export class LocalRenderRuntime {
       },
       onGpuObserved: (info) => { this.#observedGpu = info; },
     });
+  }
+
+  warmWorkerStats(): { readonly launches: number; readonly reuses: number } {
+    return this.#warmWorker.stats();
   }
 
   async hardwareProfile(): Promise<HtmlVideoHardwareProfile> {
@@ -121,6 +144,7 @@ export class LocalRenderRuntime {
       this.#segmentStoreImpl?.close(),
       this.video.close(),
     ]);
+    await this.#warmWorker.close();
   }
 }
 

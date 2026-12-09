@@ -90,6 +90,10 @@ export type OpenApplicationHostOptions = {
   readonly capabilities?: ApplicationCapabilities;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
+  /** Optional host-level cleanup invoked after a project is unregistered (e.g. reclaim external caches). */
+  readonly onProjectUnregistered?: (id: ApplicationProjectId) => Promise<void> | void;
+  /** Optional host-level cleanup invoked when ApplicationHost closes (e.g. shut down shared executors). */
+  readonly onClose?: () => Promise<void> | void;
 };
 
 function productIdentity(value: string): void {
@@ -327,6 +331,8 @@ export class ApplicationHost {
   readonly #byok: ApplicationByokStore;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
+  readonly #onProjectUnregistered: ((id: ApplicationProjectId) => Promise<void> | void) | undefined;
+  readonly #onClose: (() => Promise<void> | void) | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
   readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
@@ -353,6 +359,8 @@ export class ApplicationHost {
     this.#byok = options.byok ?? createMemoryByokStore();
     this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#ensureDocument = options.ensureDocument;
+    this.#onProjectUnregistered = options.onProjectUnregistered;
+    this.#onClose = options.onClose;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.#unsubscribeExecution = this.execution.subscribe(() =>
@@ -527,6 +535,9 @@ export class ApplicationHost {
       throw new Error("Close active sessions for this project before removing it from the project list.");
     }
     await this.#state.removeProject(id);
+    if (this.#onProjectUnregistered !== undefined) {
+      await Promise.resolve(this.#onProjectUnregistered(id)).catch(() => undefined);
+    }
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
 
@@ -1146,6 +1157,9 @@ export class ApplicationHost {
       for (const result of projectResults) if (result.status === "rejected") failures.push(result.reason);
       await Promise.allSettled(this.#closingProjects.values());
       if (this.#closeExecution) await this.execution.close().catch((error) => failures.push(error));
+      if (this.#onClose !== undefined) {
+        await Promise.resolve(this.#onClose()).catch((error) => failures.push(error));
+      }
       if (failures.length > 0) throw failures[0];
     })();
     return this.#closePromise;

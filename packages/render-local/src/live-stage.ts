@@ -21,6 +21,8 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
   let currentProgram = program;
   let currentArtifactPaths = new Map<string, string>();
   let sourcesPromise: Promise<Awaited<ReturnType<typeof createPreparedSourceFrames>>> | undefined;
+  let activeSources: Awaited<ReturnType<typeof createPreparedSourceFrames>> | undefined;
+  let retiredTierCSpawns = 0;
   let readFn: Awaited<ReturnType<PreviewSourceCache["bind"]>> | undefined;
   let decodedDirectory: string | undefined;
   let sourceKey: string | undefined;
@@ -45,6 +47,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       });
     }
     const prepared = await sourcesPromise;
+    activeSources = prepared;
     readFn = await cache.bind(currentProgram, prepared.read.bind(prepared));
     return readFn;
   };
@@ -59,6 +62,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       materializer,
       {
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
+        ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       },
     );
@@ -85,6 +89,10 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
     if (sourceKey !== nextSourceKey) {
       const prevPromise = sourcesPromise;
       const prevDir = decodedDirectory;
+      if (activeSources !== undefined) {
+        retiredTierCSpawns += activeSources.stats?.().spawns ?? 0;
+        activeSources = undefined;
+      }
       sourcesPromise = undefined;
       readFn = undefined;
       decodedDirectory = undefined;
@@ -125,6 +133,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       ...files,
       url: server.url,
       registerExportStream: server.registerExportStream,
+      tierCSpawns: () => retiredTierCSpawns + (activeSources?.stats?.().spawns ?? 0),
       update: (next: HtmlProgram) => prepare(next, false),
       close,
     };

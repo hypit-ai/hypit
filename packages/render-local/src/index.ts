@@ -8,5 +8,6 @@ export * from "./process-tree.js";
 export * from "./hardware.js";
 export * from "./hardware-gate.js";
 export * from "./segment-store.js";
+export * from "./warm-worker.js";
 export * from "./runtime.js";
 export { createHtmlSourceFrameIndexReader, createPreparedSourceFrames } from "./source-frames.js";

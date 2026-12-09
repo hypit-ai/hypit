@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { diffHtmlProgramState, type HtmlProgramState } from "@hypit/picture-program";
 import type {
   HtmlRenderSegmentArtifact,
   HtmlRenderSegmentEvent,
@@ -12,14 +11,12 @@ import type {
   HtmlRenderSegmentStore,
   HtmlVideoEncoder,
 } from "@hypit/picture-program/video";
-import { chromiumHtmlBackend } from "./chromium/index.js";
 import { HardwareGate } from "./hardware-gate.js";
 import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { openLiveStage } from "./live-stage.js";
-import { PreviewSourceCache } from "./preview-sources.js";
 import { remuxAnnexBToMp4 } from "./render.js";
 import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
+import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
 
 const PRIORITY_WEIGHT: Readonly<Record<HtmlRenderSegmentPriority, number>> = {
   playhead: 0,
@@ -28,7 +25,6 @@ const PRIORITY_WEIGHT: Readonly<Record<HtmlRenderSegmentPriority, number>> = {
 };
 
 const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
-const DEFAULT_WORKER_IDLE_MS = 150_000;
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
 
 type SegmentMetadataRecord = {
@@ -71,8 +67,6 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-type LiveStage = Awaited<ReturnType<typeof openLiveStage>>;
-
 export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
@@ -80,27 +74,25 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
   readonly workerIdleTimeoutMs?: number;
   readonly backend?: HtmlCaptureBackend;
   readonly gate?: HardwareGate;
+  readonly warmWorker?: LocalWarmRenderWorker;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
 /**
  * Host-owned content-addressed closed-GOP MP4 segment store & preemptible ResourceGovernor.
  * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
- * Uses a single warm persistent WebGL2 capture worker + persistent ffprobe index + hardware H.264 encoder.
+ * Shares a single warm persistent WebGL2 capture worker with full exports via LocalWarmRenderWorker.
  */
 export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #root: string;
   readonly #maxBytes: number;
-  readonly #idleTimeoutMs: number;
   readonly #options: LocalHtmlRenderOptions;
-  readonly #backend: HtmlCaptureBackend;
-  readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
-  readonly #videoIndexReader = createHtmlSourceFrameIndexReader();
+  readonly #warmWorker: LocalWarmRenderWorker;
+  readonly #ownsWarmWorker: boolean;
 
   readonly #queued = new Map<string, QueuedEntry>();
   #activeBackground: QueuedEntry | undefined;
   #pumping: Promise<void> | undefined;
-  #workerLock: Promise<void> = Promise.resolve();
   #closed = false;
   readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
 
@@ -109,24 +101,21 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #ownsGate: boolean;
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
-
-  readonly #sourceCache = new PreviewSourceCache(64 * 1024 * 1024);
-  #stage: LiveStage | undefined;
-  #worker: HtmlFrameCaptureWorker | undefined;
-  #workerController: AbortController | undefined;
-  #installedState: HtmlProgramState | undefined;
-  #installedRevision = 0;
-  #workerDirty = false;
-  #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #evicting: Promise<void> | undefined;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
     this.#root = options.directory;
     this.#maxBytes = Math.max(64 * 1024 * 1024, options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES);
-    this.#idleTimeoutMs = Math.max(10_000, options.workerIdleTimeoutMs ?? DEFAULT_WORKER_IDLE_MS);
-    this.#options = { ...options, indexVideoFrames: this.#videoIndexReader };
-    this.#backend = options.backend ?? chromiumHtmlBackend(options.chromePath);
-    this.#onGpuObserved = options.onGpuObserved;
+    const indexVideoFrames = options.indexVideoFrames ?? createHtmlSourceFrameIndexReader();
+    this.#options = { ...options, indexVideoFrames };
+    this.#ownsWarmWorker = options.warmWorker === undefined;
+    this.#warmWorker = options.warmWorker ?? new LocalWarmRenderWorker({
+      ...this.#options,
+      ...(options.chromePath === undefined ? {} : { chromePath: options.chromePath }),
+      ...(options.backend === undefined ? {} : { backend: options.backend }),
+      ...(options.workerIdleTimeoutMs === undefined ? {} : { workerIdleTimeoutMs: options.workerIdleTimeoutMs }),
+      ...(options.onGpuObserved === undefined ? {} : { onGpuObserved: options.onGpuObserved }),
+    });
     this.#ownsGate = options.gate === undefined;
     this.#gate = options.gate ?? new HardwareGate();
     this.#unsubscribePreempt = this.#gate.onPreempt(reason => this.#preemptBackground(reason));
@@ -227,7 +216,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const controller = new AbortController();
     const runSignal = signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]);
 
-    return await this.#withWorkerLock(async () => {
+    return await this.#warmWorker.serialize(async () => {
       runSignal.throwIfAborted();
       const cached = await this.lookup(job.scope, job.signature);
       if (cached !== undefined) return cached;
@@ -259,7 +248,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const runSignal = options.signal === undefined
       ? controller.signal
       : AbortSignal.any([controller.signal, options.signal]);
-    return await this.#withWorkerLock(() =>
+    return await this.#warmWorker.serialize(() =>
       this.#executeSegment(fullJob, runSignal, {
         ephemeralDestination: destination,
         ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
@@ -342,7 +331,6 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#clearIdleTimer();
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     if (this.#ownsGate) this.#gate.close();
@@ -355,15 +343,9 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       this.#activeBackground.controller.abort(new DOMException("Render segment store closed.", "AbortError"));
     }
     await this.#pumping?.catch(() => undefined);
-    await this.#workerLock.catch(() => undefined);
-    await this.#resetWorker().catch(() => undefined);
-    this.#sourceCache.close();
-  }
-
-  #withWorkerLock<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.#workerLock.then(operation, operation);
-    this.#workerLock = next.then(() => undefined, () => undefined);
-    return next;
+    if (this.#ownsWarmWorker) {
+      await this.#warmWorker.close().catch(() => undefined);
+    }
   }
 
   #settleSuccess(entry: QueuedEntry, artifact: HtmlRenderSegmentArtifact): void {
@@ -376,37 +358,6 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     if (entry.settled) return;
     entry.settled = true;
     entry.reject(error);
-  }
-
-  #clearIdleTimer(): void {
-    if (this.#idleTimer !== undefined) {
-      clearTimeout(this.#idleTimer);
-      this.#idleTimer = undefined;
-    }
-  }
-
-  #scheduleIdleRelease(): void {
-    this.#clearIdleTimer();
-    if (this.#closed || this.#worker === undefined || this.#activeBackground !== undefined || this.#queued.size > 0) return;
-    this.#idleTimer = setTimeout(() => {
-      this.#idleTimer = undefined;
-      if (this.#closed || this.#activeBackground !== undefined || this.#queued.size > 0) return;
-      void this.#withWorkerLock(() => this.#resetWorker()).catch(() => undefined);
-    }, this.#idleTimeoutMs).unref();
-  }
-
-  async #resetWorker(): Promise<void> {
-    const oldWorker = this.#worker;
-    const oldStage = this.#stage;
-    this.#workerController?.abort();
-    this.#workerController = undefined;
-    this.#worker = undefined;
-    this.#stage = undefined;
-    this.#installedState = undefined;
-    this.#installedRevision = 0;
-    this.#workerDirty = false;
-    try { await oldWorker?.close(); }
-    finally { await oldStage?.close(); }
   }
 
   #pickNext(): QueuedEntry | undefined {
@@ -426,7 +377,6 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   #pump(): void {
-    this.#clearIdleTimer();
     if (this.#pumping !== undefined || !this.#canRunBackground()) return;
     this.#pumping = (async () => {
       while (this.#canRunBackground()) {
@@ -436,7 +386,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         entry.controller = new AbortController();
         this.#activeBackground = entry;
         try {
-          const artifact = await this.#withWorkerLock(async () => {
+          const artifact = await this.#warmWorker.serialize(async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
               entry.preempted = true;
@@ -476,49 +426,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     })().finally(() => {
       this.#pumping = undefined;
       if (this.#canRunBackground() && this.#queued.size > 0) this.#pump();
-      else this.#scheduleIdleRelease();
     });
-  }
-
-  async #ensureWarmWorker(
-    program: Awaited<ReturnType<HtmlRenderSegmentJob["compileProgram"]>>,
-    signal: AbortSignal,
-  ): Promise<{ readonly worker: HtmlFrameCaptureWorker; readonly stage: LiveStage }> {
-    signal.throwIfAborted();
-    if (this.#backend.mode !== "frame-buffer") {
-      throw new Error("Render segment store requires a frame-buffer capture backend.");
-    }
-    const picture = { alpha: "opaque" as const };
-    const request = { program, picture, frames: [] };
-    if (this.#workerDirty || this.#worker === undefined || this.#stage === undefined || this.#installedState === undefined) {
-      await this.#resetWorker();
-      this.#stage = await openLiveStage(program, { ...this.#options, signal }, this.#sourceCache);
-      signal.throwIfAborted();
-      this.#workerController = new AbortController();
-      this.#worker = await this.#backend.createWorker(request, this.#stage, {
-        ...this.#options,
-        signal: this.#workerController.signal,
-      });
-      if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved?.(this.#worker.gpuInfo);
-      this.#installedState = this.#stage.state;
-      this.#installedRevision = 0;
-      this.#workerDirty = false;
-      return { worker: this.#worker, stage: this.#stage };
-    }
-    this.#workerDirty = true;
-    const next = await this.#stage.update(program);
-    signal.throwIfAborted();
-    const update = diffHtmlProgramState(this.#installedState, next.state, this.#installedRevision, this.#installedRevision + 1);
-    try {
-      await this.#worker.update(update);
-    } catch {
-      await this.#resetWorker();
-      return await this.#ensureWarmWorker(program, signal);
-    }
-    this.#installedState = next.state;
-    this.#installedRevision = update.revision;
-    this.#workerDirty = false;
-    return { worker: this.#worker, stage: this.#stage };
   }
 
   async #executeSegment(
@@ -540,7 +448,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     try {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
-      const { worker, stage } = await this.#ensureWarmWorker(program, runSignal);
+      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal);
       runSignal.throwIfAborted();
 
       const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
@@ -548,7 +456,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, options);
     } catch (error) {
       if (!isAbortError(error)) {
-        await this.#resetWorker().catch(() => undefined);
+        await this.#warmWorker.resetInsideLock().catch(() => undefined);
       }
       throw error;
     } finally {
@@ -561,7 +469,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     targetDir: string,
     program: Awaited<ReturnType<HtmlRenderSegmentJob["compileProgram"]>>,
     worker: HtmlFrameCaptureWorker,
-    stage: LiveStage,
+    stage: WarmLiveStage,
     signal: AbortSignal,
     options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
   ): Promise<HtmlRenderSegmentArtifact> {

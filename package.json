@@ -93,6 +93,7 @@
     "build": "pnpm -r run build && pnpm run build:root",
     "build:root": "tsc -p tsconfig.build.json",
     "check": "tsc -p tsconfig.json --noEmit",
+    "verify:render": "node scripts/verify-render.mjs",
     "application": "node dist/cli.js host start",
     "studio": "node dist/cli.js open",
     "prepack": "pnpm build"

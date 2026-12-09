@@ -51,10 +51,17 @@ package produces a precise diagnostic containing the required package and referr
 
 ## Verification and documentation
 
-Do not create or restore automated tests, test fixtures, snapshots, golden files or test-only harnesses
-unless the user explicitly reverses this instruction. The repository intentionally carries no automated
-test suite. Verify current work through type checking, builds, direct inspection and the concrete production
-path being changed.
+Do not create unit tests, internal schema/JSON assertion suites, committed binary media fixtures,
+pixel snapshots, golden files or test-only mocks. Verify ordinary code changes through type
+checking, builds, direct inspection and the concrete production path being changed.
+
+The sole sanctioned automated verification in this repository is end-to-end black-box audiovisual
+render verification executed through real production entrypoints (`ApplicationHost`, `ProjectHost`,
+NLE delivery and `LocalRenderRuntime`). Render verification scripts synthesize minimal temporary
+inputs on demand, delete temporary outputs after execution, and assert only observable output
+media facts (frame count, dimensions, color metadata, non-black moving pixels) and deterministic
+runtime execution invariants (such as decoder mode, reset count, bounded surfaces, Tier C process
+count, leaf rasterization count, warm worker reuse and cache cleanup).
 
 Exact schemas and interfaces live beside their owner
 implementation. Public documentation describes working product behavior. Git history and the previous

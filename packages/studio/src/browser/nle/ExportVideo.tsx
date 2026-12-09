@@ -303,7 +303,17 @@ export function ExportVideo({
       : `Fallback (${execution.encoder}${execution.hardwareEncoder ? " HW" : " SW"})`,
     execution.gpuRenderer,
     execution.timings
-      ? `decode ${execution.timings.decodeMs}ms · render ${execution.timings.renderMs}ms · encode ${execution.timings.encodeMs}ms${execution.timings.tierCFrames > 0 ? ` · tierC ${execution.timings.tierCFrames}f` : ""}`
+      ? [
+          `decode ${execution.timings.decodeMs}ms${execution.timings.decoderMode && execution.timings.decoderMode !== "none" ? ` (${execution.timings.decoderMode.toUpperCase()})` : ""}`,
+          `render ${execution.timings.renderMs}ms`,
+          `encode ${execution.timings.encodeMs}ms`,
+          execution.timings.tierCFrames > 0
+            ? `tierC ${execution.timings.tierCFrames}f${execution.timings.tierCSpawns ? `/${execution.timings.tierCSpawns}p` : ""}`
+            : undefined,
+          execution.timings.decoderResets !== undefined && execution.timings.decoderResets > 0
+            ? `resets ${execution.timings.decoderResets}`
+            : undefined,
+        ].filter(Boolean).join(" · ")
       : undefined,
     execution.fallbackReason,
   ].filter(Boolean).join(" · ");

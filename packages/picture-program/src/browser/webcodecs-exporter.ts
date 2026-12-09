@@ -16,6 +16,11 @@ export type WebCodecsExportTimings = {
   readonly encodeMs: number;
   readonly tierCFrames: number;
   readonly staticReuseFrames: number;
+  readonly decoderResets?: number;
+  readonly decoderMode?: "hw" | "sw" | "mixed" | "none";
+  readonly peakSurfaces?: number;
+  readonly tierCSpawns?: number;
+  readonly htmlLeafRasterizations?: number;
 };
 
 export type WebCodecsExportResult = {
@@ -41,6 +46,16 @@ export type WebCodecsExportDeps = {
   ) => Promise<WebCodecsFrameRenderResult>;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly hasDynamicVisualAt: (frame: number) => boolean;
+  readonly resetDecodeStats?: () => void;
+  readonly getDecodeStats?: () => {
+    readonly decoderResets: number;
+    readonly decoderMode: "hw" | "sw" | "mixed" | "none";
+    readonly peakInFlightSurfaces: number;
+  };
+  readonly resetRenderStats?: () => void;
+  readonly getRenderStats?: () => {
+    readonly htmlLeafRasterizations: number;
+  };
 };
 
 /**
@@ -216,7 +231,12 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       },
     });
     encoder.addEventListener("dequeue", notify);
-    encoder.configure(selected.config);
+    let encoderConfigured = false;
+    const ensureEncoderConfigured = (): void => {
+      if (encoderConfigured) return;
+      encoder.configure(selected.config);
+      encoderConfigured = true;
+    };
 
     const abortListener = () => {
       if (failure === null) failure = signal.reason ?? new DOMException("Export aborted.", "AbortError");
@@ -225,8 +245,13 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     signal.addEventListener("abort", abortListener, { once: true });
 
     const waitBackpressure = async (): Promise<void> => {
+      // Gate pipeline concurrency until the hardware/software encoder produces its first chunk.
+      // This prevents one-time OS media-service cold-start (VideoToolbox / MediaFoundation session
+      // creation) from overlapping with VideoDecoder requests on the same GPU media thread, and
+      // lets broken hardware encoders fail fast on frame 0 without wasting decoded frames.
       while (failure === null && !signal.aborted
-        && (encoder.encodeQueueSize >= MAX_ENCODE_QUEUE || inFlightUploadBytes >= MAX_INFLIGHT_UPLOAD_BYTES)) {
+        && (encoder.encodeQueueSize >= (encodedCount === 0 ? 1 : MAX_ENCODE_QUEUE)
+          || inFlightUploadBytes >= MAX_INFLIGHT_UPLOAD_BYTES)) {
         await new Promise<void>((resolve) => waiters.add(resolve));
       }
       if (failure !== null) throw failure;
@@ -253,6 +278,8 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     let totalEncodeMs = 0;
     let tierCFrames = 0;
     let staticReuseFrames = 0;
+    deps.resetDecodeStats?.();
+    deps.resetRenderStats?.();
 
     try {
       for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
@@ -280,6 +307,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         signal.throwIfAborted();
 
         const encSubmitStart = performance.now();
+        ensureEncoderConfigured();
         const timestamp = timestampAt(ordinal);
         const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
         const vf = new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
@@ -293,7 +321,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       }
 
       const flushStart = performance.now();
-      await encoder.flush();
+      if (encoderConfigured) await encoder.flush();
       totalEncodeMs += performance.now() - flushStart;
       scheduleUpload(true);
       await uploadChain;
@@ -303,6 +331,8 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       if (encodedCount !== totalFrames) {
         throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
       }
+      const decodeStats = deps.getDecodeStats?.();
+      const renderStats = deps.getRenderStats?.();
       return {
         encodedFrames: encodedCount,
         codec: selected.config.codec,
@@ -314,6 +344,14 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
           encodeMs: Number((totalEncodeMs / totalFrames).toFixed(2)),
           tierCFrames,
           staticReuseFrames,
+          ...(decodeStats === undefined ? {} : {
+            decoderResets: decodeStats.decoderResets,
+            decoderMode: decodeStats.decoderMode,
+            peakSurfaces: decodeStats.peakInFlightSurfaces,
+          }),
+          ...(renderStats === undefined ? {} : {
+            htmlLeafRasterizations: renderStats.htmlLeafRasterizations,
+          }),
         },
       };
     } finally {

@@ -3,6 +3,7 @@ import type { HtmlVideoCaptureMode, HtmlVideoEncoder, HtmlVideoExecutionTimings 
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
 import type { ExportStreamHandle } from "./server.js";
+import type { LocalWarmRenderWorker } from "./warm-worker.js";
 
 export type HtmlRenderProgress = {
   readonly completedFrames: number;
@@ -48,6 +49,10 @@ export type WebCodecsWorkerExportResult = {
 export type LocalHtmlRenderOptions = {
   readonly ffmpegPath?: string;
   readonly ffprobePath?: string;
+  /** Optional host-owned LRU directory for lossless container remuxes (MKV/TS/FLV -> faststart MP4). */
+  readonly remuxCacheRoot?: string;
+  /** Optional host-owned warm Chromium/WebGL/WebCodecs worker shared across segment caching and exports. */
+  readonly warmWorker?: LocalWarmRenderWorker;
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
@@ -82,6 +87,7 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
     destinationFile: string,
     onProgress?: (progress: HtmlRenderProgress) => void,
   ) => ExportStreamHandle;
+  readonly tierCSpawns?: () => number;
 };
 
 export type HtmlFrameCaptureWorker = {

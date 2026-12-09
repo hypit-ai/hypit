@@ -88,6 +88,11 @@ export type HtmlVideoExecutionTimings = {
   readonly encodeMs: number;
   readonly tierCFrames: number;
   readonly staticReuseFrames: number;
+  readonly decoderResets?: number;
+  readonly decoderMode?: "hw" | "sw" | "mixed" | "none";
+  readonly peakSurfaces?: number;
+  readonly tierCSpawns?: number;
+  readonly htmlLeafRasterizations?: number;
 };
 
 export type HtmlVideoExecutionReport = {

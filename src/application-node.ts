@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { rename, stat, unlink, writeFile } from "node:fs/promises";
+import { rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hypitPackage as audioFinePackage } from "@hypit/audio-fine/hypit";
@@ -163,9 +163,11 @@ export function openNodeHypitApplication(
     bundledPackages,
     catalogUrl: () => state.settings().registryUrl,
   });
+  const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
     ...(options.localHtmlVideo ?? {}),
     segmentCacheRoot: join(cacheRoot, "render-segments"),
+    remuxCacheRoot: join(cacheRoot, "render-remux"),
   });
   const video = renderRuntime.video;
   return openApplicationHost({
@@ -174,6 +176,13 @@ export function openNodeHypitApplication(
     ...(options.account === undefined ? {} : { account: options.account }),
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
+    onProjectUnregistered: async (id) => {
+      await Promise.all([
+        renderRuntime.segmentStore?.clearScope(id).catch(() => undefined),
+        rm(join(cacheRoot, "media-proxies", id), { recursive: true, force: true }).catch(() => undefined),
+      ]);
+    },
+    ...(ownsRenderRuntime ? { onClose: () => renderRuntime.close() } : {}),
     projects: createNodeApplicationProjectProvider({
       bundledPackages,
       packageLocator: library.packageLocator(),

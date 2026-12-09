@@ -1,0 +1,127 @@
+name: Render Verification Matrix
+
+on:
+  push:
+    branches: [main, next]
+    paths:
+      - "packages/picture-program/**"
+      - "packages/render-local/**"
+      - "packages/nle/**"
+      - "packages/media/**"
+      - "packages/application/**"
+      - "packages/project/**"
+      - "packages/picture-elements/**"
+      - "packages/text-fine/**"
+      - "packages/motion-fine/**"
+      - "packages/color-fine/**"
+      - "packages/audio-fine/**"
+      - "packages/ranking-board/**"
+      - "src/application-node.ts"
+      - "scripts/verify-render.mjs"
+      - ".github/workflows/render-verify.yml"
+  pull_request:
+    paths:
+      - "packages/picture-program/**"
+      - "packages/render-local/**"
+      - "packages/nle/**"
+      - "packages/media/**"
+      - "packages/application/**"
+      - "packages/project/**"
+      - "packages/picture-elements/**"
+      - "packages/text-fine/**"
+      - "packages/motion-fine/**"
+      - "packages/color-fine/**"
+      - "packages/audio-fine/**"
+      - "packages/ranking-board/**"
+      - "src/application-node.ts"
+      - "scripts/verify-render.mjs"
+      - ".github/workflows/render-verify.yml"
+  workflow_dispatch:
+    inputs:
+      run_windows_gpu:
+        description: "Also run strict --require-hw matrix on self-hosted Windows GPU runner"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: render-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render-matrix:
+    name: Render Matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg --no-progress
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run check
+
+      - name: Build workspace
+        run: pnpm run build
+
+      - name: Run orthogonal black-box render matrix
+        run: pnpm run verify:render
+
+  windows-gpu-hw:
+    name: Render Matrix (Windows Real GPU --require-hw)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_windows_gpu == true
+    runs-on: [self-hosted, windows, gpu]
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Build
+        run: |
+          pnpm run check
+          pnpm run build
+
+      - name: Run strict hardware render matrix
+        run: pnpm run verify:render -- --require-hw

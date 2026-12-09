@@ -7,6 +7,7 @@ import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { chromiumHtmlBackend, inspectChromiumExecutable } from "../chromium/index.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
+import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
 import type {
@@ -36,6 +37,8 @@ import {
 } from "../media/index.js";
 export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
+  readonly remuxCacheRoot?: string;
+  readonly warmWorker?: LocalWarmRenderWorker;
   readonly onExportStart?: () => void;
   readonly onExportEnd?: () => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
@@ -243,6 +246,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     return await captureHtmlFramesLocally({
       backend: this.#frameBackend(), request, options: {
         ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath,
+        ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         indexVideoFrames: this.#indexVideoFrames,
         ...(signal === undefined ? {} : { signal }),
       },
@@ -253,6 +257,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     if (request.program.videoSources.length > 0) await this.#checkMedia();
     return await openHtmlFrameCaptureLocally({ backend: this.#frameBackend(), request, options: {
       ffmpegPath: this.#media.ffmpegPath, ffprobePath: this.#media.ffprobePath, indexVideoFrames: this.#indexVideoFrames,
+      ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
       maxDecodedSourceBytes: 64 * 1024 * 1024, ...(signal === undefined ? {} : { signal }),
     } });
   }
@@ -313,6 +318,8 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       const renderOptions = {
         ffmpegPath: this.#media.ffmpegPath,
         ffprobePath: this.#media.ffprobePath,
+        ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
+        ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),
         indexVideoFrames: this.#indexVideoFrames,
         onGpuObserved: (info: GpuRendererInfo) => {
           this.#observedGpu = info;
@@ -344,7 +351,14 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       };
       const timingSummary = execution.timings === undefined
         ? ""
-        : ` · decode=${execution.timings.decodeMs}ms render=${execution.timings.renderMs}ms encode=${execution.timings.encodeMs}ms tierC=${execution.timings.tierCFrames}`;
+        : ` · decode=${execution.timings.decodeMs}ms`
+          + `${execution.timings.decoderMode && execution.timings.decoderMode !== "none" ? `(${execution.timings.decoderMode})` : ""}`
+          + ` render=${execution.timings.renderMs}ms encode=${execution.timings.encodeMs}ms`
+          + ` tierC=${execution.timings.tierCFrames}`
+          + `${execution.timings.tierCSpawns ? `(${execution.timings.tierCSpawns}p)` : ""}`
+          + `${execution.timings.decoderResets !== undefined ? ` resets=${execution.timings.decoderResets}` : ""}`
+          + `${execution.timings.peakSurfaces !== undefined && execution.timings.peakSurfaces > 0 ? ` surf=${execution.timings.peakSurfaces}` : ""}`
+          + `${execution.timings.htmlLeafRasterizations !== undefined && execution.timings.htmlLeafRasterizations > 0 ? ` htmlRast=${execution.timings.htmlLeafRasterizations}` : ""}`;
       const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
       const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
       const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";
