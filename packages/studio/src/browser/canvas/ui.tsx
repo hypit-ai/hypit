@@ -75,8 +75,8 @@ export function DraftField({ value, revision, label, placeholder, multiline, num
 
 type Option = { value: string; label: string };
 
-export function Picker({ label, value, options, onChange, disabled = false, className = "select-trigger", prefix, displayValue, title }: {
-  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string; prefix?: string; displayValue?: string; title?: string;
+export function Picker({ label, value, options, onChange, disabled = false, className = "select-trigger", prefix, displayValue, title, side = "bottom" }: {
+  label: string; value: string; options: Option[]; onChange: (value: string) => void; disabled?: boolean; className?: string; prefix?: string; displayValue?: string; title?: string; side?: "top" | "bottom";
 }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [portal, setPortal] = useState<HTMLElement>();
@@ -86,7 +86,7 @@ export function Picker({ label, value, options, onChange, disabled = false, clas
       <span className="setting-select-value">{displayValue ?? options.find(option => option.value === value)?.label ?? value}</span>
       <ChevronDown size={13}/>
     </Menu.Trigger>
-    <Menu.Portal {...(portal ? { container: portal } : {})}><Menu.Positioner className="dropdown-positioner" sideOffset={5} collisionPadding={12}>
+    <Menu.Portal {...(portal ? { container: portal } : {})}><Menu.Positioner className="dropdown-positioner" side={side} align="start" sideOffset={5} collisionPadding={12}>
       <Menu.Popup className="dropdown-content dropdown-menu">
         <Menu.RadioGroup value={value} onValueChange={onChange}>
           {options.map(option => <Menu.RadioItem key={option.value} value={option.value} closeOnClick
