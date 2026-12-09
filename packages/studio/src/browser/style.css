@@ -96,10 +96,8 @@ body {
 
 .studio-topbar--solid[data-surface="home"],
 .studio-topbar--solid[data-surface="settings"] {
-  position: sticky;
-  top: 0;
-  background: color-mix(in srgb, var(--studio-bg) 84%, transparent);
-  backdrop-filter: blur(14px);
+  position: relative;
+  background: var(--studio-bg);
 }
 
 .studio-topbar-left,
@@ -471,10 +469,20 @@ body {
 /* ── Home (/new-tab) ────────────────────────────────────────────────────── */
 .home-shell,
 .settings-shell {
-  min-height: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--studio-bg);
+}
+.home-scroll,
+.settings-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
 }
 
 .home-section-title {
@@ -792,7 +800,7 @@ body {
 
 .settings-rail {
   position: sticky;
-  top: 92px;
+  top: 28px;
   width: 220px;
   flex: 0 0 220px;
   display: flex;
