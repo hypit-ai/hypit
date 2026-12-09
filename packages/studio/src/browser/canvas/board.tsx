@@ -1169,7 +1169,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
               event.preventDefault();
               if (!pick && !hand) openNodeMenu(node.data.node, event.clientX, event.clientY);
             }}
-            onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
+            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
             onMoveEnd={(_event, next) => {
               viewport.current = next;
               window.clearTimeout(saveViewport.current);
