@@ -162,10 +162,10 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
 
   return <>
     <div className="generation-run-controls">
-      {environments.length > 1 && target && <Picker label={t("actions.environment")} value={target.environment} disabled={busy || working}
+      {environments.length > 1 && target && <Picker label={t("actions.environment")} value={target.environment} disabled={busy || working} side="top"
         options={environments.map(item => ({ value: item.id, label: item.id }))}
         onChange={id => choose(id)}/>}
-      {endpoints.length > 1 && target && <Picker label={t("actions.endpoint")} value={target.endpoint} disabled={busy || working}
+      {endpoints.length > 1 && target && <Picker label={t("actions.endpoint")} value={target.endpoint} disabled={busy || working} side="top"
         options={endpoints.map(item => ({ value: item.id, label: item.title }))}
         onChange={id => choose(target.environment, id)}/>}
       {byokOverride && (

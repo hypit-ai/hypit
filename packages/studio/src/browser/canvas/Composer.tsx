@@ -511,8 +511,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       <div className="generation-footer-main">
         <div className="generation-controls">
           <ModelPicker value={node.recipe.model} options={models.map(item => ({ value: item.id, label: item.title }))}
-            disabled={busy} onChange={id => void chooseModel(id)}/>
-          <GenerationSettings disabled={busy} revision={revision} items={toSettingItems(layout.bar)}
+            disabled={busy} side="top" onChange={id => void chooseModel(id)}/>
+          <GenerationSettings menuSide="top" disabled={busy} revision={revision} items={toSettingItems(layout.bar)}
             onChange={handleSettingChange} onSave={handleSettingSave}/>
           {layout.extra.length > 0 && <button type="button"
             className={`setting-select-quiet generation-more-trigger${extraOpen ? " is-open" : ""}`}
@@ -528,7 +528,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     <AnimatePresence initial={false}>{extraOpen && layout.extra.length > 0 && (
       <motion.div ref={extraTrayRef} key="extra-tray" className="generation-footer-extra-tray" {...heightExpandMotion(reduced)}>
         <div className="generation-footer-extra">
-          <GenerationSettings showLabel disabled={busy} revision={revision} items={toSettingItems(layout.extra)}
+          <GenerationSettings showLabel menuSide="bottom" disabled={busy} revision={revision} items={toSettingItems(layout.extra)}
             onChange={handleSettingChange} onSave={handleSettingSave}/>
         </div>
       </motion.div>

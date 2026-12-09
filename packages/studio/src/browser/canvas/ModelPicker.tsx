@@ -5,8 +5,8 @@ import { useCanvasT } from "./i18n.js";
 
 type ModelOption = { value: string; label: string };
 
-export function ModelPicker({ value, options, disabled, onChange }: {
-  value: string; options: ModelOption[]; disabled: boolean; onChange: (value: string) => void;
+export function ModelPicker({ value, options, disabled, side = "top", onChange }: {
+  value: string; options: ModelOption[]; disabled: boolean; side?: "top" | "bottom"; onChange: (value: string) => void;
 }) {
   const t = useCanvasT();
   const search = useRef<HTMLInputElement>(null);
@@ -19,7 +19,7 @@ export function ModelPicker({ value, options, disabled, onChange }: {
     <Combobox.Trigger ref={trigger} className="generation-parameter-trigger" aria-label={t("modelPicker.model") + " / " + (selected?.label ?? value)}>
       <span>{selected?.label ?? value}</span><ChevronDown size={13} aria-hidden="true"/>
     </Combobox.Trigger>
-    <Combobox.Portal><Combobox.Positioner anchor={trigger} className="dropdown-positioner" sideOffset={6} collisionPadding={12}>
+    <Combobox.Portal><Combobox.Positioner anchor={trigger} className="dropdown-positioner" side={side} align="start" sideOffset={6} collisionPadding={12}>
       <Combobox.Popup initialFocus={search} className="dropdown-content canvas-model-menu">
         <div className="canvas-search-field canvas-model-search"><Search size={14} aria-hidden="true"/>
           <Combobox.Input ref={search} aria-label={t("modelPicker.searchPlaceholder")} placeholder={t("modelPicker.searchPlaceholder")} spellCheck={false}/>
