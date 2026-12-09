@@ -491,8 +491,10 @@ export const hypitPackage = {
       assert(t.tierCFrames === 0, `${name}: unexpected Tier C fallback (${t.tierCFrames} frames)`);
       assert((t.decoderResets ?? 0) === 0, `${name}: unexpected decoderResets=${t.decoderResets}`);
       assert((t.peakSurfaces ?? 0) <= 20, `${name}: peakSurfaces=${t.peakSurfaces} exceeded 20`);
-      if ((exec.hardwareGpu || requireHw) && !opts.allowSwDecode) {
-        assert(t.decoderMode === "hw", `${name}: expected hw decode on hardware GPU, got ${t.decoderMode}`);
+      // 3D WebGL acceleration (hardwareGpu) and video codec ASIC (hardwareEncoder) are orthogonal;
+      // only require hardware video decode when a hardware video codec engine is present or --require-hw is set.
+      if ((exec.hardwareEncoder || requireHw) && !opts.allowSwDecode) {
+        assert(t.decoderMode === "hw", `${name}: expected hw decode with hardware video codec engine, got ${t.decoderMode}`);
       }
     };
 
