@@ -857,7 +857,7 @@
   font-size: var(--font-size-body);
 }
 .graph-object.selected .graph-object-header { color: var(--text-secondary); }
-.graph-object.has-toolbar .graph-object-header { padding-right: min(156px, 52%); }
+.graph-object.has-toolbar .graph-object-header { padding-right: min(calc(var(--node-toolbar-width, 28px) * var(--canvas-counter-scale, 1) + 8px), 75%); }
 .graph-object-header > svg { flex: none; }
 .graph-object-title-btn {
   display: inline-block;
@@ -932,7 +932,7 @@
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-sm);
-  transform-origin: 50% 100%;
+  transform-origin: 100% 100%;
   scale: var(--canvas-counter-scale, 1);
   transition: opacity .12s var(--ease-soft);
 }
