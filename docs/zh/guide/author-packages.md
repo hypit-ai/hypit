@@ -55,4 +55,4 @@ preview Source 为作者提供可打开或渲染的小例子。查看能说明�
 
 [复杂口播示例](https://github.com/hypit-ai/hypit/tree/main/examples/complex-explainer) 将主持人变场、独立字幕、网页演示和多个协同动效场景组合成完整作品。项目说明把每种修改指向负责它的 Source、Recipe 或组件包。它区分了三件事：划分组件职责、开放有用参数、为真实需求设计复用。已接受素材单独提供，默认 Run 可以直接打开并渲染这份编排，无需重新请求生成。
 
-可以直接[观看最终成片](https://storage.googleapis.com/hypit-public-assets/assets/examples/complex-explainer/v1/20260914/final.mp4)，也可以按照示例中的下载说明取得素材包，在 Studio 中打开完整作品。
+可以直接[观看最终成片](https://assets.hypit.ai/assets/examples/complex-explainer/v1/20260914/final.mp4)，也可以按照示例中的下载说明取得素材包，在 Studio 中打开完整作品。

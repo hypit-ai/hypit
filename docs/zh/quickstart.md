@@ -26,7 +26,7 @@ Hypit 框架免费使用；Coding Agent 和模型服务各自有账户与费用�
 
 ## 2. 提供参考，说明想改什么
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/clone_a_video_with_your_product.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/clone_a_video_with_your_product.mp4"></video>
 
 把视频文件或支持的平台链接交给 Agent，也可以附上人物照片、产品或品牌素材：
 
@@ -41,7 +41,7 @@ Hypit 框架免费使用；Coding Agent 和模型服务各自有账户与费用�
 
 ## 3. 选择你想使用的服务
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/log_in_to_hypit_or_bring_your_own_key.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/log_in_to_hypit_or_bring_your_own_key.mp4"></video>
 
 Agent 会先检查相关工具与已有服务。对于有对白的参考视频，WhisperX 提供词语及其时间，帮助 Agent 把画面变化和说话内容联系起来。缺少时，Agent 可以协助在本机准备，也会说明托管选项。
 
@@ -54,7 +54,7 @@ Agent 会先检查相关工具与已有服务。对于有对白的参考视频�
 
 ## 4. 确认费用，开始制作
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/check_the_quote_and_approve.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/check_the_quote_and_approve.mp4"></video>
 
 付费工作开始前，Agent 会说明使用哪个账户、准备做什么、可用费率或预计费用，以及还不确定的部分。确认制作范围和预算后，约定覆盖的调用就可以连续推进。更换账户、扩大范围或超出预算时，再由你决定。
 
@@ -66,7 +66,7 @@ Agent 会从一开始写好剧本、表演方向和图片参考关系，让生�
 
 ## 5. 看成片，继续修改与创作
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/watch_the_finished_video.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/watch_the_finished_video.mp4"></video>
 
 真实素材到位后，Agent 会检查版面、字幕、图形和 B-roll 是否清楚、时机是否恰当。交付视频时，也可以打开 Studio，让你浏览时间线、调整支持的属性。
 
