@@ -71,14 +71,44 @@
   --nle-short-field-size: 92px;
   --nle-field-icon-slot: 20px;
   --nle-field-pair-gap: 8px;
-  width: min(400px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  width: min(420px, calc(100vw - 32px));
+  height: min(368px, calc(100vh - 32px));
   box-sizing: border-box;
+  overflow: hidden;
 }
-.nle-export-dialog form { gap: 12px; }
-.nle-export-dialog :is([role="status"], [role="alert"], .nle-export-note) { margin: 0; font-size: var(--font-size-caption); overflow-wrap: anywhere; }
-.nle-export-dialog [role="alert"] { color: var(--error); }
-.nle-export-note { color: var(--muted); }
-.nle-export-complete { color: var(--text); }
+.nle-export-dialog form {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 12px;
+}
+.nle-export-fields {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 12px;
+}
+.nle-export-status {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+.nle-export-dialog :is([role="status"], [role="alert"], .nle-export-note) { margin: 0; font-size: var(--font-size-caption); }
+.nle-export-alert {
+  color: var(--error);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.nle-export-note { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nle-export-complete { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nle-export-complete code { font-family: inherit; color: var(--muted); }
 .nle-export-filename {
   display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; height: 28px;
   padding-inline: var(--nle-field-text-inset); box-sizing: border-box;
@@ -100,7 +130,7 @@
 .nle-export-custom-size > .nle-number { flex: 1; min-width: 0; }
 .nle-export-aspect-lock { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; color: var(--muted); }
 .nle-export-aspect-lock[aria-pressed="true"] { color: var(--text); background: var(--nle-pill); }
-.nle-export-dialog .nle-export-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.nle-export-dialog .nle-export-footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; margin-top: 0; }
 .nle-export-footer-meta { font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
 .nle-export-footer-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
 .nle-export-progress { display: grid; gap: 6px; }
