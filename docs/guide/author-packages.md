@@ -90,5 +90,5 @@ that owns it. The example distinguishes a useful component boundary from the sep
 expose parameters or design for reuse. Accepted material is supplied separately, so its default Run
 can open and render the composition without another generation request.
 
-[Watch the finished film](https://storage.googleapis.com/hypit-public-assets/assets/examples/complex-explainer/v1/20260914/final.mp4)
+[Watch the finished film](https://assets.hypit.ai/assets/examples/complex-explainer/v1/20260914/final.mp4)
 or follow the example's download instructions to open its accepted material in Studio.

@@ -35,7 +35,7 @@ update channels; the Agent can update the relevant installation while preserving
 
 ## 2. Bring a reference and explain what should change
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/clone_a_video_with_your_product.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/clone_a_video_with_your_product.mp4"></video>
 
 Give the Agent a file or a supported platform link, together with any face, product or brand material:
 
@@ -53,7 +53,7 @@ project and explains the direction as the work develops.
 
 ## 3. Choose the services you want to use
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/log_in_to_hypit_or_bring_your_own_key.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/log_in_to_hypit_or_bring_your_own_key.mp4"></video>
 
 The Agent checks the relevant tools and services already available. For a spoken reference, WhisperX
 provides the words and their timing so the Agent can relate the picture to what is being said.
@@ -71,7 +71,7 @@ your own deployment option. [Models and Providers](./guide/providers.md) explain
 
 ## 4. Agree on the cost and let production run
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/check_the_quote_and_approve.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/check_the_quote_and_approve.mp4"></video>
 
 Before paid work, the Agent explains the selected account, planned work and available rates or
 estimated cost, including anything still unknown. Agree on the scope and budget; calls covered by
@@ -87,7 +87,7 @@ execution and produced files in Build Results; the Agent reports progress as the
 
 ## 5. Watch the finished video and make it yours
 
-<video controls playsInline preload="metadata" width="100%" src="https://storage.googleapis.com/hypit-public-assets/quickstart/2026-09-10/watch_the_finished_video.mp4"></video>
+<video controls playsInline preload="metadata" width="100%" src="https://assets.hypit.ai/quickstart/2026-09-10/watch_the_finished_video.mp4"></video>
 
 With the actual material in place, the Agent checks whether the layout, captions, graphics and
 B-roll appear clearly and at the right moments. It delivers the video and can open Studio so you
