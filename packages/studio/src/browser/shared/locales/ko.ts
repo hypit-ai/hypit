@@ -101,7 +101,7 @@ const ko: StudioMessages = {
   "curation.aigc-shot-board.title": "콘셉트-투-비디오 / 캔버스 레시피",
   "curation.aigc-shot-board.summary": "이미지 생성, 비디오 모션, 보이스 디자인을 연결한 AIGC 탐색 캔버스 보드.",
   "curation.product-macro-film.title": "인더스트리얼 매크로 필름",
-  "curation.product-macro-film.summary": "로키 조명과 정밀한 카메라 푸시 타이밍으로 완성한 하드웨어·제품 매크로 영상.",
+  "curation.product-macro-film.summary": "로키 조명과 정밀한 카메라 푸시 타이밍으로 완성한 하드웨어 및 제품 매크로 영상.",
   "curation.brand-motion-system.title": "브랜드 모션 시스템",
   "curation.brand-motion-system.summary": "통일된 이징 곡선과 그래픽 모티프를 담은 정사각형 브랜드 모션 키트.",
   "curation.anamorphic-reel.title": "아나모픽 쇼릴",
@@ -119,7 +119,7 @@ const ko: StudioMessages = {
   "curation.portrait-cinema-lut.title": "인터뷰 라이팅 스터디",
   "curation.portrait-cinema-lut.summary": "자연스러운 피부 톤과 A/B 카메라 전환을 갖춘 세로형 인터뷰 편집 템플릿.",
   "curation.whiteboard-explainer.title": "설명용 챕터 화이트보드",
-  "curation.whiteboard-explainer.summary": "챕터 카드, 애니메이션 화살표 주석, 체계적인 설명 페이스를 갖춘 강의·데모 템플릿.",
+  "curation.whiteboard-explainer.summary": "챕터 카드, 애니메이션 화살표 주석, 체계적인 설명 페이스를 갖춘 강의 및 데모 템플릿.",
 
   "settings.account.heading": "Hypit 계정",
   "settings.account.notSignedIn": "로그인되지 않음",

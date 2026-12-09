@@ -771,7 +771,6 @@ export function SettingsPage(props: SettingsPageProps) {
                             </div>
                             <p className="settings-byok-endpoint">
                               <span>{resolveProviderName(rule.provider)}</span>
-                              <span aria-hidden="true">·</span>
                               <code>{rule.baseUrl}</code>
                             </p>
                             <div className="settings-byok-models">
