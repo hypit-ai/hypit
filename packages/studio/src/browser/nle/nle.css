@@ -192,26 +192,30 @@
 .nle-bin-body { --nle-bin-category-width: 86px; --nle-bin-card-width: 136px; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .nle-bin-subpanel { display: grid; grid-template-columns: var(--nle-bin-category-width) minmax(0,1fr); flex: 1; min-height: 0; }
 .nle-bin-categories {
-  display: flex; flex-direction: column; gap: 2px;
-  min-width: 0; padding: 8px 6px 10px 8px; border-inline-end: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 0; padding: 8px; border-inline-end: 1px solid var(--border);
   overflow-y: auto; scrollbar-width: none;
 }
 .nle-bin-categories > :where(button, span) {
-  display: flex; align-items: center; justify-content: flex-start;
-  width: 100%; min-height: 30px; padding: 0 8px; border: 0; border-radius: 6px;
-  background: transparent; color: var(--text-secondary);
-  font-size: var(--font-size-caption); font-weight: 450; line-height: 18px; text-align: start;
+  display: block; flex: none; box-sizing: border-box;
+  width: 100%; padding: 5px 6px; border: 0; border-radius: var(--radius-sm);
+  background: var(--hover); color: var(--text);
+  font-size: var(--font-size-caption); font-weight: 500; line-height: 18px; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  transition: color .14s;
+  transition: background-color .14s, color .14s;
 }
-.nle-bin-categories > button:hover { background: transparent; color: var(--text); }
+.nle-bin-categories > button:hover { background: var(--nle-hover-fill); color: var(--nle-strong); }
+.nle-bin-categories > button:active { background: var(--pressed); }
 .nle-bin-categories > :is(button, span)[aria-current="page"] {
-  background: transparent; color: var(--nle-active-ink); font-weight: 560;
+  color: var(--nle-active-ink); font-weight: 600;
+}
+.nle-bin-categories > button[aria-current="page"]:hover {
+  color: var(--nle-active-ink);
 }
 .nle-bin-categories-divider {
   flex: none;
   height: 1px;
-  margin: 4px 8px;
+  margin: 2px 4px;
   background: var(--border-faint);
 }
 .nle-bin-section + .nle-bin-section { margin-top: 16px; }
