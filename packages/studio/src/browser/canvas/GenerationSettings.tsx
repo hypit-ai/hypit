@@ -128,7 +128,7 @@ export function SettingControl({
       const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
       onChange(String(randomSeed));
     };
-    return <div className={`setting-inline-input${modified ? " is-modified" : ""}`}>
+    return <div className={`setting-inline-input${randomizable ? " is-randomizable" : ""}${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
         placeholder={field.placeholder ?? label} onSave={onSave}/>
