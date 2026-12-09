@@ -43,7 +43,7 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
   const limits = Object.entries(modelConcurrency).sort(([a], [b]) => a.localeCompare(b));
   const claims = new Map(limits.map(([capability, limit]) => [capability, { id: capability.replaceAll("/", "."), limit }]));
   const environment = await openLocalExecutionEnvironment({
-    title: "HypiHub",
+    title: "Hypit",
     dataRoot: dataRoot ?? join(nodeHypitDataRoot(), "execution", "hypihub"),
     catalog,
     capacities: { account: accountConcurrency, ...Object.fromEntries([...claims.values()].map(claim => [claim.id, claim.limit])) },

@@ -315,7 +315,7 @@ function allowanceInfo(card: Card): { readonly wholeOrderFree: boolean; readonly
 export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQuote {
   const prices = card.pricing;
   if (prices === undefined || str(prices.mode) === "") {
-    return { kind: "unavailable", reason: `HypiHub publishes no price for ${card.id}.` };
+    return { kind: "unavailable", reason: `Hypit publishes no price for ${card.id}.` };
   }
   const pricing = readCard(prices);
   const allowance = allowanceInfo(pricing);
@@ -383,7 +383,7 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
     characters: Array.from(text).length, textBytes: new TextEncoder().encode(text).byteLength, audioSeconds: usage.audioSeconds ?? 0,
   };
   if (!pricing.free && usdRates.media.length > 0 && mediaRate(usdRates, units, dims) === undefined && missing.length === 0) {
-    return { kind: "unavailable", reason: `HypiHub publishes no ${card.id} rate for ${[dims.resolution, dims.quality].filter(Boolean).join(" ") || "these settings"}.` };
+    return { kind: "unavailable", reason: `Hypit publishes no ${card.id} rate for ${[dims.resolution, dims.quality].filter(Boolean).join(" ") || "these settings"}.` };
   }
   const rates = unitRates(pricing, prices, units, dims);
   if (missing.length > 0) return { kind: "rates", rates, depends: missing, notes };

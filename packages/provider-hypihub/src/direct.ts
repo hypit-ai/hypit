@@ -26,7 +26,7 @@ async function receiveAudio(
   }
   const envelope = record(await response.json(), "speech response");
   const audio = Array.isArray(envelope.previews) ? envelope.previews : [envelope];
-  if (audio.length === 0) throw new Error("HypiHub speech returned no audio.");
+  if (audio.length === 0) throw new Error("Hypit speech returned no audio.");
   const names: string[] = [];
   for (const [index, item] of audio.entries()) {
     const preview = record(item, "speech preview");
@@ -34,7 +34,7 @@ async function receiveAudio(
     const mediaType = typeof preview.mime_type === "string" && preview.mime_type.startsWith("audio/") ? preview.mime_type : fallback;
     if (typeof preview.b64_json === "string" && preview.b64_json !== "") {
       if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(preview.b64_json) || preview.b64_json.length % 4 !== 0) {
-        throw new Error("HypiHub speech returned invalid Base64 audio.");
+        throw new Error("Hypit speech returned invalid Base64 audio.");
       }
       const bytes = Buffer.from(preview.b64_json, "base64");
       await context.writeResource("audio", name, { mediaType, bytes: [bytes] });
@@ -191,13 +191,13 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
       const startedAt = record(receipt.resume, "transcription receipt").startedAt;
       if (typeof startedAt !== "number") throw new Error("Invalid HypiHub transcription receipt.");
       if (Date.now() - startedAt >= client.operationTimeout) {
-        return failed(new Error("HypiHub transcription exceeded its recovery deadline."), "hypihub-transcription-timeout");
+        return failed(new Error("Hypit transcription exceeded its recovery deadline."), "hypihub-transcription-timeout");
       }
       try {
         const saved = await client.json(`${transcriptionPath}/${encodeURIComponent(receipt.id)}`, signal);
         if (saved.status === "completed") return await transcript(record(saved.result, "saved transcription"), request.language, { writeResource });
         if (saved.status === "failed" || saved.status === "cancelled" || saved.status === "expired") {
-          return failed(new Error(`HypiHub transcription ${saved.status}.`), "hypihub-transcription-failed");
+          return failed(new Error(`Hypit transcription ${saved.status}.`), "hypihub-transcription-failed");
         }
         return client.pending(undefined, "waiting for saved transcription");
       } catch (error) {

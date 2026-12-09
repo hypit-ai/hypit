@@ -30,7 +30,7 @@ export async function authCommand(
   const attemptPath = path + `/attempt/${encodeURIComponent(attempt.id)}`;
   const input = new AbortController();
   try {
-    process.stderr.write(`Open this URL to authorize HypiHub:\n${attempt.authorizationUrl}\n`);
+    process.stderr.write(`Open this URL to authorize Hypit:\n${attempt.authorizationUrl}\n`);
     if (!options.noOpen) openBrowser(attempt.authorizationUrl);
     let proof = readProof(AbortSignal.any([signal, input.signal])).then(
       value => ({ value }), error => ({ error }));

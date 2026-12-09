@@ -21,7 +21,7 @@ function errno(error: unknown, code: string): boolean {
 
 function decode(contents: string, store: string) {
   try { return readHypiHubOAuthRecord(JSON.parse(contents)); }
-  catch { throw unavailable(`Invalid HypiHub credential in ${store}.`); }
+  catch { throw unavailable(`Invalid Hypit credential in ${store}.`); }
 }
 
 function run(
@@ -49,18 +49,18 @@ function macOSSlot(slot: string): CredentialSlot {
     async read() {
       const { code, stdout } = await run(security, ["find-generic-password", ...selector, "-w"]);
       if (code === 44) return undefined;
-      if (code !== 0) throw unavailable("Could not read the HypiHub credential from macOS Keychain.");
+      if (code !== 0) throw unavailable("Could not read the Hypit credential from macOS Keychain.");
       return decode(Buffer.from(stdout.trim(), "base64url").toString("utf8"), "macOS Keychain");
     },
     async write(value) {
       const secret = Buffer.from(JSON.stringify(value)).toString("base64url");
       // The security interpreter accepts one command on stdin, keeping the secret out of argv.
       const { code, stderr } = await run(security, ["-q", "-i"], `add-generic-password -U ${selector.join(" ")} -w ${secret}\n`);
-      if (code !== 0 || stderr.trim() !== "") throw unavailable("Could not save the HypiHub credential to macOS Keychain.");
+      if (code !== 0 || stderr.trim() !== "") throw unavailable("Could not save the Hypit credential to macOS Keychain.");
     },
     async remove() {
       const { code } = await run(security, ["delete-generic-password", ...selector]);
-      if (code !== 0 && code !== 44) throw unavailable("Could not remove the HypiHub credential from macOS Keychain.");
+      if (code !== 0 && code !== 44) throw unavailable("Could not remove the Hypit credential from macOS Keychain.");
     },
   };
 }
@@ -72,7 +72,7 @@ function windowsSlot(slot: string): CredentialSlot {
   const target = `${SERVICE}/${slot}`;
   async function request(operation: "read" | "write" | "remove", contents?: Buffer) {
     if (contents !== undefined && contents.byteLength > 2560) {
-      throw unavailable("The HypiHub credential exceeds the Windows Credential Manager limit of 2560 bytes.");
+      throw unavailable("The Hypit credential exceeds the Windows Credential Manager limit of 2560 bytes.");
     }
     const { code, stdout, stderr } = await run(powershell, [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -81,8 +81,8 @@ function windowsSlot(slot: string): CredentialSlot {
     if (code !== 0) {
       const detail = stderr.trim().split(/\r?\n/)[0]?.slice(0, 200);
       throw unavailable(detail
-        ? `Could not ${operation} the HypiHub credential in Windows Credential Manager (${detail}).`
-        : `Could not ${operation} the HypiHub credential in Windows Credential Manager.`);
+        ? `Could not ${operation} the Hypit credential in Windows Credential Manager (${detail}).`
+        : `Could not ${operation} the Hypit credential in Windows Credential Manager.`);
     }
     return stdout.trim();
   }
@@ -108,14 +108,14 @@ async function privateDirectory(directory: string, create: boolean): Promise<boo
   });
   if (info === undefined) return false;
   if (!info.isDirectory() || !ownerPrivate(info)) {
-    throw unavailable(`HypiHub credential directory must be owned by this user and private: ${directory}`);
+    throw unavailable(`Hypit credential directory must be owned by this user and private: ${directory}`);
   }
   return true;
 }
 
 function checkPrivateFile(info: Stats, directory: string) {
   if (!info.isFile() || !ownerPrivate(info) || info.nlink > 1) {
-    throw unavailable(`HypiHub needs an owner-private regular credential file in ${directory}.`);
+    throw unavailable(`Hypit needs an owner-private regular credential file in ${directory}.`);
   }
 }
 
@@ -133,7 +133,7 @@ function privateFileCredentialSlot(directory: string, slot: string, temporary: s
       if (!await privateDirectory(directory, false)) return undefined;
       const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(error => {
         if (errno(error, "ENOENT")) return undefined;
-        throw unavailable(`Could not open the private HypiHub credential file in ${directory}.`);
+        throw unavailable(`Could not open the private Hypit credential file in ${directory}.`);
       });
       if (file === undefined) return undefined;
       try {
@@ -179,7 +179,7 @@ export function openLocalHypiHubCredentialSlot(slot: string): HypiHubOAuthStore 
     case "darwin": credential = macOSSlot(slot); break;
     case "win32": credential = windowsSlot(slot); break;
     case "linux": credential = privateFileCredentialSlot(directory, slot, temporary); break;
-    default: throw unavailable("This Node host needs a HypiHub OAuth credential store.");
+    default: throw unavailable("This Node host needs a Hypit OAuth credential store.");
   }
   return {
     ...credential,
@@ -195,9 +195,9 @@ export function openLocalHypiHubCredentialSlot(slot: string): HypiHubOAuthStore 
           catch (error) {
             // SQLITE_BUSY means another connection owns this slot. Wait without blocking its process.
             if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) {
-              throw unavailable("Could not lock the HypiHub credential slot.");
+              throw unavailable("Could not lock the Hypit credential slot.");
             }
-            if (Date.now() >= deadline) throw unavailable("This HypiHub credential slot is busy.");
+            if (Date.now() >= deadline) throw unavailable("This Hypit credential slot is busy.");
             await delay(50);
           }
         }

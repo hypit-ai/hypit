@@ -69,7 +69,7 @@ function videoRestrictions(capability: Capability, card: HypiHubCard): EndpointS
     const mode = typeof item.operation === "string" ? videoModes[item.operation] : undefined;
     if (mode !== undefined) byMode.set(mode, [...byMode.get(mode) ?? [], item]);
   }
-  if (byMode.size === 0) return { status: "unavailable", reason: `HypiHub lists no video variants for ${capability.title}.` };
+  if (byMode.size === 0) return { status: "unavailable", reason: `Hypit lists no video variants for ${capability.title}.` };
   restrictions.push({ field: "mode", choices: [...byMode.keys()] });
   const optional = (name: string) => fieldOf(capability, name) !== undefined;
   for (const [mode, items] of byMode) {
@@ -112,7 +112,7 @@ function imageRestrictions(capability: Capability, card: HypiHubCard): EndpointS
     const operation: Operation = mode === "text" ? "images" : "image_edits";
     if (card.operations.has(operation)) byMode.set(mode, [...byMode.get(mode) ?? [], item]);
   }
-  if (byMode.size === 0) return { status: "unavailable", reason: `HypiHub lists no image variants for ${capability.title}.` };
+  if (byMode.size === 0) return { status: "unavailable", reason: `Hypit lists no image variants for ${capability.title}.` };
   restrictions.push({ field: "mode", choices: [...byMode.keys()] });
   const optional = (name: string) => fieldOf(capability, name) !== undefined;
   for (const [mode, items] of byMode) {
@@ -165,15 +165,15 @@ export type ProtocolOperation = { readonly operation: Operation; readonly tool?:
 
 /** What HypiHub states, through its own catalogue card, about running one model. */
 export function hypiHubSupport(capability: Capability, card: HypiHubCard | undefined, route: ProtocolOperation): EndpointSupport {
-  if (card === undefined) return { status: "unavailable", reason: `The HypiHub catalogue does not list ${capability.id}.` };
+  if (card === undefined) return { status: "unavailable", reason: `The Hypit catalogue does not list ${capability.id}.` };
   if (capability.protocol.id === "image-generation.v1") {
     if (!card.operations.has("images") && !card.operations.has("image_edits")) {
-      return { status: "unavailable", reason: `HypiHub does not offer image generation for ${capability.id}.` };
+      return { status: "unavailable", reason: `Hypit does not offer image generation for ${capability.id}.` };
     }
     return imageRestrictions(capability, card);
   }
   if (!card.operations.has(route.operation)) {
-    return { status: "unavailable", reason: `HypiHub does not offer ${route.operation} for ${capability.id}.` };
+    return { status: "unavailable", reason: `Hypit does not offer ${route.operation} for ${capability.id}.` };
   }
   if (capability.protocol.id === "video-generation.v1") return videoRestrictions(capability, card);
   return route.tool === undefined ? { status: "available", restrictions: [] } : toolRestrictions(capability, card, route.tool);

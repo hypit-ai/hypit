@@ -64,9 +64,9 @@ export async function beginNodeHypiHubAuthorization(
   const result = new Promise<HypiHubOAuthStatus>((success, failure) => { resolve = success; reject = failure; });
   // Callers can submit later, even if the attempt expired in the meantime.
   void result.catch(() => undefined);
-  const timer = setTimeout(() => cancel(new Error("HypiHub authorization timed out.")), Math.max(1, attempt.expiresAt - Date.now()));
+  const timer = setTimeout(() => cancel(new Error("Hypit authorization timed out.")), Math.max(1, attempt.expiresAt - Date.now()));
   let accepting = true;
-  server?.once("error", () => cancel(new Error("The HypiHub loopback listener failed.")));
+  server?.once("error", () => cancel(new Error("The Hypit loopback listener failed.")));
 
   function close() {
     clearTimeout(timer);
@@ -122,11 +122,11 @@ export async function beginNodeHypiHubAuthorization(
       const parts = value.trim().split("#");
       const [code, state] = parts;
       if (!accepting || parts.length !== 2 || !code || !state || !attempt.acceptsState(state)) {
-        throw new Error("Enter code#state from the page for this HypiHub authorization attempt.");
+        throw new Error("Enter code#state from the page for this Hypit authorization attempt.");
       }
       complete(state, code);
       return await result;
     },
-    cancel: () => cancel(new Error("HypiHub authorization was cancelled.")),
+    cancel: () => cancel(new Error("Hypit authorization was cancelled.")),
   };
 }

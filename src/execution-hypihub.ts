@@ -9,7 +9,7 @@ function authorization(connection: HypiHubOAuthConnection, onAuthorizationChange
   let starting = false;
   let closed = false;
   function selected(id: string) {
-    if (attempt?.observation.id !== id) throw new Error("Unknown HypiHub authorization attempt.");
+    if (attempt?.observation.id !== id) throw new Error("Unknown Hypit authorization attempt.");
     return attempt;
   }
   return {
@@ -25,7 +25,7 @@ function authorization(connection: HypiHubOAuthConnection, onAuthorizationChange
       starting = true;
       try {
         if ((await connection.status()).status !== "disconnected") {
-          throw new Error("Disconnect the current HypiHub credential before authorizing this slot.");
+          throw new Error("Disconnect the current Hypit credential before authorizing this slot.");
         }
         const transport = await beginNodeHypiHubAuthorization(connection, { manual });
         if (closed) { transport.cancel(); throw new Error("The authorization host is closing."); }
@@ -37,7 +37,7 @@ function authorization(connection: HypiHubOAuthConnection, onAuthorizationChange
             entry.observation = { ...base, state: "complete", connection: status };
             onAuthorizationChanged?.();
           },
-          error => { entry.observation = { ...base, state: "failed", error: error instanceof Error ? error.message : "HypiHub authorization failed." }; },
+          error => { entry.observation = { ...base, state: "failed", error: error instanceof Error ? error.message : "Hypit authorization failed." }; },
         );
         return entry.observation;
       } finally {

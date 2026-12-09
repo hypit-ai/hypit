@@ -159,7 +159,7 @@ export class HypiHubModels {
     const current = this.#read;
     if (current !== undefined && Date.now() - current.at < this.#ttl) return await waitFor(current.cards, signal);
     const cards = this.#client.json("/models", AbortSignal.timeout(15_000)).then(catalogue => {
-      if (!Array.isArray(catalogue.data)) throw new HypiHubServiceError("hypihub-catalogue-invalid", "HypiHub returned an invalid model catalogue.");
+      if (!Array.isArray(catalogue.data)) throw new HypiHubServiceError("hypihub-catalogue-invalid", "Hypit returned an invalid model catalogue.");
       return catalogue.data.flatMap(item => readCard(item) ?? []);
     });
     const read = { at: Date.now(), cards };
@@ -178,18 +178,18 @@ export class HypiHubModels {
     const exact = cards.find(card => card.names.has(capability));
     if (exact !== undefined) {
       if (exact.operations.has(operation)) return exact;
-      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `Hypit does not offer ${operation} for ${capability}.`);
     }
     const suffix = splitImageSuffix[operation];
     const split = suffix === undefined ? undefined : cards.find(card => card.names.has(`${capability}${suffix}`));
     if (split !== undefined) {
       if (split.operations.has(operation)) return split;
-      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `Hypit does not offer ${operation} for ${capability}.`);
     }
     if (mergeSplitImageCards(capability, cards) !== undefined) {
-      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `HypiHub does not offer ${operation} for ${capability}.`);
+      throw new HypiHubServiceError("hypihub-model-operation-unavailable", `Hypit does not offer ${operation} for ${capability}.`);
     }
-    throw new HypiHubServiceError("hypihub-model-unlisted", `The HypiHub catalogue does not list ${capability}.`);
+    throw new HypiHubServiceError("hypihub-model-unlisted", `The Hypit catalogue does not list ${capability}.`);
   }
 }
 
@@ -198,7 +198,7 @@ export async function verifyOffering(client: HypiHubClient, selection: Selection
   const card = await client.json(`/models/${modelPath}`, signal);
   if (!Array.isArray(card.endpoints) || !card.endpoints.includes(selection.operation)) {
     throw new HypiHubServiceError("hypihub-model-operation-unavailable",
-      `The selected HypiHub account does not list ${selection.operation} for ${selection.model}.`);
+      `The selected Hypit account does not list ${selection.operation} for ${selection.model}.`);
   }
   if (selection.variant === undefined || card.specification === undefined) return;
   const spec = record(card.specification, "catalogue specification");

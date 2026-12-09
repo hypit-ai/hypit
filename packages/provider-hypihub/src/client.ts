@@ -172,7 +172,7 @@ export class HypiHubClient {
     this.#fetch = options.fetch ?? globalThis.fetch;
     if (options.credential === undefined) {
       const key = options.apiKey.trim();
-      if (key === "") throw new Error("HypiHub needs an API key.");
+      if (key === "") throw new Error("Hypit needs an API key.");
       this.#credential = {
         id: `api-key:${createHash("sha256").update(key).digest("hex")}`,
         origin: url.origin,
@@ -217,7 +217,7 @@ export class HypiHubClient {
   credentialPending(error: unknown): ProviderPending | undefined {
     if (!(error instanceof HypiHubOAuthError)) return undefined;
     return this.pending(error, error.code === "hypihub-authorization-required"
-      ? "Reconnect the HypiHub account to resume this task" : "Waiting for HypiHub authorization");
+      ? "Reconnect the Hypit account to resume this task" : "Waiting for Hypit authorization");
   }
 
   async response(path: string, signal: AbortSignal, init: RequestInit = {}, onResponse?: (response: Response) => Promise<void>) {
