@@ -4,15 +4,15 @@ import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import type { NleStudioCatalogEntry, NleStudioMediaEntry } from "@hypit/nle/session/protocol";
-import { catalogDragId } from "./catalogDrag.js";
+import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
+import { catalogDragId, type StudioCatalogActivation } from "./catalogDrag.js";
 import { acceptsTimelinePlacement, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, locateTimelineDrop, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
 
 type AssetDragSource =
   | { readonly kind: "media"; readonly entry: NleStudioMediaEntry }
-  | { readonly kind: "catalog"; readonly entry: NleStudioCatalogEntry };
+  | { readonly kind: "catalog"; readonly entry: StudioCatalogActivation };
 
 export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObject<HTMLElement | null>, frame: number, playheadTime: import("@hypit/temporal/algebra").ExactTemporalValue, busy: boolean, editVersion: number,
   place: (drop: MediaDrop) => void, moveToFolder: (asset: string, folder: string | null) => void) {

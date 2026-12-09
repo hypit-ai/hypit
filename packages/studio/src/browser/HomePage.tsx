@@ -19,6 +19,7 @@ import { curationItems } from "./curation.js";
 import { useI18n, type I18nContextValue, type SupportedLocale } from "./shared/i18n.js";
 import { Notice } from "./shared/Notice.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
+import { resolveLibraryText } from "./nle/api.js";
 import { Topbar } from "./Topbar.js";
 
 export type HomePageProps = {
@@ -196,18 +197,22 @@ export function HomePage(props: HomePageProps) {
 
   const allCuration = useMemo<readonly DisplayCurationItem[]>(() => {
     const fallbackImage = curationItems[0]!.imageUrl;
-    const officialTemplates: DisplayCurationItem[] = libraryTemplates.map((tpl) => ({
-      id: `library-template:${tpl.id}`,
-      libraryTemplateId: tpl.id,
-      source: "official",
-      title: tpl.title,
-      description: tpl.description ?? t("home.curation.officialTemplateFallbackDesc"),
-      spec: tpl.category ?? t("home.curation.templateSpecFallback"),
-      aspectRatio: "16 / 9",
-      imageUrl: tpl.posterUrl ?? fallbackImage,
-      ...(tpl.posterUrl === undefined ? {} : { posterUrl: tpl.posterUrl }),
-      defaultMode: "timeline",
-    }));
+    const officialTemplates: DisplayCurationItem[] = libraryTemplates.map((tpl) => {
+      const resolvedTitle = resolveLibraryText(tpl.title, locale) || tpl.id;
+      const resolvedDesc = resolveLibraryText(tpl.description, locale) || t("home.curation.officialTemplateFallbackDesc");
+      return {
+        id: `library-template:${tpl.id}`,
+        libraryTemplateId: tpl.id,
+        source: "official",
+        title: resolvedTitle,
+        description: resolvedDesc,
+        spec: tpl.category ?? t("home.curation.templateSpecFallback"),
+        aspectRatio: "16 / 9",
+        imageUrl: tpl.posterUrl ?? fallbackImage,
+        ...(tpl.posterUrl === undefined ? {} : { posterUrl: tpl.posterUrl }),
+        defaultMode: "timeline",
+      };
+    });
     const curated: DisplayCurationItem[] = curationItems.map((item) => ({
       id: item.id,
       source: item.source,
@@ -219,7 +224,7 @@ export function HomePage(props: HomePageProps) {
       defaultMode: item.defaultMode,
     }));
     return [...officialTemplates, ...curated];
-  }, [libraryTemplates, t]);
+  }, [libraryTemplates, locale, t]);
 
   const previewItem = useMemo(
     () => (previewItemId ? allCuration.find((item) => item.id === previewItemId) : undefined),

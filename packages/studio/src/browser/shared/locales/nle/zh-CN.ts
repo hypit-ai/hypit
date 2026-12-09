@@ -269,7 +269,7 @@ const zhCN: NleMessages = {
   "bin.categoriesAria": "栏目分类",
   "bin.general": "基础",
   "bin.other": "其他",
-  "bin.local": "本地",
+  "bin.custom": "自定义",
   "bin.downloadOnDemand": "点击按需下载并使用",
   "bin.searchOfferings": "搜索条目",
   "bin.search": "搜索",

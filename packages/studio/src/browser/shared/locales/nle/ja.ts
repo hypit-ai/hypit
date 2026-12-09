@@ -269,7 +269,7 @@ const ja: NleMessages = {
   "bin.categoriesAria": "カテゴリ",
   "bin.general": "基本",
   "bin.other": "その他",
-  "bin.local": "ローカル",
+  "bin.custom": "カスタム",
   "bin.downloadOnDemand": "クリックしてダウンロードして使用",
   "bin.searchOfferings": "項目を検索",
   "bin.search": "検索",

@@ -86,13 +86,13 @@
   --tone-s-dark: 7%;
   --tone-s-light: 2%;
 
-  /* 1C. Darkroom Tonal Ladder (calibrates Home, Settings, NLE & Canvas) */
-  --dark-l-0: 4.2%;   /* #0C0A0B · Deep stage well / NLE backdrop / media recess */
-  --dark-l-1: 5.5%;   /* #0F0D0E · Primary app canvas (aligned with hypit.ai) */
-  --dark-l-2: 8.4%;   /* #171415 · Cards & NLE panels */
-  --dark-l-3: 11.4%;  /* #1F1B1D · Controls, popovers & panel headers */
-  --dark-l-4: 15.0%;  /* #282426 · Hover & selected surfaces */
-  --dark-l-5: 19.2%;  /* #332E30 · Pressed & active tab surfaces */
+  /* 1C. Darkroom Tonal Ladder (4 clear steps inspired by pro NLE darkrooms) */
+  --dark-l-0: 4.4%;   /* #0C0B0B · Deep stage well, media recess & inset fields */
+  --dark-l-1: 5.4%;   /* #0F0D0E · Primary app canvas & panel gaps */
+  --dark-l-2: 8.8%;   /* #181516 · Cards, NLE panels & unified timeline surface */
+  --dark-l-3: 12.0%;  /* #211D1E · Panel headers, popovers & active timeline chrome */
+  --dark-l-4: 15.6%;  /* #2A2527 · Hover & selected surfaces */
+  --dark-l-5: 19.6%;  /* #342E30 · Pressed & active surfaces */
 
   --dark-0: hsl(var(--tone-h) var(--tone-s-dark) var(--dark-l-0));
   --dark-1: hsl(var(--tone-h) var(--tone-s-dark) var(--dark-l-1));
@@ -107,13 +107,13 @@
   --dark-border: rgb(255 245 248 / 9.5%);
   --dark-border-strong: rgb(255 245 248 / 18%);
 
-  /* 1D. Light Gallery Paper Tonal Ladder (matches logo-line-light.svg #272328) */
-  --light-0: hsl(var(--tone-h) var(--tone-s-light) 93.5%);  /* Recessed stage well & media backdrop */
-  --light-1: hsl(var(--tone-h) var(--tone-s-light) 97.2%);  /* Primary app & canvas backdrop */
-  --light-2: #ffffff;                                       /* Primary cards, panels & floating popovers */
-  --light-3: hsl(var(--tone-h) var(--tone-s-light) 95.2%);  /* Subtle control & pill fills on white cards */
-  --light-4: hsl(var(--tone-h) var(--tone-s-light) 91.0%);  /* Solid emphasized surface */
-  --light-5: hsl(var(--tone-h) var(--tone-s-light) 86.5%);  /* Solid pressed surface */
+  /* 1D. Light Gallery Paper Tonal Ladder (pure white panels, crisp field contrast, grounded backdrop) */
+  --light-0: hsl(var(--tone-h) var(--tone-s-light) 94.0%);  /* Inset fields, search boxes & media wells (-6% on white) */
+  --light-1: hsl(var(--tone-h) var(--tone-s-light) 92.8%);  /* Primary app backdrop & panel gaps (-7.2% on white) */
+  --light-2: #ffffff;                                       /* Primary cards, NLE panels, timeline & floating popovers */
+  --light-3: hsl(var(--tone-h) var(--tone-s-light) 96.4%);  /* Panel headers, inactive tab bar & subtle control fills */
+  --light-4: hsl(var(--tone-h) var(--tone-s-light) 89.5%);  /* Alpha checker & emphasized surface */
+  --light-5: hsl(var(--tone-h) var(--tone-s-light) 85.0%);  /* Pressed contrast */
   --light-ink-1: hsl(var(--tone-h) 6% 11%);
   --light-ink-2: hsl(var(--tone-h) 3% 36%);
   --light-ink-3: hsl(var(--tone-h) 2% 52%);
@@ -340,47 +340,27 @@
   --scrollbar-size: 6px;
 
   --card-bg: var(--bg-well);
-  --node-frame-hover: rgb(24 16 20 / 22%);
-  --node-frame-selected: rgb(24 16 20 / 46%);
-  --canvas-dot: hsl(var(--tone-h) 2% 78%);
-  --media-scrim: rgb(14 11 12 / 74%);
-  --media-scrim-strong: rgb(14 11 12 / 86%);
+  --node-frame-hover: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 22%) var(--studio-theme-weight));
+  --node-frame-selected: color-mix(in srgb, rgb(24 16 20 / 46%), rgb(255 245 248 / 48%) var(--studio-theme-weight));
+  --canvas-dot: color-mix(in srgb, hsl(var(--tone-h) 2% 78%), hsl(var(--tone-h) 4% 18%) var(--studio-theme-weight));
+  --media-scrim: color-mix(in srgb, rgb(14 11 12 / 74%), rgb(11 9 10 / 78%) var(--studio-theme-weight));
+  --media-scrim-strong: color-mix(in srgb, rgb(14 11 12 / 86%), rgb(11 9 10 / 90%) var(--studio-theme-weight));
   --media-scrim-text: #f4eff1;
   --canvas-media-bg: var(--bg-well);
-  --canvas-alpha-checker: var(--light-4);
+  --canvas-alpha-checker: color-mix(in srgb, var(--light-4), var(--dark-2) var(--studio-theme-weight));
   --media-waveform: var(--nle-audio-wave);
-  --folder-back: #e6e4e5;
-  --folder-face: #f3f1f2;
-  --folder-lip: #ffffff;
+  --folder-back: color-mix(in srgb, #e6e4e5, var(--dark-2) var(--studio-theme-weight));
+  --folder-face: color-mix(in srgb, #f3f1f2, var(--dark-3) var(--studio-theme-weight));
+  --folder-lip: color-mix(in srgb, #ffffff, rgb(255 245 248 / 14%) var(--studio-theme-weight));
 
   --accent: var(--brand-fill);
   --accent-hover: var(--brand-fill-hover);
   --accent-high: var(--brand-high-dark);
   --accent-low: var(--brand-low-dark);
-  --accent-glow: color-mix(in srgb, var(--brand-fill) 28%, transparent);
-  --accent-soft: color-mix(in srgb, var(--brand-fill) 12%, transparent);
+  --accent-glow: color-mix(in srgb, var(--brand-fill) calc(28% + var(--studio-theme-weight) * 0.06), transparent);
+  --accent-soft: color-mix(in srgb, var(--brand-fill) calc(12% + var(--studio-theme-weight) * 0.04), transparent);
 
-  --shadow-sm: 0 4px 16px rgb(0 0 0 / 8%);
-  --shadow-md: 0 12px 36px rgb(0 0 0 / 12%);
-  --shadow-lg: 0 20px 64px rgb(0 0 0 / 16%);
-}
-
-:root[data-theme="dark"] :is(.canvas-workspace-host, .canvas-dialog) {
-  --node-frame-hover: rgb(255 245 248 / 22%);
-  --node-frame-selected: rgb(255 245 248 / 48%);
-  --canvas-dot: hsl(var(--tone-h) 4% 18%);
-  --media-scrim: rgb(11 9 10 / 78%);
-  --media-scrim-strong: rgb(11 9 10 / 90%);
-  --media-scrim-text: var(--dark-ink-1);
-  --canvas-alpha-checker: var(--dark-2);
-  --folder-back: var(--dark-2);
-  --folder-face: var(--dark-3);
-  --folder-lip: rgb(255 245 248 / 14%);
-
-  --accent-glow: color-mix(in srgb, var(--brand-fill) 34%, transparent);
-  --accent-soft: color-mix(in srgb, var(--brand-fill) 16%, transparent);
-
-  --shadow-sm: 0 4px 18px rgb(0 0 0 / 42%);
-  --shadow-md: 0 14px 44px rgb(0 0 0 / 56%);
-  --shadow-lg: 0 24px 72px rgb(0 0 0 / 68%);
+  --shadow-sm: 0 4px 16px color-mix(in srgb, rgb(0 0 0 / 8%), rgb(0 0 0 / 42%) var(--studio-theme-weight));
+  --shadow-md: 0 12px 36px color-mix(in srgb, rgb(0 0 0 / 12%), rgb(0 0 0 / 56%) var(--studio-theme-weight));
+  --shadow-lg: 0 20px 64px color-mix(in srgb, rgb(0 0 0 / 16%), rgb(0 0 0 / 68%) var(--studio-theme-weight));
 }

@@ -11,7 +11,7 @@ import {
   writeNodeProjectManifest,
 } from "@hypit/project/node";
 import type { ApplicationHost } from "../host.js";
-import type { RegisteredApplicationProject } from "../types.js";
+import { resolveGlobalLibraryText, type RegisteredApplicationProject } from "../types.js";
 import type { NodeGlobalLibrary } from "./library.js";
 
 function sha256Hex(bytes: Buffer): string {
@@ -24,11 +24,20 @@ async function fetchArchiveBytes(urlString: string): Promise<Buffer> {
   if (!urlString.startsWith("http://") && !urlString.startsWith("https://")) {
     throw new Error(`Unsupported template archive URL: ${urlString}`);
   }
-  const response = await fetch(urlString, { signal: AbortSignal.timeout(60_000) });
-  if (!response.ok) {
-    throw new Error(`Template archive download failed (${response.status} ${response.statusText}).`);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(urlString, { signal: AbortSignal.timeout(60_000) });
+      if (!response.ok) {
+        throw new Error(`Template archive download failed (${response.status} ${response.statusText}).`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
+    }
   }
-  return Buffer.from(await response.arrayBuffer());
+  throw lastError;
 }
 
 type ZipEntry = {
@@ -357,7 +366,7 @@ export async function materializeProjectTemplate(
     }
     archiveUrl = entry.archiveUrl;
     expectedSha256 = entry.sha256;
-    fallbackName ||= entry.title;
+    fallbackName ||= resolveGlobalLibraryText(entry.title);
     cacheKey = entry.id.replaceAll(/[^A-Za-z0-9._-]/gu, "_");
   }
 

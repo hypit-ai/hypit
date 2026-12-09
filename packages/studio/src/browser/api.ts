@@ -188,10 +188,12 @@ export function createProject(input: { readonly name: string; readonly parentDir
   });
 }
 
+export type HomeLibraryLocalizedText = string | Readonly<Record<string, string>>;
+
 export type HomeLibraryTemplate = {
   readonly id: string;
-  readonly title: string;
-  readonly description?: string;
+  readonly title: HomeLibraryLocalizedText;
+  readonly description?: HomeLibraryLocalizedText;
   readonly category?: string;
   readonly posterUrl?: string;
   readonly archiveUrl: string;

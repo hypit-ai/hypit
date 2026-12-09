@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useRef, useState } from "react";
-import { Coins, ExternalLink, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
+import { ExternalLink, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   beginAccountLogin,
   cancelAccountLogin,
@@ -14,6 +14,7 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
+import { COMMUNITY_LINKS } from "./shared/community.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
@@ -37,11 +38,6 @@ export type TopbarProps = {
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly workspace?: TopbarWorkspaceProps;
 };
-
-function formatCredits(value: number | undefined, locale: string): string | undefined {
-  if (value === undefined || !Number.isFinite(value)) return undefined;
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value);
-}
 
 function accountSummary(
   account: ApplicationAccountProjection,
@@ -70,9 +66,8 @@ function accountSummary(
 }
 
 export function Topbar(props: TopbarProps) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const summary = accountSummary(props.account, t);
-  const creditsLabel = formatCredits(props.account.balance?.credits, locale);
   const pendingLogin = props.account.pendingLogin;
   const variant = props.variant ?? "solid";
   const workspace = props.workspace;
@@ -311,17 +306,35 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          <LanguageMenu variant="icon" />
+          <div className="studio-topbar-icons">
+            {props.surface !== "workspace" && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
+              <a
+                key={label}
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="studio-chrome-btn"
+                aria-label={label}
+                title={label}
+              >
+                <Icon />
+              </a>
+            ))}
 
-          <button
-            type="button"
-            className="studio-chrome-btn"
-            aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-            title={resolvedDark ? t("theme.light") : t("theme.dark")}
-            onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
-          >
-            {resolvedDark ? <Sun size={15} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={15} strokeWidth={1.75} aria-hidden="true" />}
-          </button>
+            <LanguageMenu variant="icon" />
+
+            <button
+              type="button"
+              className="studio-chrome-btn"
+              aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+              title={resolvedDark ? t("theme.light") : t("theme.dark")}
+              onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
+            >
+              {resolvedDark ? <Sun size={16} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={16} strokeWidth={1.75} aria-hidden="true" />}
+            </button>
+          </div>
+
+          <span className="studio-topbar-divider" aria-hidden="true" />
 
           <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
             {props.surface === "workspace" ? (
@@ -384,14 +397,6 @@ export function Topbar(props: TopbarProps) {
                         <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
                       </button>
                     </div>
-
-                    {summary.signedIn && creditsLabel !== undefined && (
-                      <div className="studio-account-balance">
-                        <Coins size={13} aria-hidden="true" />
-                        <span>{t("account.credits")}</span>
-                        <strong>{creditsLabel}</strong>
-                      </div>
-                    )}
 
                     {!summary.signedIn && !pendingLogin && (
                       <div className="studio-account-auth-box">

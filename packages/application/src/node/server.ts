@@ -1339,13 +1339,12 @@ export class NodeApplicationServer {
         if (projectId !== undefined) {
           const lease = await this.application.openProject({ id: projectId });
           try {
-            const nodeHost = lease.host as unknown as Partial<NodeProjectHost>;
-            if (nodeHost.assets?.adoptAsset === undefined) {
+            const nodeHost = lease.host as unknown as NodeProjectHost;
+            if (nodeHost.assets === undefined) {
               throw new Error("Project asset adoption is unavailable on this Host.");
             }
-            const adopted = await nodeHost.assets.adoptAsset({
+            const adopted = await importProjectAssetFile(nodeHost, {
               sourcePath: ensured.cachePath,
-              sourceName: ensured.filename,
             });
             adoptedPath = adopted.reference.path;
           } finally {

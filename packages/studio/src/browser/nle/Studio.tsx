@@ -46,8 +46,9 @@ import {
   saveSession,
   setPreviewTier as reportPreviewTier,
   studioProjectId,
+  resolveLibraryText,
   type StudioGlobalLibraryAsset,
-  type StudioGlobalLibraryComponent,
+  type StudioGlobalLibraryCard,
   type StudioGlobalLibraryProjection,
 } from "./api.js";
 import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
@@ -80,7 +81,7 @@ import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { useAssetDrag } from "./useAssetDrag.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import { catalogDragId } from "./catalogDrag.js";
+import { catalogDragId, type StudioCatalogActivation } from "./catalogDrag.js";
 import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
@@ -889,8 +890,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const placement = (drop?: MediaDrop) => ({ ...operationContext, at: drop?.at ?? editTime(drop?.frame ?? frame),
     ...(drop?.target === undefined ? {} : { target: drop.target }) });
-  const materialize = (entry: NleStudioComponentCatalogEntry, drop?: MediaDrop) => place({
-    ...placement(drop), kind: "component.materialize", package: entry.package, offering: entry.offering,
+  const materialize = (entry: StudioCatalogActivation, drop?: MediaDrop) => place({
+    ...placement(drop),
+    kind: "component.materialize",
+    package: entry.package,
+    offering: entry.offering,
+    ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+    ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
   }, drop !== undefined);
   const mediaPlacementAtPlayhead = (): MediaPlacementAt => ({ ...operationContext, at: editTime(Math.max(0, frameRef.current)) });
   const placeMediaOnNewTracks = (media: readonly string[], at: MediaPlacementAt) => operate({
@@ -952,25 +958,34 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     });
   };
 
-  const ensureAndActivateGlobalComponent = (entry: StudioGlobalLibraryComponent) => {
-    const key = `${entry.package}#${entry.id}`;
+  const ensureAndActivateGlobalComponent = (card: StudioGlobalLibraryCard) => {
+    const key = card.id;
     const projectId = studioProjectId();
     setEnsuringKey(key);
     void perform(async () => {
       try {
         await ensureGlobalLibraryComponent({
           ...(projectId === undefined ? {} : { projectId }),
-          package: entry.package,
-          version: entry.version,
-          offering: entry.id,
+          package: card.package,
+          version: card.version,
+          offering: card.offering,
         });
         await refreshGlobalLibrary();
         const current = sessionRef.current;
         if (current === undefined) return;
         const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
         storeSession(refreshed);
-        const activated = refreshed.catalog.entries.find(item => item.package === entry.package && item.offering === entry.id);
-        if (activated !== undefined) activateCatalogEntry(activated);
+        const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
+        if (activated !== undefined) {
+          const displayName = resolveLibraryText(card.title, locale) || activated.title;
+          activateCatalogEntry({
+            ...activated,
+            title: displayName,
+            cardId: card.id,
+            displayName,
+            ...(card.parameters === undefined ? {} : { parametersOverride: card.parameters }),
+          });
+        }
       } finally {
         setEnsuringKey(prev => prev === key ? undefined : prev);
       }
@@ -1126,21 +1141,36 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     return scene.tracks.flatMap(track => track.items.filter(item =>
       candidates.has(item.id) && item.kind === "present" && item.signals[medium]));
   };
-  const materializeProcess = (entry: NleStudioOfferingReference, target?: string) => {
+  const materializeProcess = (entry: StudioCatalogActivation, target?: string) => {
     const items = target === undefined ? selection : [target];
     const afterGestures = target !== undefined;
     if (items.length === 0) return;
     void perform(async () => {
       const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
-      const receipt = await operate({ ...operationContext, kind: "process.materialize", package: entry.package, offering: entry.offering,
-        items, expectedProjectRevision: status.projectRevision });
+      const receipt = await operate({
+        ...operationContext,
+        kind: "process.materialize",
+        package: entry.package,
+        offering: entry.offering,
+        items,
+        ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+        ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
+        expectedProjectRevision: status.projectRevision,
+      });
       if (target !== undefined) showProgramme();
       await acceptReceipt(receipt, target);
     }, { afterGestures });
   };
-  const materializeAdjust = (entry: NleStudioAdjustCatalogEntry, drop?: MediaDrop) => {
+  const materializeAdjust = (entry: Extract<StudioCatalogActivation, { kind: "adjust" }>, drop?: MediaDrop) => {
     if (entry.onItem !== undefined && drop?.item !== undefined) materializeProcess(entry, drop.item);
-    else place({ ...placement(drop), kind: "adjust.materialize", package: entry.package, offering: entry.offering }, drop !== undefined);
+    else place({
+      ...placement(drop),
+      kind: "adjust.materialize",
+      package: entry.package,
+      offering: entry.offering,
+      ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+      ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
+    }, drop !== undefined);
   };
   const selectTransition = (id: string) => {
     showProgramme();
@@ -1149,7 +1179,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setTransitionSelection(id);
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   };
-  const materializeSelectedTransition = (entry: NleStudioTransitionCatalogEntry, drop?: MediaDrop) => {
+  const materializeSelectedTransition = (entry: Extract<StudioCatalogActivation, { kind: "transition" }>, drop?: MediaDrop) => {
     const cuts = transitionCuts(scene);
     const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
       && (selection.length === 0 || selection.includes(cut.outgoing) || selection.includes(cut.incoming)));
@@ -1157,12 +1187,18 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       ? cuts.find(value => selection.includes(value.outgoing) && selection.includes(value.incoming))
       : selection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
     const transitionId = drop === undefined ? activeTransition ?? cut?.transition : cut?.transition;
-    const offering = { ...operationContext, package: entry.package, offering: entry.offering };
+    const offering = {
+      ...operationContext,
+      package: entry.package,
+      offering: entry.offering,
+      ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+      ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
+    };
     if (transitionId !== undefined) place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined);
     else if (cut !== undefined) place({ ...offering, kind: "transition.materialize", items: [cut.outgoing, cut.incoming] }, drop !== undefined);
     else setFailure(nleT("studio.transitionNeedsAdjacent"));
   };
-  const activateCatalogEntry = (entry: NleStudioCatalogEntry, drop?: MediaDrop) => {
+  const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
     switch (entry.kind) {
       case "component": materialize(entry, drop); break;
       case "adjust": materializeAdjust(entry, drop); break;
@@ -1198,6 +1234,22 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     Math.min(Math.round(at), Math.max(0, playbackEnd - 1))), scene.editRate);
   const selectTimeline = (ids: readonly string[]) => { showProgramme(); select(ids); };
   dropAsset.current = drop => {
+    const matchedCard = (globalLibrary?.cards ?? []).find(card =>
+      `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id);
+    if (matchedCard !== undefined) {
+      const base = session.catalog.entries.find(item => item.package === matchedCard.package && item.offering === matchedCard.offering);
+      if (base !== undefined) {
+        const displayName = resolveLibraryText(matchedCard.title, locale) || base.title;
+        activateCatalogEntry({
+          ...base,
+          title: displayName,
+          cardId: matchedCard.id,
+          displayName,
+          ...(matchedCard.parameters === undefined ? {} : { parametersOverride: matchedCard.parameters }),
+        }, drop);
+        return;
+      }
+    }
     const entry = session.catalog.entries.find(item => catalogDragId(item) === drop.id);
     if (entry !== undefined) {
       activateCatalogEntry(entry, drop);

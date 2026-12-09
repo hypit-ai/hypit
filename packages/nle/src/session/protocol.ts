@@ -522,6 +522,11 @@ type NleStudioOfferingPlacement = Omit<NleStudioTimedPlacement, "track"> & {
   readonly target?: NleStudioDropDestination;
 };
 
+type NleStudioOfferingOverride = {
+  readonly parameters?: Readonly<Record<string, unknown>>;
+  readonly name?: string;
+};
+
 type NleStudioPresentPlacement = NleStudioTimedPlacement & (
   | { readonly insertTracks?: never }
   | { readonly track: string; readonly insertTracks: readonly string[] }
@@ -580,26 +585,26 @@ export type NleStudioOperation =
       readonly at: ExactTemporalValue;
       readonly durationFrames?: number;
     })
-  | (NleStudioOfferingPlacement & NleStudioOfferingReference & {
+  | (NleStudioOfferingPlacement & NleStudioOfferingReference & NleStudioOfferingOverride & {
       readonly kind: "component.materialize";
       readonly media?: Readonly<Record<string, string>>;
     } & (
       | { readonly insertTracks?: never }
       | { readonly target: { readonly track: string }; readonly insertTracks: readonly string[] }
     ))
-  | (NleStudioOfferingPlacement & NleStudioOfferingReference & { readonly kind: "adjust.materialize" })
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & {
+  | (NleStudioOfferingPlacement & NleStudioOfferingReference & NleStudioOfferingOverride & { readonly kind: "adjust.materialize" })
+  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
       readonly kind: "process.materialize"; readonly items: readonly string[]; readonly before?: string;
     })
   | (NleStudioCompositionOperation & NleStudioProcessEdit)
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & {
+  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
       readonly kind: "transition.materialize";
       readonly durationFrames?: number;
     } & (
       | { readonly items: readonly [string, string] }
       | { readonly track: string; readonly at: ExactTemporalValue }
     ))
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & {
+  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
       readonly kind: "transition.replace"; readonly transition: string; readonly durationFrames?: number;
     })
   | (NleStudioCompositionOperation & {

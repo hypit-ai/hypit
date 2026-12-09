@@ -48,39 +48,85 @@ export function studioProjectId(): string | undefined {
   return undefined;
 }
 
-export type StudioGlobalLibraryComponent = {
+export type StudioGlobalLibraryLocalizedText = string | Readonly<Record<string, string>>;
+
+export function resolveLibraryText(
+  value: StudioGlobalLibraryLocalizedText | undefined,
+  locale?: string,
+): string {
+  if (value === undefined) return "";
+  if (typeof value === "string") return value;
+  const requested = locale?.trim();
+  if (requested) {
+    const exact = value[requested];
+    if (typeof exact === "string" && exact.length > 0) return exact;
+    const base = requested.split(/[-_]/u)[0]?.toLowerCase();
+    if (base) {
+      for (const [key, text] of Object.entries(value)) {
+        if (key.toLowerCase() === base || key.toLowerCase().startsWith(`${base}-`)) {
+          if (typeof text === "string" && text.length > 0) return text;
+        }
+      }
+    }
+  }
+  if (typeof value.en === "string" && value.en.length > 0) return value.en;
+  const first = Object.values(value).find(entry => typeof entry === "string" && entry.length > 0);
+  return first ?? "";
+}
+
+export type StudioGlobalLibraryPackage = {
+  readonly version: string;
+  readonly tarballUrl?: string;
+  readonly sha256?: string;
+  readonly minEngineVersion?: string;
+  readonly bundled?: boolean;
+  readonly resident: boolean;
+};
+
+export type StudioGlobalLibrarySubcategory = {
+  readonly id: string;
+  readonly label: StudioGlobalLibraryLocalizedText;
+};
+
+export type StudioGlobalLibraryCard = {
   readonly id: string;
   readonly package: string;
+  readonly offering: string;
   readonly version: string;
-  readonly title: string;
   readonly kind: "component" | "process" | "adjust" | "transition";
   readonly category: string;
+  readonly subcategories?: readonly string[];
   readonly role?: string;
   readonly medium?: "picture" | "audio";
-  readonly subcategory?: string;
+  readonly title?: StudioGlobalLibraryLocalizedText;
+  readonly description?: StudioGlobalLibraryLocalizedText;
   readonly posterUrl?: string;
   readonly motionUrl?: string;
+  readonly parameters?: Readonly<Record<string, unknown>>;
+  readonly timing?: Readonly<Record<string, unknown>>;
   readonly bundled?: boolean;
   readonly resident: boolean;
 };
 
 export type StudioGlobalLibraryAsset = {
   readonly id: string;
-  readonly title: string;
+  readonly title: StudioGlobalLibraryLocalizedText;
   readonly kind: "video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
   readonly category: "audio" | "media" | "lut" | "font" | "lottie" | "model-3d" | "data";
   readonly filename: string;
   readonly mediaType?: string;
-  readonly subcategory?: string;
+  readonly subcategories?: readonly string[];
   readonly posterUrl?: string;
   readonly durationSeconds?: number;
   readonly resident: boolean;
 };
 
 export type StudioGlobalLibraryProjection = {
-  readonly source: "bundled" | "cache" | "remote";
+  readonly source: "snapshot" | "cache" | "remote";
   readonly updatedAt?: string;
-  readonly components: readonly StudioGlobalLibraryComponent[];
+  readonly packages: Readonly<Record<string, StudioGlobalLibraryPackage>>;
+  readonly subcategories: Readonly<Record<string, readonly StudioGlobalLibrarySubcategory[]>>;
+  readonly cards: readonly StudioGlobalLibraryCard[];
   readonly assets: readonly StudioGlobalLibraryAsset[];
 };
 

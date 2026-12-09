@@ -269,7 +269,7 @@ const de: NleMessages = {
   "bin.categoriesAria": "Kategorien",
   "bin.general": "Allgemein",
   "bin.other": "Sonstige",
-  "bin.local": "Lokal",
+  "bin.custom": "Eigene",
   "bin.downloadOnDemand": "Bei Bedarf herunterladen",
   "bin.searchOfferings": "Einträge suchen",
   "bin.search": "Suchen",

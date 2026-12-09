@@ -269,7 +269,7 @@ const ko: NleMessages = {
   "bin.categoriesAria": "카테고리",
   "bin.general": "기본",
   "bin.other": "기타",
-  "bin.local": "로컬",
+  "bin.custom": "커스텀",
   "bin.downloadOnDemand": "클릭하여 다운로드 후 사용",
   "bin.searchOfferings": "항목 검색",
   "bin.search": "검색",

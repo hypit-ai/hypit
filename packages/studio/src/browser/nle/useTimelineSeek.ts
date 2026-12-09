@@ -1,8 +1,12 @@
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { studioGridPosition } from "@hypit/nle/session/shared";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { labelWidth, snapTimelineEdges, timelineOrigin, type TimelineSnap } from './timelineGeometry.js';
+import { timelineOrigin, timelineStartPadding, snapTimelineEdges, type TimelineSnap } from './timelineGeometry.js';
 import { trackPointerGesture } from './pointer-gesture.js';
+
+function edgeScrollSpeed(distance: number): number {
+  return Math.min(48, Math.max(2, distance / 2.5 + (distance > 28 ? (distance - 28) * 0.5 : 0)));
+}
 
 export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixels: number, endFrame: number,
   snapBoundaries: readonly number[] | undefined, onSeek: (frame: number) => void, enabled: boolean, rate: TemporalRate, frameGrid: boolean) {
@@ -27,12 +31,27 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     let heldSnap: TimelineSnap | undefined;
     const locate = () => {
       const bounds = viewport.getBoundingClientRect();
-      const pointer = Math.max(bounds.left + labelWidth, Math.min(bounds.left + viewport.clientWidth, x));
-      const raw = Math.max(0, (pointer - bounds.left - timelineOrigin + viewport.scrollLeft + grabOffset) / pixels);
-      heldSnap = raw < endFrame && !alt && snapBoundaries
-        ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels, { held: heldSnap, allows: value => value.frame <= endFrame })
+      const scrollLeft = viewport.scrollLeft;
+      const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const visibleMin = scrollLeft > 0 ? Math.max(0, (scrollLeft - timelineStartPadding) / pixels) : 0;
+      const visibleMax = (scrollLeft + viewport.clientWidth - timelineOrigin - 1) / pixels;
+      const unclamped = (x - bounds.left - timelineOrigin + scrollLeft + grabOffset) / pixels;
+      const clampedRight = scrollLeft < maxScrollLeft - 1 ? Math.min(visibleMax, unclamped) : unclamped;
+      const raw = Math.max(visibleMin, clampedRight);
+      heldSnap = raw > 0 && raw < endFrame && !alt && snapBoundaries
+        ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels, {
+          held: heldSnap,
+          allows: value => value.frame >= visibleMin && value.frame <= endFrame,
+        })
         : undefined;
-      const at = raw >= endFrame ? endFrame : Math.min(endFrame, heldSnap?.frame ?? studioGridPosition(raw, rate, frameGrid));
+      let at = raw <= 0
+        ? 0
+        : raw >= endFrame
+          ? endFrame
+          : Math.min(endFrame, heldSnap?.frame ?? studioGridPosition(raw, rate, frameGrid));
+      if (scrollLeft > 0 && at < visibleMin) {
+        at = Math.min(endFrame, frameGrid ? Math.ceil(visibleMin) : visibleMin);
+      }
       setSnapped(heldSnap !== undefined);
       if (at !== last) { last = at; seek.current(at); }
     };
@@ -50,9 +69,15 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     const up = (next: PointerEvent) => { move(next); cleanup(); };
     const scroll = () => {
       const bounds = viewport.getBoundingClientRect(), right = bounds.left + viewport.clientWidth;
-      const delta = x < bounds.left + labelWidth + 16 ? -Math.min(12, (bounds.left + labelWidth + 16 - x) / 3)
-        : x > right - 16 ? Math.min(12, (x - right + 16) / 3) : 0;
-      if (dragged && delta) { viewport.scrollLeft += delta; locate(); }
+      const leftEdge = bounds.left + timelineOrigin + 24;
+      const rightEdge = right - 24;
+      const delta = x < leftEdge ? -edgeScrollSpeed(leftEdge - x)
+        : x > rightEdge ? edgeScrollSpeed(x - rightEdge) : 0;
+      if (dragged && delta) {
+        const before = viewport.scrollLeft;
+        viewport.scrollLeft += delta;
+        if (viewport.scrollLeft !== before) locate();
+      }
       animation = requestAnimationFrame(scroll);
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: cleanup });

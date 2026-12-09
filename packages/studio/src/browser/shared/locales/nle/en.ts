@@ -285,7 +285,7 @@ export const nleEn = {
   "bin.categoriesAria": "Categories",
   "bin.general": "General",
   "bin.other": "Other",
-  "bin.local": "Local",
+  "bin.custom": "Custom",
   "bin.downloadOnDemand": "Download on demand",
   "bin.searchOfferings": "Search offerings",
   "bin.search": "Search",

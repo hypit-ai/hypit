@@ -334,20 +334,28 @@ function operationRequest(value: unknown): NleStudioOperation {
       break;
     case "component.materialize": {
       const media = request.media === undefined ? {} : record(request.media, "Component Media seeds");
-      valid = currentFields("package", "offering", "media", "insertTracks", "at", "durationFrames", "target")
-        && offeringPlacement && Object.values(media).every(identity)
+      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      valid = currentFields("package", "offering", "media", "insertTracks", "at", "durationFrames", "target", "parameters", "name")
+        && offeringPlacement && overrideOk && Object.values(media).every(identity)
         && (request.insertTracks === undefined || (hasInsertTracks && request.target !== undefined
           && identity(record(request.target, "NLE Studio Component target").track)));
       break;
     }
-    case "adjust.materialize":
-      valid = currentFields("package", "offering", "at", "durationFrames", "target") && offeringPlacement;
+    case "adjust.materialize": {
+      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      valid = currentFields("package", "offering", "at", "durationFrames", "target", "parameters", "name") && offeringPlacement && overrideOk;
       break;
-    case "process.materialize":
-      valid = currentFields("package", "offering", "items", "before") && offering && before
+    }
+    case "process.materialize": {
+      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      valid = currentFields("package", "offering", "items", "before", "parameters", "name") && offering && overrideOk && before
         && items !== undefined && items.length > 0 && new Set(items).size === items.length
         && (request.before === undefined || items.length === 1);
       break;
+    }
     case "process.enable":
       valid = currentFields("item", "medium", "process", "enabled") && process && typeof request.enabled === "boolean";
       break;
@@ -363,15 +371,21 @@ function operationRequest(value: unknown): NleStudioOperation {
         : (request.edge === "start" || request.edge === "end")
           && currentFields("item", "medium", "process", "edge", "durationFrames") && duration);
       break;
-    case "transition.materialize":
-      valid = duration && offering && (
-        currentFields("package", "offering", "items", "durationFrames") && items?.length === 2 && items[0] !== items[1]
-        || currentFields("package", "offering", "track", "at", "durationFrames") && identity(request.track) && placement
+    case "transition.materialize": {
+      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      valid = duration && offering && overrideOk && (
+        currentFields("package", "offering", "items", "durationFrames", "parameters", "name") && items?.length === 2 && items[0] !== items[1]
+        || currentFields("package", "offering", "track", "at", "durationFrames", "parameters", "name") && identity(request.track) && placement
       );
       break;
-    case "transition.replace":
-      valid = currentFields("package", "offering", "transition", "durationFrames") && offering && duration && identity(request.transition);
+    }
+    case "transition.replace": {
+      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      valid = currentFields("package", "offering", "transition", "durationFrames", "parameters", "name") && offering && overrideOk && duration && identity(request.transition);
       break;
+    }
     case "transition.resize":
       valid = currentFields("transition", "duration") && identity(request.transition) && exact(request.duration, true)
         && BigInt((request.duration as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) > 0n;
@@ -626,7 +640,7 @@ async function sendProgramme(
   const programme = studio.programme;
   const resourceKey = /^\/api\/programme-assets\/([a-f0-9]{64})$/u.exec(pathname)?.[1];
   if (programme !== undefined && resourceKey !== undefined && (request.method === "GET" || request.method === "HEAD")) {
-    await sendResource(programme.resourceByKey(resourceKey), request, response, true);
+    await sendResource(programme.resourceByKey(resourceKey), request, response, true, true);
     return true;
   }
   const segmentSignature = /^\/api\/programme-segments\/([a-f0-9]{32})\.mp4$/u.exec(pathname)?.[1];

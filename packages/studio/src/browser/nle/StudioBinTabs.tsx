@@ -85,7 +85,11 @@ export function StudioBinTabs({ selected, onSelect }: {
             const tab = event.currentTarget;
             if (tab.matches(":focus-visible")) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
           }}
-          onClick={() => onSelect(id)}>
+          onClick={event => {
+            onSelect(id);
+            const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduced ? "instant" : "smooth" });
+          }}>
           <Icon size={18} strokeWidth={1.6}/><span>{t(labelKey)}</span>
         </button>)}
       </div>

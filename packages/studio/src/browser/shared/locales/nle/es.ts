@@ -269,7 +269,7 @@ const es: NleMessages = {
   "bin.categoriesAria": "Categorías",
   "bin.general": "General",
   "bin.other": "Otros",
-  "bin.local": "Local",
+  "bin.custom": "Personalizado",
   "bin.downloadOnDemand": "Descargar bajo demanda",
   "bin.searchOfferings": "Buscar elementos",
   "bin.search": "Buscar",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   fetchApplication,
@@ -13,6 +13,7 @@ import { HomePage } from "./HomePage.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
+import { applyStudioTheme } from "./shared/theme.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
@@ -152,13 +153,14 @@ export function App() {
   const themeSetting: ApplicationTheme = app?.settings.theme ?? "system";
   const localePreference: ApplicationLocale = app?.settings.locale ?? "system";
   const resolvedTheme = resolveTheme(themeSetting, prefersDark);
+  const themeHydratedRef = useRef(false);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = resolvedTheme;
-    try {
-      localStorage.setItem("hypit:theme", resolvedTheme);
-    } catch { /* ignore storage errors */ }
-  }, [resolvedTheme]);
+    if (app === undefined) return;
+    const animate = themeHydratedRef.current;
+    themeHydratedRef.current = true;
+    applyStudioTheme(resolvedTheme, { animate });
+  }, [app !== undefined, resolvedTheme]);
 
   const navigate = useCallback((nextRoute: string) => {
     if (nextRoute === location.pathname) return;

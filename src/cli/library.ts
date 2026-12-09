@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { GlobalLibraryProjection } from "@hypit/application";
+import { resolveGlobalLibraryText, type GlobalLibraryProjection } from "@hypit/application";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, type CliResult } from "./io.js";
 import { projectRoot } from "./nle.js";
@@ -103,15 +103,18 @@ export async function libraryCommand(
 
     if (kind === "all" || kind === "components") {
       lines.push("");
-      lines.push(`Components (${catalog.components.length}):`);
-      if (catalog.components.length === 0) {
+      lines.push(`Cards (${catalog.cards.length} across ${Object.keys(catalog.packages).length} packages):`);
+      if (catalog.cards.length === 0) {
         lines.push("  (none)");
       } else {
-        for (const item of catalog.components) {
-          const state = item.bundled ? "bundled" : item.resident ? "cached" : "remote";
-          const spec = `${item.package}@${item.version}#${item.id}`;
-          const cat = item.subcategory ? `${item.kind}/${item.category}/${item.subcategory}` : `${item.kind}/${item.category}`;
-          lines.push(`  ${spec.padEnd(46)} ${state.padEnd(8)} ${cat.padEnd(22)} ${item.title}`);
+        for (const card of catalog.cards) {
+          const state = card.resident ? "resident" : "remote";
+          const spec = `${card.package}@${card.version}#${card.offering}`;
+          const sub = card.subcategories?.length ? `/${card.subcategories.join(",")}` : "";
+          const cat = `${card.category}${sub}`;
+          const title = resolveGlobalLibraryText(card.title) || card.offering;
+          const presetTag = card.parameters !== undefined ? " [preset]" : "";
+          lines.push(`  ${card.id.padEnd(26)} ${state.padEnd(9)} ${cat.padEnd(22)} ${spec.padEnd(40)} ${title}${presetTag}`);
         }
       }
     }
@@ -123,8 +126,9 @@ export async function libraryCommand(
         lines.push("  (none)");
       } else {
         for (const item of catalog.assets) {
-          const state = item.resident ? "cached" : "remote";
-          lines.push(`  ${item.id.padEnd(32)} ${state.padEnd(8)} ${item.kind.padEnd(10)} ${item.filename}  ${item.title}`);
+          const state = item.resident ? "resident" : "remote";
+          const title = resolveGlobalLibraryText(item.title) || item.filename;
+          lines.push(`  ${item.id.padEnd(30)} ${state.padEnd(9)} ${item.kind.padEnd(10)} ${item.filename.padEnd(24)} ${title}`);
         }
       }
     }
@@ -137,8 +141,10 @@ export async function libraryCommand(
       } else {
         for (const item of catalog.templates) {
           const cat = item.category ?? "general";
-          const desc = item.description ? ` — ${item.description}` : "";
-          lines.push(`  ${item.id.padEnd(28)} ${cat.padEnd(14)} ${item.title}${desc}`);
+          const title = resolveGlobalLibraryText(item.title) || item.id;
+          const descText = resolveGlobalLibraryText(item.description);
+          const desc = descText ? ` — ${descText}` : "";
+          lines.push(`  ${item.id.padEnd(26)} ${cat.padEnd(12)} ${title}${desc}`);
         }
       }
     }
@@ -148,7 +154,7 @@ export async function libraryCommand(
       : {
           source: catalog.source,
           ...(catalog.updatedAt === undefined ? {} : { updatedAt: catalog.updatedAt }),
-          ...(kind === "components" ? { components: catalog.components } : {}),
+          ...(kind === "components" ? { packages: catalog.packages, subcategories: catalog.subcategories, cards: catalog.cards } : {}),
           ...(kind === "assets" ? { assets: catalog.assets } : {}),
           ...(kind === "templates" ? { templates: catalog.templates } : {}),
         };

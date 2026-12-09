@@ -137,6 +137,23 @@ const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<
 
 const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 
+function mergeOfferingParameters(
+  base: Readonly<Record<string, unknown>>,
+  override: Readonly<Record<string, unknown>> | undefined,
+): Readonly<Record<string, unknown>> {
+  if (override === undefined) return base;
+  const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  const merge = (left: Record<string, unknown>, right: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = { ...left };
+    for (const [key, value] of Object.entries(right)) {
+      const prev = out[key];
+      out[key] = isObj(prev) && isObj(value) ? merge(prev, value) : structuredClone(value);
+    }
+    return out;
+  };
+  return merge(structuredClone(base) as Record<string, unknown>, override as Record<string, unknown>);
+}
+
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
 function projectDeliveryService(
   project: ProjectHost,
@@ -1608,7 +1625,9 @@ export class NleStudioProductSession {
         }
         const creation = {
           id: item, track: placement.track,
-          component: offering.value.component, parameters: offering.value.parameters,
+          ...(operation.name === undefined ? {} : { name: operation.name }),
+          component: offering.value.component,
+          parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
           at, duration: length, ...(layout === undefined ? {} : { layout }),
         };
         let materialization = createComponentMaterialization(placement.project, creation);
@@ -1643,7 +1662,9 @@ export class NleStudioProductSession {
         const item = identity("adjust");
         const materialization = createAdjustMaterialization(placement.project, {
           id: item, track: placement.track, at: start, duration: length,
-          operator: offering.value.operator, parameters: offering.value.parameters,
+          ...(operation.name === undefined ? {} : { name: operation.name }),
+          operator: offering.value.operator,
+          parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
         });
         return commit([...placement.commands, ...materialization.commands], { item, track: placement.track });
       }
@@ -1652,7 +1673,8 @@ export class NleStudioProductSession {
         if (offering === undefined) {
           throw new Error(`NLE Studio Process offering ${operation.package}#${operation.offering} is not selected.`);
         }
-        const { medium, operator, parameters, timing } = offering;
+        const { medium, operator, parameters: baseParameters, timing } = offering;
+        const parameters = mergeOfferingParameters(baseParameters, operation.parameters);
         const { items, before } = operation;
         if (items.length === 0 || new Set(items).size !== items.length || (before !== undefined && items.length !== 1)) {
           throw new Error("NLE Studio Process requires distinct target Items and one target for an insertion anchor.");
@@ -1723,7 +1745,8 @@ export class NleStudioProductSession {
         const transition = identity("transition");
         const commands = planTimelineTransitionMaterialization(context, {
           id: transition, outgoing, incoming,
-          operator: offering.value.operator, parameters: offering.value.parameters,
+          operator: offering.value.operator,
+          parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
           duration: duration ?? offering.value.duration,
         }, duration === undefined);
         return commit(commands, { transition });
@@ -1745,7 +1768,8 @@ export class NleStudioProductSession {
         return commit([{
           kind: "transition.replace", transition: {
             ...transition, duration: duration ?? transition.duration,
-            operator: offering.value.operator, parameters: offering.value.parameters,
+            operator: offering.value.operator,
+            parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
           },
         }], result);
       }

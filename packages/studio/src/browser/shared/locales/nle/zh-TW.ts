@@ -269,7 +269,7 @@ const zhTW: NleMessages = {
   "bin.categoriesAria": "欄位分類",
   "bin.general": "基礎",
   "bin.other": "其他",
-  "bin.local": "本機",
+  "bin.custom": "自訂",
   "bin.downloadOnDemand": "點擊按需下載並使用",
   "bin.searchOfferings": "搜尋項目",
   "bin.search": "搜尋",

@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { createProjectManifest, type HypitPackageModule, type ProjectManifest } from "@hypit/project";
+import { createProjectManifest, type ProjectManifest } from "@hypit/project";
 import {
   readNodeProjectManifest,
   writeNodeProjectManifest,
@@ -12,12 +12,16 @@ import {
   type NodeProjectPackageLocator,
 } from "@hypit/project/node";
 import type {
-  GlobalLibraryCatalogAssetEntry,
-  GlobalLibraryCatalogComponentEntry,
+  GlobalLibraryAssetEntry,
   GlobalLibraryCatalogIndex,
-  GlobalLibraryCatalogTemplateEntry,
+  GlobalLibraryPackageEntry,
+  GlobalLibraryProjectedCard,
+  GlobalLibraryProjectedPackage,
   GlobalLibraryProjection,
+  GlobalLibrarySubcategoryEntry,
+  GlobalLibraryTemplateEntry,
 } from "../types.js";
+import { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 
 export const defaultGlobalLibraryCatalogUrl = "https://storage.googleapis.com/hypit-library-public-hk/catalog/index.json";
 
@@ -26,6 +30,8 @@ export type OpenNodeGlobalLibraryOptions = {
   readonly bundledPackages?: readonly BundledNodeHypitPackage[];
   /** Optional dynamic catalog URL resolver (e.g. `settings.registryUrl` or `HYPIT_LIBRARY_CATALOG_URL`). */
   readonly catalogUrl?: () => string | undefined;
+  /** Optional override for the app-shipped offline fallback catalog snapshot. */
+  readonly defaultSnapshot?: GlobalLibraryCatalogIndex;
 };
 
 export type EnsureLibraryComponentInput = {
@@ -66,7 +72,7 @@ export interface NodeGlobalLibrary {
   packageLocator(): NodeProjectPackageLocator;
   ensureComponentPackage(input: EnsureLibraryComponentInput): Promise<EnsureLibraryComponentResult>;
   ensureAsset(id: string): Promise<EnsureLibraryAssetResult>;
-  findTemplate(id: string): Promise<GlobalLibraryCatalogTemplateEntry | undefined>;
+  findTemplate(id: string): Promise<GlobalLibraryTemplateEntry | undefined>;
   ejectComponentToProject(input: {
     readonly projectRoot: string;
     readonly package: string;
@@ -89,15 +95,23 @@ async function fetchBytes(urlString: string, timeoutMs = 30_000): Promise<Buffer
     return await readFile(fileURLToPath(urlString));
   }
   if (!urlString.startsWith("http://") && !urlString.startsWith("https://")) {
-    // Allow local absolute paths for dev/offline registries.
     if (isAbsolute(urlString)) return await readFile(urlString);
     throw new Error(`Unsupported Global Library URL scheme: ${urlString}`);
   }
-  const response = await fetch(urlString, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) {
-    throw new Error(`Global Library request failed (${response.status} ${response.statusText}) for ${urlString}.`);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(urlString, { signal: AbortSignal.timeout(timeoutMs) });
+      if (!response.ok) {
+        throw new Error(`Global Library request failed (${response.status} ${response.statusText}) for ${urlString}.`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      lastError = error;
+      if (attempt === 0) await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
+    }
   }
-  return Buffer.from(await response.arrayBuffer());
+  throw lastError;
 }
 
 /**
@@ -127,7 +141,6 @@ export async function extractTarGzSafely(archiveBytes: Buffer, targetDir: string
     const content = tar.subarray(offset, offset + size);
     offset += paddedSize;
 
-    // PAX extended header (`x`) may supply long `path=...`
     if (typeFlag === "x") {
       const text = content.toString("utf8");
       const match = /\d+ path=([^\n]+)\n/u.exec(text);
@@ -142,11 +155,9 @@ export async function extractTarGzSafely(archiveBytes: Buffer, targetDir: string
     let entryName = paxPath ?? (rawPrefix.length > 0 ? `${rawPrefix}/${rawName}` : rawName);
     paxPath = undefined;
     entryName = entryName.replace(/^\.\/+/u, "");
-    // npm tarballs commonly wrap files under `package/`
     if (entryName.startsWith("package/")) entryName = entryName.slice("package/".length);
     if (entryName.length === 0 || entryName === ".") continue;
 
-    // Reject symlinks/hardlinks and path traversal
     if (typeFlag === "1" || typeFlag === "2") {
       throw new Error(`Global Library archive contains disallowed link entry ${entryName}.`);
     }
@@ -171,7 +182,7 @@ function resolvePackageEntry(packageDir: string): string | undefined {
   const pkgJsonPath = join(packageDir, "package.json");
   if (existsSync(pkgJsonPath)) {
     try {
-      const raw = JSON.parse(readFileSyncSafe(pkgJsonPath)) as {
+      const raw = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
         exports?: Record<string, string | { default?: string; import?: string; "hypit-source"?: string }>;
         main?: string;
       };
@@ -189,104 +200,77 @@ function resolvePackageEntry(packageDir: string): string | undefined {
       // Fall through to conventional filenames.
     }
   }
-  for (const rel of ["dist/hypit.js", "src/hypit.ts", "src/hypit.tsx", "hypit.ts", "hypit.tsx", "hypit.js", "hypit.mjs", "index.ts", "index.tsx", "index.mjs", "index.js"]) {
+  for (const rel of [
+    "dist/hypit.js", "src/hypit.ts", "src/hypit.tsx", "hypit.ts", "hypit.tsx",
+    "hypit.js", "hypit.mjs", "index.ts", "index.tsx", "index.mjs", "index.js",
+  ]) {
     const candidate = resolve(packageDir, rel);
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
 }
 
-function readFileSyncSafe(filePath: string): string {
-  // Synchronous read is only used inside packageLocator() which is synchronous.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return requireFsSync().readFileSync(filePath, "utf8");
-}
-
-let cachedFs: typeof import("node:fs") | undefined;
-function requireFsSync(): typeof import("node:fs") {
-  if (cachedFs !== undefined) return cachedFs;
-  throw new Error("fs sync helper was not initialized.");
-}
-
-import * as nodeFs from "node:fs";
-cachedFs = nodeFs;
-
-function catalogCategoryForOffering(
-  mod: HypitPackageModule,
-  offering: HypitPackageModule["catalog"][number],
-): {
-  readonly kind: GlobalLibraryCatalogComponentEntry["kind"];
-  readonly category: string;
-  readonly role?: string;
-  readonly medium?: "picture" | "audio";
-} {
-  const val = (offering.value ?? {}) as Record<string, unknown>;
-  if (offering.kind === "hypit.nle-component") {
-    const compSym = val.component as { readonly symbol?: string } | undefined;
-    const defContrib = mod.contributions.find(c => c.kind === "hypit.nle-component-definition")?.value as {
-      readonly components?: readonly { readonly component: { readonly symbol: string }; readonly role: string }[];
-    } | undefined;
-    const role = defContrib?.components?.find(c => c.component.symbol === compSym?.symbol)?.role ?? "component";
-    return { kind: "component", category: role, role };
-  }
-  if (offering.kind === "hypit.nle-adjust") {
-    const role = typeof val.role === "string" ? val.role : "filter";
-    return { kind: "adjust", category: role, role };
-  }
-  if (offering.kind === "hypit.nle-process") {
-    const category = typeof val.category === "string" ? val.category : "style";
-    const medium = val.medium === "audio" ? "audio" : "picture";
-    return { kind: "process", category, medium };
-  }
-  return { kind: "transition", category: "transition" };
-}
-
-function deriveBundledCatalogEntries(
-  bundled: readonly BundledNodeHypitPackage[],
-): readonly GlobalLibraryCatalogComponentEntry[] {
-  const entries: GlobalLibraryCatalogComponentEntry[] = [];
-  for (const item of bundled) {
-    let version = "0.1.0";
-    const pkgJson = join(item.directory, "package.json");
-    if (existsSync(pkgJson)) {
-      try {
-        const parsed = JSON.parse(nodeFs.readFileSync(pkgJson, "utf8")) as { version?: string };
-        if (typeof parsed.version === "string" && parsed.version.trim().length > 0) version = parsed.version.trim();
-      } catch { /* fallback 0.1.0 */ }
-    }
-    for (const offering of item.module.catalog) {
-      const meta = catalogCategoryForOffering(item.module, offering);
-      entries.push({
-        id: offering.id,
-        package: item.module.package,
-        version,
-        title: offering.title,
-        kind: meta.kind,
-        category: meta.category,
-        ...(meta.role === undefined ? {} : { role: meta.role }),
-        ...(meta.medium === undefined ? {} : { medium: meta.medium }),
-        ...(offering.subcategory === undefined ? {} : { subcategory: offering.subcategory }),
-        bundled: true,
-      });
+function readBundledPackageVersion(directory: string): string {
+  const pkgJson = join(directory, "package.json");
+  if (existsSync(pkgJson)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pkgJson, "utf8")) as { version?: string };
+      if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // Fall back to default version.
     }
   }
-  return entries;
+  return "0.1.0";
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function parseCatalogIndex(raw: unknown): GlobalLibraryCatalogIndex {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     throw new Error("Global Library catalog index must be a JSON object.");
   }
-  const obj = raw as Partial<GlobalLibraryCatalogIndex>;
-  if (obj.format !== "hypit.global-library.v1") {
+  if (raw.format !== "hypit.global-library.v1") {
     throw new Error("Global Library catalog index requires format hypit.global-library.v1.");
+  }
+  if (!isPlainObject(raw.packages)) {
+    throw new Error("Global Library catalog index requires a packages object.");
+  }
+  if (!Array.isArray(raw.cards)) {
+    throw new Error("Global Library catalog index requires a cards array.");
+  }
+  const packages: Record<string, GlobalLibraryPackageEntry> = {};
+  for (const [name, entry] of Object.entries(raw.packages)) {
+    if (!isPlainObject(entry) || typeof entry.version !== "string" || entry.version.trim().length === 0) {
+      throw new Error(`Global Library package entry ${name} requires a version string.`);
+    }
+    packages[name] = {
+      version: entry.version.trim(),
+      ...(typeof entry.tarballUrl === "string" && entry.tarballUrl.length > 0 ? { tarballUrl: entry.tarballUrl } : {}),
+      ...(typeof entry.sha256 === "string" && entry.sha256.length > 0 ? { sha256: entry.sha256 } : {}),
+      ...(typeof entry.minEngineVersion === "string" && entry.minEngineVersion.length > 0 ? { minEngineVersion: entry.minEngineVersion } : {}),
+      ...(entry.bundled === true ? { bundled: true } : {}),
+    };
+  }
+  const subcategories: Record<string, readonly GlobalLibrarySubcategoryEntry[]> = {};
+  if (isPlainObject(raw.subcategories)) {
+    for (const [category, list] of Object.entries(raw.subcategories)) {
+      if (Array.isArray(list)) {
+        subcategories[category] = list as readonly GlobalLibrarySubcategoryEntry[];
+      }
+    }
   }
   return {
     format: "hypit.global-library.v1",
-    ...(typeof obj.updatedAt === "string" ? { updatedAt: obj.updatedAt } : {}),
-    components: Array.isArray(obj.components) ? obj.components : [],
-    assets: Array.isArray(obj.assets) ? obj.assets : [],
-    templates: Array.isArray(obj.templates) ? obj.templates : [],
+    ...(typeof raw.updatedAt === "string" ? { updatedAt: raw.updatedAt } : {}),
+    packages,
+    subcategories,
+    cards: raw.cards as GlobalLibraryCatalogIndex["cards"],
+    assets: Array.isArray(raw.assets) ? raw.assets as GlobalLibraryCatalogIndex["assets"] : [],
+    templates: Array.isArray(raw.templates) ? raw.templates as GlobalLibraryCatalogIndex["templates"] : [],
   };
 }
 
@@ -327,17 +311,22 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
   const componentsDir = join(libraryRoot, "components");
   const assetsDir = join(libraryRoot, "assets");
   const catalogCachePath = join(libraryRoot, "catalog-cache", "index.json");
+  const snapshot = options.defaultSnapshot ?? defaultGlobalLibraryCatalogSnapshot;
   const bundled = options.bundledPackages ?? [];
-  const bundledByPackage = new Map(bundled.map(entry => [entry.module.package, entry]));
-  const bundledEntries = deriveBundledCatalogEntries(bundled);
-  let memoryIndex: { readonly index: GlobalLibraryCatalogIndex; readonly source: "cache" | "remote" } | undefined;
+  const bundledByPackage = new Map(
+    bundled.map(entry => [
+      entry.module.package,
+      { entry, version: readBundledPackageVersion(entry.directory) },
+    ]),
+  );
+  let memoryIndex: { readonly index: GlobalLibraryCatalogIndex; readonly source: "snapshot" | "cache" | "remote" } | undefined;
 
-  async function loadRemoteOrCachedIndex(refresh = false): Promise<{
-    readonly index: GlobalLibraryCatalogIndex | undefined;
-    readonly source: "bundled" | "cache" | "remote";
+  async function loadCatalogIndex(refresh = false): Promise<{
+    readonly index: GlobalLibraryCatalogIndex;
+    readonly source: "snapshot" | "cache" | "remote";
   }> {
     if (!refresh && memoryIndex !== undefined) {
-      return { index: memoryIndex.index, source: memoryIndex.source };
+      return memoryIndex;
     }
     const configuredUrl = options.catalogUrl?.()?.trim()
       || process.env.HYPIT_LIBRARY_CATALOG_URL?.trim()
@@ -352,9 +341,9 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
         await mkdir(dirname(catalogCachePath), { recursive: true });
         await writeFile(catalogCachePath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
         memoryIndex = { index: parsed, source: "remote" };
-        return { index: parsed, source: "remote" };
+        return memoryIndex;
       } catch {
-        // Offline-safe: fall back to cached catalog index if remote fetch fails.
+        // Offline-safe: fall through to local disk cache, then app-shipped snapshot.
       }
     }
     if (existsSync(catalogCachePath)) {
@@ -362,21 +351,23 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
         const raw = JSON.parse(await readFile(catalogCachePath, "utf8")) as unknown;
         const parsed = parseCatalogIndex(raw);
         memoryIndex = { index: parsed, source: "cache" };
-        return { index: parsed, source: "cache" };
+        return memoryIndex;
       } catch {
-        // Corrupt cache falls back to bundled stdlib only.
+        // Corrupt disk cache falls through to app-shipped snapshot.
       }
     }
-    return { index: undefined, source: "bundled" };
+    memoryIndex = { index: snapshot, source: "snapshot" };
+    return memoryIndex;
   }
 
-  function isComponentResident(packageName: string, version: string): boolean {
-    if (bundledByPackage.has(packageName)) return true;
+  function isPackageResident(packageName: string, version: string): boolean {
+    const preinstalled = bundledByPackage.get(packageName);
+    if (preinstalled !== undefined && preinstalled.version === version) return true;
     const dir = join(componentsDir, encodePackageDir(packageName, version));
     return existsSync(dir) && resolvePackageEntry(dir) !== undefined;
   }
 
-  function assetCacheFile(entry: GlobalLibraryCatalogAssetEntry): string {
+  function assetCacheFile(entry: GlobalLibraryAssetEntry): string {
     const safeId = entry.id.replaceAll(/[^A-Za-z0-9._-]/gu, "_");
     const safeFile = entry.filename.replaceAll(/[/\\]/gu, "_");
     return join(assetsDir, safeId, safeFile);
@@ -388,20 +379,26 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     assetsDir,
 
     async observe(observeOptions) {
-      const { index, source } = await loadRemoteOrCachedIndex(observeOptions?.refresh === true);
-      const mergedComponents = new Map<string, GlobalLibraryCatalogComponentEntry>();
-      for (const entry of bundledEntries) {
-        mergedComponents.set(`${entry.package}#${entry.id}`, entry);
+      const { index, source } = await loadCatalogIndex(observeOptions?.refresh === true);
+      const projectedPackages: Record<string, GlobalLibraryProjectedPackage> = {};
+      for (const [name, pkg] of Object.entries(index.packages)) {
+        projectedPackages[name] = {
+          ...pkg,
+          resident: isPackageResident(name, pkg.version),
+        };
       }
-      for (const entry of index?.components ?? []) {
-        const key = `${entry.package}#${entry.id}`;
-        if (!mergedComponents.has(key)) mergedComponents.set(key, entry);
+      const projectedCards: GlobalLibraryProjectedCard[] = [];
+      for (const card of index.cards) {
+        const pkg = projectedPackages[card.package];
+        if (pkg === undefined) continue;
+        projectedCards.push({
+          ...card,
+          version: pkg.version,
+          ...(pkg.bundled === true ? { bundled: true } : {}),
+          resident: pkg.resident,
+        });
       }
-      const projectedComponents = [...mergedComponents.values()].map(entry => ({
-        ...entry,
-        resident: isComponentResident(entry.package, entry.version),
-      }));
-      const projectedAssets = (index?.assets ?? []).map(entry => {
+      const projectedAssets = index.assets.map(entry => {
         const cachePath = assetCacheFile(entry);
         const resident = existsSync(cachePath);
         return {
@@ -412,10 +409,12 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
       });
       return {
         source,
-        ...(index?.updatedAt === undefined ? {} : { updatedAt: index.updatedAt }),
-        components: projectedComponents,
+        ...(index.updatedAt === undefined ? {} : { updatedAt: index.updatedAt }),
+        packages: projectedPackages,
+        subcategories: index.subcategories,
+        cards: projectedCards,
         assets: projectedAssets,
-        templates: index?.templates ?? [],
+        templates: index.templates,
       };
     },
 
@@ -428,11 +427,10 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
             if (entryPath !== undefined) return { directory: realpathSync(exactDir), entryPath: realpathSync(entryPath) };
           }
         }
-        // Fallback: if unversioned selection matches any resident version of the package in library/components/
         if (!existsSync(componentsDir)) return undefined;
         const prefix = `${selection.name.replaceAll("/", "__")}@`;
         try {
-          const dirs = nodeFs.readdirSync(componentsDir)
+          const dirs = readdirSync(componentsDir)
             .filter(name => name.startsWith(prefix))
             .sort()
             .reverse();
@@ -449,47 +447,40 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     },
 
     async ensureComponentPackage(input) {
-      const bundledPkg = bundledByPackage.get(input.package);
-      if (bundledPkg !== undefined) {
-        const entry = bundledEntries.find(item => item.package === input.package);
+      let projection = await this.observe();
+      let pkgEntry = projection.packages[input.package];
+      if (pkgEntry === undefined || (input.version !== undefined && pkgEntry.version !== input.version)) {
+        projection = await this.observe({ refresh: true });
+        pkgEntry = projection.packages[input.package];
+      }
+
+      const preinstalled = bundledByPackage.get(input.package);
+      const version = input.version ?? pkgEntry?.version ?? preinstalled?.version;
+      if (version === undefined) {
+        throw new Error(`Global Library package ${input.package} was not found in the catalog.`);
+      }
+
+      if (preinstalled !== undefined && preinstalled.version === version) {
         return {
           package: input.package,
-          version: entry?.version ?? "0.1.0",
-          directory: realpathSync(bundledPkg.directory),
+          version,
+          directory: realpathSync(preinstalled.entry.directory),
           bundled: true,
           downloaded: false,
         };
       }
 
-      const findComponentMatch = (proj: GlobalLibraryProjection) => proj.components.find(entry =>
-        entry.package === input.package
-        && (input.version === undefined || entry.version === input.version)
-        && (input.offering === undefined || entry.id === input.offering),
-      ) ?? proj.components.find(entry =>
-        entry.package === input.package && (input.version === undefined || entry.version === input.version),
-      );
-      let projection = await this.observe();
-      let matched = findComponentMatch(projection);
-      if (matched === undefined) {
-        projection = await this.observe({ refresh: true });
-        matched = findComponentMatch(projection);
-      }
-      const version = input.version ?? matched?.version;
-      if (version === undefined) {
-        throw new Error(`Global Library package ${input.package} was not found in the catalog.`);
-      }
-
       const targetDir = join(componentsDir, encodePackageDir(input.package, version));
       let downloaded = false;
       if (!existsSync(targetDir) || resolvePackageEntry(targetDir) === undefined) {
-        if (matched?.tarballUrl === undefined) {
+        if (pkgEntry?.tarballUrl === undefined) {
           throw new Error(`Global Library package ${input.package}@${version} has no downloadable archive URL.`);
         }
-        const archiveBytes = await fetchBytes(matched.tarballUrl);
-        if (matched.sha256 !== undefined) {
+        const archiveBytes = await fetchBytes(pkgEntry.tarballUrl);
+        if (pkgEntry.sha256 !== undefined) {
           const actual = sha256Hex(archiveBytes);
-          if (actual.toLowerCase() !== matched.sha256.toLowerCase()) {
-            throw new Error(`Integrity mismatch for ${input.package}@${version}: expected ${matched.sha256}, got ${actual}.`);
+          if (actual.toLowerCase() !== pkgEntry.sha256.toLowerCase()) {
+            throw new Error(`Integrity mismatch for ${input.package}@${version}: expected ${pkgEntry.sha256}, got ${actual}.`);
           }
         }
         await mkdir(componentsDir, { recursive: true });
@@ -511,9 +502,9 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
       let updatedManifest: ProjectManifest | undefined;
       if (input.projectRoot !== undefined) {
         const current = await readNodeProjectManifest(input.projectRoot);
-        const allOfferingsForPackage = projection.components
-          .filter(entry => entry.package === input.package && entry.version === version)
-          .map(entry => entry.id);
+        const allOfferingsForPackage = projection.cards
+          .filter(card => card.package === input.package)
+          .map(card => card.offering);
         const requestedCatalog = input.offering !== undefined
           ? [input.offering, ...allOfferingsForPackage]
           : allOfferingsForPackage;
@@ -603,9 +594,9 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
     async ejectComponentToProject({ projectRoot, package: packageName, slug }) {
       const resolvedRoot = realpathSync(resolve(projectRoot));
       let sourceDir: string | undefined;
-      const bundledPkg = bundledByPackage.get(packageName);
-      if (bundledPkg !== undefined) {
-        sourceDir = realpathSync(bundledPkg.directory);
+      const preinstalled = bundledByPackage.get(packageName);
+      if (preinstalled !== undefined) {
+        sourceDir = realpathSync(preinstalled.entry.directory);
       } else {
         const manifest = await readNodeProjectManifest(resolvedRoot);
         const selection = manifest.packages.find(pkg => pkg.name === packageName);
@@ -615,7 +606,6 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
           if (existsSync(nmDir)) sourceDir = realpathSync(nmDir);
         }
         if (sourceDir === undefined) {
-          // Demand-page first if it's in the global catalog but not yet resident!
           const ensured = await this.ensureComponentPackage({ package: packageName });
           sourceDir = ensured.directory;
         }
@@ -632,12 +622,10 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
       const localPackageName = `local/${finalSlug}`;
       await mkdir(targetDir, { recursive: true });
 
-      // Copy source tree (prefer `src/` if present, otherwise copy package runtime files excluding node_modules/.git)
       const srcDir = join(sourceDir, "src");
       const hasSrc = existsSync(srcDir) && (await stat(srcDir)).isDirectory();
       if (hasSrc) {
         await cp(srcDir, targetDir, { recursive: true });
-        // Also copy any top-level preview/assets folders (e.g. previews/, assets/, poster.png)
         for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
           if (["src", "dist", "node_modules", ".git", "package.json", "tsconfig.json", "tsconfig.build.json"].includes(entry.name)) {
             continue;
@@ -652,7 +640,6 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
         }
       }
 
-      // Rewrite owner package string literals inside copied text source files to `local/<finalSlug>`
       const rewriteOwner = async (dir: string) => {
         for (const entry of await readdir(dir, { withFileTypes: true })) {
           const full = join(dir, entry.name);
@@ -671,7 +658,6 @@ export function openNodeGlobalLibrary(options: OpenNodeGlobalLibraryOptions): No
       };
       await rewriteOwner(targetDir);
 
-      // Ensure an `index.{ts,js}` entry exists for ProjectComponentService auto-discovery
       const hasIndex = ["index.tsx", "index.ts", "index.mjs", "index.js"].some(name => existsSync(join(targetDir, name)));
       if (!hasIndex) {
         const hypitEntry = ["hypit.ts", "hypit.tsx", "hypit.js", "hypit.mjs", "dist/hypit.js"]
