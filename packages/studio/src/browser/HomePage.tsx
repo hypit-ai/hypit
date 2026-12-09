@@ -322,7 +322,8 @@ export function HomePage(props: HomePageProps) {
         onSetTheme={props.onSetTheme}
       />
 
-      <main className="home-main">
+      <div className="home-scroll">
+        <main className="home-main">
         {/* Section 1: Projects */}
         <section className="home-section" aria-labelledby="home-projects-heading">
           <div className="home-section-head">
@@ -457,7 +458,8 @@ export function HomePage(props: HomePageProps) {
             ))}
           </div>
         </section>
-      </main>
+        </main>
+      </div>
 
       <Notice
         message={projectError}

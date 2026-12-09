@@ -112,7 +112,7 @@ export function SettingsPage(props: SettingsPageProps) {
   const [activePane, setActivePane] = useState<SettingsPane>(() =>
     typeof window !== "undefined" ? parsePane(window.location.search) : "account",
   );
-  const paneRef = useRef<HTMLElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onPopState = () => setActivePane(parsePane(window.location.search));
@@ -126,8 +126,7 @@ export function SettingsPage(props: SettingsPageProps) {
     if (window.location.pathname + window.location.search !== nextUrl) {
       window.history.replaceState(null, "", nextUrl);
     }
-    paneRef.current?.scrollTo({ top: 0 });
-    window.scrollTo({ top: 0 });
+    scrollRef.current?.scrollTo({ top: 0 });
   };
 
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -383,7 +382,8 @@ export function SettingsPage(props: SettingsPageProps) {
         onSetTheme={props.onSetTheme}
       />
 
-      <div className="settings-layout">
+      <div className="settings-scroll" ref={scrollRef}>
+        <div className="settings-layout">
         <aside className="settings-rail">
           <div className="settings-rail-top">
             <a
@@ -431,7 +431,7 @@ export function SettingsPage(props: SettingsPageProps) {
           )}
         </aside>
 
-        <main className="settings-pane" ref={paneRef}>
+        <main className="settings-pane">
           <div className="settings-pane-inner">
             {activePane === "account" && (
               <>
@@ -832,6 +832,7 @@ export function SettingsPage(props: SettingsPageProps) {
             )}
           </div>
         </main>
+        </div>
       </div>
 
       <StudioDialog
