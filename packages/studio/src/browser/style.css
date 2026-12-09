@@ -818,8 +818,8 @@ textarea,
 }
 
 .settings-rail-top {
-  padding-bottom: 10px;
-  margin-bottom: 10px;
+  padding-bottom: 16px;
+  margin-bottom: 12px;
   border-bottom: 1px solid var(--studio-border);
 }
 
@@ -940,7 +940,7 @@ textarea,
   max-width: 720px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .settings-pane-head {
@@ -948,8 +948,7 @@ textarea,
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: var(--control-height);
-  margin-bottom: 4px;
+  min-height: 36px;
 }
 .settings-pane-head h1 {
   margin: 0;
