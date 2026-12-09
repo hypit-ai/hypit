@@ -927,7 +927,7 @@ body {
 
 .settings-pane-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 4px;
@@ -1402,10 +1402,10 @@ body {
 }
 .byok-modal-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 20px 16px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--studio-border);
 }
 .byok-modal-title-group {

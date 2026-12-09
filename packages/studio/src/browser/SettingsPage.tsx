@@ -436,10 +436,7 @@ export function SettingsPage(props: SettingsPageProps) {
             {activePane === "account" && (
               <>
                 <header className="settings-pane-head">
-                  <div>
-                    <h1>{t("settings.account.heading")}</h1>
-                    <p className="settings-pane-sub">{t("settings.account.subtitle")}</p>
-                  </div>
+                  <h1>{t("settings.account.heading")}</h1>
                   <button
                     type="button"
                     className="studio-btn-secondary"
@@ -477,11 +474,11 @@ export function SettingsPage(props: SettingsPageProps) {
                           </span>
                         )}
                       </div>
-                      <p>
-                        {signedIn
-                          ? (account.profile?.email ?? t("settings.account.signedInDescription"))
-                          : t("settings.account.signedOutDescription")}
-                      </p>
+                      {signedIn ? (
+                        account.profile?.email && <p>{account.profile.email}</p>
+                      ) : (
+                        <p>{t("account.signInHint")}</p>
+                      )}
                     </div>
 
                     {!signedIn && (
@@ -503,7 +500,6 @@ export function SettingsPage(props: SettingsPageProps) {
                     <div className="settings-card-row">
                       <div className="settings-row-copy">
                         <strong>{t("account.credits")}</strong>
-                        <p>{t("settings.account.signedInDescription")}</p>
                       </div>
                       <div className="settings-balance-value">
                         <Coins size={16} strokeWidth={1.9} className="settings-balance-icon" aria-hidden="true" />
@@ -596,17 +592,13 @@ export function SettingsPage(props: SettingsPageProps) {
             {activePane === "general" && (
               <>
                 <header className="settings-pane-head">
-                  <div>
-                    <h1>{t("settings.nav.general")}</h1>
-                    <p className="settings-pane-sub">{t("settings.general.subtitle")}</p>
-                  </div>
+                  <h1>{t("settings.nav.general")}</h1>
                 </header>
 
                 <section className="settings-card">
                   <div className="settings-card-block">
                     <div className="settings-row-copy">
                       <strong>{t("settings.theme.title")}</strong>
-                      <p>{t("settings.theme.description")}</p>
                     </div>
 
                     <div className="settings-theme-grid" role="group" aria-label={t("settings.theme.title")}>
@@ -669,7 +661,6 @@ export function SettingsPage(props: SettingsPageProps) {
                   <div className="settings-card-row">
                     <div className="settings-row-copy">
                       <strong>{t("settings.language.title")}</strong>
-                      <p>{t("settings.language.description")}</p>
                     </div>
                     <LanguageMenu variant="button" />
                   </div>
@@ -731,10 +722,7 @@ export function SettingsPage(props: SettingsPageProps) {
             {activePane === "models" && (
               <>
                 <header className="settings-pane-head">
-                  <div>
-                    <h1>{t("settings.nav.models")}</h1>
-                    <p className="settings-pane-sub">{t("settings.models.subtitle")}</p>
-                  </div>
+                  <h1>{t("settings.nav.models")}</h1>
                   <button type="button" className="studio-btn-primary" onClick={openNewByok}>
                     <Plus size={14} strokeWidth={2} />
                     <span>{t("settings.byok.addOverride")}</span>
@@ -855,7 +843,6 @@ export function SettingsPage(props: SettingsPageProps) {
         <header className="byok-modal-header">
           <div className="byok-modal-title-group">
             <h3>{editingRule ? t("settings.byok.editTitle") : t("settings.byok.addTitle")}</h3>
-            <p>{t("settings.byok.dialogSubtitle")}</p>
           </div>
           <button
             type="button"
