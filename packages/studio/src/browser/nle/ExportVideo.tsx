@@ -283,7 +283,7 @@ export function ExportVideo({
     ? Math.min(100, Math.round((visual.completedFrames / visual.totalFrames) * 100))
     : undefined;
   const progressLabel = visual === undefined ? undefined
-    : `${percent}% · ${visual.completedFrames}/${visual.totalFrames} ${t("export.frames")}`;
+    : `${percent}% (${visual.completedFrames}/${visual.totalFrames} ${t("export.frames")})`;
 
   const error = failure || (action?.state === "failed" && action.diagnostic);
   const alertMessage = validation || error || undefined;
@@ -368,7 +368,9 @@ export function ExportVideo({
             ) : (
               <div className="nle-export-summary">
                 <span className="nle-export-summary-spec">
-                  {width}×{height} · {fpsText} fps{durationSec > 0 ? ` · ${formatDuration(durationSec)}` : ""}
+                  <span>{width}×{height}</span>
+                  <span>{fpsText} fps</span>
+                  {durationSec > 0 && <span>{formatDuration(durationSec)}</span>}
                 </span>
                 {durationSec > 0 && (
                   <span className="nle-export-summary-size">{t("export.estimatedSize", { size: formatBytes(estimatedBytes) })}</span>

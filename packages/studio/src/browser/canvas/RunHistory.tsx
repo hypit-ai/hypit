@@ -35,7 +35,7 @@ function formatMetaSummary(meta?: MediaMeta): string | undefined {
   if (meta.duration !== undefined && Number.isFinite(meta.duration) && meta.duration > 0) {
     parts.push(formatDuration(meta.duration));
   }
-  return parts.length ? parts.join(" · ") : undefined;
+  return parts.length ? parts.join(" / ") : undefined;
 }
 
 /**
@@ -297,7 +297,7 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
       <span className="history-audio-meta">
         <span className="history-audio-name">{entry.name}</span>
         <span className="history-audio-ver">
-          {duration !== undefined ? `${formatDuration(duration)} · ` : ""}#{versionIndex}
+          {duration !== undefined ? `${formatDuration(duration)} / ` : ""}#{versionIndex}
         </span>
       </span>
     </button>

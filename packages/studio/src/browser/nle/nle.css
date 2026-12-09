@@ -70,10 +70,10 @@
 .nle-bin { container: nle-bin / inline-size; }
 .nle-properties {
   --nle-properties-inset: 16px;
-  --nle-property-label-size: clamp(44px, 25cqi, 108px);
-  --nle-field-icon-slot: clamp(16px, 6cqi, 22px);
-  --nle-short-field-min: 68px;
-  --nle-short-field-size: clamp(var(--nle-short-field-min), 25cqi, 108px);
+  --nle-property-label-size: clamp(44px, 24cqi, 104px);
+  --nle-field-icon-slot: clamp(16px, 5cqi, 20px);
+  --nle-short-field-min: 84px;
+  --nle-short-field-size: clamp(var(--nle-short-field-min), 33cqi, 136px);
   --nle-field-pair-gap: 8px;
   --nle-range-field-gap: clamp(5px, 2.5cqi, 10px);
   container: nle-properties / inline-size;
@@ -718,14 +718,16 @@
 .nle-process-order { gap: 1px; }
 .nle-range-field { display: flex; min-inline-size: 0; max-inline-size: 100%; }
 .nle-range-field:has(> .nle-slider) {
-  display: grid; grid-template-columns: minmax(0, 1fr) min(50%, var(--nle-short-field-size));
+  display: grid; grid-template-columns: minmax(0, 1fr) min(46%, var(--nle-short-field-size));
   inline-size: 100%; align-items: center; gap: var(--nle-range-field-gap);
 }
+.nle-range-field:has(> .nle-slider) > .nle-number { width: 100%; }
 .nle-range-field > .nle-slider { min-width: 0; }
 .nle-field-pair {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: var(--nle-field-pair-gap);
   width: min(100%, calc(2 * var(--nle-short-field-size) + var(--nle-field-pair-gap)));
 }
+.nle-field-pair > :is(.nle-number, .nle-text-field) { width: 100%; }
 .nle-slider {
   --nle-slider-direction: to right;
   --nle-slider-neutral: color-mix(in srgb, #89929e, #a6aeba var(--studio-theme-weight));

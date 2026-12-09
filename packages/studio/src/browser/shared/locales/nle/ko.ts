@@ -339,7 +339,7 @@ const ko: NleMessages = {
   "export.invalidFilename": "잘못된 파일 이름",
   "export.pathOutsideProject": "프로젝트 내 경로만 허용",
   "export.noEngine": "내보내기 불가",
-  "export.evenDimensions": "가로·세로는 짝수여야 함",
+  "export.evenDimensions": "가로와 세로는 짝수여야 함",
   "export.phase.rendering": "렌더링 중",
   "export.phase.audio": "오디오 처리 중",
   "export.phase.mux": "패키징 중",

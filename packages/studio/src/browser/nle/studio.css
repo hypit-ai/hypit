@@ -129,9 +129,11 @@
 }
 .nle-export-status {
   flex: none;
+  width: 100%;
+  margin: 0;
   height: 44px;
   padding: 0 12px;
-  border: 1px solid var(--border-faint);
+  border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--nle-field);
   display: flex;
@@ -166,9 +168,11 @@
   font-variant-numeric: tabular-nums;
 }
 .nle-export-summary-spec {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
 }
