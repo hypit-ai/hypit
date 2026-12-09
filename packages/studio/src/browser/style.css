@@ -948,6 +948,7 @@ textarea,
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-height: var(--control-height);
   margin-bottom: 4px;
 }
 .settings-pane-head h1 {
@@ -956,12 +957,6 @@ textarea,
   font-weight: 620;
   letter-spacing: -0.02em;
   line-height: 1.25;
-}
-.settings-pane-sub {
-  margin: 5px 0 0;
-  font-size: 13px;
-  color: var(--studio-text-2);
-  line-height: 1.45;
 }
 
 .settings-card {
