@@ -133,6 +133,7 @@
   z-index: 14;
   display: flex;
   flex-direction: column;
+  width: 360px;
   max-height: min(560px, calc(100% - 108px));
   max-width: calc(100% - 84px);
   border-radius: var(--radius-xl);
@@ -141,8 +142,7 @@
   box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-lg);
 }
 
-.graph-model-library { width: 360px; }
-.graph-media-library { width: 320px; height: 420px; }
+.graph-media-library { height: 420px; }
 .graph-media-library > .canvas-media-picker { flex: 1; }
 
 .graph-library-heading {
