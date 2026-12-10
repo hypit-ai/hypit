@@ -293,7 +293,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     };
 
     let lastStaticKey: string | null = null;
-    let lastCanvas: HTMLCanvasElement | null = null;
+    let cachedStaticFrame: VideoFrame | null = null;
     let totalDecodeMs = 0;
     let totalRenderMs = 0;
     let totalEncodeMs = 0;
@@ -310,36 +310,58 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
         const frame = input.startFrame + ordinal;
         const staticKey = deps.getStaticSignature(frame);
-        let canvas: HTMLCanvasElement;
-        if (staticKey !== null && staticKey === lastStaticKey && lastCanvas !== null) {
-          canvas = lastCanvas;
+        const timestamp = timestampAt(ordinal);
+        const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
+        let vf: VideoFrame;
+        if (staticKey !== null && staticKey === lastStaticKey && cachedStaticFrame !== null) {
           staticReuseFrames += 1;
-        } else {
-          const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
-          const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-          const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
-            ? nextFrame
-            : undefined;
-          const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
-          canvas = rendered.canvas;
-          totalDecodeMs += rendered.decodeMs;
-          totalRenderMs += rendered.renderMs;
-          if (rendered.tierCUsed) tierCFrames += 1;
-          lastStaticKey = staticKey;
-          lastCanvas = canvas;
+          const encSubmitStart = performance.now();
+          ensureEncoderConfigured();
+          vf = new VideoFrame(cachedStaticFrame, { timestamp, duration });
+          try {
+            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
+          } finally {
+            vf.close();
+          }
+          totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
+          reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
+          continue;
         }
+        if (cachedStaticFrame !== null) {
+          cachedStaticFrame.close();
+          cachedStaticFrame = null;
+        }
+        const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
+        const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
+        const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+          ? nextFrame
+          : undefined;
+        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
+        totalDecodeMs += rendered.decodeMs;
+        totalRenderMs += rendered.renderMs;
+        if (rendered.tierCUsed) tierCFrames += 1;
+        lastStaticKey = staticKey;
         if (failure !== null) throw failure;
         signal.throwIfAborted();
 
         const encSubmitStart = performance.now();
         ensureEncoderConfigured();
-        const timestamp = timestampAt(ordinal);
-        const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
-        const vf = new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
-        try {
-          encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
-        } finally {
-          vf.close();
+        vf = new VideoFrame(rendered.canvas, { timestamp, duration, alpha: "discard" });
+        if (staticKey !== null && nextStatic === staticKey) {
+          cachedStaticFrame = vf;
+          try {
+            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
+          } catch (err) {
+            cachedStaticFrame.close();
+            cachedStaticFrame = null;
+            throw err;
+          }
+        } else {
+          try {
+            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
+          } finally {
+            vf.close();
+          }
         }
         totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
         reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
@@ -381,6 +403,10 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         },
       };
     } finally {
+      if (cachedStaticFrame !== null) {
+        try { cachedStaticFrame.close(); } catch { /* ignore */ }
+        cachedStaticFrame = null;
+      }
       deps.clearPrefetch?.();
       signal.removeEventListener("abort", abortListener);
       encoder.removeEventListener("dequeue", notify);

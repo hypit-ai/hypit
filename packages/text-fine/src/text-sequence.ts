@@ -35,8 +35,13 @@ const hypitApplyTextSequences = (localFrame, sequences, elements) => {
       else if (relative >= total) progress = 1;
       else progress = (relative % sequence.durationFrames) / sequence.durationFrames;
       const state = hypitTextSequenceState(sequence, progress);
+      const seqKey = state.opacity + '|' + state.translateX + '|' + state.translateY + '|' + state.scale
+        + '|' + state.rotate + '|' + state.skewX + '|' + state.skewY + '|' + state.blur
+        + '|' + state.clipTop + '|' + state.clipRight + '|' + state.clipBottom + '|' + state.clipLeft;
       for (const id of target) {
         const element = elements.get(id);
+        if (element.__hypitSeqKey === seqKey) continue;
+        element.__hypitSeqKey = seqKey;
         element.style.opacity = String(state.opacity);
         element.style.filter = state.blur === 0 ? '' : 'blur(' + state.blur + 'px)';
         element.style.clipPath = state.clipTop === 0 && state.clipRight === 0
