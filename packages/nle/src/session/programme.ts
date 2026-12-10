@@ -140,10 +140,12 @@ function buildWebAudioPlan(
         const rate = piece.rate.numerator / piece.rate.denominator;
         if (!Number.isFinite(rate) || rate < 0.25 || rate > 4) return false;
         const baseStart = exactSeconds(node.targetStart);
+        const targetStart = baseStart + exactSeconds(node.targetRange.start);
+        const targetEnd = baseStart + exactSeconds(node.targetRange.end);
         const pieceStart = baseStart + exactSeconds(piece.target.start);
         const pieceEnd = baseStart + exactSeconds(piece.target.end);
-        const rangeStart = Math.max(clipStart, exactSeconds(node.targetRange.start), pieceStart);
-        const rangeEnd = Math.min(clipEnd, exactSeconds(node.targetRange.end), pieceEnd);
+        const rangeStart = Math.max(clipStart, targetStart, pieceStart);
+        const rangeEnd = Math.min(clipEnd, targetEnd, pieceEnd);
         if (rangeEnd <= rangeStart) return true;
         const sourceOffsetSec = exactSeconds(piece.sourceAtStart) + (rangeStart - pieceStart) * rate;
         if (sourceOffsetSec < -1e-4) return false;

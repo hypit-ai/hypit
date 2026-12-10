@@ -249,11 +249,11 @@ function planTimelineSplits(context: ActiveTimeline, ids: readonly string[], at:
   }
   return ids.map(id => {
     if (!targets.has(id)) throw new Error(`NLE Studio split must lie inside Item ${id}.`);
-    const { item, track } = index.item(id)!;
+    const { medium, item, track } = index.item(id)!;
     if (lockedTracks.has(track.id)) throw new Error(`NLE Studio cannot split Item ${id} on a locked Track.`);
     if (!available.has(id)) throw new Error(`NLE Studio cannot split Item ${id}.`);
-    const transition = nleSplitTransitionBlocker(composition, item, at);
-    if (transition !== undefined) throw new Error(`NLE Studio split intersects Transition ${transition.id} on Item ${id}.`);
+    const blocker = nleSplitTransitionBlocker(composition, item, at);
+    if (blocker !== undefined) throw new Error(`NLE Studio split intersects ${medium === "picture" ? "Transition" : "Crossfade"} ${blocker.id} on Item ${id}.`);
     const rightGroupId = rightGroupByItem.get(id);
     return { kind: "item.split", id, at, rightId: `split-${randomUUID()}`,
       ...(rightGroupId === undefined ? {} : { rightGroupId }) };

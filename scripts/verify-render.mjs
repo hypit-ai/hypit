@@ -4632,16 +4632,29 @@ export const hypitPackage = {
       await writeFile(join(projRoot, "timeline.svml"), svml29, "utf8");
 
       // Verify Studio preview programme compiles <crossfade> natively to zero-FFmpeg WebAudio cues
+      // covering ALL 3 clips across [0..3s] (including clips starting at t >= duration).
       const prog29 = new NleStudioProgramme(host, "timeline.svml", renderRuntime.video);
       try {
         const sel29 = prog29.select("p29", proj29.compositions[0].id, proj29, { numerator: 30, denominator: 1 }, 1);
         const plan29 = await prog29.audioPlan(sel29.generation, new AbortController().signal);
-        assert(plan29.kind === "webaudio" && plan29.cues.length >= 4,
-          `29-audio-crossfade: expected native WebAudio plan with crossfade cues, got ${JSON.stringify(plan29.kind)}`);
-        const hasEqualPowerTrack = plan29.cues.some(cue =>
-          (cue.gainTracks ?? []).some(track =>
-            track.keyframes.some(kf => kf.easing === "equal-power-out" || kf.easing === "equal-power-in")));
-        assert(hasEqualPowerTrack, "29-audio-crossfade: expected native equal-power automation track in WebAudio plan");
+        assert(plan29.kind === "webaudio" && plan29.cues.length === 7,
+          `29-audio-crossfade: expected 7 WebAudio cues across 3-clip chain (3 visible + 2x2 crossfade), got ${plan29.kind} (${plan29.kind === "webaudio" ? JSON.stringify(plan29.cues.map(c => [c.startSec, c.endSec])) : ""})`);
+        const hasEqualPowerOut = plan29.cues.some(cue =>
+          Math.abs(cue.startSec - 0.75) < 1e-4 && Math.abs(cue.endSec - 1.25) < 1e-4
+          && (cue.gainTracks ?? []).some(track => track.keyframes.some(kf => kf.easing === "equal-power-out")));
+        const hasEqualPowerIn = plan29.cues.some(cue =>
+          Math.abs(cue.startSec - 0.75) < 1e-4 && Math.abs(cue.endSec - 1.25) < 1e-4
+          && (cue.gainTracks ?? []).some(track => track.keyframes.some(kf => kf.easing === "equal-power-in")));
+        const hasLinearOut = plan29.cues.some(cue =>
+          Math.abs(cue.startSec - 1.75) < 1e-4 && Math.abs(cue.endSec - 2.25) < 1e-4
+          && (cue.gainTracks ?? []).some(track => track.keyframes[0]?.value === 1 && track.keyframes[1]?.value === 0 && track.keyframes[0]?.easing === "linear"));
+        const hasLinearIn = plan29.cues.some(cue =>
+          Math.abs(cue.startSec - 1.75) < 1e-4 && Math.abs(cue.endSec - 2.25) < 1e-4
+          && (cue.gainTracks ?? []).some(track => track.keyframes[0]?.value === 0 && track.keyframes[1]?.value === 1 && track.keyframes[0]?.easing === "linear"));
+        const hasClip3Tail = plan29.cues.some(cue =>
+          Math.abs(cue.startSec - 2.25) < 1e-4 && Math.abs(cue.endSec - 3.0) < 1e-4);
+        assert(hasEqualPowerOut && hasEqualPowerIn && hasLinearOut && hasLinearIn && hasClip3Tail,
+          `29-audio-crossfade: WebAudio cue coverage mismatch ${JSON.stringify(plan29.cues.map(c => ({ s: c.startSec, e: c.endSec, g: c.gainTracks })))}`);
       } finally {
         await prog29.close();
       }
@@ -4689,8 +4702,81 @@ export const hypitPackage = {
       assert(epMid.rms > linMid.rms * 1.25,
         `29-audio-crossfade: expected equal-power midpoint energy > linear midpoint (ep=${epMid.rms.toFixed(4)} lin=${linMid.rms.toFixed(4)})`);
 
+      // 29b. Zero-handle click-free crossfade: two full 1s clips with zero source handles before/after the cut
+      //      must clamp fade endpoints to their real media boundary (smooth 1->0 before cut, 0->1 after cut).
+      const tone1sPath = join(mediaDir, "c29-1s-tone.wav");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+        "-ac", "2", "-c:a", "pcm_s16le", tone1sPath,
+      ]);
+      const tone1sAsset = await adopt(tone1sPath, "audio/wav");
+      const base29b = createNleProject({
+        id: "case-29b-zero-handle-crossfade",
+        name: "29b-zero-handle-crossfade",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj29b = {
+        ...base29b,
+        compositions: [{
+          id: base29b.compositions[0].id,
+          name: base29b.compositions[0].name,
+          picture: { canvas: { width: 640, height: 360 }, tracks: [], transitions: [] },
+          audio: {
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [
+                audioMediaItem("c29b-a1", tone1sAsset, 0, 1, { pan: -1 }),
+                audioMediaItem("c29b-a2", tone1sAsset, 1, 1, { pan: 1 }),
+              ],
+            }],
+            buses: [],
+            crossfades: [
+              { id: "c29b-xf", outgoing: "c29b-a1", incoming: "c29b-a2", duration: sec(1, 2) },
+            ],
+          },
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj29b), "utf8");
+      const prog29b = new NleStudioProgramme(host, "timeline.svml", renderRuntime.video);
+      try {
+        const sel29b = prog29b.select("p29b", proj29b.compositions[0].id, proj29b, { numerator: 30, denominator: 1 }, 1);
+        const plan29b = await prog29b.audioPlan(sel29b.generation, new AbortController().signal);
+        assert(plan29b.kind === "webaudio" && plan29b.cues.length === 4,
+          `29b-zero-handle-crossfade: expected 4 WebAudio cues ([0..0.75], [0.75..1], [1..1.25], [1.25..2]), got ${plan29b.kind} (${plan29b.kind === "webaudio" ? JSON.stringify(plan29b.cues.map(c => [c.startSec, c.endSec])) : ""})`);
+        const outCue = plan29b.cues.find(c => Math.abs(c.startSec - 0.75) < 1e-4 && Math.abs(c.endSec - 1.0) < 1e-4);
+        const inCue = plan29b.cues.find(c => Math.abs(c.startSec - 1.0) < 1e-4 && Math.abs(c.endSec - 1.25) < 1e-4);
+        const tailCue = plan29b.cues.find(c => Math.abs(c.startSec - 1.25) < 1e-4 && Math.abs(c.endSec - 2.0) < 1e-4);
+        assert(outCue !== undefined && inCue !== undefined && tailCue !== undefined
+          && Math.abs((outCue.gainTracks?.[0]?.keyframes[1]?.time ?? -1) - 1.0) < 1e-4
+          && Math.abs((inCue.gainTracks?.[0]?.keyframes[0]?.time ?? -1) - 1.0) < 1e-4,
+        `29b-zero-handle-crossfade: unexpected clamped WebAudio cues ${JSON.stringify(plan29b.cues.map(c => ({ s: c.startSec, e: c.endSec, g: c.gainTracks })))}`);
+      } finally {
+        await prog29b.close();
+      }
+      const h29b = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/29b-zero-handle-crossfade.wav",
+        profile: { audio: { sampleRate: 48000, channels: 2, format: "wav-24" } },
+      });
+      const res29b = await awaitDelivery(h29b, "29b-zero-handle-crossfade");
+      const zhFullL = await probeStereoWindowRms(res29b.resource.address, 0.2, 0.5);
+      const zhMidL = await probeStereoWindowRms(res29b.resource.address, 0.85, 0.90);
+      const zhBeforeCut = await probeStereoWindowRms(res29b.resource.address, 0.97, 0.998);
+      const zhAfterCut = await probeStereoWindowRms(res29b.resource.address, 1.002, 1.03);
+      const zhMidR = await probeStereoWindowRms(res29b.resource.address, 1.10, 1.15);
+      const zhFullR = await probeStereoWindowRms(res29b.resource.address, 1.5, 1.8);
+      const zhPreCutRatio = zhBeforeCut.rmsL / zhFullL.rmsL;
+      const zhPostCutRatio = zhAfterCut.rmsR / zhFullR.rmsR;
+      const zhMidLRatio = zhMidL.rmsL / zhFullL.rmsL;
+      const zhMidRRatio = zhMidR.rmsR / zhFullR.rmsR;
+      assert(zhPreCutRatio < 0.22 && zhPostCutRatio < 0.22,
+        `29b-zero-handle-crossfade: expected smooth fade to/from 0 at cut (click-free), got pre=${zhPreCutRatio.toFixed(3)} post=${zhPostCutRatio.toFixed(3)}`);
+      assert(zhMidLRatio > 0.55 && zhMidLRatio < 0.82 && zhMidRRatio > 0.55 && zhMidRRatio < 0.82,
+        `29b-zero-handle-crossfade: expected clamped equal-power midpoint ~0.707, got L=${zhMidLRatio.toFixed(3)} R=${zhMidRRatio.toFixed(3)}`);
+
       const c29WallMs = Math.round(performance.now() - c29T0);
-      console.log(`  PASS 29-audio-crossfade-and-av-domains | 90f | WebAudio=native | eqPow=${epRatioL.toFixed(3)}/${epRatioR.toFixed(3)} | linear=${linRatioL.toFixed(3)}/${linRatioR.toFixed(3)} | ${(c29WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 29-audio-crossfade-and-av-domains | 90f | WebAudio=native(7+4 cues) | eqPow=${epRatioL.toFixed(3)}/${epRatioR.toFixed(3)} | linear=${linRatioL.toFixed(3)}/${linRatioR.toFixed(3)} | zeroHandleCut=${zhPreCutRatio.toFixed(3)}/${zhPostCutRatio.toFixed(3)} | ${(c29WallMs / 1000).toFixed(2)}s`);
       results.push({
         name: "29-audio-crossfade-and-av-domains",
         frames: 90, wallMs: c29WallMs, fps: res29.execution.throughputFps ?? 0,

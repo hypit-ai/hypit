@@ -75,7 +75,10 @@ export function trimTrackNeighborLimits(track: NleTrack) {
 export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack, item: NleItem, edge: TrimEdge,
   at: ExactTemporalValue, neighbor: ExactTemporalValue | undefined): void {
   if (transitionOwnsEdge(composition, item, edge)) {
-    throw new Error(`NLE Item ${item.id} ${edge} edge is controlled by its Transition.`);
+    const label = composition.audio.crossfades.some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id)
+      ? "Audio Crossfade"
+      : "Transition";
+    throw new Error(`NLE Item ${item.id} ${edge} edge is controlled by its ${label}.`);
   }
   if (neighbor !== undefined && (edge === "start" ? compare(at, neighbor) < 0 : compare(at, neighbor) > 0)) {
     throw new Error(`NLE Item ${item.id} ${edge} edge reaches another Item on Track ${track.id}.`);

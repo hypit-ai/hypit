@@ -1988,13 +1988,13 @@ function lowerAudioPresent(
   },
   audioNodes: Record<string, AudioNode>,
   occurrences: Record<string, AudioOccurrence>,
-): string {
+): { readonly root: string; readonly coverage: TemporalRange } {
   const { duration, domain, audioWindow } = context;
   const id = item.id;
   const range = { start: item.start, end: nleItemEnd(item) };
   const audioRange = limitProgrammeRange(audioWindow ?? range, duration);
 
-  const finalizeAudio = (rawInput: string): string => {
+  const finalizeAudio = (rawInput: string, coverage: TemporalRange): { readonly root: string; readonly coverage: TemporalRange } => {
     let root = rawInput;
     for (const process of item.processes ?? []) {
       if (!process.enabled) continue;
@@ -2013,7 +2013,7 @@ function lowerAudioPresent(
     );
     const restricted = `${id}:audio-range`;
     audioNodes[restricted] = { kind: "restrict", input: root, range: audioRange };
-    return restricted;
+    return { root: restricted, coverage: limitProgrammeRange(coverage, duration) };
   };
 
   if (item.source === "composition") {
@@ -2039,7 +2039,7 @@ function lowerAudioPresent(
         ...(boundaries === undefined ? {} : { boundaries }),
       };
     }
-    return finalizeAudio(input);
+    return finalizeAudio(input, range);
   }
 
   const media = host.resolveMedia(item.asset);
@@ -2057,20 +2057,24 @@ function lowerAudioPresent(
   const audioRead = audioExtended === undefined
     ? sourceMap(item, authoredTime, audio)
     : sealTemporalMap({ stages: [{ target: occDomain, source: audio, pieces: audioExtended.pieces }] });
+  const occStart = audioExtended === undefined ? item.start : audioExtended.start;
   occurrences[audioId] = {
     id: audioId,
     content: resolved.content,
     domain: occDomain,
     placement: {
       parent: domain,
-      start: audioExtended === undefined ? item.start : audioExtended.start,
+      start: occStart,
       active: { start: exactTemporalZero(), end: occDomain.duration },
     },
     audio: audioRead,
   };
   const input = `${id}:audio`;
   audioNodes[input] = { kind: "use", occurrence: audioId };
-  return finalizeAudio(input);
+  const coverage = audioExtended === undefined
+    ? range
+    : { start: occStart, end: addExactTemporalValues(occStart, occDomain.duration) };
+  return finalizeAudio(input, coverage);
 }
 
 function lowerPictureComposition(
@@ -2330,16 +2334,16 @@ function lowerAudioComposition(
     extendAudio(value.incoming, window);
   }
 
-  const itemAudioRoots = new Map<string, string>();
+  const itemAudioRoots = new Map<string, { readonly root: string; readonly coverage: TemporalRange }>();
   for (const id of requiredAudio) {
     const { item } = audioItems.get(id)!;
     const audioWindow = audioWindows.get(id);
-    const root = lowerAudioPresent(project, item, host, children, {
+    const lowered = lowerAudioPresent(project, item, host, children, {
       duration,
       domain,
       ...(audioWindow === undefined ? {} : { audioWindow }),
     }, audioNodes, occurrences);
-    itemAudioRoots.set(id, root);
+    itemAudioRoots.set(id, lowered);
   }
 
   const crossfadeByOutgoing = new Map(activeCrossfades.map(value => [value.outgoing, value] as const));
@@ -2352,31 +2356,48 @@ function lowerAudioComposition(
     assert(outgoing !== undefined && incoming !== undefined, `NLE Audio Crossfade ${value.id} requires Audio Present Items.`);
     const window = crossfadeWindows.get(value.id)!;
     const clamped = limitProgrammeRange(window, duration);
-    const t0 = exactSeconds(window.start);
-    const t1 = exactSeconds(window.end);
     const linear = value.curve === "linear";
-    const outGain: AudioAutomationTrack = {
-      keyframes: [
-        { time: t0, value: 1, easing: linear ? "linear" : "equal-power-out" },
-        { time: t1, value: 0 },
-      ],
-    };
-    const inGain: AudioAutomationTrack = {
-      keyframes: [
-        { time: t0, value: 0, easing: linear ? "linear" : "equal-power-in" },
-        { time: t1, value: 1 },
-      ],
-    };
-    const outFaded = `${value.id}:out-fade`;
-    const outRestricted = `${value.id}:out-range`;
-    const inFaded = `${value.id}:in-fade`;
-    const inRestricted = `${value.id}:in-range`;
+    // Clamp each side's fade endpoint to its actual available audio coverage so zero/partial handles
+    // fade smoothly to/from 0.0 at the true media boundary instead of clicking at the cut.
+    const outEnd = compareExactTemporalValues(outgoing.coverage.end, clamped.end) < 0
+      ? outgoing.coverage.end : clamped.end;
+    const inStart = compareExactTemporalValues(incoming.coverage.start, clamped.start) > 0
+      ? incoming.coverage.start : clamped.start;
+    const inputs: string[] = [];
+    if (compareExactTemporalValues(clamped.start, outEnd) < 0 && exactSeconds(window.start) < exactSeconds(outEnd)) {
+      const outGain: AudioAutomationTrack = {
+        keyframes: [
+          { time: exactSeconds(window.start), value: 1, easing: linear ? "linear" : "equal-power-out" },
+          { time: exactSeconds(outEnd), value: 0 },
+        ],
+      };
+      const outFaded = `${value.id}:out-fade`;
+      const outRestricted = `${value.id}:out-range`;
+      audioNodes[outFaded] = { kind: "automation", input: outgoing.root, gain: outGain };
+      audioNodes[outRestricted] = { kind: "restrict", input: outFaded, range: { start: structuredClone(clamped.start), end: structuredClone(outEnd) } };
+      inputs.push(outRestricted);
+    }
+    if (compareExactTemporalValues(inStart, clamped.end) < 0 && exactSeconds(inStart) < exactSeconds(window.end)) {
+      const inGain: AudioAutomationTrack = {
+        keyframes: [
+          { time: exactSeconds(inStart), value: 0, easing: linear ? "linear" : "equal-power-in" },
+          { time: exactSeconds(window.end), value: 1 },
+        ],
+      };
+      const inFaded = `${value.id}:in-fade`;
+      const inRestricted = `${value.id}:in-range`;
+      audioNodes[inFaded] = { kind: "automation", input: incoming.root, gain: inGain };
+      audioNodes[inRestricted] = { kind: "restrict", input: inFaded, range: { start: structuredClone(inStart), end: structuredClone(clamped.end) } };
+      inputs.push(inRestricted);
+    }
+    if (inputs.length === 0) {
+      const silent = `${value.id}:silence`;
+      audioNodes[silent] = { kind: "silence" };
+      return silent;
+    }
+    if (inputs.length === 1) return inputs[0]!;
     const mixed = `${value.id}:mix`;
-    audioNodes[outFaded] = { kind: "automation", input: outgoing, gain: outGain };
-    audioNodes[outRestricted] = { kind: "restrict", input: outFaded, range: { start: structuredClone(clamped.start), end: structuredClone(clamped.end) } };
-    audioNodes[inFaded] = { kind: "automation", input: incoming, gain: inGain };
-    audioNodes[inRestricted] = { kind: "restrict", input: inFaded, range: { start: structuredClone(clamped.start), end: structuredClone(clamped.end) } };
-    audioNodes[mixed] = { kind: "mix", inputs: [outRestricted, inRestricted] };
+    audioNodes[mixed] = { kind: "mix", inputs };
     return mixed;
   };
 
@@ -2397,7 +2418,7 @@ function lowerAudioComposition(
         `NLE Audio Crossfade chain has intersecting windows at Item ${current}.`);
       const clampedVisible = limitProgrammeRange({ start: visibleStart, end: visibleEnd }, duration);
       if (compareExactTemporalValues(clampedVisible.start, clampedVisible.end) < 0) {
-        const sourceRoot = itemAudioRoots.get(current);
+        const sourceRoot = itemAudioRoots.get(current)?.root;
         if (sourceRoot !== undefined) {
           const restricted = `${current}:crossfade-visible:${segments.length}`;
           audioNodes[restricted] = {
@@ -2424,7 +2445,7 @@ function lowerAudioComposition(
   for (const id of audioOrder) {
     const chain = audioChainByMember.get(id);
     if (chain !== undefined && chain.emit !== id) continue;
-    const contribution = chain?.root ?? itemAudioRoots.get(id);
+    const contribution = chain?.root ?? itemAudioRoots.get(id)?.root;
     if (contribution === undefined) continue;
     const trackId = audioItems.get(id)!.track.id;
     trackAudioInputs.set(trackId, [...(trackAudioInputs.get(trackId) ?? []), contribution]);
