@@ -232,7 +232,7 @@ function previewCanvasAtScale(source: { readonly width: number; readonly height:
   return {
     width: Math.min(maxWidth, even(source.width * boundedScale)),
     height: Math.min(maxHeight, even(source.height * boundedScale)),
-    background: "#15161b",
+    background: "#000000",
   };
 }
 
