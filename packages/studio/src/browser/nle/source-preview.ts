@@ -9,12 +9,21 @@ export const mediaSeconds = (time: ExactTemporalValue): number => Number(time.ti
 export const sampleTime = (seconds: number): ExactTemporalValue => ({ ticks: String(Math.round(seconds * 1_000_000)),
   timeBase: { numerator: 1, denominator: 1_000_000 } });
 
+export type PreviewImage = ImageBitmap | HTMLImageElement;
+
 export type SourcePreviewBlock = Omit<ProjectMediaPreviewResource, "resource"> & {
-  readonly image?: HTMLImageElement;
+  readonly image?: PreviewImage;
+  readonly tileBySeconds?: ReadonlyMap<number, number>;
   readonly envelope?: MediaAudioPeaks;
   readonly start: number;
   readonly end: number;
 };
+
+export function previewImageSize(image: PreviewImage): { readonly width: number; readonly height: number } {
+  return image instanceof HTMLImageElement
+    ? { width: image.naturalWidth, height: image.naturalHeight }
+    : { width: image.width, height: image.height };
+}
 
 type Selection = DistributiveOmit<MediaSourcePreviewRequest, "kind">;
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -36,11 +45,45 @@ const running = new Map<string, Job & { readonly controller: AbortController }>(
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
 const retainedBlocks = 192;
 let pumpScheduled = false;
-const blockBytes = ({ image, envelope }: SourcePreviewBlock) =>
-  (image === undefined ? 0 : image.naturalWidth * image.naturalHeight * 4) + (envelope?.peaks.length ?? 0) * 8;
+const blockBytes = ({ image, envelope }: SourcePreviewBlock) => {
+  const imageBytes = image === undefined ? 0 : previewImageSize(image).width * previewImageSize(image).height * 4;
+  return imageBytes + (envelope?.peaks.length ?? 0) * 8;
+};
 
+/** O(log N) lookup on blocks kept sorted by `start` ascending (with exact fallback for overlapping ranges). */
 export function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: number): SourcePreviewBlock | undefined {
-  return blocks.find(block => seconds >= block.start && seconds < block.end);
+  const n = blocks.length;
+  if (n === 0) return undefined;
+  if (n <= 8) {
+    for (let i = 0; i < n; i += 1) {
+      const b = blocks[i]!;
+      if (seconds >= b.start && seconds < b.end) return b;
+    }
+    return undefined;
+  }
+  let lo = 0;
+  let hi = n - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (blocks[mid]!.start <= seconds) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (candidate >= 0) {
+    const b = blocks[candidate]!;
+    if (seconds >= b.start && seconds < b.end) return b;
+    // Check immediately preceding entries in case an earlier block has a wider end (e.g. -Infinity..Infinity).
+    for (let i = candidate - 1; i >= 0; i -= 1) {
+      const prev = blocks[i]!;
+      if (seconds >= prev.start && seconds < prev.end) return prev;
+      if (prev.end <= seconds && prev.start !== -Infinity) break;
+    }
+  }
+  return undefined;
 }
 
 function trim(): void {
@@ -57,7 +100,22 @@ async function loadResource(resource: string, waveform: boolean, signal: AbortSi
   const response = await fetch(resolveStudioUrl(resource), { signal });
   if (!response.ok) throw new Error("Source preview resource is unavailable.");
   if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
-  const url = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  if (typeof createImageBitmap === "function") {
+    try {
+      const image = await createImageBitmap(blob);
+      if (signal.aborted) {
+        image.close();
+        signal.throwIfAborted();
+      }
+      return { image };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      // Fall through to HTMLImageElement for formats unsupported by createImageBitmap (e.g. SVG).
+    }
+  }
+  const url = URL.createObjectURL(blob);
   try {
     const image = new Image();
     image.src = url;
@@ -115,7 +173,10 @@ async function load({ key, media, generation, target, version, selection }: Requ
   const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
   await Promise.all(action.result.blocks.map(async ({ resource, ...block }) => {
     try {
+      const tileBySeconds = block.atlas === undefined ? undefined
+        : new Map(block.atlas.samples.map(sample => [mediaSeconds(sample.at), sample.tile] as const));
       decoded.push({ ...block,
+        ...(tileBySeconds === undefined ? {} : { tileBySeconds }),
         start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
         end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
         ...(resource === undefined ? {} : await loadResource(resource, waveform, signal)),
@@ -131,7 +192,7 @@ function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]
   const previous = cache.get(key) ?? empty;
   cache.delete(key);
   const updated = [...previous.filter(old => !blocks.some(block => block.start === old.start
-    && block.samplesPerPeak === old.samplesPerPeak)), ...blocks];
+    && block.samplesPerPeak === old.samplesPerPeak)), ...blocks].sort((a, b) => a.start - b.start);
   const oldest = Math.max(0, updated.length - retainedBlocks);
   // The history limit can evict old blocks while a large visible window is still filling.
   const demanded = new Set<SourcePreviewBlock>();
@@ -240,7 +301,7 @@ function schedulePump(): void {
 }
 
 export function useSourcePreview(source: PreviewSource, selection: Selection | undefined, active: boolean,
-  priority: PreviewPriority = "detail"): readonly SourcePreviewBlock[] {
+  priority: PreviewPriority = "detail", allowFetch = true): readonly SourcePreviewBlock[] {
   const { media, generation, target, version } = source;
   const density = selection?.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
   const key = selection === undefined ? undefined : target !== undefined
@@ -276,7 +337,7 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
   const snapshot = useCallback(() => key === undefined ? empty : cache.get(key) ?? empty, [key]);
   const blocks = useSyncExternalStore(subscribe, snapshot);
   useEffect(() => {
-    if (!active || key === undefined || selection === undefined) return;
+    if (!active || !allowFetch || key === undefined || selection === undefined) return;
     const job = JSON.stringify([key, selection.preset === "waveform" ? selection.samplesPerPeak : null]);
     const demands = demandsByJob.get(job) ?? new Map<symbol, Demand>();
     const owner = Symbol();
@@ -290,6 +351,6 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
       if (demands.size === 0) demandsByJob.delete(job);
       schedulePump();
     };
-  }, [active, target, generation, key, media, priority, selection, version]);
+  }, [active, allowFetch, target, generation, key, media, priority, selection, version]);
   return blocks;
 }

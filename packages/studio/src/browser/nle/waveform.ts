@@ -4,6 +4,7 @@ import type { SourcePreviewBlock } from "./source-preview.js";
 type WaveformTier = {
   readonly resolution: number;
   readonly tiles: ReadonlyMap<number, MediaAudioPeaks>;
+  readonly sortedTiles: readonly (readonly [number, MediaAudioPeaks])[];
 };
 
 /** Prefer the finest complete tier. With only partial data, show the tier covering the most time. */
@@ -29,62 +30,83 @@ export function selectWaveformTier(blocks: readonly SourcePreviewBlock[], from: 
     if (complete(left.coverage) && complete(right.coverage)) return a - b;
     return right.coverage - left.coverage || a - b;
   })[0];
-  return best === undefined ? undefined : { resolution: best[0], tiles: best[1].tiles };
+  return best === undefined ? undefined : {
+    resolution: best[0],
+    tiles: best[1].tiles,
+    sortedTiles: [...best[1].tiles].sort(([a], [b]) => a - b),
+  };
 }
 
 /** Rasterize the source envelope over adjacent display-column boundaries. */
 export function rasterizeWaveform(
   tier: WaveformTier, from: number, to: number, columns: number, sourceAt?: (fraction: number) => number,
 ): Float32Array {
-  const { resolution, tiles } = tier;
+  const { resolution, tiles, sortedTiles: samples } = tier;
   const forward = to >= from;
   const scale = mediaPreviewSampleRate / resolution;
-  const position = (x: number) => {
-    const fraction = (forward ? x : columns - x) / columns;
-    return (sourceAt?.(fraction) ?? (from + (to - from) * fraction)) * scale;
-  };
-  const samples = [...tiles].sort(([a], [b]) => a - b);
-  const center = (index: number, tile: number, envelope: MediaAudioPeaks) => {
-    const head = index - tile * waveformPeaksPerBlock;
-    return index + Math.min(1, envelope.sampleCount / resolution - head) / 2;
+  const span = to - from;
+  const invColumns = 1 / columns;
+  const position = sourceAt !== undefined
+    ? (x: number) => sourceAt((forward ? x : columns - x) * invColumns) * scale
+    : (x: number) => (from + span * ((forward ? x : columns - x) * invColumns)) * scale;
+  let cachedTileId = -1;
+  let cachedTile: MediaAudioPeaks | undefined;
+  const getTile = (tile: number): MediaAudioPeaks | undefined => {
+    if (tile === cachedTileId) return cachedTile;
+    cachedTileId = tile;
+    cachedTile = tiles.get(tile);
+    return cachedTile;
   };
   const boundary = (at: number) => {
     const index = Math.floor(at);
     const tile = Math.floor(index / waveformPeaksPerBlock);
-    const current = tiles.get(tile);
-    if (current === undefined || index - tile * waveformPeaksPerBlock >= current.peaks.length) return 0;
-    const here = center(index, tile, current);
-    const amplitude = current.peaks[index - tile * waveformPeaksPerBlock]!;
+    const current = getTile(tile);
+    const head = index - tile * waveformPeaksPerBlock;
+    if (current === undefined || head >= current.peaks.length) return 0;
+    const here = index + Math.min(1, current.sampleCount / resolution - head) * 0.5;
+    const amplitude = current.peaks[head]!;
     const adjacent = at < here ? index - 1 : index + 1;
     const nextTile = Math.floor(adjacent / waveformPeaksPerBlock);
-    const next = tiles.get(nextTile);
-    const other = next?.peaks[adjacent - nextTile * waveformPeaksPerBlock];
+    const next = nextTile === tile ? current : getTile(nextTile);
+    const nextHead = adjacent - nextTile * waveformPeaksPerBlock;
+    const other = next?.peaks[nextHead];
     if (next === undefined || other === undefined) return amplitude;
-    const fraction = (at - here) / (center(adjacent, nextTile, next) - here);
+    const nextCenter = adjacent + Math.min(1, next.sampleCount / resolution - nextHead) * 0.5;
+    const fraction = (at - here) / (nextCenter - here);
     return amplitude + (other - amplitude) * fraction;
   };
 
   const result = new Float32Array(columns);
   let cursor = 0;
   let left = position(0);
+  let leftBoundaryPeak = boundary(left);
+  const sampleLen = samples.length;
   for (let x = 0; x < columns; x += 1) {
     const right = position(x + 1);
-    let peak = Math.max(boundary(left), boundary(right));
-    while (cursor < samples.length && (samples[cursor]![0] + 1) * waveformPeaksPerBlock <= left) cursor += 1;
-    for (let i = cursor; i < samples.length; i += 1) {
+    const rightBoundaryPeak = boundary(right);
+    let peak = leftBoundaryPeak > rightBoundaryPeak ? leftBoundaryPeak : rightBoundaryPeak;
+    while (cursor < sampleLen && (samples[cursor]![0] + 1) * waveformPeaksPerBlock <= left) cursor += 1;
+    for (let i = cursor; i < sampleLen; i += 1) {
       const [tile, envelope] = samples[i]!;
       const offset = tile * waveformPeaksPerBlock;
       if (offset > right) break;
+      const peaks = envelope.peaks;
       const first = Math.max(0, Math.floor(left - offset));
-      const last = Math.min(envelope.peaks.length - 1, Math.floor(right - offset));
+      const last = Math.min(peaks.length - 1, Math.floor(right - offset));
+      const envelopeSamples = envelope.sampleCount / resolution;
       for (let j = first; j <= last; j += 1) {
-        const at = center(offset + j, tile, envelope);
-        if (at >= left && at <= right) peak = Math.max(peak, envelope.peaks[j]!);
+        const rem = envelopeSamples - j;
+        const at = offset + j + (rem >= 1 ? 0.5 : rem * 0.5);
+        if (at >= left && at <= right) {
+          const p = peaks[j]!;
+          if (p > peak) peak = p;
+        }
       }
     }
     // Make quiet peaks readable in compact bands while keeping silence at zero.
     result[forward ? x : columns - 1 - x] = Math.cbrt(peak);
     left = right;
+    leftBoundaryPeak = rightBoundaryPeak;
   }
   return result;
 }

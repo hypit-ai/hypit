@@ -5,6 +5,8 @@ import { defaultMaxZoom, emptyTimelineMinZoom, timelineEndPadding, timelineStart
 
 const zoomSteps = 31;
 const wheelDeltaForFullZoom = 691;
+const storageDebounceMs = 300;
+const zoomSettleMs = 140;
 
 type ZoomRequest = { readonly zoom: number; readonly left: number; readonly top?: number };
 type ZoomAnchor = { readonly frame: number } | { readonly clientX: number } | "start";
@@ -49,34 +51,101 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   }) {
   const contentFrames = lastClipEnd + Math.ceil(fps * 15);
   const storageKey = `hypit:nle:timeline:${identity}`;
-  const [request, setRequest] = useState(() => read(storageKey));
+  const [state, setState] = useState<{ readonly request: ZoomRequest; readonly viewport: TimelineViewport }>(() => {
+    const initial = read(storageKey);
+    return { request: initial, viewport: { left: initial.left, top: initial.top ?? 0, width: 900, height: 0 } };
+  });
+  const { request, viewport: measuredViewport } = state;
   const requested = useRef(request);
   const applied = useRef<ZoomRequest>(undefined);
   const drawnLeft = useRef(request.left);
   const knownLeft = useRef(request.left);
+  const knownTop = useRef(request.top ?? 0);
+  const lastContentLeft = useRef<number>(undefined);
+  const guidesEl = useRef<HTMLElement | null>(null);
   const knownWidth = useRef(900);
+  const knownHeight = useRef(0);
   const follow = useRef<"paused" | "following" | "detached">("paused");
   const lastReveal = useRef(reveal);
-  const [measured, setMeasured] = useState<{ request: ZoomRequest; viewport: TimelineViewport }>(() => ({
-    request, viewport: { left: request.left, top: request.top ?? 0, width: 900, height: 0 },
-  }));
+  const [interacting, setInteracting] = useState(false);
+  const interactingRef = useRef(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pendingSave = useRef<{ readonly zoom: number; readonly left: number; readonly top: number } | undefined>(undefined);
+  const pendingWheel = useRef<{ delta: number; clientX: number; raf: number } | undefined>(undefined);
+
+  const syncGuidesClip = useCallback((element: HTMLDivElement, left: number) => {
+    const contentLeft = left + labelWidth;
+    if (lastContentLeft.current === contentLeft) return;
+    let guides = guidesEl.current;
+    if (guides === null || !guides.isConnected) {
+      guides = element.querySelector<HTMLElement>(".nle-timeline-guides");
+      guidesEl.current = guides;
+    }
+    if (guides !== null) {
+      lastContentLeft.current = contentLeft;
+      guides.style.setProperty("--nle-timeline-content-left", `${contentLeft}px`);
+    }
+  }, [labelWidth]);
+
+  const markInteracting = useCallback(() => {
+    if (!interactingRef.current) {
+      interactingRef.current = true;
+      setInteracting(true);
+    }
+    if (settleTimer.current !== undefined) clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(() => {
+      settleTimer.current = undefined;
+      interactingRef.current = false;
+      setInteracting(false);
+    }, zoomSettleMs);
+  }, []);
+
+  const flushSave = useCallback(() => {
+    if (saveTimer.current !== undefined) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = undefined;
+    }
+    const payload = pendingSave.current;
+    if (payload === undefined) return;
+    pendingSave.current = undefined;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(payload));
+    } catch { /* Browser storage may be unavailable. */ }
+  }, [storageKey]);
+
+  const scheduleSave = useCallback((zoom: number, left: number, top: number) => {
+    pendingSave.current = { zoom, left, top };
+    if (saveTimer.current !== undefined) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(flushSave, storageDebounceMs);
+  }, [flushSave]);
+
+  useEffect(() => {
+    window.addEventListener("pagehide", flushSave);
+    return () => {
+      window.removeEventListener("pagehide", flushSave);
+      flushSave();
+      if (settleTimer.current !== undefined) clearTimeout(settleTimer.current);
+      if (pendingWheel.current !== undefined) {
+        cancelAnimationFrame(pendingWheel.current.raf);
+        pendingWheel.current = undefined;
+      }
+    };
+  }, [flushSave]);
 
   const observe = useCallback((element: HTMLDivElement, zoom: ZoomRequest) => {
     const viewport = { left: element.scrollLeft, top: element.scrollTop,
       width: Math.max(0, element.clientWidth - labelWidth), height: element.clientHeight };
     knownWidth.current = viewport.width;
+    knownHeight.current = viewport.height;
     knownLeft.current = viewport.left;
-    element.style.setProperty("--nle-timeline-content-left", `${viewport.left + labelWidth}px`);
-    setMeasured(previous => previous.request === zoom && previous.viewport.left === viewport.left
+    knownTop.current = viewport.top;
+    syncGuidesClip(element, viewport.left);
+    setState(previous => previous.request === zoom && previous.viewport.left === viewport.left
       && previous.viewport.top === viewport.top && previous.viewport.width === viewport.width
       && previous.viewport.height === viewport.height ? previous : { request: zoom, viewport });
-  }, [labelWidth]);
-
-  const save = useCallback((element: HTMLDivElement, zoom: number) => {
-    try {
-      localStorage.setItem(storageKey, JSON.stringify({ zoom, left: element.scrollLeft, top: element.scrollTop }));
-    } catch { /* Browser storage may be unavailable. */ }
-  }, [storageKey]);
+    return viewport;
+  }, [labelWidth, syncGuidesClip]);
 
   const positionViewport = useCallback((element: HTMLDivElement, left: number) => {
     element.scrollLeft = left;
@@ -92,33 +161,57 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) return;
-    const width = Math.max(0, element.clientWidth - labelWidth);
+    const initialMount = applied.current === undefined;
+    const width = initialMount || knownWidth.current <= 0 ? Math.max(0, element.clientWidth - labelWidth) : knownWidth.current;
     const { min, max } = limits(width, lastClipEnd, fps);
     const zoom = Math.max(min, Math.min(max, request.zoom));
     if (requested.current === request && zoom !== request.zoom) {
-      const left = request === applied.current ? element.scrollLeft : request.left;
-      const next = { ...request, zoom, left: left + Math.max(0, left - timelineStartPadding) * (zoom / request.zoom - 1) };
+      const left = request === applied.current ? knownLeft.current : request.left;
+      const nextLeft = Math.round(left + Math.max(0, left - timelineStartPadding) * (zoom / request.zoom - 1));
+      const next = { ...request, zoom, left: nextLeft };
       requested.current = next;
-      setRequest(next);
+      setState(previous => ({
+        request: next,
+        viewport: { ...previous.viewport, left: nextLeft, width, height: knownHeight.current || element.clientHeight },
+      }));
       return;
     }
-    // The content has its new scale. Set and measure the scroll position before this scale paints.
-    if (applied.current !== request) {
-      positionViewport(element, request.left);
-      if (applied.current === undefined && request.top !== undefined) element.scrollTop = request.top;
+    if (initialMount) {
+      element.scrollLeft = request.left;
+      if (request.top !== undefined) element.scrollTop = request.top;
+      applied.current = request;
+      const measured = observe(element, request);
+      scheduleSave(request.zoom, measured.left, measured.top);
+      return;
     }
-    applied.current = request;
-    observe(element, request);
-    save(element, request.zoom);
-  }, [scroller, request, observe, save, positionViewport, labelWidth, lastClipEnd, fps, measured.viewport.width]);
+    // Avoid forced synchronous layout readbacks after React mutates clip/track widths during zoom.
+    if (applied.current !== request) {
+      applied.current = request;
+      if (knownLeft.current !== request.left) {
+        element.scrollLeft = request.left;
+        knownLeft.current = request.left;
+      }
+      syncGuidesClip(element, request.left);
+      scheduleSave(request.zoom, request.left, knownTop.current);
+      return;
+    }
+    syncGuidesClip(element, knownLeft.current);
+  }, [scroller, request, observe, scheduleSave, syncGuidesClip, labelWidth, lastClipEnd, fps, measuredViewport.width]);
 
-  const changeZoom = useCallback((value: (zoom: number, min: number, max: number, width: number) => number, anchor: ZoomAnchor) => {
+  const changeZoom = useCallback((
+    value: (zoom: number, min: number, max: number, width: number) => number,
+    anchor: ZoomAnchor,
+    interactive = true,
+  ) => {
     const element = scroller.current;
     if (element === null) return;
     const previous = requested.current;
     // Several wheel events can arrive before React commits their scale. Compose them on the pending position.
-    const left = previous === applied.current ? element.scrollLeft : previous.left;
-    const width = Math.max(0, element.clientWidth - labelWidth);
+    const left = previous === applied.current ? knownLeft.current : previous.left;
+    const width = knownWidth.current > 0 ? knownWidth.current : Math.max(0, element.clientWidth - labelWidth);
+    const height = knownHeight.current > 0 ? knownHeight.current : element.clientHeight;
+    knownWidth.current = width;
+    knownHeight.current = height;
     const { min, max } = limits(width, lastClipEnd, fps);
     const zoom = Math.max(min, Math.min(max, value(previous.zoom, min, max, width)));
     let nextLeft = 0;
@@ -126,16 +219,25 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       const playhead = "frame" in anchor ? timelineStartPadding + anchor.frame * previous.zoom / fps - left : undefined;
       const x = "clientX" in anchor ? Math.max(0, Math.min(width, anchor.clientX - element.getBoundingClientRect().left - labelWidth))
         : playhead !== undefined && playhead >= 0 && playhead <= width ? playhead : width / 2;
-      const rightmost = timelineStartPadding + contentWidth(width, contentFrames, zoom / fps) - width;
+      const rightmost = Math.max(0, timelineStartPadding + contentWidth(width, contentFrames, zoom / fps) - width);
       const anchorPosition = Math.max(0, left + x - timelineStartPadding);
-      nextLeft = Math.max(0, Math.min(rightmost, left + anchorPosition * (zoom / previous.zoom - 1)));
+      nextLeft = Math.max(0, Math.min(Math.floor(rightmost), left + anchorPosition * (zoom / previous.zoom - 1)));
     }
-    if (zoom === previous.zoom && Math.abs(nextLeft - left) < 0.01) return;
+    if (zoom === previous.zoom && Math.abs(nextLeft - left) < 0.01) {
+      if (interactive && interactingRef.current) markInteracting();
+      return;
+    }
     if (follow.current === "following") follow.current = "detached";
-    const next = { zoom, left: nextLeft };
+    if (interactive) markInteracting();
+    // Predict exact rounded scrollLeft so useLayoutEffect avoids readback and extra React commits.
+    const predictedLeft = Math.round(nextLeft);
+    const next = { zoom, left: predictedLeft };
     requested.current = next;
-    setRequest(next);
-  }, [scroller, labelWidth, lastClipEnd, contentFrames, fps]);
+    setState({
+      request: next,
+      viewport: { left: predictedLeft, top: knownTop.current, width, height },
+    });
+  }, [scroller, labelWidth, lastClipEnd, contentFrames, fps, markInteracting]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -149,15 +251,30 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       // A scrollbar jump can pass all ruler marks rendered beyond the last viewport.
       if (Math.abs(element.scrollLeft - drawnLeft.current) > element.clientWidth - labelWidth) flushSync(measure);
       else measure();
-      if (applied.current !== undefined) save(element, applied.current.zoom);
+      if (applied.current !== undefined) scheduleSave(applied.current.zoom, knownLeft.current, knownTop.current);
     };
     const wheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
         : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? element.clientHeight : 1;
-      changeZoom((zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) - event.deltaY * unit / wheelDeltaForFullZoom, min, max),
-        { clientX: event.clientX });
+      const delta = event.deltaY * unit;
+      const pending = pendingWheel.current;
+      if (pending !== undefined) {
+        pending.delta += delta;
+        pending.clientX = event.clientX;
+        return;
+      }
+      const batch = { delta, clientX: event.clientX, raf: 0 };
+      batch.raf = requestAnimationFrame(() => {
+        pendingWheel.current = undefined;
+        changeZoom(
+          (zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) - batch.delta / wheelDeltaForFullZoom, min, max),
+          { clientX: batch.clientX },
+          true,
+        );
+      });
+      pendingWheel.current = batch;
     };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
@@ -167,8 +284,12 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       observer.disconnect();
       element.removeEventListener("scroll", scroll);
       element.removeEventListener("wheel", wheel);
+      if (pendingWheel.current !== undefined) {
+        cancelAnimationFrame(pendingWheel.current.raf);
+        pendingWheel.current = undefined;
+      }
     };
-  }, [scroller, labelWidth, changeZoom, observe, save, noticeHorizontalScroll]);
+  }, [scroller, labelWidth, changeZoom, observe, scheduleSave, noticeHorizontalScroll]);
 
   useLayoutEffect(() => {
     const seek = reveal !== lastReveal.current ? reveal : undefined;
@@ -218,16 +339,17 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     });
   }, [playing, playheadClock, scroller, request, fps, labelWidth, noticeHorizontalScroll, positionViewport, observe]);
 
-  const viewport = measured.request === request ? measured.viewport : { ...measured.viewport, left: request.left };
+  const viewport = measuredViewport;
   useLayoutEffect(() => { drawnLeft.current = viewport.left; }, [viewport.left]);
   const { min, max } = limits(viewport.width, lastClipEnd, fps);
   return {
     viewport, zoom: request.zoom, minZoom: min, maxZoom: max, zoomPosition: positionOfZoom(request.zoom, min, max),
+    interacting,
     contentWidth: contentWidth(viewport.width, contentFrames, request.zoom / fps),
-    fit: () => changeZoom((_, _min, _max, width) => (width - timelineStartPadding - 40) / (lastClipEnd > 0 ? lastClipEnd / fps : 1), "start"),
+    fit: () => changeZoom((_, _min, _max, width) => (width - timelineStartPadding - 40) / (lastClipEnd > 0 ? lastClipEnd / fps : 1), "start", false),
     changeZoomPosition: (position: number, frame: number) =>
-      changeZoom((_, min, max) => zoomAtPosition(position, min, max), { frame }),
+      changeZoom((_, min, max) => zoomAtPosition(position, min, max), { frame }, true),
     stepZoom: (direction: -1 | 1, frame: number) =>
-      changeZoom((zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) + direction / zoomSteps, min, max), { frame }),
+      changeZoom((zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) + direction / zoomSteps, min, max), { frame }, false),
   };
 }

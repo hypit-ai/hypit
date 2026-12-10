@@ -131,7 +131,10 @@ function TimelineGuides({ playheadClock, viewport, pixels, guide, seekSnapped, s
   const playheadPosition = timelineStartPadding + frame * pixels;
   const playheadVisible = playheadPosition >= viewport.left && playheadPosition < viewport.left + viewport.width;
   const playheadSnap = guide === frame || seekSnapped ? " adsorbed" : "";
-  return <div className="nle-timeline-guides" style={{ "--nle-playhead-x": `${labelWidth + playheadPosition}px` } as React.CSSProperties}>
+  return <div className="nle-timeline-guides" style={{
+    "--nle-playhead-x": `${labelWidth + playheadPosition}px`,
+    "--nle-timeline-content-left": `${labelWidth + viewport.left}px`,
+  } as React.CSSProperties}>
     {fileDrop !== undefined && <span className="nle-file-drop-hint" role="status" style={{
       left: Math.max(labelWidth + viewport.left + 8, Math.min(
         timelineOrigin + fileDrop.frame * pixels + 10, labelWidth + viewport.left + viewport.width - 172,
@@ -247,7 +250,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const reduced = useReducedMotion();
   const present = useIsPresent();
   const scroller = useRef<HTMLDivElement>(null);
-  const { viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom, contentWidth: width } = useTimelineViewport(
+  const { viewport, zoom, minZoom, maxZoom, zoomPosition, interacting, fit, changeZoomPosition, stepZoom, contentWidth: width } = useTimelineViewport(
     scroller, labelWidth, JSON.stringify([session.project.name, session.project.document, scene.composition]),
     scene.editEndFrame,
     fps, { playheadClock, playing, reveal });
@@ -394,7 +397,54 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }
     return { trackTransitions, clipTransitions };
   }, [sceneItems, scene.transitions, shift, shiftedByMedia, previewTrims, durationEdits]);
-  const selected = scene.tracks.flatMap(track => track.items).find(item => selection.includes(item.id));
+  const selectionSet = useMemo(() => new Set(selection), [selection]);
+  const selected = useMemo(() => {
+    for (const track of scene.tracks) for (const item of track.items) {
+      if (selectionSet.has(item.id)) return item;
+    }
+    return undefined;
+  }, [scene.tracks, selectionSet]);
+  const { zoneCounts, audioBusById, trackGaps } = useMemo(() => {
+    let picture = 0;
+    let audio = 0;
+    const trackGaps = new Map<string, readonly { readonly start: number; readonly end: number }[]>();
+    for (const track of visibleTracks) {
+      if (track.kind === "picture") picture += 1;
+      else audio += 1;
+      const intervals = [...track.items].sort((left, right) => left.startFrame - right.startFrame);
+      let end = 0;
+      const gaps: { readonly start: number; readonly end: number }[] = [];
+      for (const item of intervals) {
+        if (end < item.startFrame) gaps.push({ start: end, end: item.startFrame });
+        end = Math.max(end, item.startFrame + item.durationFrames);
+      }
+      trackGaps.set(track.id, gaps);
+    }
+    const audioBusById = new Map(scene.audioBuses.map(bus => [bus.id, bus.name] as const));
+    return { zoneCounts: { picture, audio }, audioBusById, trackGaps };
+  }, [visibleTracks, scene.audioBuses]);
+  const clipMenuMeta = useMemo(() => {
+    const build = (ids: readonly string[]) => {
+      const menuIds = editableSelection(scene, ids);
+      const rippleItems = menuIds.flatMap(id => {
+        const entry = sceneItems.get(id);
+        return entry === undefined ? [] : [entry];
+      }).sort((left, right) => left.startFrame - right.startFrame);
+      let rippleEnd = rippleItems[0]?.startFrame ?? 0;
+      const contiguous = rippleItems.every(entry => {
+        const next = entry.startFrame <= rippleEnd;
+        rippleEnd = Math.max(rippleEnd, entry.startFrame + entry.durationFrames);
+        return next;
+      });
+      return { menuIds, rippleItems, canRippleRemove: rippleItems.length > 0 && contiguous };
+    };
+    const selectedMeta = selection.length > 0 ? build(selection) : undefined;
+    const byItem = new Map<string, ReturnType<typeof build>>();
+    for (const item of sceneItems.values()) {
+      byItem.set(item.id, selectedMeta !== undefined && selectionSet.has(item.id) ? selectedMeta : build([item.id]));
+    }
+    return byItem;
+  }, [scene, sceneItems, selection, selectionSet]);
   const trimRanges = useMemo(() => Object.fromEntries(Object.entries(session.timeline.trimRanges).map(([id, range]) => [id, {
     ...(range.start ? { start: timeRange(range.start) } : {}), ...(range.end ? { end: timeRange(range.end) } : {}),
   }])), [session.timeline.trimRanges, scene.editRate]);
@@ -655,20 +705,14 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
           const LayoutIcon = hasLayout ? trackLayoutLinkIcons.available : trackLayoutLinkIcons.unavailable;
           const adjustTrack = picture && acceptsNleAdjustTrackRole(track.role);
           const reordering = reorder.position?.trackId === track.id;
-          const zoneCount = visibleTracks.filter(candidate => candidate.kind === track.kind).length;
+          const zoneCount = picture ? zoneCounts.picture : zoneCounts.audio;
           const busName = !picture && track.audioBus !== undefined
-            ? (scene.audioBuses.find(bus => bus.id === track.audioBus)?.name ?? track.audioBus)
+            ? (audioBusById.get(track.audioBus) ?? track.audioBus)
             : undefined;
           const audioSettingsLabel = busName !== undefined
             ? `${t("timeline.track.audioSettings")} · ${busName}`
             : t("timeline.track.audioSettings");
-          const intervals = [...track.items].sort((left, right) => left.startFrame - right.startFrame);
-          let end = 0;
-          const gaps = intervals.flatMap(item => {
-            const gap = end < item.startFrame ? [{ start: end, end: item.startFrame }] : [];
-            end = Math.max(end, item.startFrame + item.durationFrames);
-            return gap;
-          });
+          const gaps = trackGaps.get(track.id) ?? [];
           const fade = fadeMotion(reduced);
           return <motion.div {...fade} layout={reduced || reordering || reorder.pending ? false : "position"} layoutDependency={trackLayout}
             transition={{ ...fade.transition, layout: { duration: reduced ? 0 : .22, ease: softEase } }}
@@ -722,7 +766,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               const clipLeft = current.start * pixels;
               const span = current.duration * pixels;
               const clipWidth = Math.max(8, span);
-              const selected = selection.includes(item.id), moving = itemGesture.moving.has(item.id);
+              const selected = selectionSet.has(item.id), moving = itemGesture.moving.has(item.id);
               const trim = trimRanges[item.id];
               const transitions = clipTransitions.get(item.id);
               const clipStyle = { left: clipLeft, width: clipWidth,
@@ -739,21 +783,13 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               const badges = clipBadges(item);
               const previewSource = session.timeline.previewSources[item.id];
               const previewActive = edits !== undefined || previewViewport.active.has(item.id);
-              const menuIds = editableSelection(scene, selection.includes(item.id) ? selection : [item.id]);
-              const menuCuts = selection.includes(item.id) ? cuts : undefined;
-              const rippleItems = menuIds.flatMap(id => {
-                const selected = sceneItems.get(id);
-                return selected === undefined ? [] : [selected];
-              }).sort((left, right) => left.startFrame - right.startFrame);
-              let rippleEnd = rippleItems[0]?.startFrame ?? 0;
-              const contiguous = rippleItems.every(entry => {
-                const next = entry.startFrame <= rippleEnd;
-                rippleEnd = Math.max(rippleEnd, entry.startFrame + entry.durationFrames);
-                return next;
-              });
+              const meta = clipMenuMeta.get(item.id);
+              const menuIds = meta?.menuIds ?? [];
+              const rippleItems = meta?.rippleItems ?? [];
+              const menuCuts = selected ? cuts : undefined;
               return <Fragment key={item.id}><ClipMenu disabled={busy || track.locked}
                 readActions={() => clipActions(menuIds, track)}
-                canRippleRemove={rippleItems.length > 0 && contiguous}
+                canRippleRemove={meta?.canRippleRemove === true}
                 canSplit={menuCuts?.split === true} canTrimStart={menuCuts?.trimStart === true} canTrimEnd={menuCuts?.trimEnd === true}
                 onSelect={() => onSelect(menuIds)} onSplit={splitAtPlayhead}
                 onTrimStart={() => trimAtPlayhead("start")} onTrimEnd={() => trimAtPlayhead("end")}
@@ -790,7 +826,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                     stamp={timelineTrackPresentation(track.role) === "stamp-bar"}
                     generation={session.media.generation} authored={item} window={current} trims={edits}
                     frameWidth={pixels} editRate={scene.editRate} viewport={previewViewport} active={previewActive}
-                    visible={edits !== undefined || previewViewport.visible.has(item.id)}/>}
+                    visible={edits !== undefined || previewViewport.visible.has(item.id)} interacting={interacting}/>}
                 </div>
                 <ClipLabel title={label} duration={duration} badges={badges}/>
                 <div className={`nle-cut-line${tool === "cut" && cutCursor?.track === track.id && cutCursor.frame >= item.startFrame && cutCursor.frame <= item.startFrame + item.durationFrames ? " visible" : ""}`} style={{ left: ((cutCursor?.frame ?? item.startFrame) - item.startFrame) * pixels }}/>
