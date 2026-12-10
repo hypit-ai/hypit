@@ -157,7 +157,7 @@ export type HtmlCanvasVisual = {
   readonly temporal?: PictureTemporalSemantics;
 };
 
-/** GPU content leaf authored as one or more GLSL ES 3.00 passes, optionally sampling declared media `inputs`. */
+/** GPU content leaf authored as one or more WGSL passes, optionally sampling declared media `inputs`. */
 export type HtmlShaderVisual = {
   readonly kind: "shader";
   readonly shader: import("./gpu-compositor.js").HtmlPictureShaderProgram;

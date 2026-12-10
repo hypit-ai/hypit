@@ -425,7 +425,7 @@ async function prepare(selection){
     const active=activeRenders(firstFrame);
     await Promise.all(active.filter(entry=>entry.kind==='canvas'&&!entry.ready).map(entry=>entry.readyPromise));
   }
-  try{getCompositor().precompileShaders?.();}catch{}
+  try{const comp=await gpuDevice.ensureReady();comp.precompileShaders?.();}catch{}
   checkVisual();
 }
 const inFrame=(spans,frame)=>spans.some(span=>frame>=span.start&&frame<span.end);
@@ -613,8 +613,11 @@ function disposeCanvasLeaves(){
   }
 }
 let videoPool;
+void ensureWebGpuDevice().catch(()=>{});
 const gpuDevice=(${createDisplaySurface.toString()})({
   getCanvasSize:()=>state.canvas,
+  ensureDeviceReady:(signal)=>ensureWebGpuDevice(signal).then(()=>{}),
+  isDeviceReady:()=>isWebGpuDeviceReady(),
   createCompositor:(canvas,epoch)=>createPictureCompositor(canvas,epoch),
   createContextLostError:(stage)=>createContextLostError(stage),
   onInvalidate:()=>{
@@ -631,7 +634,7 @@ videoPool=(${createWebCodecsVideoPool.toString()})({
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
   const density=gpuDevice.getEffectiveDensity(options?.density??1);
-  const comp=getCompositor();
+  const comp=await gpuDevice.ensureReady(signal);
   try{
     const prepared=[];
     try{
@@ -688,7 +691,7 @@ async function presentFrame(frame,options,signal,playing){
       }
     }
   }catch(error){
-    if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'present');
+    if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'present');
     throw error;
   }
 }
@@ -978,7 +981,7 @@ async function renderCompositorFrameForCapture(frame,signal,density,presentToScr
       await comp.renderFrame(frame,signal,density,null,presentToScreen);
       return;
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0){
+      if(error?.code==='GPU_DEVICE_LOST'&&attempt===0){
         gpuDevice.markLost(error.message||'capture-render');
         continue;
       }
@@ -1044,7 +1047,7 @@ window.__hypitFrameProgram={
       release=(await prepareFrameForCapture(frame,signal)).release;
       await renderCompositorFrameForCapture(frame,signal,options?.density??1,undefined);
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'applyFrame');
+      if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'applyFrame');
       throw error;
     }finally{
       release?.();
@@ -1059,7 +1062,7 @@ window.__hypitFrameProgram={
     try{
       return await webcodecsExporter.exportRange(request,signal);
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportWebCodecs');
+      if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'exportWebCodecs');
       throw error;
     }finally{
       clearCapturePrefetch();

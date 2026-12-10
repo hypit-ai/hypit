@@ -60,7 +60,7 @@ export type LocalHtmlRenderOptions = {
   readonly ffprobePath?: string;
   /** Optional host-owned LRU directory for lossless container remuxes (MKV/TS/FLV -> faststart MP4). */
   readonly remuxCacheRoot?: string;
-  /** Optional host-owned warm Chromium/WebGL/WebCodecs worker shared across segment caching and exports. */
+  /** Optional host-owned warm Chromium/WebGPU/WebCodecs worker shared across segment caching and exports. */
   readonly warmWorker?: LocalWarmRenderWorker;
   /** Optional host-owned RenderCache store for segment and subtree reuse during delivery. */
   readonly segmentStore?: HtmlRenderSegmentStore;
@@ -76,7 +76,7 @@ export type LocalHtmlRenderOptions = {
   readonly maxDecodedSourceBytes?: number;
   readonly maxPreviewFrameBytes?: number;
   readonly previewOperationTimeoutMs?: number;
-  /** Release the heavy Chromium/WebGL preview worker after this many ms of inactivity (0 disables). */
+  /** Release the heavy Chromium/WebGPU preview worker after this many ms of inactivity (0 disables). */
   readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly format?: HtmlVideoFormat;
@@ -118,7 +118,7 @@ export type HtmlFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
   readonly update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => Promise<void>;
   readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
-  /** Zero-copy GPU WebCodecs export directly from the unified WebGL2 presentation canvas. */
+  /** Zero-copy GPU WebCodecs export directly from the unified WebGPU presentation canvas. */
   readonly exportWebCodecs: (
     request: WebCodecsWorkerExportRequest,
     signal?: AbortSignal,

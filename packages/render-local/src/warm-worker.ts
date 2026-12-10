@@ -26,7 +26,7 @@ function isAbortError(error: unknown): boolean {
 }
 
 /**
- * Single host-owned persistent warm Chromium + WebGL2 + hardware VideoEncoder worker.
+ * Single host-owned persistent warm Chromium + WebGPU + hardware VideoEncoder worker.
  * Shared serially between background/immediate segment caching and full video delivery exports
  * so repeated renders and exports amortize Chromium launch, GPU init, and OS hardware encoder
  * session cold-start down to near zero while keeping at most one headless browser alive.

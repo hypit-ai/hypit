@@ -64,7 +64,7 @@ export type WebCodecsExportDeps = {
 
 /**
  * Self-contained browser zero-copy WebCodecs H.264 Annex-B export driver.
- * Pulls frames directly from the unified WebGL2 presentation canvas (`new VideoFrame(canvas)`),
+ * Pulls frames directly from the unified WebGPU presentation canvas (`new VideoFrame(canvas)`),
  * tries hardware encoding first (VideoToolbox / NVENC / AMF / QSV / MF / VAAPI) with automatic
  * runtime retry across profiles and graceful zero-copy software WebCodecs (`prefer-software`) fallback,
  * streaming compressed Annex-B chunks over local HTTP.

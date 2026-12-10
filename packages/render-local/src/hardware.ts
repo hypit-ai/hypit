@@ -89,6 +89,7 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
   const base = [
     "--ignore-gpu-blocklist",
     "--disable-domain-blocking-for-3d-apis",
+    "--enable-unsafe-webgpu",
     "--enable-accelerated-video-decode",
     "--enable-accelerated-video-encode",
     "--enable-blink-features=CanvasDrawElement",
@@ -101,7 +102,7 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
   if (process.platform === "win32") {
     return ["--use-gl=angle", "--use-angle=d3d11", ...base];
   }
-  return ["--enable-features=VaapiVideoDecoder,VaapiVideoEncoder", ...base];
+  return ["--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan", ...base];
 }
 
 function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {

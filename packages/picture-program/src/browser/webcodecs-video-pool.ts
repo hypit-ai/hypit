@@ -1782,7 +1782,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         closeDecoderOnly(handle);
         ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
       }
-      // Clone for caller ownership so ring eviction/pruning never invalidates an in-flight WebGL upload.
+      // Clone for caller ownership so ring eviction/pruning never invalidates an in-flight GPU upload.
       return ringFrame.clone();
     });
     handle.serial = op.then(() => undefined, () => undefined);

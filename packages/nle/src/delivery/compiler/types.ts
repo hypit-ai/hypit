@@ -4,6 +4,10 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPictureBorderProgram,
+  HtmlPictureDissolveProgram,
+  HtmlPictureDropShadowProgram,
+  HtmlPictureGaussianBlurProgram,
   HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
@@ -86,10 +90,41 @@ export type PictureNode =
   | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[]; readonly isolate?: boolean }
   | { readonly kind: "composite"; readonly input: PictureNodeId; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
   | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId;
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
+      readonly mode?: "alpha" | "luma"; readonly invert?: boolean;
+      readonly opacity?: number; readonly opacityParam?: string; readonly opacityScale?: number;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>> }
   | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
       readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[];
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
+      readonly mode?: "alpha" | "luma"; readonly invert?: boolean;
+      readonly opacity?: number; readonly opacityParam?: string; readonly opacityScale?: number;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>> }
+  | {
+      readonly kind: "gaussian-blur";
+      readonly input: PictureNodeId;
+      readonly blur: HtmlPictureGaussianBlurProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "drop-shadow";
+      readonly input: PictureNodeId;
+      readonly shadow: HtmlPictureDropShadowProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "border";
+      readonly input: PictureNodeId;
+      readonly border: HtmlPictureBorderProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "dissolve";
+      readonly outgoing: PictureNodeId;
+      readonly incoming: PictureNodeId;
+      readonly dissolve: HtmlPictureDissolveProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
   | {
       readonly kind: "path-mask";
       readonly pathMask: HtmlPicturePathMaskProgram;
