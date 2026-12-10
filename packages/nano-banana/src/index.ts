@@ -6,9 +6,10 @@ import { defineExactModelModule } from "@hypit/generation/model";
 import { textTypes } from "@hypit/hypit/text";
 
 export const nanoBananaModuleRef = { name: "@hypit/nano-banana", version: "1" } as const;
-export const nanoBananaModels = ["nano-banana-2", "nano-banana-pro"] as const;
+export const nanoBananaModels = ["nano-banana-2", "nano-banana-pro", "nano-banana-3"] as const;
 export type NanoBananaModel = typeof nanoBananaModels[number];
 
+/** Nano Banana 2 and Nano Banana 3 share this set. */
 const NANO_BANANA_2_RATIOS = ["auto", "1:1", "2:3", "3:2", "1:4", "4:1", "3:4", "4:3", "4:5",
   "5:4", "1:8", "8:1", "9:16", "16:9", "21:9"] as const;
 const NANO_BANANA_PRO_RATIOS = ["auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5",
@@ -41,6 +42,7 @@ function nanoBananaPortTable(model: NanoBananaModel): GenerationPortTable {
 export const nanoBananaPorts: Readonly<Record<NanoBananaModel, GenerationPortTable>> = {
   "nano-banana-2": nanoBananaPortTable("nano-banana-2"),
   "nano-banana-pro": nanoBananaPortTable("nano-banana-pro"),
+  "nano-banana-3": nanoBananaPortTable("nano-banana-3"),
 };
 
 export function sealNanoBananaRequest(
@@ -50,11 +52,18 @@ export function sealNanoBananaRequest(
   return sealGenerationPortRequest(nanoBananaPorts[model], ports);
 }
 
+const nanoBananaEndpointKeys = { "nano-banana-2": "v2", "nano-banana-pro": "pro", "nano-banana-3": "v3" } as const;
+const nanoBananaRequestTypeNames = {
+  "nano-banana-2": "NanoBanana2Request",
+  "nano-banana-pro": "NanoBananaProRequest",
+  "nano-banana-3": "NanoBanana3Request",
+} as const;
+
 const nanoBananaBaseDefinition = defineExactModelModule({
   module: nanoBananaModuleRef,
   endpoints: nanoBananaModels.map((model) => ({
-    key: model === "nano-banana-2" ? "v2" : "pro",
-    requestTypeName: model === "nano-banana-2" ? "NanoBanana2Request" : "NanoBananaProRequest",
+    key: nanoBananaEndpointKeys[model],
+    requestTypeName: nanoBananaRequestTypeNames[model],
     producerName: `request-${model}`,
     ports: nanoBananaPorts[model],
   })),
@@ -111,9 +120,9 @@ const nanoBananaChildren: readonly SurfaceChildVocabulary[] = [
 ];
 
 const surface = (
-  name: "image" | "pro-image",
-  tag: "Image" | "ProImage",
-  endpoint: (typeof nanoBananaEndpoints)["v2" | "pro"],
+  name: "image" | "pro-image" | "image-3",
+  tag: "Image" | "ProImage" | "Image3",
+  endpoint: (typeof nanoBananaEndpoints)["v2" | "pro" | "v3"],
   pro: boolean,
   summary: string,
   example: string,
@@ -161,6 +170,17 @@ export const nanoBananaMarkupSurfaces = [
   resolution="4K"
   output-format="png"
 />`),
+    surface("image-3", "Image3", nanoBananaEndpoints.v3!, false,
+      "Generates one picture with the exact Nano Banana 3 model from a Text prompt and optional reference images.",
+      `<nano:Image3
+  id="poster"
+  prompt={posterPrompt}
+  aspect-ratio="4:5"
+  resolution="2K"
+  output-format="png"
+>
+  <nano:Reference image={product.image}/>
+</nano:Image3>`),
   ] as const;
 
 export const nanoBananaManifest = {
