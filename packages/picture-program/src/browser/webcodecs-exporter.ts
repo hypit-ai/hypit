@@ -211,11 +211,13 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         if (failure !== null) return;
         if (observedColorimetry === undefined) {
           const cs = metadata?.decoderConfig?.colorSpace;
-          if (cs !== undefined && cs !== null) {
+          if (cs !== undefined && cs !== null && cs.matrix !== "rgb" && cs.matrix !== null && cs.matrix !== undefined) {
             const rawMatrix = cs.matrix;
             const matrix: "bt709" | "bt601" =
               rawMatrix === "smpte170m" || rawMatrix === "bt470bg" ? "bt601" : "bt709";
-            const range: "limited" | "full" = cs.fullRange === true ? "full" : "limited";
+            // OpenH264 software encoding converts RGB canvas input to limited-range YUV420 even when
+            // Chromium propagates fullRange=true from the RGB canvas VideoFrame on Linux/SwiftShader.
+            const range: "limited" | "full" = selected.hardware && cs.fullRange === true ? "full" : "limited";
             observedColorimetry = {
               primaries: "bt709",
               transfer: "bt709",
