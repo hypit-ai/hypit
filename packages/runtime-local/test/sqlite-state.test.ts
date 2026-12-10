@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { BuildMachine, defineBuild } from "@hypit/kernel";
+import type { BuildFact } from "@hypit/protocol";
 import { SqliteRuntimeState } from "../src/sqlite-state.js";
 
 import { createGreetingBuild } from "../../kernel/test/greeting-fixture.js";
@@ -431,4 +433,98 @@ test("a resource release before parking is observed and later releases wake a fi
     await state.execution.releaseCapacity("waiter", "render");
     assert.equal((await state.execution.claim("next"))?.build, "later");
   } finally { state.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+/** Read SQLite page facts through a separate connection, as an operator inspecting the file would. */
+function pages(path: string): { autoVacuum: number; pageCount: number; freePages: number } {
+  const database = new DatabaseSync(path);
+  try {
+    const value = (pragma: string) => Object.values(database.prepare(`PRAGMA ${pragma}`).get() as object)[0] as number;
+    return { autoVacuum: value("auto_vacuum"), pageCount: value("page_count"), freePages: value("freelist_count") };
+  } finally {
+    database.close();
+  }
+}
+
+/** Submit, decide and remove one Build whose facts fill many pages, the way a finished render does. */
+async function finishLargeBuild(state: SqliteRuntimeState, build: string): Promise<void> {
+  const request = { build, executionPackages: ["example.component@1"], result: resultLocation } as const;
+  await state.submissions.prepare(request, { now: 100 });
+  await state.submissions.commit({
+    ...request,
+    definition: definition(createGreetingBuild()),
+    catalog: { source: { path: "/project/main.svml" }, publishedOutputs: [] },
+  });
+  for (let index = 0; index < 200; index += 1) {
+    await state.builds.append(build, { command: `frame-${index}`, payload: "x".repeat(8_000) } as unknown as BuildFact);
+  }
+  await state.execution.requestStop(build, { cause: "user-cancelled", reason: "done" });
+  await state.execution.claim("worker-a", Date.now());
+  await state.execution.decide(build, "worker-a", "cancelled", "done");
+  await state.removeActiveBuild(build);
+}
+
+test("a finished Build hands its SQLite pages back instead of leaving free space in the file", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hypit-sqlite-vacuum-"));
+  const path = join(directory, "runtime.sqlite");
+  try {
+    const state = new SqliteRuntimeState(path);
+    await finishLargeBuild(state, "large-build");
+    state.close();
+    const after = pages(path);
+    assert.equal(after.autoVacuum, 2);
+    assert.equal(after.freePages, 0);
+    assert.ok(after.pageCount < 50, `expected a compact file, found ${after.pageCount} pages`);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an older Runtime file without auto_vacuum converts and drops its free space on open", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hypit-sqlite-convert-"));
+  const path = join(directory, "runtime.sqlite");
+  try {
+    const legacy = new DatabaseSync(path);
+    legacy.exec("PRAGMA journal_mode = WAL");
+    legacy.exec("CREATE TABLE hypit_rates (resource_id TEXT PRIMARY KEY, limit_units INTEGER NOT NULL, period_ms INTEGER NOT NULL, tokens REAL NOT NULL, updated_at INTEGER NOT NULL) STRICT");
+    legacy.exec("CREATE TABLE filler (value TEXT)");
+    for (let index = 0; index < 300; index += 1) legacy.prepare("INSERT INTO filler VALUES (?)").run("x".repeat(8_000));
+    legacy.exec("DROP TABLE filler");
+    legacy.close();
+    const before = pages(path);
+    assert.equal(before.autoVacuum, 0);
+    assert.ok(before.freePages > 300);
+
+    new SqliteRuntimeState(path).close();
+    const after = pages(path);
+    assert.equal(after.autoVacuum, 2);
+    assert.equal(after.freePages, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("an older Runtime file converts while an idle worker connection is reading it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hypit-sqlite-convert-reader-"));
+  const path = join(directory, "runtime.sqlite");
+  try {
+    const worker = new DatabaseSync(path);
+    worker.exec("PRAGMA journal_mode = WAL");
+    worker.exec("CREATE TABLE filler (value TEXT)");
+    for (let index = 0; index < 100; index += 1) worker.prepare("INSERT INTO filler VALUES (?)").run("x".repeat(8_000));
+    worker.exec("DELETE FROM filler");
+    worker.exec("BEGIN");
+    worker.prepare("SELECT count(*) FROM filler").get();
+    try {
+      new SqliteRuntimeState(path).close();
+    } finally {
+      worker.exec("COMMIT");
+      worker.close();
+    }
+    const after = pages(path);
+    assert.equal(after.autoVacuum, 2);
+    assert.equal(after.freePages, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
