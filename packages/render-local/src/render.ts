@@ -26,7 +26,7 @@ import {
   concatMp4SegmentsLosslessly,
   extractPassthroughMp4Segment,
   planDeliveryExecution,
-  splitWorkStealingGopChunks,
+  planWorkStealingGopLanes,
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
@@ -1009,9 +1009,9 @@ async function executeParallelWebCodecsExport(input: {
   const { backend, request, range, workerCount, destination, options, subtreeCacheHits, signal } = input;
   const totalFrames = range.endFrameExclusive - range.startFrame;
   const fps = request.program.frameRate.numerator / request.program.frameRate.denominator;
-  const chunks = splitWorkStealingGopChunks(range, fps, workerCount);
+  const { chunks, lanes } = planWorkStealingGopLanes(range, fps, workerCount);
   if (chunks.length < 2) return undefined;
-  const activeWorkerCount = Math.min(workerCount, chunks.length);
+  const activeWorkerCount = Math.min(workerCount, lanes.length);
 
   const tmpDir = await mkdtemp(join(tmpdir(), "hypit-parallel-wc-"));
   const perChunkCompleted = new Array<number>(chunks.length).fill(0);
@@ -1027,15 +1027,19 @@ async function executeParallelWebCodecsExport(input: {
     readonly res: WebCodecsChunkResult;
   };
   const results = new Array<ChunkEntry | undefined>(chunks.length);
-  // Contiguous-range work-stealing deques: each lane pops sequentially from its own head
-  // (preserving VideoDecoder locality with zero seek resets on balanced timelines) and steals
-  // from the tail of the peer with the most remaining chunks when its own slice drains early.
-  const laneHead = new Array<number>(activeWorkerCount);
-  const laneTail = new Array<number>(activeWorkerCount);
-  for (let w = 0; w < activeWorkerCount; w += 1) {
-    laneHead[w] = Math.floor((w * chunks.length) / activeWorkerCount);
-    laneTail[w] = Math.floor(((w + 1) * chunks.length) / activeWorkerCount);
-  }
+  // Contiguous-range FSS work-stealing deques: each lane pops sequentially from its own head
+  // (largest FSS chunk first, preserving VideoDecoder locality with zero seek resets on balanced
+  // timelines) and steals the smallest tail chunk from the peer with the most remaining frames.
+  const laneHead = lanes.map(lane => lane.head);
+  const laneTail = lanes.map(lane => lane.tail);
+  const remainingFramesInLane = (lane: number): number => {
+    let frames = 0;
+    for (let i = laneHead[lane]!; i < laneTail[lane]!; i += 1) {
+      const c = chunks[i]!;
+      frames += c.endFrameExclusive - c.startFrame;
+    }
+    return frames;
+  };
   const hasRemainingChunks = (): boolean => {
     for (let w = 0; w < activeWorkerCount; w += 1) {
       if (laneHead[w]! < laneTail[w]!) return true;
@@ -1049,11 +1053,11 @@ async function executeParallelWebCodecsExport(input: {
       return idx;
     }
     let victim = -1;
-    let bestRemaining = 0;
+    let bestRemainingFrames = 0;
     for (let w = 0; w < activeWorkerCount; w += 1) {
-      const rem = laneTail[w]! - laneHead[w]!;
-      if (rem > bestRemaining) {
-        bestRemaining = rem;
+      const remFrames = remainingFramesInLane(w);
+      if (remFrames > bestRemainingFrames) {
+        bestRemainingFrames = remFrames;
         victim = w;
       }
     }
@@ -1340,10 +1344,17 @@ export async function renderHtmlVisualLocally(input: {
 
   // Stage 3d: Parallel multi-worker WebCodecs export + lossless concat for long parallelizable spans.
   const rangeFrames = range.endFrameExclusive - range.startFrame;
-  const parallelBudget = parallelWebCodecsBudget(
-    baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs },
-  );
-  const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : 180;
+  const programFps = effectiveRequest.program.frameRate.numerator / effectiveRequest.program.frameRate.denominator;
+  const gopFrames = Math.max(1, Math.round(programFps * 2));
+  const observedGpuRenderer = baseOptions.warmWorker?.gpuInfo?.renderer;
+  const parallelBudget = parallelWebCodecsBudget({
+    ...(baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs }),
+    ...(observedGpuRenderer === undefined ? {} : { gpuRenderer: observedGpuRenderer }),
+    canvasPixels: effectiveRequest.program.canvas.width * effectiveRequest.program.canvas.height,
+  });
+  // Parallelize whenever the span covers at least 3 closed GOPs so sibling BrowserContext
+  // cold-start is amortized and FSS work-stealing has tail slack (or >= 4 frames on explicit override).
+  const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : Math.max(3 * gopFrames, 144);
   if (
     format === "mp4"
     && alpha !== "straight"

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { constants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
+import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { HtmlRasterRequest } from "@hypit/picture-program";
@@ -180,26 +181,94 @@ export function computeH264TargetBitrate(
   return Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[quality] * scaleFactor)));
 }
 
+const OS_AND_HOST_MEMORY_RESERVE_MIB = 2048;
+const PER_RENDERER_CONTEXT_MIB_1080P = 512;
+const PER_RENDERER_CONTEXT_MIB_4K = 768;
+const PIXELS_4K = 3840 * 2160;
+const MAX_EXPLICIT_PARALLEL_WORKERS = 8;
+
+function hardwareEncoderSessionCeiling(options: {
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+  readonly gpuRenderer?: string;
+  readonly hardwareEncoder?: HtmlVideoEncoder;
+}): number {
+  const renderer = options.gpuRenderer;
+  if (renderer !== undefined && /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(renderer)) {
+    return 1;
+  }
+  if (options.platform === "darwin") {
+    return options.arch === "arm64" ? 6 : 3;
+  }
+  if (renderer !== undefined) {
+    if (/(quadro|tesla|a100|h100|l40|rtx\s*a\d|rtx\s*\d{4}\s*ada)/iu.test(renderer)) {
+      return 6;
+    }
+    if (/(nvidia|geforce|rtx|gtx)/iu.test(renderer)) {
+      return 3;
+    }
+    if (/(radeon|amd|intel|iris|arc|uhd)/iu.test(renderer)) {
+      return 4;
+    }
+  }
+  switch (options.hardwareEncoder) {
+    case "h264_videotoolbox":
+      return options.arch === "arm64" ? 6 : 3;
+    case "h264_nvenc":
+      return 3;
+    case "h264_amf":
+    case "h264_qsv":
+    case "h264_mf":
+    case "h264_vaapi":
+      return 4;
+    default:
+      return 1;
+  }
+}
+
 /**
- * Determine the safe concurrent WebCodecs hardware encoder worker budget for this host:
- * - Apple Silicon (darwin/arm64): 2 concurrent hardware VideoToolbox encoders;
- * - NVIDIA NVENC (win32/linux): capped strictly at <= 2 concurrent sessions;
- * - Intel iGPU / software / unknown: 1 (single warm worker avoids contention).
+ * Determine the safe concurrent WebCodecs multi-renderer worker budget using a standard
+ * multi-process resource budget (Chromium / Remotion dual CPU+RAM constraint + vendor HW
+ * encoder session ceiling):
+ *   P = min(P_cpu, P_mem, P_hw)
+ * where:
+ *   - P_cpu = max(1, floor(availableParallelism() / 2))
+ *   - P_mem = max(1, floor((totalMemMiB - 2048) / perContextMiB))  (512 MiB <= 1080p, 768 MiB >= 4K)
+ *   - P_hw  = platform / GPU / hardware-encoder concurrent session ceiling.
  */
 export function parallelWebCodecsBudget(options: {
   readonly requested?: number | "auto";
   readonly gpuRenderer?: string;
+  readonly hardwareEncoder?: HtmlVideoEncoder;
+  readonly canvasPixels?: number;
+  readonly availableCores?: number;
+  readonly totalMemoryBytes?: number;
+  readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
 } = {}): number {
   if (typeof options.requested === "number" && Number.isFinite(options.requested)) {
-    return Math.max(1, Math.min(4, Math.floor(options.requested)));
+    return Math.max(1, Math.min(MAX_EXPLICIT_PARALLEL_WORKERS, Math.floor(options.requested)));
   }
-  if (process.platform === "darwin" && process.arch === "arm64") {
-    return 2;
-  }
-  if (options.gpuRenderer !== undefined && /(nvidia|geforce|rtx|quadro)/iu.test(options.gpuRenderer)) {
-    return 2;
-  }
-  return 1;
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const hwCeiling = hardwareEncoderSessionCeiling({
+    platform,
+    arch,
+    ...(options.gpuRenderer === undefined ? {} : { gpuRenderer: options.gpuRenderer }),
+    ...(options.hardwareEncoder === undefined ? {} : { hardwareEncoder: options.hardwareEncoder }),
+  });
+  if (hwCeiling <= 1) return 1;
+
+  const logicalCores = Math.max(1, Math.floor(options.availableCores ?? availableParallelism()));
+  const cpuBudget = Math.max(1, Math.floor(logicalCores / 2));
+
+  const totalMemMiB = Math.max(0, (options.totalMemoryBytes ?? totalmem()) / (1024 * 1024));
+  const perContextMiB = (options.canvasPixels ?? 1920 * 1080) >= PIXELS_4K
+    ? PER_RENDERER_CONTEXT_MIB_4K
+    : PER_RENDERER_CONTEXT_MIB_1080P;
+  const memBudget = Math.max(1, Math.floor(Math.max(0, totalMemMiB - OS_AND_HOST_MEMORY_RESERVE_MIB) / perContextMiB));
+
+  return Math.max(1, Math.min(cpuBudget, memBudget, hwCeiling));
 }
 
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
