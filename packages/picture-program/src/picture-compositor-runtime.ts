@@ -4595,10 +4595,17 @@ struct HypitBuiltins {
     return { htmlLeafRasterizations: statHtmlLeafRasterizations };
   }
 
+  async function waitSubmittedWorkDone() {
+    flushEncoder();
+    if (typeof device?.queue?.onSubmittedWorkDone === 'function') {
+      await device.queue.onSubmittedWorkDone();
+    }
+  }
+
   return {
     epoch, backend: 'webgpu', isAlive, dispose,
     renderFrame, getGpuInfo, staticSignatureAt,
-    presentExternalSource, precompileShaders,
+    presentExternalSource, precompileShaders, waitSubmittedWorkDone,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
     resetRenderStats, getRenderStats,
   };

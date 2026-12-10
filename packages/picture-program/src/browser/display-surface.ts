@@ -22,6 +22,7 @@ export type PictureCompositorHandle = {
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
+  waitSubmittedWorkDone?(): Promise<void>;
   renderFrame(
     frame: number,
     signal: AbortSignal,

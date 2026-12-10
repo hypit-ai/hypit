@@ -102,7 +102,22 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
   if (process.platform === "win32") {
     return ["--use-gl=angle", "--use-angle=d3d11", ...base];
   }
-  return ["--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan", ...base];
+  if (existsSync("/dev/dri/renderD128")) {
+    return [
+      "--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan",
+      "--disable-vulkan-surface",
+      ...base,
+    ];
+  }
+  return [
+    "--enable-features=Vulkan",
+    "--use-angle=vulkan",
+    "--use-vulkan=swiftshader",
+    "--use-webgpu-adapter=swiftshader",
+    "--disable-vulkan-surface",
+    "--disable-dev-shm-usage",
+    ...base,
+  ];
 }
 
 function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {

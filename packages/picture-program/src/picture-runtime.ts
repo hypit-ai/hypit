@@ -622,7 +622,6 @@ const gpuDevice=(${createDisplaySurface.toString()})({
   createContextLostError:(stage)=>createContextLostError(stage),
   onInvalidate:()=>{
     disposeCanvasLeaves();
-    try{videoPool?.clear();}catch{}
   },
 });
 const getCompositor=()=>gpuDevice.ensureCompositor();
@@ -1046,6 +1045,7 @@ window.__hypitFrameProgram={
     try{
       release=(await prepareFrameForCapture(frame,signal)).release;
       await renderCompositorFrameForCapture(frame,signal,options?.density??1,undefined);
+      await gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.();
     }catch(error){
       if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'applyFrame');
       throw error;
