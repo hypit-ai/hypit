@@ -17,7 +17,7 @@ import type {
   NleStudioRenderSegmentStatus,
 } from "./protocol.js";
 
-const DEFAULT_BACKGROUND = "#15161b";
+const DEFAULT_BACKGROUND = "#000000";
 const coordinatorByProject = new WeakMap<ProjectHost, ProjectSegmentCoordinator>();
 
 export type SegmentCoordinatorListener = (
