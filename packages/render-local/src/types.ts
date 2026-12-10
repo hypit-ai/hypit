@@ -79,6 +79,10 @@ export type LocalHtmlRenderOptions = {
   readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly format?: HtmlVideoFormat;
+  /** Optional rendered audio WAV path promise for single-pass MP4 muxing. */
+  readonly audioPathPromise?: Promise<string | undefined>;
+  /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */
+  readonly onAudioMuxed?: () => void;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;

@@ -461,6 +461,23 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     const outputPath = join(directory, `delivery${videoExt}`);
     this.#tools.onExportStart?.();
     const exportStartedAt = performance.now();
+    let audioAlreadyMuxed = false;
+    let audioPending = plan.audio !== undefined;
+    const audioTask = plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
+      program: plan.audio,
+      destination: audioPath,
+      format: format === "mov-prores4444" ? "wav-24" : "wav-16",
+      ffmpegPath: this.#media.ffmpegPath,
+      ...(plan.range === undefined ? {} : { range: plan.range }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    }).then(value => {
+      audioPending = false;
+      return value;
+    });
+    const audioPathPromise = format === "mp4" && plan.audio !== undefined
+      ? audioTask.then(value => value?.resource.address)
+      : undefined;
+    void audioPathPromise?.catch(() => undefined);
     const renderVisual = async () => {
       const range = plan.visual.range;
       const totalFrames = range === undefined ? plan.visual.program.frameCount : range.endFrameExclusive - range.startFrame;
@@ -469,6 +486,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         ffmpegPath: this.#media.ffmpegPath,
         ffprobePath: this.#media.ffprobePath,
         format,
+        ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
         ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),
         ...(this.#tools.segmentStore === undefined ? {} : { segmentStore: this.#tools.segmentStore }),
@@ -526,30 +544,24 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       return { visual, execution };
     };
     try {
-      let audioPending = plan.audio !== undefined;
       const [{ visual, execution }, audio] = await Promise.all([
         renderVisual().then(value => {
           if (audioPending) options.onProgress?.({ phase: "audio" });
           return value;
         }),
-        plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
-          program: plan.audio,
-          destination: audioPath,
-          format: format === "mov-prores4444" ? "wav-24" : "wav-16",
-          ffmpegPath: this.#media.ffmpegPath,
-          ...(plan.range === undefined ? {} : { range: plan.range }),
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        }).then(value => {
-          audioPending = false;
-          return value;
-        }),
+        audioTask,
       ]);
       options.signal?.throwIfAborted();
       options.onProgress?.({ phase: "mux" });
+      if (audioAlreadyMuxed || audio === undefined) {
+        const info = await stat(visual.resource.address);
+        await publishDeliveryFile(visual.resource.address, options.destination);
+        return { resource: { ...visual.resource, size: info.size, address: options.destination }, execution };
+      }
       const result = await muxLocalVideo({
         visual,
         format,
-        ...(audio === undefined ? {} : { audio }),
+        audio,
         destination: outputPath,
         ffmpegPath: this.#media.ffmpegPath,
         ...(options.signal === undefined ? {} : { signal: options.signal }),

@@ -1089,6 +1089,7 @@ function createPictureCompositor(canvas, epoch = 0) {
   const imageTextures = new Map();
   const videoTextures = new Map();
   const leafTextureLru = new Map(); // key -> { tex, nodeId, width, height, bytes }
+  const dynamicLeafTextures = new Map(); // nodeId -> { tex, width, height, key }
   let leafTextureBytes = 0;
   const maxLeafTextureBytes = 64 * 1024 * 1024;
   const maxLeafTextureCount = 48;
@@ -1675,6 +1676,17 @@ function createPictureCompositor(canvas, epoch = 0) {
     return entry.canvas;
   }
 
+  function serializeElementAttrs(el) {
+    const attrs = el.attributes;
+    if (!attrs || attrs.length === 0) return '';
+    let out = '';
+    for (let i = 0; i < attrs.length; i++) {
+      const a = attrs[i];
+      out += a.name + '=' + a.value + ';';
+    }
+    return out;
+  }
+
   async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
@@ -1730,9 +1742,15 @@ function createPictureCompositor(canvas, epoch = 0) {
     const hasNestedCanvas = el.querySelector('canvas') !== null;
     const fastKey = !hasNestedCanvas
       ? nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss + '|'
-        + (!node.hasSetup ? (state.document.nodes[nodeId]?.html || '') : (el.getAttribute('style') || '') + '|' + el.innerHTML)
+        + (!node.hasSetup ? (state.document.nodes[nodeId]?.html || '') : serializeElementAttrs(el) + '|' + el.innerHTML)
       : null;
     if (fastKey !== null) {
+      if (node.hasSetup) {
+        const dyn = dynamicLeafTextures.get(nodeId);
+        if (dyn && dyn.key === fastKey && dyn.width >= pw && dyn.height >= ph) {
+          return { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
+        }
+      }
       const hit = touchLeafCache(fastKey, pw, ph);
       if (hit) {
         return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false };
@@ -1828,10 +1846,27 @@ function createPictureCompositor(canvas, epoch = 0) {
     await waitForFrame(img.decode(), signal);
     signal?.throwIfAborted();
     assertAlive('rasterize-upload');
+    statHtmlLeafRasterizations += 1;
+    if (node.hasSetup) {
+      let dyn = dynamicLeafTextures.get(nodeId);
+      if (!dyn) {
+        const tex = gl.createTexture();
+        if (!tex) throw createContextLostError('rasterize-tex');
+        uploadDomTexture(tex, img, { subImage: false });
+        dyn = { tex, width: pw, height: ph, key: cacheKey };
+        dynamicLeafTextures.set(nodeId, dyn);
+      } else {
+        const sameSize = dyn.width === pw && dyn.height === ph;
+        uploadDomTexture(dyn.tex, img, { subImage: sameSize });
+        dyn.width = pw;
+        dyn.height = ph;
+        dyn.key = cacheKey;
+      }
+      return { fbo: null, tex: dyn.tex, width: pw, height: ph, region, pooled: false };
+    }
     const tex = gl.createTexture();
     if (!tex) throw createContextLostError('rasterize-tex');
     uploadDomTexture(tex, img);
-    statHtmlLeafRasterizations += 1;
     putLeafCache(cacheKey, nodeId, tex, pw, ph);
     return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
   }
@@ -2997,7 +3032,6 @@ function createPictureCompositor(canvas, epoch = 0) {
             }
             gl.drawArrays(gl.TRIANGLES, 0, 3);
             if (unit > 0) unbindTextureUnits(unit);
-            if (node.passes.length > 1) gl.flush();
             buffers.set(pass.id, outSurf);
             ownedBuffers.push(outSurf);
             lastSurf = outSurf;
@@ -3320,6 +3354,8 @@ function createPictureCompositor(canvas, epoch = 0) {
       }
     }
     deleteSpriteAtlas(nodeId);
+    const dynLeaf = dynamicLeafTextures.get(nodeId);
+    if (dynLeaf) { gl.deleteTexture(dynLeaf.tex); dynamicLeafTextures.delete(nodeId); }
     const canvasEntry = canvasTextures.get(nodeId);
     if (canvasEntry) { gl.deleteTexture(canvasEntry.tex); canvasTextures.delete(nodeId); }
     const img = imageTextures.get(nodeId);
@@ -3333,6 +3369,8 @@ function createPictureCompositor(canvas, epoch = 0) {
     leafTextureLru.clear();
     leafTextureBytes = 0;
     for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
+    for (const entry of dynamicLeafTextures.values()) gl.deleteTexture(entry.tex);
+    dynamicLeafTextures.clear();
     svgPadCache.clear();
     for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
     canvasTextures.clear();
@@ -3354,6 +3392,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       }
     }
     for (const id of [...spriteAtlasCache.keys()]) if (!liveNodeIds.has(id)) deleteSpriteAtlas(id);
+    for (const [id, entry] of dynamicLeafTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); dynamicLeafTextures.delete(id); }
     for (const [id, entry] of canvasTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); canvasTextures.delete(id); }
     const liveSigs = new Set(Object.values(state.document.compositor?.subtreeSignatures ?? {}));
     for (const key of canvasCheckpoints.keys()) {
@@ -3373,6 +3412,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       if (externalTex) gl.deleteTexture(externalTex);
       for (const entry of leafTextureLru.values()) gl.deleteTexture(entry.tex);
       for (const entry of spriteAtlasCache.values()) for (const page of entry.pages) gl.deleteTexture(page.tex);
+      for (const entry of dynamicLeafTextures.values()) gl.deleteTexture(entry.tex);
       for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
       for (const entry of imageTextures.values()) gl.deleteTexture(entry.tex);
       for (const entry of videoTextures.values()) gl.deleteTexture(entry.tex);
@@ -3392,6 +3432,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     leafTextureLru.clear();
     leafTextureBytes = 0;
     spriteAtlasCache.clear();
+    dynamicLeafTextures.clear();
     canvasTextures.clear();
     canvasCheckpoints.clear();
     imageTextures.clear();

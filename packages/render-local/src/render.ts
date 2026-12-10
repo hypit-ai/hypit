@@ -63,6 +63,8 @@ export async function remuxAnnexBToMp4(input: {
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly colorimetry?: PictureOutputColorimetry;
   readonly ffmpegPath: string;
+  readonly audioPath?: string;
+  readonly faststart?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<void> {
   const { numerator, denominator } = input.frameRate;
@@ -75,18 +77,21 @@ export async function remuxAnnexBToMp4(input: {
   const matrixCode = colorimetry.matrix === "bt601" ? 6 : 1;
   const rangeTag = colorimetry.range === "full" ? "pc" : "tv";
   const fullRangeFlag = colorimetry.range === "full" ? 1 : 0;
+  const faststart = input.faststart ?? true;
   const baseArgs = [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
     "-fflags", "+genpts",
     "-r", `${numerator}/${denominator}`,
     "-i", input.h264Path,
-    "-an", "-c:v", "copy",
+    ...(input.audioPath === undefined
+      ? ["-an", "-c:v", "copy"]
+      : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"]),
     "-video_track_timescale", String(numerator),
     "-colorspace", matrixTag,
     "-color_primaries", primariesTag,
     "-color_trc", transferTag,
     "-color_range", rangeTag,
-    "-movflags", "+faststart",
+    ...(faststart ? ["-movflags", "+faststart"] : []),
   ];
   const withVui = [
     ...baseArgs,
@@ -324,6 +329,8 @@ async function runWebCodecsExportChunk(input: {
   readonly staged: StagedHtmlProgram;
   readonly destination: string;
   readonly options: LocalHtmlRenderOptions;
+  readonly faststart?: boolean;
+  readonly muxAudio?: boolean;
   readonly signal: AbortSignal;
 }): Promise<WebCodecsChunkResult> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
@@ -352,14 +359,22 @@ async function runWebCodecsExportChunk(input: {
     await stream.close();
     input.signal.throwIfAborted();
 
+    const audioPath = input.muxAudio && input.options.audioPathPromise !== undefined
+      ? await input.options.audioPathPromise
+      : undefined;
+    input.signal.throwIfAborted();
+
     await remuxAnnexBToMp4({
       h264Path,
       destination: input.destination,
       frameRate: input.request.program.frameRate,
       ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
       ffmpegPath: input.options.ffmpegPath ?? "ffmpeg",
+      ...(audioPath === undefined ? {} : { audioPath }),
+      ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
       signal: input.signal,
     });
+    if (audioPath !== undefined) input.options.onAudioMuxed?.();
 
     const gpuInfo = input.worker.gpuInfo;
     const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
@@ -411,7 +426,7 @@ async function tryZeroCopyWebCodecsExport(input: {
   readonly options: LocalHtmlRenderOptions;
   readonly signal: AbortSignal;
 }): Promise<RenderedVisual> {
-  const { rendered, detail } = await runWebCodecsExportChunk(input);
+  const { rendered, detail } = await runWebCodecsExportChunk({ ...input, muxAudio: true });
   input.options.onExecutionDetail?.(detail);
   return rendered;
 }
@@ -734,7 +749,16 @@ async function executeCachedDeliveryPlan(input: {
       if (seg.kind !== "cached-segment") throw new Error("Unexpected non-cached segment in fully cached plan.");
       return seg.artifact.resource.address;
     });
-    await concatMp4SegmentsLosslessly({ segmentPaths, destination, ffmpegPath, signal });
+    const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+    signal.throwIfAborted();
+    await concatMp4SegmentsLosslessly({
+      segmentPaths,
+      destination,
+      ffmpegPath,
+      ...(audioPath === undefined ? {} : { audioPath }),
+      signal,
+    });
+    if (audioPath !== undefined) options.onAudioMuxed?.();
     options.onProgress?.({ completedFrames: totalFrames, totalFrames });
     options.onExecutionDetail?.({
       capture: "webcodecs",
@@ -790,6 +814,7 @@ async function executeCachedDeliveryPlan(input: {
           },
           staged: stagedProgram,
           destination: chunkPath,
+          faststart: false,
           options: {
             ...options,
             onProgress: (p) => {
@@ -838,7 +863,16 @@ async function executeCachedDeliveryPlan(input: {
     }
     if (!homogeneous) return undefined;
 
-    await concatMp4SegmentsLosslessly({ segmentPaths, destination, ffmpegPath, signal });
+    const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+    signal.throwIfAborted();
+    await concatMp4SegmentsLosslessly({
+      segmentPaths,
+      destination,
+      ffmpegPath,
+      ...(audioPath === undefined ? {} : { audioPath }),
+      signal,
+    });
+    if (audioPath !== undefined) options.onAudioMuxed?.();
     options.onExecutionDetail?.({
       capture: "webcodecs",
       encoder: "webcodecs",
@@ -884,28 +918,52 @@ async function executePassthroughDeliveryPlan(input: {
   const tmpDir = await mkdtemp(join(tmpdir(), "hypit-passthrough-"));
   try {
     if (passthroughSegs.length === 1) {
+      const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+      signal.throwIfAborted();
       await extractPassthroughMp4Segment({
         segment: passthroughSegs[0]!,
         frameRate: request.program.frameRate,
         destination,
         ffmpegPath,
+        ...(audioPath === undefined ? {} : { audioPath }),
+        faststart: true,
         signal,
       });
+      if (audioPath !== undefined) options.onAudioMuxed?.();
     } else {
-      const partPaths: string[] = [];
-      for (let i = 0; i < passthroughSegs.length; i += 1) {
-        signal.throwIfAborted();
-        const partPath = join(tmpDir, `copy-${i}.mp4`);
-        await extractPassthroughMp4Segment({
-          segment: passthroughSegs[i]!,
-          frameRate: request.program.frameRate,
-          destination: partPath,
-          ffmpegPath,
-          signal,
-        });
-        partPaths.push(partPath);
-      }
-      await concatMp4SegmentsLosslessly({ segmentPaths: partPaths, destination, ffmpegPath, signal });
+      const firstTimeBase = passthroughSegs[0]!.timeBaseKey;
+      const canDirectConcatAll = firstTimeBase !== undefined
+        && passthroughSegs.every(seg =>
+          seg.coversFullSource
+          && seg.startAtOrigin
+          && seg.streamIndex === 0
+          && seg.timeBaseKey === firstTimeBase,
+        );
+      const partPaths = canDirectConcatAll
+        ? passthroughSegs.map(seg => seg.sourceAddress)
+        : await Promise.all(passthroughSegs.map(async (segment, index) => {
+            signal.throwIfAborted();
+            const partPath = join(tmpDir, `copy-${index}.mp4`);
+            await extractPassthroughMp4Segment({
+              segment,
+              frameRate: request.program.frameRate,
+              destination: partPath,
+              ffmpegPath,
+              faststart: false,
+              signal,
+            });
+            return partPath;
+          }));
+      const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+      signal.throwIfAborted();
+      await concatMp4SegmentsLosslessly({
+        segmentPaths: partPaths,
+        destination,
+        ffmpegPath,
+        ...(audioPath === undefined ? {} : { audioPath }),
+        signal,
+      });
+      if (audioPath !== undefined) options.onAudioMuxed?.();
     }
     options.onProgress?.({ completedFrames: totalFrames, totalFrames });
     options.onExecutionDetail?.({
@@ -975,6 +1033,7 @@ async function executeParallelWebCodecsExport(input: {
               request: chunkRequest,
               staged: stage,
               destination: chunkPath,
+              faststart: false,
               options: chunkOptions,
               signal,
             });
@@ -992,6 +1051,7 @@ async function executeParallelWebCodecsExport(input: {
                 request: chunkRequest,
                 staged: stage,
                 destination: chunkPath,
+                faststart: false,
                 options: chunkOptions,
                 signal,
               });
@@ -1007,6 +1067,7 @@ async function executeParallelWebCodecsExport(input: {
                   request: chunkRequest,
                   staged: files,
                   destination: chunkPath,
+                  faststart: false,
                   options: chunkOptions,
                   signal,
                 });
@@ -1042,6 +1103,7 @@ async function executeParallelWebCodecsExport(input: {
                 request: chunkRequest,
                 staged: files,
                 destination: chunkPath,
+                faststart: false,
                 options: chunkOptions,
                 signal,
               });
@@ -1059,6 +1121,7 @@ async function executeParallelWebCodecsExport(input: {
                   request: chunkRequest,
                   staged: files,
                   destination: chunkPath,
+                  faststart: false,
                   options: chunkOptions,
                   signal,
                 });
@@ -1073,6 +1136,7 @@ async function executeParallelWebCodecsExport(input: {
                   request: chunkRequest,
                   staged: files,
                   destination: chunkPath,
+                  faststart: false,
                   options: chunkOptions,
                   signal,
                 });
@@ -1101,12 +1165,16 @@ async function executeParallelWebCodecsExport(input: {
       }
     }
 
+    const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+    signal.throwIfAborted();
     await concatMp4SegmentsLosslessly({
       segmentPaths: chunkResults.map(entry => entry.chunkPath),
       destination,
       ffmpegPath: options.ffmpegPath ?? "ffmpeg",
+      ...(audioPath === undefined ? {} : { audioPath }),
       signal,
     });
+    if (audioPath !== undefined) options.onAudioMuxed?.();
     options.onExecutionDetail?.({
       capture: "webcodecs",
       encoder: "webcodecs",

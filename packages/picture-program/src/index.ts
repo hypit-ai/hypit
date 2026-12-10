@@ -14,6 +14,7 @@ export { HtmlPictureCompilation } from "./picture-program.js";
 export { HtmlProgramMaterializer } from "./program.js";
 
 export * from "./picture-space.js";
+export * from "./compositor-backend.js";
 export * from "./gpu-compositor.js";
 export * from "./optimize-graph.js";
 export * from "./subtree-substitution.js";

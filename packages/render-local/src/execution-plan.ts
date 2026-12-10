@@ -19,7 +19,6 @@ import type {
   HtmlVideoFormat,
 } from "@hypit/picture-program/video";
 import { localVideoFrameOrdinal } from "./media/index.js";
-import { localVideoSourceVersion } from "./source-frames.js";
 import type { HtmlSourceFrameIndexReader } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -43,6 +42,7 @@ export type DeliveryExecutionSegment =
       readonly coversFullSource: boolean;
       readonly frameCount: number;
       readonly codec: string;
+      readonly timeBaseKey?: string;
     }
   | {
       readonly kind: "gpu-parallel-chunk";
@@ -177,28 +177,132 @@ function findSoleUnmodifiedVideoSource(
   return undefined;
 }
 
-async function probeH264StreamProfileKey(
+type ProbedH264PassthroughSource = {
+  readonly index: {
+    readonly codec: string;
+    readonly width: number;
+    readonly height: number;
+    readonly timestamps: readonly bigint[];
+    readonly keyframes: readonly number[];
+    readonly timeBase: { readonly numerator: bigint; readonly denominator: bigint };
+  };
+  readonly profileKey: string;
+  readonly timeBaseKey: string;
+};
+
+/**
+ * Fast container-level H.264 stream + packet index probe (zero pixel decoding).
+ * Reads stream profile/level/pix_fmt/extradata_hash and packet PTS/keyframe flags
+ * in a single ~30-50ms ffprobe pass instead of decoding every frame on CPU.
+ */
+async function probeH264PassthroughSource(
   address: string,
   streamIndex: number,
   ffprobePath: string,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<ProbedH264PassthroughSource | undefined> {
   try {
     const { stdout } = await execFileAsync(ffprobePath, [
       "-v", "error",
       "-select_streams", String(streamIndex),
-      "-show_entries", "stream=codec_name,profile,level,pix_fmt,width,height",
-      "-of", "json",
+      "-show_data_hash", "sha256",
+      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,start_time,extradata_hash:packet=pts,flags",
+      "-of", "compact=print_section=1:nokey=0",
       address,
     ], {
-      timeout: 15_000,
+      timeout: 30_000,
+      maxBuffer: 64 * 1024 * 1024,
       windowsHide: true,
       ...(signal === undefined ? {} : { signal }),
     });
-    const parsed = JSON.parse(stdout) as { streams?: readonly Record<string, unknown>[] };
-    const s = parsed.streams?.[0];
-    if (s === undefined || s.codec_name !== "h264") return undefined;
-    return `${s.codec_name}:${s.profile ?? ""}:${s.level ?? ""}:${s.pix_fmt ?? ""}:${s.width}x${s.height}`;
+
+    let codec: string | undefined;
+    let profile = "";
+    let level = "";
+    let pixFmt = "";
+    let width = 0;
+    let height = 0;
+    let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
+    let timeBaseKey = "";
+    let startTime = 0;
+    let extradataHash = "";
+    const packets: { readonly pts: bigint; readonly key: boolean }[] = [];
+    let needsSort = false;
+
+    for (const line of stdout.split(/\r?\n/u)) {
+      if (line.length === 0) continue;
+      if (line.startsWith("packet|")) {
+        let ptsStr: string | undefined;
+        let flagsStr = "";
+        for (const field of line.split("|").slice(1)) {
+          const eq = field.indexOf("=");
+          if (eq <= 0) continue;
+          const k = field.slice(0, eq);
+          const v = field.slice(eq + 1);
+          if (k === "pts") ptsStr = v;
+          else if (k === "flags") flagsStr = v;
+        }
+        if (ptsStr === undefined || !/^-?\d+$/u.test(ptsStr)) return undefined;
+        const pts = BigInt(ptsStr);
+        const prev = packets.at(-1);
+        if (prev !== undefined && pts < prev.pts) needsSort = true;
+        packets.push({ pts, key: flagsStr.includes("K") });
+        continue;
+      }
+      if (line.startsWith("stream|")) {
+        const fields = new Map<string, string>();
+        for (const field of line.split("|").slice(1)) {
+          const eq = field.indexOf("=");
+          if (eq > 0) fields.set(field.slice(0, eq), field.slice(eq + 1));
+        }
+        if (Number(fields.get("index")) !== streamIndex) continue;
+        codec = fields.get("codec_name");
+        profile = fields.get("profile") ?? "";
+        level = fields.get("level") ?? "";
+        pixFmt = fields.get("pix_fmt") ?? "";
+        width = Number(fields.get("width") ?? 0);
+        height = Number(fields.get("height") ?? 0);
+        startTime = Number(fields.get("start_time") ?? 0);
+        extradataHash = fields.get("extradata_hash") ?? "";
+        const tbRaw = fields.get("time_base") ?? "";
+        const base = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(tbRaw);
+        if (base !== null) {
+          timeBase = { numerator: BigInt(base[1]!), denominator: BigInt(base[2]!) };
+          timeBaseKey = tbRaw;
+        }
+      }
+    }
+
+    if (
+      codec !== "h264"
+      || !Number.isSafeInteger(width) || width <= 0
+      || !Number.isSafeInteger(height) || height <= 0
+      || timeBase === undefined
+      || packets.length === 0
+      || extradataHash.length === 0
+    ) {
+      return undefined;
+    }
+    if (Number.isFinite(startTime) && Math.abs(startTime) > 0.002) return undefined;
+
+    if (needsSort) {
+      packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
+    }
+    const timestamps: bigint[] = [];
+    const keyframes: number[] = [];
+    for (let i = 0; i < packets.length; i += 1) {
+      const pkt = packets[i]!;
+      if (i > 0 && pkt.pts <= timestamps[i - 1]!) return undefined;
+      if (pkt.key) keyframes.push(i);
+      timestamps.push(pkt.pts);
+    }
+    if (keyframes.length === 0) return undefined;
+
+    return {
+      index: { codec, width, height, timestamps, keyframes, timeBase },
+      profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}`,
+      timeBaseKey,
+    };
   } catch {
     return undefined;
   }
@@ -211,7 +315,7 @@ async function tryPlanFullPassthrough(input: {
   readonly ffprobePath: string;
   readonly signal?: AbortSignal;
 }): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
-  const { program, range, indexVideoFrames, ffprobePath, signal } = input;
+  const { program, range, ffprobePath, signal } = input;
   const boundaries = new Set<number>([range.startFrame, range.endFrameExclusive]);
   for (const nodeSpans of Object.values(program.document.spans)) {
     for (const span of nodeSpans) {
@@ -240,24 +344,39 @@ async function tryPlanFullPassthrough(input: {
   }
   if (rawSpans.length === 0) return undefined;
 
+  // Probe all distinct sources in parallel using container-level packet index (zero pixel decoding).
+  const distinctKeys = new Map<string, { readonly address: string; readonly streamIndex: number }>();
+  for (const span of rawSpans) {
+    const k = `${span.source.resource.address}#${span.source.streamIndex}`;
+    if (!distinctKeys.has(k)) {
+      distinctKeys.set(k, { address: span.source.resource.address, streamIndex: span.source.streamIndex });
+    }
+  }
+  const probedEntries = await Promise.all(
+    [...distinctKeys.entries()].map(async ([k, target]) => [
+      k,
+      await probeH264PassthroughSource(target.address, target.streamIndex, ffprobePath, signal),
+    ] as const),
+  );
+  const probedBySource = new Map<string, ProbedH264PassthroughSource>();
+  let commonProfileKey: string | undefined;
+  for (const [k, probed] of probedEntries) {
+    if (probed === undefined) return undefined;
+    if (commonProfileKey === undefined) commonProfileKey = probed.profileKey;
+    else if (probed.profileKey !== commonProfileKey) return undefined;
+    probedBySource.set(k, probed);
+  }
+
   const expectedFrameDurSec = program.frameRate.denominator / program.frameRate.numerator;
   const segments: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] = [];
-  const distinctSources = new Map<string, number>();
 
   for (const span of rawSpans) {
     signal?.throwIfAborted();
     const { source, startFrame, endFrameExclusive } = span;
     const frameCount = endFrameExclusive - startFrame;
-    const version = await localVideoSourceVersion(source.resource.address);
-    const index = await indexVideoFrames(
-      {
-        address: source.resource.address,
-        stream: source.streamIndex,
-        ffprobePath,
-        ...(signal === undefined ? {} : { signal }),
-      },
-      version,
-    );
+    const probed = probedBySource.get(`${source.resource.address}#${source.streamIndex}`);
+    if (probed === undefined) return undefined;
+    const { index, timeBaseKey } = probed;
     if (
       index.codec !== "h264"
       || index.width !== program.canvas.width
@@ -299,7 +418,6 @@ async function tryPlanFullPassthrough(input: {
     }
 
     const sourceStartSec = Math.max(0, Number(index.timestamps[ordStart]!) * tbScale);
-    distinctSources.set(source.resource.address, source.streamIndex);
     segments.push({
       kind: "passthrough-copy",
       startFrame,
@@ -311,48 +429,49 @@ async function tryPlanFullPassthrough(input: {
       coversFullSource: ordStart === 0 && ordEndExclusive === index.timestamps.length,
       frameCount,
       codec: "h264",
+      timeBaseKey,
     });
-  }
-
-  // If splicing multiple distinct H.264 source files, require identical profile/level/pix_fmt for lossless concat.
-  if (distinctSources.size > 1) {
-    let commonKey: string | undefined;
-    for (const [address, streamIndex] of distinctSources) {
-      const key = await probeH264StreamProfileKey(address, streamIndex, ffprobePath, signal);
-      if (key === undefined) return undefined;
-      if (commonKey === undefined) commonKey = key;
-      else if (key !== commonKey) return undefined;
-    }
   }
 
   return segments;
 }
 
 /**
- * Losslessly extract an IDR-aligned H.264 segment into a faststart MP4 via `-c:v copy` (zero re-encoding).
+ * Losslessly extract an IDR-aligned H.264 segment into an MP4 via `-c:v copy` (zero re-encoding).
  */
 export async function extractPassthroughMp4Segment(input: {
   readonly segment: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly destination: string;
   readonly ffmpegPath: string;
+  readonly audioPath?: string;
+  readonly faststart?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<void> {
-  const { segment, frameRate, destination, ffmpegPath, signal } = input;
+  const { segment, frameRate, destination, ffmpegPath, audioPath, faststart = true, signal } = input;
   const args: string[] = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
   if (!segment.startAtOrigin) {
     // Half-millisecond forward nudge keeps AVSEEK_FLAG_BACKWARD locked onto exact keyframe PTS under rational rounding.
     const seekSec = (segment.sourceStartSec + 0.0005).toFixed(6);
     args.push("-ss", seekSec);
   }
-  args.push("-i", segment.sourceAddress, "-map", `0:${segment.streamIndex}`, "-an", "-c:v", "copy");
+  args.push("-i", segment.sourceAddress);
+  if (audioPath !== undefined) {
+    args.push("-i", audioPath, "-map", `0:${segment.streamIndex}`, "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac");
+  } else {
+    args.push("-map", `0:${segment.streamIndex}`, "-an", "-c:v", "copy");
+  }
   if (!segment.coversFullSource) {
     args.push("-frames:v", String(segment.frameCount));
   }
   if (!segment.startAtOrigin) {
     args.push("-avoid_negative_ts", "make_zero");
   }
-  args.push("-video_track_timescale", String(frameRate.numerator), "-movflags", "+faststart", destination);
+  args.push("-video_track_timescale", String(frameRate.numerator));
+  if (faststart) {
+    args.push("-movflags", "+faststart");
+  }
+  args.push(destination);
   await execFileAsync(ffmpegPath, args, {
     timeout: 120_000,
     windowsHide: true,
@@ -401,6 +520,7 @@ export async function concatMp4SegmentsLosslessly(input: {
   readonly segmentPaths: readonly string[];
   readonly destination: string;
   readonly ffmpegPath: string;
+  readonly audioPath?: string;
   readonly signal?: AbortSignal;
 }): Promise<void> {
   if (input.segmentPaths.length === 0) {
@@ -408,21 +528,42 @@ export async function concatMp4SegmentsLosslessly(input: {
   }
   input.signal?.throwIfAborted();
   if (input.segmentPaths.length === 1) {
-    await copyFile(input.segmentPaths[0]!, input.destination);
+    if (input.audioPath === undefined) {
+      await copyFile(input.segmentPaths[0]!, input.destination);
+      return;
+    }
+    await execFileAsync(input.ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+      "-i", input.segmentPaths[0]!,
+      "-i", input.audioPath,
+      "-map", "0:v:0",
+      "-map", "1:a:0",
+      "-c:v", "copy",
+      "-c:a", "aac",
+      "-movflags", "+faststart",
+      input.destination,
+    ], {
+      timeout: 180_000,
+      windowsHide: true,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
     return;
   }
   const listPath = join(dirname(input.destination), `.concat-${randomUUID()}.txt`);
   const body = input.segmentPaths.map(filePath => `file '${escapeConcatPath(filePath)}'`).join("\n") + "\n";
   await writeFile(listPath, body, "utf8");
   try {
-    await execFileAsync(input.ffmpegPath, [
+    const args = [
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
       "-f", "concat", "-safe", "0",
       "-i", listPath,
-      "-an", "-c:v", "copy",
+      ...(input.audioPath === undefined
+        ? ["-an", "-c:v", "copy"]
+        : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"]),
       "-movflags", "+faststart",
       input.destination,
-    ], {
+    ];
+    await execFileAsync(input.ffmpegPath, args, {
       timeout: 180_000,
       windowsHide: true,
       ...(input.signal === undefined ? {} : { signal: input.signal }),

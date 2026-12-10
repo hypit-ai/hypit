@@ -184,7 +184,7 @@ async function probeFrameGreenBBox(file, frameIndex, width, height) {
     "-hide_banner", "-loglevel", "error",
     "-i", file,
     "-vf", `select=eq(n\\,${frameIndex})`,
-    "-vsync", "0",
+    "-fps_mode", "passthrough",
     "-frames:v", "1",
     "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
   ], { timeout: 45_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
@@ -1395,7 +1395,7 @@ export const hypitPackage = {
           const decodeFrameRgb = async (file, idx) => {
             const { stdout } = await execFileAsync("ffmpeg", [
               "-hide_banner", "-loglevel", "error", "-i", file,
-              "-vf", `select=eq(n\\,${idx})`, "-vsync", "0", "-frames:v", "1",
+              "-vf", `select=eq(n\\,${idx})`, "-fps_mode", "passthrough", "-frames:v", "1",
               "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
             ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
             return stdout;
@@ -2142,7 +2142,7 @@ export const hypitPackage = {
           "-hide_banner", "-loglevel", "error",
           "-i", file,
           "-vf", vf,
-          "-vsync", "0", "-frames:v", "1",
+          "-fps_mode", "passthrough", "-frames:v", "1",
           "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
         return stdout;
@@ -2305,7 +2305,7 @@ export const hypitPackage = {
           "-hide_banner", "-loglevel", "error",
           "-i", file,
           "-vf", `select=eq(n\\,${frameIndex})`,
-          "-vsync", "0", "-frames:v", "1",
+          "-fps_mode", "passthrough", "-frames:v", "1",
           "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1",
         ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
         return stdout;
@@ -2537,7 +2537,7 @@ export const hypitPackage = {
           "-hide_banner", "-loglevel", "error",
           "-i", file,
           "-vf", `select=eq(n\\,${frameIndex})`,
-          "-vsync", "0", "-frames:v", "1",
+          "-fps_mode", "passthrough", "-frames:v", "1",
           "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
         return stdout;
@@ -2744,7 +2744,7 @@ export const hypitPackage = {
           "-hide_banner", "-loglevel", "error",
           "-i", file,
           "-vf", `select=eq(n\\,${frameIndex})`,
-          "-vsync", "0", "-frames:v", "1",
+          "-fps_mode", "passthrough", "-frames:v", "1",
           "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1",
         ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
         return stdout;
@@ -2988,7 +2988,7 @@ export const hypitPackage = {
           "-hide_banner", "-loglevel", "error",
           "-i", file,
           "-vf", `select=eq(n\\,${frameIndex})`,
-          "-vsync", "0", "-frames:v", "1",
+          "-fps_mode", "passthrough", "-frames:v", "1",
           "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
         ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
         return stdout;
