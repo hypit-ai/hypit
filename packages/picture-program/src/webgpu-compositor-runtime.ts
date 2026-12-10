@@ -1282,7 +1282,9 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     let entry = leafObservers.get(nodeId);
     if (entry && entry.el === el) {
       const records = entry.observer.takeRecords();
-      if (!entry.dirty && records.length > 0) {
+      if (!entry.dirty && (entry.liveCanvases.length > 0 || entry.liveVideos.length > 0)) {
+        entry.dirty = true;
+      } else if (!entry.dirty && records.length > 0) {
         for (let i = 0; i < records.length; i++) {
           if (isRealMutationRecord(records[i])) { entry.dirty = true; break; }
         }
@@ -1292,7 +1294,13 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     if (entry) {
       try { entry.observer.disconnect(); } catch {}
     }
-    const created = { el, observer: null, dirty: true };
+    const created = {
+      el,
+      observer: null,
+      dirty: true,
+      liveCanvases: el.getElementsByTagName('canvas'),
+      liveVideos: el.getElementsByTagName('video'),
+    };
     const observer = new MutationObserver(records => {
       if (created.dirty) return;
       for (let i = 0; i < records.length; i++) {
@@ -1451,6 +1459,20 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     const clone = el.cloneNode(true);
     clone.style.display = ''; clone.style.visibility = 'visible'; clone.style.position = 'relative';
     clone.style.left = '0'; clone.style.top = '0'; clone.style.width = refW + 'px'; clone.style.height = refH + 'px';
+    if (el.getElementsByTagName('canvas').length > 0) {
+      const origCanvases = el.querySelectorAll('canvas');
+      const cloneCanvases = clone.querySelectorAll('canvas');
+      for (let idx = 0; idx < origCanvases.length && idx < cloneCanvases.length; idx++) {
+        const c = origCanvases[idx];
+        if (c.width > 0 && c.height > 0) {
+          const snapImg = document.createElement('img');
+          snapImg.src = c.toDataURL('image/png');
+          snapImg.className = c.className;
+          snapImg.style.cssText = c.style.cssText;
+          cloneCanvases[idx].replaceWith(snapImg);
+        }
+      }
+    }
     const origImgs = el.querySelectorAll('img[src]');
     if (origImgs.length > 0) {
       const cloneImgs = clone.querySelectorAll('img[src]');
