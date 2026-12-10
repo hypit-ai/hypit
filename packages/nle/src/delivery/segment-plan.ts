@@ -13,9 +13,10 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
+import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 3;
+const SEGMENT_SIGNATURE_VERSION = 4;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -107,8 +108,9 @@ function collectBoundaryFrames(
         case "use": {
           const occ = picture.occurrences[node.occurrence];
           if (occ !== undefined) {
-            addTime(occ.placement.active.start);
-            addTime(occ.placement.active.end);
+            const parentRange = occurrenceParentRange(occ);
+            addTime(parentRange.start);
+            addTime(parentRange.end);
           }
           break;
         }
@@ -151,6 +153,14 @@ function collectBoundaryFrames(
           break;
         case "shader":
         case "canvas":
+          if (node.sourceOccurrence !== undefined) {
+            const occ = picture.occurrences[node.sourceOccurrence];
+            if (occ !== undefined) {
+              const parentRange = occurrenceParentRange(occ);
+              addTime(parentRange.start);
+              addTime(parentRange.end);
+            }
+          }
           for (const child of Object.values(node.inputs)) visit(child);
           break;
         case "transparent":
@@ -278,12 +288,10 @@ function normalizeSegmentFromGraph(
     const relStart = origin === undefined
       ? rationalKey(exactTemporalRational(occ.placement.start))
       : relRationalKey(occ.placement.start, origin);
-    const relActive = origin === undefined
-      ? {
-          start: rationalKey(exactTemporalRational(occ.placement.active.start)),
-          end: rationalKey(exactTemporalRational(occ.placement.active.end)),
-        }
-      : normalizeRangeRelative(occ.placement.active, origin);
+    const localActive = {
+      start: rationalKey(exactTemporalRational(occ.placement.active.start)),
+      end: rationalKey(exactTemporalRational(occ.placement.active.end)),
+    };
 
     if (occ.content.kind === "media") {
       const media = occ.content.media;
@@ -293,7 +301,7 @@ function normalizeSegmentFromGraph(
       return {
         kind: "media",
         relStart,
-        relActive,
+        active: localActive,
         address: media.resource.address,
         mediaType: media.resource.mediaType,
         fingerprint: fp,
@@ -327,7 +335,7 @@ function normalizeSegmentFromGraph(
       return {
         kind: "canvas-visual",
         relStart,
-        relActive,
+        active: localActive,
         setup: visual.setup,
         prepare: visual.prepare,
         data: visual.data,
@@ -351,7 +359,7 @@ function normalizeSegmentFromGraph(
       return {
         kind: "shader-visual",
         relStart,
-        relActive,
+        active: localActive,
         shader,
         deps,
         picture: occ.picture?.kind === "signal"
@@ -364,7 +372,7 @@ function normalizeSegmentFromGraph(
     return {
       kind: "html-visual",
       relStart,
-      relActive,
+      active: localActive,
       html: visual.html,
       css: visual.css,
       setup: visual.setup,
@@ -395,8 +403,9 @@ function normalizeSegmentFromGraph(
         const occ = picture.occurrences[node.occurrence];
         if (occ === undefined) return null;
         if (activeStart !== undefined && activeEnd !== undefined) {
-          const oStart = exactTemporalRational(occ.placement.active.start);
-          const oEnd = exactTemporalRational(occ.placement.active.end);
+          const parentRange = occurrenceParentRange(occ);
+          const oStart = exactTemporalRational(parentRange.start);
+          const oEnd = exactTemporalRational(parentRange.end);
           if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
         }
         if (node.animatedParams !== undefined) hasAnimatedNode = true;
@@ -532,8 +541,9 @@ function normalizeSegmentFromGraph(
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const oStart = exactTemporalRational(occ.placement.active.start);
-            const oEnd = exactTemporalRational(occ.placement.active.end);
+            const parentRange = occurrenceParentRange(occ);
+            const oStart = exactTemporalRational(parentRange.start);
+            const oEnd = exactTemporalRational(parentRange.end);
             if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
           }
         }
@@ -568,8 +578,9 @@ function normalizeSegmentFromGraph(
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const oStart = exactTemporalRational(occ.placement.active.start);
-            const oEnd = exactTemporalRational(occ.placement.active.end);
+            const parentRange = occurrenceParentRange(occ);
+            const oStart = exactTemporalRational(parentRange.start);
+            const oEnd = exactTemporalRational(parentRange.end);
             if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
           }
         }
