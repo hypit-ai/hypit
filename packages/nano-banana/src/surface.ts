@@ -113,3 +113,4 @@ function decoder(endpoint: ExactModelEndpoint): StructuredSurfaceHandler {
 
 export const decodeNanoBananaImageSurface = decoder(nanoBananaEndpoints.v2!);
 export const decodeNanoBananaProImageSurface = decoder(nanoBananaEndpoints.pro!);
+export const decodeNanoBanana3ImageSurface = decoder(nanoBananaEndpoints.v3!);
