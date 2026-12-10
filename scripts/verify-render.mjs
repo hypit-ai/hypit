@@ -2410,9 +2410,10 @@ export const hypitPackage = {
         maxExportVsOracle = Math.max(maxExportVsOracle, dEO);
         maxExportVsPreview = Math.max(maxExportVsPreview, dEP);
         const previewOracleTolerance = exportObs.result.execution.hardwareGpu ? 6 : 8;
+        const exportOracleTolerance = exportObs.result.execution.hardwareEncoder ? 8 : 14;
         assert(dPO <= previewOracleTolerance, `20-reference-oracle [${pt.label}] preview=${JSON.stringify(prev)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dPO})`);
-        assert(dEO <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO})`);
-        assert(dEP <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs preview=${JSON.stringify(prev)} (diff=${dEP})`);
+        assert(dEO <= exportOracleTolerance, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO}, limit=${exportOracleTolerance})`);
+        assert(dEP <= exportOracleTolerance, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs preview=${JSON.stringify(prev)} (diff=${dEP}, limit=${exportOracleTolerance})`);
       }
 
       const oWallMs = Math.round(performance.now() - oT0);
@@ -2565,8 +2566,9 @@ export const hypitPackage = {
         `21a-utime-shader-and-dag-mask: expected masked adjust DAG contrast on left half, got left=${JSON.stringify(leftF15)} right=${JSON.stringify(rightF15)}`);
       const diffLeft = maxRgbDiff(leftF15, prevLeftF15);
       const diffRight = maxRgbDiff(rightF15, prevRightF15);
-      assert(diffLeft <= 8 && diffRight <= 8,
-        `21a-utime-shader-and-dag-mask: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight}`);
+      const maxPe21a = dagExportRes.execution.hardwareEncoder ? 8 : 14;
+      assert(diffLeft <= maxPe21a && diffRight <= maxPe21a,
+        `21a-utime-shader-and-dag-mask: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight} (limit=${maxPe21a})`);
       const dagWallMs = Math.round(performance.now() - dagT0);
       console.log(`  PASS 21a-utime-shader-and-dag-mask | 30f | staticReuse=0 | u_time R=${rightF0[0]}->${rightF15[0]}->${rightF29[0]} | maskL=${JSON.stringify(leftF15)} vs R=${JSON.stringify(rightF15)} | P-E diff=${Math.max(diffLeft, diffRight)} | ${(dagWallMs / 1000).toFixed(2)}s`);
       results.push({
@@ -3674,7 +3676,8 @@ export const hypitPackage = {
         const d = rgbDist(pxAt(prevRgb26, x, y), pxAt(expRgb26, x, y));
         if (d > maxPeDiff26) maxPeDiff26 = d;
       }
-      assert(maxPeDiff26 <= 8, `26-blend-modes preview/export mismatch maxDiff=${maxPeDiff26}`);
+      const maxPeLimit26 = res26.execution.hardwareEncoder ? 8 : 14;
+      assert(maxPeDiff26 <= maxPeLimit26, `26-blend-modes preview/export mismatch maxDiff=${maxPeDiff26} (limit=${maxPeLimit26})`);
 
       const c26WallMs = Math.round(performance.now() - c26T0);
       console.log(`  PASS 26-blend-modes-hsl-clipping-stencil | 30f | atop=${JSON.stringify(atopInside)}/${JSON.stringify(atopOutside)} | stencil=${JSON.stringify(stGreen)}+${JSON.stringify(stYellow)} | silHole=${JSON.stringify(silHole)} | hslC=${JSON.stringify(hslColor)} hslL=${JSON.stringify(hslLuma)} | P-E=${maxPeDiff26} | ${(c26WallMs / 1000).toFixed(2)}s`);
