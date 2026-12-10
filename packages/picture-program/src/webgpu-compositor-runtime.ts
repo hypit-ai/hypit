@@ -968,8 +968,11 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     return out;
   }
 
-  // HTML Leaf Rasterizer (same base64 SVG foreignObject pipeline -> WebGPU copyExternalImageToTexture)
+  // HTML Leaf Rasterizer (SVG foreignObject -> WebGPU copyExternalImageToTexture)
   const dataUrlCache = new Map();
+  const resolvedDataUrls = new Map();
+  const resolvedInlineCss = new Map();
+  const maxResolvedInlineCssEntries = 256;
   const scaledImgDataUrlCache = new Map();
   const imageBlobCache = new Map();
   const svgPadCache = new Map();
@@ -979,11 +982,15 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
   let imgScaleCanvas = null;
   let svgRasterCanvas = null;
   let svgRasterCtx = null;
-  let nestedCanvasTex = null;
   const canUseHtmlInCanvas = typeof supportsHtmlInCanvas !== 'undefined' && supportsHtmlInCanvas && typeof device.queue.drawElementImageToTexture === 'function';
+  let cachedFontCatalogStylesRef = null;
   let cachedFontCatalogKey = '';
   let cachedFontFaces = [];
+  let cachedFontFamilies = [];
+  let cachedFontHasItalic = false;
   let cachedFontExtraCss = '';
+  let cachedFontExtraInlined = null;
+  let cachedFontExtraInlinedValue = null;
   const xmlSerializer = new XMLSerializer();
 
   function parseUnicodeRange(spec) {
@@ -1010,7 +1017,10 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
   }
 
   function fontCatalogMeta() {
-    const fontEntries = Object.entries(state.document.styles)
+    const styles = state.document.styles;
+    if (styles === cachedFontCatalogStylesRef) return cachedFontCatalogKey;
+    cachedFontCatalogStylesRef = styles;
+    const fontEntries = Object.entries(styles)
       .filter(([id, css]) => !state.document.nodes[id] && css.includes('@font-face'));
     const key = fontEntries.map(([id, css]) => id + ':' + css).join('\n');
     if (key !== cachedFontCatalogKey) {
@@ -1030,12 +1040,16 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         const style = (styleMatch ? styleMatch[1] : 'normal').trim().toLowerCase();
         const rangeMatch = /unicode-range\s*:\s*([^;}]+)/iu.exec(rule);
         const ranges = parseUnicodeRange(rangeMatch ? rangeMatch[1] : '');
-        faces.push({ rawRule: rule, family, style, ranges, inlined: null });
+        faces.push({ rawRule: rule, family, style, ranges, inlined: null, inlinedValue: null });
         lastIndex = match.index + rule.length;
       }
       if (lastIndex < raw.length) extra += raw.slice(lastIndex);
       cachedFontFaces = faces;
+      cachedFontFamilies = [...new Set(faces.map(f => f.family).filter(Boolean))];
+      cachedFontHasItalic = faces.some(f => f.style === 'italic' || f.style === 'oblique');
       cachedFontExtraCss = extra.trim();
+      cachedFontExtraInlined = null;
+      cachedFontExtraInlinedValue = cachedFontExtraCss ? null : '';
     }
     return cachedFontCatalogKey;
   }
@@ -1053,6 +1067,8 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
 
   async function toDataUrl(url, signal) {
     if (!url || url.startsWith('data:')) return url;
+    const done = resolvedDataUrls.get(url);
+    if (done !== undefined) return done;
     let promise = dataUrlCache.get(url);
     if (!promise) {
       promise = fetch(url).then(res => {
@@ -1060,7 +1076,11 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         return res.blob();
       }).then(blob => new Promise((resolve, reject) => {
         const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
+        reader.onload = () => {
+          const value = String(reader.result);
+          resolvedDataUrls.set(url, value);
+          resolve(value);
+        };
         reader.onerror = () => reject(reader.error || new Error('Cannot read asset ' + url));
         reader.readAsDataURL(blob);
       }));
@@ -1072,19 +1092,36 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
 
   async function inlineCssUrls(css, signal) {
     if (!css || !css.includes('url(')) return css || '';
+    const cached = resolvedInlineCss.get(css);
+    if (cached !== undefined) return cached;
     const matches = [...css.matchAll(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gu)];
     if (!matches.length) return css;
     const urls = [...new Set(matches.map(m => m[1] ?? m[2] ?? m[3]).filter(u => u && !u.startsWith('data:') && !u.startsWith('#')))];
+    if (!urls.length) return css;
     const resolved = new Map();
-    await Promise.all(urls.map(async u => { resolved.set(u, await toDataUrl(u, signal)); }));
-    return css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gu, (full, a, b, c) => {
+    const missing = [];
+    for (let i = 0; i < urls.length; i++) {
+      const u = urls[i];
+      const done = resolvedDataUrls.get(u);
+      if (done !== undefined) resolved.set(u, done);
+      else missing.push(u);
+    }
+    if (missing.length > 0) {
+      await Promise.all(missing.map(async u => { resolved.set(u, await toDataUrl(u, signal)); }));
+    }
+    const out = css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gu, (full, a, b, c) => {
       const u = a ?? b ?? c;
       const rep = resolved.get(u);
       return rep ? 'url(' + JSON.stringify(rep) + ')' : full;
     });
+    resolvedInlineCss.set(css, out);
+    while (resolvedInlineCss.size > maxResolvedInlineCssEntries) {
+      resolvedInlineCss.delete(resolvedInlineCss.keys().next().value);
+    }
+    return out;
   }
 
-  async function getInlinedFontCssForLeaf(el, rawLeafCss, signal) {
+  function getInlinedFontCssForLeaf(el, rawLeafCss, signal) {
     fontCatalogMeta();
     if (cachedFontFaces.length === 0 && !cachedFontExtraCss) return '';
     const text = el.textContent || '';
@@ -1095,33 +1132,73 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       if (cp !== undefined && cp > 0x20) codePoints.add(cp);
     }
     if (codePoints.size === 0) return '';
-    let styleBlob = (rawLeafCss || '').toLowerCase();
-    if (el.hasAttribute('style')) styleBlob += ' ' + (el.getAttribute('style') || '').toLowerCase();
-    for (const styled of el.querySelectorAll('[style]')) styleBlob += ' ' + (styled.getAttribute('style') || '').toLowerCase();
-    try {
-      const rootComputed = getComputedStyle(el);
-      if (rootComputed?.fontFamily) styleBlob += ' ' + rootComputed.fontFamily.toLowerCase();
-    } catch {}
-    const hasItalic = styleBlob.includes('italic') || styleBlob.includes('oblique') || el.querySelector('i,em') !== null;
-    const knownFamilies = new Set(cachedFontFaces.map(f => f.family).filter(Boolean));
-    const matchedFamilies = new Set();
-    for (const fam of knownFamilies) if (styleBlob.includes(fam)) matchedFamilies.add(fam);
+    let hasItalic = false;
+    let matchedFamilies = null;
+    if (cachedFontFamilies.length > 1 || cachedFontHasItalic) {
+      let styleBlob = (rawLeafCss || '').toLowerCase();
+      if (el.hasAttribute('style')) styleBlob += ' ' + (el.getAttribute('style') || '').toLowerCase();
+      for (const styled of el.querySelectorAll('[style]')) styleBlob += ' ' + (styled.getAttribute('style') || '').toLowerCase();
+      try {
+        const rootComputed = getComputedStyle(el);
+        if (rootComputed?.fontFamily) styleBlob += ' ' + rootComputed.fontFamily.toLowerCase();
+      } catch {}
+      if (cachedFontHasItalic) {
+        hasItalic = styleBlob.includes('italic') || styleBlob.includes('oblique') || el.querySelector('i,em') !== null;
+      }
+      if (cachedFontFamilies.length > 1) {
+        matchedFamilies = new Set();
+        for (let i = 0; i < cachedFontFamilies.length; i++) {
+          const fam = cachedFontFamilies[i];
+          if (styleBlob.includes(fam)) matchedFamilies.add(fam);
+        }
+      }
+    }
     const selected = [];
-    for (const face of cachedFontFaces) {
-      if (face.family && matchedFamilies.size > 0 && !matchedFamilies.has(face.family)) continue;
+    let allSync = cachedFontExtraInlinedValue !== null;
+    for (let i = 0; i < cachedFontFaces.length; i++) {
+      const face = cachedFontFaces[i];
+      if (face.family && matchedFamilies !== null && matchedFamilies.size > 0 && !matchedFamilies.has(face.family)) continue;
       if (!hasItalic && (face.style === 'italic' || face.style === 'oblique')) continue;
       if (!rangesMatchCodePoints(face.ranges, codePoints)) continue;
       selected.push(face);
+      if (face.inlinedValue === null) allSync = false;
     }
     if (selected.length === 0 && !cachedFontExtraCss) return '';
-    const parts = await Promise.all(selected.map(face => {
-      if (!face.inlined) {
-        face.inlined = inlineCssUrls(face.rawRule, undefined).catch(err => { face.inlined = null; throw err; });
+    if (allSync) {
+      let out = '';
+      for (let i = 0; i < selected.length; i++) {
+        if (i > 0) out += '\n';
+        out += selected[i].inlinedValue;
       }
-      return waitForFrame(face.inlined, signal);
-    }));
-    if (cachedFontExtraCss) parts.push(await inlineCssUrls(cachedFontExtraCss, signal));
-    return parts.join('\n');
+      if (cachedFontExtraInlinedValue) out += (out ? '\n' : '') + cachedFontExtraInlinedValue;
+      return out;
+    }
+    return (async () => {
+      const parts = await Promise.all(selected.map(face => {
+        if (face.inlinedValue !== null) return face.inlinedValue;
+        if (!face.inlined) {
+          face.inlined = inlineCssUrls(face.rawRule, undefined).then(val => {
+            face.inlinedValue = val;
+            return val;
+          }).catch(err => { face.inlined = null; throw err; });
+        }
+        return waitForFrame(face.inlined, signal);
+      }));
+      if (cachedFontExtraCss) {
+        if (cachedFontExtraInlinedValue !== null) {
+          parts.push(cachedFontExtraInlinedValue);
+        } else {
+          if (!cachedFontExtraInlined) {
+            cachedFontExtraInlined = inlineCssUrls(cachedFontExtraCss, undefined).then(val => {
+              cachedFontExtraInlinedValue = val;
+              return val;
+            }).catch(err => { cachedFontExtraInlined = null; throw err; });
+          }
+          parts.push(await waitForFrame(cachedFontExtraInlined, signal));
+        }
+      }
+      return parts.join('\n');
+    })();
   }
 
   async function fetchAssetBlob(url, signal) {
@@ -1237,32 +1314,27 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
-    const hasNestedCanvas = el.querySelector('canvas') !== null;
-    let fastKey = null;
-    if (!hasNestedCanvas) {
-      if (!node.hasSetup) {
-        const refKey = refW + 'x' + refH + '|' + padKey + '|' + fontKey;
-        const cachedKey = staticLeafKeyCache.get(nodeId);
-        if (cachedKey && cachedKey.refKey === refKey) fastKey = cachedKey.key;
-        else {
-          fastKey = nodeId + '|' + refKey + '|' + rawLeafCss + '|' + (state.document.nodes[nodeId]?.html || '');
-          staticLeafKeyCache.set(nodeId, { refKey, key: fastKey });
-        }
-      } else {
-        fastKey = nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss + '|'
-          + serializeElementAttrs(el) + '|' + el.innerHTML;
+    let cacheKey;
+    if (!node.hasSetup) {
+      const refKey = refW + 'x' + refH + '|' + padKey + '|' + fontKey;
+      const cachedKey = staticLeafKeyCache.get(nodeId);
+      if (cachedKey && cachedKey.refKey === refKey) cacheKey = cachedKey.key;
+      else {
+        cacheKey = nodeId + '|' + refKey + '|' + rawLeafCss + '|' + (state.document.nodes[nodeId]?.html || '');
+        staticLeafKeyCache.set(nodeId, { refKey, key: cacheKey });
+      }
+    } else {
+      cacheKey = nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss + '|'
+        + serializeElementAttrs(el) + '|' + el.innerHTML;
+    }
+    if (node.hasSetup) {
+      const dyn = dynamicLeafTextures.get(nodeId);
+      if (dyn && dyn.key === cacheKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
+        return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
       }
     }
-    if (fastKey !== null) {
-      if (node.hasSetup) {
-        const dyn = dynamicLeafTextures.get(nodeId);
-        if (dyn && dyn.key === fastKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
-          return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
-        }
-      }
-      const hit = touchLeafCache(fastKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
-      if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
-    }
+    const hit = touchLeafCache(cacheKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
+    if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
     // Flush any pending command encoder BEFORE awaiting async paint/decode so GPUExternalTexture never expires!
     flushEncoder();
     if (canUseHtmlInCanvas) {
@@ -1276,7 +1348,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
         if (hw > 0 && hh > 0) {
           let entry;
-          const isDynamic = node.hasSetup || hasNestedCanvas;
+          const isDynamic = node.hasSetup;
           if (isDynamic) {
             entry = dynamicLeafTextures.get(nodeId);
             if (!entry || entry.width !== hw || entry.height !== hh) {
@@ -1284,7 +1356,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
               entry = createUploadTexture(hw, hh);
               dynamicLeafTextures.set(nodeId, entry);
             }
-            entry.key = fastKey;
+            entry.key = cacheKey;
             entry.hic = true;
           } else {
             entry = createUploadTexture(hw, hh);
@@ -1292,39 +1364,9 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
           clearTarget(entry.view, [0, 0, 0, 0]);
           flushEncoder();
           device.queue.drawElementImageToTexture({ source: targetEl }, { texture: entry.tex, premultipliedAlpha: true });
-          if (hasNestedCanvas) {
-            const tRect = targetEl.getBoundingClientRect();
-            const invTW = 1 / Math.max(1e-6, tRect.width);
-            const invTH = 1 / Math.max(1e-6, tRect.height);
-            const leafReg = { x: 0, y: 0, width: totalW, height: totalH };
-            const origCanvases = el.querySelectorAll('canvas');
-            for (let i = 0; i < origCanvases.length; i++) {
-              const c = origCanvases[i];
-              if (c.width <= 0 || c.height <= 0 || isElementHiddenInLeaf(c, el)) continue;
-              const cRect = c.getBoundingClientRect();
-              if (cRect.width < 0.5 || cRect.height < 0.5) continue;
-              if (!nestedCanvasTex || nestedCanvasTex.width !== c.width || nestedCanvasTex.height !== c.height) {
-                if (nestedCanvasTex) pendingTexturesToDestroy.push(nestedCanvasTex.tex);
-                nestedCanvasTex = createUploadTexture(c.width, c.height);
-              }
-              device.queue.copyExternalImageToTexture(
-                { source: c, flipY: false },
-                { texture: nestedCanvasTex.tex, premultipliedAlpha: true },
-                [c.width, c.height],
-              );
-              const qRect = {
-                x: (cRect.left - tRect.left) * invTW * totalW,
-                y: (cRect.top - tRect.top) * invTH * totalH,
-                width: cRect.width * invTW * totalW,
-                height: cRect.height * invTH * totalH,
-              };
-              drawQuad(entry.view, offscreenFmt, leafReg, hw, hh, nestedCanvasTex.view, qRect, mat4Identity(), 1, null, 'normal', 0, false, null);
-              flushEncoder();
-            }
-          }
           statHtmlLeafRasterizations += 1;
-          if (!isDynamic && fastKey !== null) {
-            putLeafCache(fastKey, nodeId, entry.tex, entry.view, hw, hh);
+          if (!isDynamic) {
+            putLeafCache(cacheKey, nodeId, entry.tex, entry.view, hw, hh);
           }
           return { tex: entry.tex, view: entry.view, width: hw, height: hh, region, pooled: false };
         }
@@ -1333,53 +1375,57 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         // Fallback to foreignObject path if HTML-in-Canvas fails for an exotic element.
       }
     }
-    const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
+    const fontCssOrPromise = getInlinedFontCssForLeaf(el, rawLeafCss, signal);
+    const fontCss = typeof fontCssOrPromise === 'string' ? fontCssOrPromise : await fontCssOrPromise;
     const clone = el.cloneNode(true);
     clone.style.display = ''; clone.style.visibility = 'visible'; clone.style.position = 'relative';
     clone.style.left = '0'; clone.style.top = '0'; clone.style.width = refW + 'px'; clone.style.height = refH + 'px';
-    if (hasNestedCanvas) {
-      const origCanvases = el.querySelectorAll('canvas');
-      const cloneCanvases = clone.querySelectorAll('canvas');
-      for (let i = 0; i < origCanvases.length && i < cloneCanvases.length; i++) {
-        const c = origCanvases[i];
-        if (c.width > 0 && c.height > 0) {
-          const img = document.createElement('img');
-          img.src = c.toDataURL('image/png');
-          img.className = c.className; img.style.cssText = c.style.cssText;
-          cloneCanvases[i].replaceWith(img);
-        }
+    const origImgs = el.querySelectorAll('img[src]');
+    if (origImgs.length > 0) {
+      const cloneImgs = clone.querySelectorAll('img[src]');
+      const scaleX = pw / Math.max(1, totalW), scaleY = ph / Math.max(1, totalH);
+      const imgTasks = [];
+      for (let idx = 0; idx < cloneImgs.length; idx++) {
+        const img = cloneImgs[idx];
+        const raw = img.getAttribute('src');
+        if (!raw || raw.startsWith('data:')) continue;
+        const orig = origImgs[idx];
+        imgTasks.push((async () => {
+          if (orig) {
+            if (isElementHiddenInLeaf(orig, el)) { img.setAttribute('src', TRANSPARENT_1X1); return; }
+            if (orig.complete && orig.naturalWidth > 0) {
+              const rect = orig.getBoundingClientRect();
+              if (rect.width < 0.5 || rect.height < 0.5) { img.setAttribute('src', TRANSPARENT_1X1); return; }
+              const needW = Math.min(orig.naturalWidth, pw, Math.max(16, Math.ceil(rect.width * scaleX * 1.5)));
+              const needH = Math.min(orig.naturalHeight, ph, Math.max(16, Math.ceil(rect.height * scaleY * 1.5)));
+              const scaled = await getScaledImgDataUrl(orig, raw, needW, needH, signal);
+              if (scaled) { img.setAttribute('src', scaled); return; }
+            }
+          }
+          const done = resolvedDataUrls.get(raw);
+          img.setAttribute('src', done !== undefined ? done : await toDataUrl(raw, signal));
+        })());
       }
+      if (imgTasks.length > 0) await Promise.all(imgTasks);
     }
-    const origImgs = [...el.querySelectorAll('img[src]')];
-    const cloneImgs = [...clone.querySelectorAll('img[src]')];
-    const scaleX = pw / Math.max(1, totalW), scaleY = ph / Math.max(1, totalH);
-    await Promise.all(cloneImgs.map(async (img, idx) => {
-      const raw = img.getAttribute('src');
-      if (!raw || raw.startsWith('data:')) return;
-      const orig = origImgs[idx];
-      if (orig) {
-        if (isElementHiddenInLeaf(orig, el)) { img.setAttribute('src', TRANSPARENT_1X1); return; }
-        if (orig.complete && orig.naturalWidth > 0) {
-          const rect = orig.getBoundingClientRect();
-          if (rect.width < 0.5 || rect.height < 0.5) { img.setAttribute('src', TRANSPARENT_1X1); return; }
-          const needW = Math.min(orig.naturalWidth, pw, Math.max(16, Math.ceil(rect.width * scaleX * 1.5)));
-          const needH = Math.min(orig.naturalHeight, ph, Math.max(16, Math.ceil(rect.height * scaleY * 1.5)));
-          const scaled = await getScaledImgDataUrl(orig, raw, needW, needH, signal);
-          if (scaled) { img.setAttribute('src', scaled); return; }
-        }
-      }
-      img.setAttribute('src', await toDataUrl(raw, signal));
-    }));
-    const styledEls = [clone, ...clone.querySelectorAll('[style]')];
-    await Promise.all(styledEls.map(async item => {
+    const urlStyledEls = [];
+    const rootStyle = clone.getAttribute('style');
+    if (rootStyle && rootStyle.includes('url(')) urlStyledEls.push([clone, rootStyle]);
+    const styledChildren = clone.querySelectorAll('[style]');
+    for (let i = 0; i < styledChildren.length; i++) {
+      const item = styledChildren[i];
       const st = item.getAttribute('style');
-      if (st && st.includes('url(')) item.setAttribute('style', await inlineCssUrls(st, signal));
-    }));
-    const leafCss = await inlineCssUrls(rawLeafCss, signal);
+      if (st && st.includes('url(')) urlStyledEls.push([item, st]);
+    }
+    if (urlStyledEls.length > 0) {
+      await Promise.all(urlStyledEls.map(async ([item, st]) => {
+        item.setAttribute('style', await inlineCssUrls(st, signal));
+      }));
+    }
+    const leafCss = !rawLeafCss || !rawLeafCss.includes('url(')
+      ? rawLeafCss
+      : (resolvedInlineCss.get(rawLeafCss) ?? await inlineCssUrls(rawLeafCss, signal));
     const xhtml = xmlSerializer.serializeToString(clone);
-    const cacheKey = fastKey ?? (nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + leafCss + '|' + xhtml);
-    const slowHit = fastKey === null ? touchLeafCache(cacheKey, pw, ph) : null;
-    if (slowHit) return { tex: slowHit.tex, view: slowHit.view, width: slowHit.width, height: slowHit.height, region, pooled: false };
 
     const safeCss = ('*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}' + fontCss + '\n' + leafCss).replaceAll(']]>', ']]]]><![CDATA[>');
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + totalW + ' ' + totalH + '">'
@@ -1388,12 +1434,12 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       + '<style><![CDATA[' + safeCss + ']]></style>'
       + xhtml
       + '</div></foreignObject></svg>';
-    const utf8 = new TextEncoder().encode(svg);
-    let bin = '';
-    for (let off = 0; off < utf8.length; off += 0x8000) bin += String.fromCharCode.apply(null, utf8.subarray(off, off + 0x8000));
+    const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + svg.replace(/[%#\r\n]/g, ch =>
+      ch === '%' ? '%25' : ch === '#' ? '%23' : ch === '\r' ? '%0D' : '%0A'
+    );
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.src = 'data:image/svg+xml;base64,' + btoa(bin);
+    img.src = svgDataUrl;
     await waitForFrame(img.decode(), signal);
     signal?.throwIfAborted();
     assertAlive('rasterize-upload');
@@ -1864,7 +1910,11 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       if (node.kind === 'image') return getImageSurface(nodeId, node);
       if (node.kind === 'video') return getVideoSurface(nodeId, node);
       if (node.kind === 'canvas-leaf') return renderCanvasLeaf(nodeId, node, f, density, signal);
-      if (node.kind === 'html-leaf') return await rasterizeHtmlLeaf(nodeId, node, density, signal);
+      if (node.kind === 'html-leaf') {
+        const pre = frameHtmlLeafSurfaces.get(nodeId);
+        if (pre && pre.density >= density - 1e-6) return pre.surf;
+        return await rasterizeHtmlLeaf(nodeId, node, density, signal);
+      }
       if (node.kind === 'rgb-transfer') {
         const ev = evalDynamic(nodeId, node, f);
         const inp = await evalToSurface(node.input, density, requestedRegion, f);
@@ -2156,40 +2206,10 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       const surf = await evalToSurface(nodeId, density, requestedRegion, f);
       if (!surf) return;
       try {
-        let drawMatrix = worldMatrix;
-        let drawOpacity = opacity;
-        let drawClip = clipRect;
-        if (node.kind === 'html-leaf') {
-          const el = document.getElementById(nodeId);
-          const gm = el?.__hypitGpuMotion;
-          if (gm) {
-            drawOpacity *= gm.opacity;
-            if (drawOpacity <= 0) return;
-            if (gm.tx !== 0 || gm.ty !== 0 || gm.scale !== 1 || gm.rotate !== 0) {
-              const ref = node.reference;
-              const cx = ref.x + ref.width * 0.5, cy = ref.y + ref.height * 0.5;
-              const rad = gm.rotate * (Math.PI / 180);
-              const c = Math.cos(rad) * gm.scale, s = Math.sin(rad) * gm.scale;
-              const tx = cx + gm.tx - (c * cx - s * cy), ty = cy + gm.ty - (s * cx + c * cy);
-              drawMatrix = mat4Multiply(worldMatrix, new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1]));
-            }
-            if (gm.clipTop > 0 || gm.clipRight > 0 || gm.clipBottom > 0 || gm.clipLeft > 0) {
-              const ref = node.reference;
-              const gc = {
-                x: ref.x + ref.width * (gm.clipLeft / 100),
-                y: ref.y + ref.height * (gm.clipTop / 100),
-                width: Math.max(0, ref.width * (1 - (gm.clipLeft + gm.clipRight) / 100)),
-                height: Math.max(0, ref.height * (1 - (gm.clipTop + gm.clipBottom) / 100)),
-              };
-              drawClip = drawClip ? rectIntersect(drawClip, gc) : gc;
-              if (drawClip.width <= 0 || drawClip.height <= 0) return;
-            }
-          }
-        }
         if (surf.externalSource) {
-          drawQuad(targetView, targetFmt, targetRegion, targetW, targetH, null, surf.region, drawMatrix, drawOpacity, drawClip, 'over', surf.uvRot || 0, true, surf.externalSource);
+          drawQuad(targetView, targetFmt, targetRegion, targetW, targetH, null, surf.region, worldMatrix, opacity, clipRect, 'over', surf.uvRot || 0, true, surf.externalSource);
         } else {
-          drawQuad(targetView, targetFmt, targetRegion, targetW, targetH, surf.view, surf.region, drawMatrix, drawOpacity, drawClip, 'over', surf.uvRot || 0, false, null);
+          drawQuad(targetView, targetFmt, targetRegion, targetW, targetH, surf.view, surf.region, worldMatrix, opacity, clipRect, 'over', surf.uvRot || 0, false, null);
         }
       } finally {
         releaseSurface(surf);
@@ -2214,8 +2234,120 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       return false;
     };
 
+    const frameHtmlLeafSurfaces = new Map();
+    async function preRasterizeHtmlLeaves(rootId, targetRegion, density) {
+      const pending = new Map();
+      const collect = (nodeId, curRegion, worldMatrix, opacity, clipRect, curDensity, f) => {
+        if (opacity <= 0) return;
+        const node = comp.nodes[nodeId];
+        const df = nearestDiscrete(f);
+        if (!node || !isNodeActive(nodeId, df)) return;
+        const sup = nodeSupport(nodeId, f);
+        if (sup.width <= 0 || sup.height <= 0) return;
+        const worldSup = projectPicture(sup, worldMatrix);
+        const visibleWorld = rectIntersect(worldSup, curRegion);
+        if (visibleWorld.width <= 0 || visibleWorld.height <= 0) return;
+        if (node.kind === 'html-leaf') {
+          if (clipRect) {
+            const clipped = rectIntersect(sup, clipRect);
+            if (clipped.width <= 0 || clipped.height <= 0) return;
+          }
+          const prev = pending.get(nodeId);
+          if (prev === undefined || curDensity > prev) pending.set(nodeId, curDensity);
+          return;
+        }
+        if (node.kind === 'box') {
+          const boxOpacity = node.opacity ?? 1;
+          if (boxOpacity <= 0) return;
+          let localMatrix = mat4Identity();
+          let childDensity = curDensity;
+          if (node.matrix) {
+            localMatrix = node.matrix;
+            childDensity = curDensity * pictureMagnification(sup, node.matrix);
+          } else if (node.scale !== undefined || node.offset !== undefined) {
+            const s = node.scale ?? 1;
+            const [ox, oy] = node.offset ?? [0, 0];
+            localMatrix = mat4TranslateScale(ox, oy, s, s);
+            childDensity = curDensity * Math.abs(s);
+          }
+          const nextWorld = mat4Multiply(worldMatrix, localMatrix);
+          let childClip = clipRect;
+          if (node.clip && isAxisAligned2d(nextWorld)) {
+            childClip = (childClip && isAxisAligned2d(localMatrix))
+              ? rectIntersect(unmapAxisAlignedRect(childClip, localMatrix), node.reference)
+              : node.reference;
+          } else if (childClip && isAxisAligned2d(localMatrix)) {
+            childClip = unmapAxisAlignedRect(childClip, localMatrix);
+          }
+          for (const cid of node.children) collect(cid, curRegion, nextWorld, opacity * boxOpacity, childClip, childDensity, f);
+          return;
+        }
+        if (node.kind === 'remap') {
+          const nextWorld = mat4Multiply(worldMatrix, node.matrix);
+          const childDensity = curDensity * pictureMagnification(nodeSupport(node.input, f), node.matrix);
+          const nextClip = clipRect && isAxisAligned2d(node.matrix) ? unmapAxisAlignedRect(clipRect, node.matrix) : null;
+          collect(node.input, curRegion, nextWorld, opacity, nextClip, childDensity, f);
+          return;
+        }
+        if (node.kind === 'crop') {
+          const nextClip = clipRect ? rectIntersect(clipRect, node.rect) : node.rect;
+          if (nextClip.width <= 0 || nextClip.height <= 0) return;
+          collect(node.input, curRegion, worldMatrix, opacity, nextClip, curDensity, f);
+          return;
+        }
+        if (node.kind === 'spatial') {
+          const ev = evalDynamic(nodeId, node, f) ?? {};
+          const op = ev.opacity ?? 1;
+          if (op <= 0) return;
+          const m = ev.transform ?? mat4Identity();
+          const nextWorld = mat4Multiply(worldMatrix, m);
+          const childDensity = ev.transform ? curDensity * pictureMagnification(nodeSupport(node.input, f), m) : curDensity;
+          let nextClip = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
+          if (clipRect && isAxisAligned2d(m)) {
+            const mappedClip = unmapAxisAlignedRect(clipRect, m);
+            nextClip = nextClip ? rectIntersect(nextClip, mappedClip) : mappedClip;
+          }
+          collect(node.input, curRegion, nextWorld, opacity * op, nextClip, childDensity, f);
+          return;
+        }
+        if (node.kind === 'rgb-transfer') {
+          collect(node.input, sup, mat4Identity(), 1, null, curDensity, f);
+          return;
+        }
+        if (node.kind === 'alpha-mask') {
+          collect(node.content, sup, mat4Identity(), 1, null, curDensity, f);
+          collect(node.matte, sup, mat4Identity(), 1, null, curDensity, f);
+          return;
+        }
+        if (node.kind === 'alpha-mix') {
+          collect(node.content, sup, mat4Identity(), 1, null, curDensity, f);
+          collect(node.effect, sup, mat4Identity(), 1, null, curDensity, f);
+          collect(node.matte, sup, mat4Identity(), 1, null, curDensity, f);
+        }
+      };
+      collect(rootId, targetRegion, mat4Identity(), 1, null, density, frame);
+      if (pending.size === 0) return;
+      const entries = [...pending.entries()];
+      if (canUseHtmlInCanvas) {
+        for (let i = 0; i < entries.length; i++) {
+          const [id, d] = entries[i];
+          const res = await rasterizeHtmlLeaf(id, comp.nodes[id], d, signal);
+          if (res) frameHtmlLeafSurfaces.set(id, { density: d, surf: res });
+        }
+        return;
+      }
+      for (let off = 0; off < entries.length; off += 8) {
+        const batch = entries.slice(off, off + 8);
+        const results = await Promise.all(batch.map(([id, d]) => rasterizeHtmlLeaf(id, comp.nodes[id], d, signal)));
+        for (let i = 0; i < batch.length; i++) {
+          if (results[i]) frameHtmlLeafSurfaces.set(batch[i][0], { density: batch[i][1], surf: results[i] });
+        }
+      }
+    }
+
     const bgRgba = alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background);
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    await preRasterizeHtmlLeaves(comp.root, canvasRegion, rootDensity);
     const useDirectScreen = presentToScreen && !subtreeNeedsOffscreenRoot(comp.root, frame);
 
     if (useDirectScreen) {
@@ -2276,6 +2408,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     for (const entry of dynamicLeafTextures.values()) pendingTexturesToDestroy.push(entry.tex);
     dynamicLeafTextures.clear();
     staticLeafKeyCache.clear();
+    cachedFontCatalogStylesRef = null;
     leafTextureBytes = 0;
     svgPadCache.clear();
     for (const entry of canvasTextures.values()) pendingTexturesToDestroy.push(entry.tex);
@@ -2310,7 +2443,6 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     flushEncoder();
     try { ctx.unconfigure(); } catch {}
     if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
-    if (nestedCanvasTex) { try { nestedCanvasTex.tex.destroy(); } catch {} nestedCanvasTex = null; }
     for (const entry of leafTextureLru.values()) { try { entry.tex.destroy(); } catch {} }
     for (const entry of dynamicLeafTextures.values()) { try { entry.tex.destroy(); } catch {} }
     for (const entry of canvasTextures.values()) { try { entry.tex.destroy(); } catch {} }
@@ -2323,6 +2455,8 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     leafTextureLru.clear();
     dynamicLeafTextures.clear();
     staticLeafKeyCache.clear();
+    cachedFontCatalogStylesRef = null;
+    resolvedInlineCss.clear();
     leafTextureBytes = 0;
     canvasTextures.clear();
     imageTextures.clear();

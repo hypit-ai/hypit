@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -510,6 +512,90 @@ export function splitParallelWebCodecsChunks(
     cursor = end;
   }
   return chunks;
+}
+
+/**
+ * Split a parallelizable GPU span into GOP-aligned dynamic work-stealing chunks for concurrent WebCodecs export.
+ * Keeping chunk granularity at >= 1 closed GOP (2s) with a bounded chunk count balances uneven heavy/light
+ * timeline sections across persistent workers without excessive encoder restarts.
+ */
+export function splitWorkStealingGopChunks(
+  span: HtmlFrameSpan,
+  fps: number,
+  workerCount: number,
+): readonly HtmlFrameSpan[] {
+  const total = span.endFrameExclusive - span.startFrame;
+  const count = Math.max(1, Math.min(workerCount, total));
+  if (count <= 1) return [span];
+  const gop = Math.max(1, Math.round(fps * 2));
+  if (total < gop * 2) {
+    return splitParallelWebCodecsChunks(span, fps, count);
+  }
+  const maxChunks = Math.min(16, Math.max(count * 4, 8));
+  const gopCount = Math.floor(total / gop);
+  const gopsPerChunk = Math.max(1, Math.ceil(gopCount / maxChunks));
+  const chunkFrames = gopsPerChunk * gop;
+  const chunks: HtmlFrameSpan[] = [];
+  let cursor = span.startFrame;
+  while (cursor < span.endFrameExclusive) {
+    const remaining = span.endFrameExclusive - cursor;
+    if (remaining <= chunkFrames + Math.floor(gop / 2)) {
+      chunks.push({ startFrame: cursor, endFrameExclusive: span.endFrameExclusive });
+      break;
+    }
+    const end = cursor + chunkFrames;
+    chunks.push({ startFrame: cursor, endFrameExclusive: end });
+    cursor = end;
+  }
+  return chunks;
+}
+
+/**
+ * Stream-concatenate ordered raw binary files (e.g. homogeneous Annex-B H.264 chunks) directly
+ * into one file in Node.js without spawning intermediate FFmpeg remux processes.
+ */
+export async function concatBinaryFiles(
+  sources: readonly string[],
+  destination: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (sources.length === 0) {
+    throw new Error("Cannot concat an empty list of binary files.");
+  }
+  signal?.throwIfAborted();
+  const out = createWriteStream(destination);
+  let writeError: unknown = null;
+  const onError = (err: unknown) => {
+    if (writeError === null) writeError = err;
+  };
+  out.on("error", onError);
+  try {
+    for (const src of sources) {
+      signal?.throwIfAborted();
+      if (writeError !== null) throw writeError;
+      const reader = createReadStream(src);
+      try {
+        for await (const chunk of reader) {
+          signal?.throwIfAborted();
+          if (writeError !== null) throw writeError;
+          if (!out.write(chunk)) {
+            await once(out, "drain");
+          }
+        }
+      } finally {
+        reader.destroy();
+      }
+    }
+    if (writeError !== null) throw writeError;
+    await new Promise<void>((resolve, reject) => {
+      out.once("error", reject);
+      out.end(() => resolve());
+    });
+  } catch (error) {
+    out.destroy();
+    await rm(destination, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

@@ -485,6 +485,7 @@ function refreshIndexedImages(){
 }
 refreshIndexedImages();
 function decodeImages(frame,signal){
+  if(indexedImages.length===0&&document.images.length===0)return null;
   const pending=[];
   const seen=new Set();
   const enqueue=element=>{

@@ -86,12 +86,15 @@ export async function resolveDefaultChromiumPath(explicitPath?: string): Promise
 
 /** Platform-tuned GPU and WebCodecs hardware acceleration flags for headless Chromium rendering. */
 export function chromiumGpuLaunchArgs(): readonly string[] {
+  const enableHtmlInCanvas = process.env.HYPIT_DISABLE_HTML_IN_CANVAS !== "1";
   const base = [
     "--ignore-gpu-blocklist",
     "--disable-domain-blocking-for-3d-apis",
     "--enable-accelerated-video-decode",
     "--enable-accelerated-video-encode",
-    "--enable-blink-features=CanvasDrawElement",
+    ...(enableHtmlInCanvas
+      ? ["--enable-blink-features=CanvasDrawElement"]
+      : ["--disable-blink-features=CanvasDrawElement"]),
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
   ];
