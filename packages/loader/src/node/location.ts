@@ -91,14 +91,29 @@ function fromPath(value: string | URL): string {
   return value instanceof URL || value.startsWith("file:") ? fileURLToPath(value) : resolve(value);
 }
 
-function readPackage(root: string, expectedName: string): LocatedNodePackage | undefined {
+function readPackage(root: string, expectedName: string, requireManifestName = false): LocatedNodePackage | undefined {
   const path = join(root, "package.json");
-  if (!existsSync(path)) return undefined;
-  const value = JSON.parse(readFileSync(path, "utf8")) as {
+  let source: string;
+  try {
+    source = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  const value = JSON.parse(source) as {
     readonly name?: unknown;
     readonly version?: unknown;
     readonly bin?: unknown;
   };
+  if (requireManifestName) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      throw new Error(`${path} must be an object`);
+    }
+    if (typeof value.name !== "string" || value.name.length === 0) {
+      throw new Error(`${path}.name must be a non-empty string`);
+    }
+    packageName(value.name);
+  }
   if (value.name !== expectedName) return undefined;
   const bin = typeof value.bin === "string"
     ? value.bin
@@ -127,7 +142,7 @@ function readPackage(root: string, expectedName: string): LocatedNodePackage | u
 }
 
 function nodeModulesPackage(root: string, name: string): LocatedNodePackage | undefined {
-  return readPackage(join(root, "node_modules", ...name.split("/")), name);
+  return readPackage(join(root, "node_modules", ...name.split("/")), name, true);
 }
 
 function ancestorPackage(name: string, from: string): LocatedNodePackage | undefined {
@@ -143,10 +158,18 @@ function ancestorPackage(name: string, from: string): LocatedNodePackage | undef
 
 export function distributionPackageDirectory(root: string, name: string): string | undefined {
   const conventional = join(resolve(root), "packages", name.split("/").at(-1)!);
-  if (readPackage(conventional, name) !== undefined) return conventional;
+  if (readPackage(conventional, name, true) !== undefined) return conventional;
   const services = join(resolve(root), "services");
-  if (!existsSync(services)) return undefined;
-  for (const entry of readdirSync(services, { withFileTypes: true })) {
+  const entries = (() => {
+    try {
+      return readdirSync(services, { withFileTypes: true });
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+      throw error;
+    }
+  })();
+  if (entries === undefined) return undefined;
+  for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const candidate = join(services, entry.name);
     if (readPackage(candidate, name) !== undefined) return candidate;

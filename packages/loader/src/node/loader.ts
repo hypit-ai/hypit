@@ -11,7 +11,7 @@ import type {
   PackageContribution,
 } from "../types.js";
 import type { NodePackageLoadOptions, NodePackageSelectionRequest } from "./types.js";
-import { embeddedPackageDirectory, distributionPackageRoots, locateNodePackage } from "./location.js";
+import { embeddedPackageDirectory, distributionPackageRoots, locateNodePackage, NodePackageNotFoundError } from "./location.js";
 
 type PackageJson = {
   readonly name: string;
@@ -69,6 +69,7 @@ async function resolvePackage(specifier: string, roots: readonly string[]): Prom
       });
       return { root: located.root, json: await packageJson(located.root) };
     } catch (error) {
+      if (!(error instanceof NodePackageNotFoundError)) throw error;
       failure = error;
     }
   }
