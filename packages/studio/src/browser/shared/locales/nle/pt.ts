@@ -492,6 +492,8 @@ const pt: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Pré-renderizar",
   "monitor.clearCache": "Limpar cache",
+  "monitor.renderer": "Renderizador",
+  "monitor.renderer.svgFallback": "Fallback SVG",
   "monitor.restorePreview": "Restaurar prévia",
   "monitor.expandPreview": "Ampliar prévia",
   "monitor.cannotPreview": "Não foi possível pré-visualizar: {title}",

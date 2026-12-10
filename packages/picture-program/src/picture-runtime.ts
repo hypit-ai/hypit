@@ -26,6 +26,107 @@ ${pictureCompositorRuntime}
 ${webgpuCompositorRuntime}
 const canUseWebGpuForGraph=(${canRunCompositorOnWebGpu.toString()});
 const webgpuReadyPromise=initWebGpuDevice();
+const supportsHtmlInCanvas=typeof HTMLCanvasElement!=='undefined'
+  &&typeof HTMLCanvasElement.prototype.requestPaint==='function'
+  &&typeof HTMLCanvasElement.prototype.getElementImageDefaultSize==='function';
+let hicPaintEpoch=0;
+let hicPaintedEpoch=-1;
+function mountHtmlInCanvasScene(){
+  if(!supportsHtmlInCanvas)return;
+  const pres=document.getElementById('hypit-presentation');
+  const scene=document.getElementById('hypit-scene');
+  if(!pres||!scene)return;
+  if(pres.getAttribute('content')!=='drawable')pres.setAttribute('content','drawable');
+  if(scene.parentElement!==pres)pres.appendChild(scene);
+}
+function unwrapDrawableTargets(){
+  if(!supportsHtmlInCanvas)return;
+  for(const wrap of [...document.querySelectorAll('[data-hypit-hic-wrap]')]){
+    const child=wrap.firstElementChild;
+    if(child){
+      if(wrap.dataset.hypitOrigPos!==undefined)child.style.position=wrap.dataset.hypitOrigPos;
+      if(wrap.dataset.hypitOrigLeft!==undefined)child.style.left=wrap.dataset.hypitOrigLeft;
+      if(wrap.dataset.hypitOrigTop!==undefined)child.style.top=wrap.dataset.hypitOrigTop;
+      wrap.replaceWith(child);
+    }else{
+      wrap.remove();
+    }
+  }
+}
+function ensureDrawableTarget(nodeId,el,refW,refH,padL,padT,padR,padB){
+  mountHtmlInCanvasScene();
+  const hasPad=(padL|padT|padR|padB)>0;
+  const totalW=refW+padL+padR;
+  const totalH=refH+padT+padB;
+  if(!hasPad){
+    if(el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId){
+      const wrap=el.parentElement;
+      if(wrap.dataset.hypitOrigPos!==undefined)el.style.position=wrap.dataset.hypitOrigPos;
+      if(wrap.dataset.hypitOrigLeft!==undefined)el.style.left=wrap.dataset.hypitOrigLeft;
+      if(wrap.dataset.hypitOrigTop!==undefined)el.style.top=wrap.dataset.hypitOrigTop;
+      wrap.replaceWith(el);
+    }
+    if(!el.hasAttribute('drawable')){el.setAttribute('drawable','');hicPaintEpoch+=1;}
+    if(el.style.width!==refW+'px'){el.style.width=refW+'px';hicPaintEpoch+=1;}
+    if(el.style.height!==refH+'px'){el.style.height=refH+'px';hicPaintEpoch+=1;}
+    return el;
+  }
+  if(el.hasAttribute('drawable')){el.removeAttribute('drawable');hicPaintEpoch+=1;}
+  let wrap=el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId?el.parentElement:null;
+  if(!wrap){
+    wrap=document.createElement('div');
+    wrap.dataset.hypitHicWrap=nodeId;
+    wrap.dataset.hypitOrigPos=el.style.position||'';
+    wrap.dataset.hypitOrigLeft=el.style.left||'';
+    wrap.dataset.hypitOrigTop=el.style.top||'';
+    wrap.setAttribute('drawable','');
+    wrap.style.cssText='position:relative;display:block;box-sizing:border-box;overflow:visible;margin:0;pointer-events:none';
+    el.replaceWith(wrap);
+    wrap.appendChild(el);
+    hicPaintEpoch+=1;
+  }
+  const padCss=padT+'px '+padR+'px '+padB+'px '+padL+'px';
+  if(wrap.style.padding!==padCss){wrap.style.padding=padCss;hicPaintEpoch+=1;}
+  if(wrap.style.width!==totalW+'px'){wrap.style.width=totalW+'px';hicPaintEpoch+=1;}
+  if(wrap.style.height!==totalH+'px'){wrap.style.height=totalH+'px';hicPaintEpoch+=1;}
+  if(wrap.style.display!=='block'){wrap.style.display='block';hicPaintEpoch+=1;}
+  if(el.style.position!=='relative'){el.style.position='relative';hicPaintEpoch+=1;}
+  if(el.style.left!=='0px'){el.style.left='0px';hicPaintEpoch+=1;}
+  if(el.style.top!=='0px'){el.style.top='0px';hicPaintEpoch+=1;}
+  if(el.style.width!==refW+'px'){el.style.width=refW+'px';hicPaintEpoch+=1;}
+  if(el.style.height!==refH+'px'){el.style.height=refH+'px';hicPaintEpoch+=1;}
+  return wrap;
+}
+function waitDrawablePaint(canvas,signal){
+  if(hicPaintedEpoch===hicPaintEpoch)return Promise.resolve();
+  const targetEpoch=hicPaintEpoch;
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const cleanup=()=>{
+      canvas.removeEventListener('paint',onPaint);
+      signal?.removeEventListener('abort',onAbort);
+    };
+    const finish=()=>{
+      if(done)return;
+      done=true;
+      cleanup();
+      hicPaintedEpoch=targetEpoch;
+      resolve();
+    };
+    const onPaint=()=>finish();
+    const onAbort=()=>{
+      if(done)return;
+      done=true;
+      cleanup();
+      reject(signal.reason);
+    };
+    if(signal?.aborted){onAbort();return;}
+    signal?.addEventListener('abort',onAbort,{once:true});
+    canvas.addEventListener('paint',onPaint,{once:true});
+    try{canvas.requestPaint();}catch{}
+    requestAnimationFrame(()=>requestAnimationFrame(finish));
+  });
+}
 const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
 let preparedSourceFrameFormat='png';
@@ -384,6 +485,7 @@ function refreshIndexedImages(){
 }
 refreshIndexedImages();
 function decodeImages(frame,signal){
+  if(indexedImages.length===0&&document.images.length===0)return null;
   const pending=[];
   const seen=new Set();
   const enqueue=element=>{
@@ -475,7 +577,7 @@ function disposeCanvasLeaves(){
     }
   }
 }
-const shouldUseWebGpu=()=>sharedWebGpuState.status==='ready'&&!sharedWebGpuState.disabled&&sharedWebGpuState.device!==null&&canUseWebGpuForGraph(state.document.compositor,rgbTransfers,sourcePlans,state.canvas,setups);
+const shouldUseWebGpu=()=>sharedWebGpuState.status==='ready'&&!sharedWebGpuState.disabled&&sharedWebGpuState.device!==null&&canUseWebGpuForGraph(state.document.compositor,rgbTransfers,sourcePlans,state.canvas,setups,supportsHtmlInCanvas);
 let videoPool;
 const gpuDevice=(${createDisplaySurface.toString()})({
   getCanvasSize:()=>state.canvas,
@@ -548,6 +650,7 @@ async function presentFrame(frame,options,signal,playing){
         signal.throwIfAborted();
       }
       for(const entry of activeEntries)renderEntry(entry,frame);
+      hicPaintEpoch+=1;
       warmDecoder(frame,options);
       const evts=frameEvents(frame,signal);
       if(evts.length>0)await waitForFrame(Promise.all(evts),signal);
@@ -588,8 +691,11 @@ function installTransforms(previous={}){
 }
 function installStyles(){
   const {width,height}=state.canvas;
+  const sceneCss=supportsHtmlInCanvas
+    ?'#hypit-scene{position:absolute;left:0;top:0;width:'+width+'px;height:'+height+'px;overflow:visible;pointer-events:none}'
+    :'#hypit-scene{position:fixed;left:-99999px;top:0;width:'+width+'px;height:'+height+'px;overflow:hidden;pointer-events:none}';
   document.getElementById('hypit-program-style').textContent=
-    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}#hypit-scene{position:fixed;left:-99999px;top:0;width:'+width+'px;height:'+height+'px;overflow:hidden;pointer-events:none}';
+    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}'+sceneCss;
   const styles=document.head.querySelectorAll('style[data-hypit-style]');
   for(const element of styles)if(state.document.styles[element.dataset.hypitStyle]===undefined)element.remove();
   for(const [id,css] of Object.entries(state.document.styles)){
@@ -597,6 +703,7 @@ function installStyles(){
     if(!element){element=document.createElement('style');element.id='style-'+id;element.dataset.hypitStyle=id;document.head.append(element);}
     if(element.textContent!==css){element.textContent=css;if(css.includes('@font-face'))fontsDirty=true;}
   }
+  mountHtmlInCanvasScene();
 }
 installStyles();
 installTransforms();
@@ -605,6 +712,8 @@ function applyProgramUpdate(update){
     throw new Error('HTML Program update base does not match installed revision '+installedRevision+'.');
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
   clearCapturePrefetch();
+  unwrapDrawableTargets();
+  hicPaintEpoch+=1;
   const previousTransforms=state.document.transforms;
   const transforms={...previousTransforms,...update.transforms.upsert};
   for(const id of update.transforms.remove)delete transforms[id];
@@ -799,6 +908,7 @@ async function prepareFrameForCapture(frame,signal){
   if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
   signal.throwIfAborted();
   for(const entry of activeEntries)renderEntry(entry,frame);
+  hicPaintEpoch+=1;
   let videoPromise;
   if(prefetchedCapture&&prefetchedCapture.frame===frame){
     const hit=prefetchedCapture;
@@ -896,6 +1006,16 @@ window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
   getGpuInfo(){return getCompositor().getGpuInfo();},
+  getRendererInfo(){
+    try{
+      const comp=gpuDevice.getCurrentCompositor();
+      if(!comp)return undefined;
+      const info=comp.getGpuInfo?.();
+      const backend=info?.backend==='webgpu'?'webgpu':'webgl2';
+      const htmlRasterizer=info?.htmlRasterizer==='html-in-canvas'?'html-in-canvas':'svg-foreign-object';
+      return {backend,htmlRasterizer};
+    }catch{return undefined;}
+  },
   async ensureGpuReady(){
     gpuDevice.setMode('headless');
     if(sharedWebGpuState.status==='pending')await webgpuReadyPromise;

@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HtmlProgramMaterializer, type HtmlProgram } from "@hypit/picture-program";
+import { HtmlProgramMaterializer, htmlProgramDocument, type HtmlProgram, type HtmlProgramState } from "@hypit/picture-program";
 import { stageHtmlProgram } from "./stage.js";
 import { serveHtmlProgram } from "./server.js";
 import { createPreparedSourceFrames, localVideoSourceVersion } from "./source-frames.js";
@@ -19,6 +19,8 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
   let generation = 0;
   const materializer = new HtmlProgramMaterializer();
   let currentProgram = program;
+  let currentState: HtmlProgramState | undefined;
+  let documentDirty = false;
   let currentArtifactPaths = new Map<string, string>();
   let sourcesPromise: Promise<Awaited<ReturnType<typeof createPreparedSourceFrames>>> | undefined;
   let activeSources: Awaited<ReturnType<typeof createPreparedSourceFrames>> | undefined;
@@ -85,6 +87,8 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       })),
     });
     currentProgram = next;
+    currentState = files.state;
+    documentDirty = !initial;
     currentArtifactPaths = new Map(files.artifactPaths);
     if (sourceKey !== nextSourceKey) {
       const prevPromise = sourcesPromise;
@@ -134,6 +138,11 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       url: server.url,
       registerExportStream: server.registerExportStream,
       tierCSpawns: () => retiredTierCSpawns + (activeSources?.stats?.().spawns ?? 0),
+      syncDocument: async () => {
+        if (!documentDirty || currentState === undefined) return;
+        await writeFile(join(directory, "index.html"), htmlProgramDocument(currentState), "utf8");
+        documentDirty = false;
+      },
       update: (next: HtmlProgram) => prepare(next, false),
       close,
     };

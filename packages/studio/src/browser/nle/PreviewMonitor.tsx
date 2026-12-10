@@ -6,7 +6,7 @@ import {
   StepForward, Type, Undo2, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
+import type { NleStudioMediaEntry, NleStudioProgrammeRendererInfo } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { SourceWaveform } from "./SourceWaveform.js";
@@ -200,7 +200,7 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, rendererInfo, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -226,6 +226,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onTransport: (mode: ProgrammePlaybackMode) => void;
   readonly onPrerenderSegments?: () => void;
   readonly onClearSegmentCache?: () => void;
+  readonly rendererInfo?: NleStudioProgrammeRendererInfo | undefined;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
   readonly children: ReactNode;
@@ -390,6 +391,13 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
                     <span className="dropdown-item-label">{t("monitor.clearCache")}</span>
                   </Menu.Item>}
                 </Menu.Group>
+              </>}
+              {rendererInfo !== undefined && <>
+                <Menu.Separator className="dropdown-separator nle-monitor-menu-separator"/>
+                <div className="nle-monitor-menu-footer" aria-label={t("monitor.renderer")}>
+                  <span>{rendererInfo.backend === "webgpu" ? "WebGPU" : "WebGL2"}</span>
+                  <span>{rendererInfo.htmlRasterizer === "html-in-canvas" ? "HTML-in-Canvas" : t("monitor.renderer.svgFallback")}</span>
+                </div>
               </>}
             </Menu.Popup>
           </Menu.Positioner>

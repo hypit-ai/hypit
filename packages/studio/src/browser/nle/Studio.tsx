@@ -2227,6 +2227,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
           transport={previewTransport} onTransport={changePreviewTransport}
           onPrerenderSegments={programme.prerenderHeavySegments} onClearSegmentCache={programme.clearSegmentCache}
+          rendererInfo={programme.rendererInfo}
           progress={playbackProgress}
           {...(reviewing ? { review: {
             compositions: session.timeline.compositions.map(comp => ({

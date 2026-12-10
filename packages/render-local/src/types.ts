@@ -109,6 +109,8 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
     onProgress?: (progress: HtmlRenderProgress) => void,
   ) => ExportStreamHandle;
   readonly tierCSpawns?: () => number;
+  /** Flush the latest in-memory HtmlProgram state to `index.html` before opening sibling tabs. */
+  readonly syncDocument?: () => Promise<void>;
 };
 
 export type HtmlFrameCaptureWorker = {

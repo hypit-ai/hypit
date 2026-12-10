@@ -492,6 +492,8 @@ const de: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Vorrendern",
   "monitor.clearCache": "Cache leeren",
+  "monitor.renderer": "Renderer",
+  "monitor.renderer.svgFallback": "SVG-Fallback",
   "monitor.restorePreview": "Vorschau wiederherstellen",
   "monitor.expandPreview": "Vorschau vergrößern",
   "monitor.cannotPreview": "Medium kann nicht angezeigt werden: {title}",

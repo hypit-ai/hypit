@@ -211,6 +211,11 @@ export type ParentToProgrammeMessage =
       readonly internal?: boolean;
     };
 
+export type NleStudioProgrammeRendererInfo = {
+  readonly backend: "webgpu" | "webgl2";
+  readonly htmlRasterizer: "html-in-canvas" | "svg-foreign-object";
+};
+
 /** Strongly-typed status/telemetry messages sent from the sandboxed programme iframe to the Studio parent frame. */
 export type ProgrammeToParentMessage =
   | {
@@ -232,6 +237,12 @@ export type ProgrammeToParentMessage =
       readonly silent?: boolean;
       readonly gpuBusy?: boolean;
       readonly message?: string;
+    }
+  | {
+      readonly kind: "programme-renderer";
+      readonly generation: string;
+      readonly backend: "webgpu" | "webgl2";
+      readonly htmlRasterizer: "html-in-canvas" | "svg-foreign-object";
     }
   | {
       readonly kind: "programme-presented";

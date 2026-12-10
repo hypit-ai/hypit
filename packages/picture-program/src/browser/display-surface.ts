@@ -172,6 +172,10 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     next.id = old?.id || "hypit-presentation";
     next.width = old?.width || size.width;
     next.height = old?.height || size.height;
+    if (old?.getAttribute("content") === "drawable") {
+      next.setAttribute("content", "drawable");
+      while (old.firstChild) next.appendChild(old.firstChild);
+    }
     detachCanvas(old);
     if (old && old.parentNode) old.replaceWith(next);
     presentation = next;

@@ -1,7 +1,8 @@
 import { picturePreviewRates, type PicturePreviewRate } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { mediaSeconds, sourceBlock, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { readCheckerThemeColors, usePreviewThemeRevision } from "./preview-theme.js";
+import { mediaSeconds, previewImageSize, sourceBlock, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
 
 type FilmstripSize = { readonly width: number; readonly height: number };
 type FilmstripSamples = { readonly density: PicturePreviewRate; readonly blocks: readonly SourcePreviewBlock[] };
@@ -13,12 +14,22 @@ type PictureSample = {
 type TimedPictureSample = PictureSample & { readonly at: number };
 
 const checkerSize = 6;
+const maxCanvasWidth = 8192;
+const backingStep = 512;
+const backingShrinkThreshold = 1024;
 let checkerTile: { readonly base: string; readonly contrast: string; readonly canvas: HTMLCanvasElement } | undefined;
 
+function bucketCanvasWidth(current: number, needed: number, interacting: boolean): number {
+  if (needed <= 0) return 0;
+  if (needed >= maxCanvasWidth) return maxCanvasWidth;
+  if (current >= needed && current <= maxCanvasWidth) {
+    if (interacting || current - needed < backingShrinkThreshold) return current;
+  }
+  return Math.min(maxCanvasWidth, Math.ceil(needed / backingStep) * backingStep);
+}
+
 function transparencyPattern(context: CanvasRenderingContext2D, element: HTMLCanvasElement, scaleX: number, scaleY: number) {
-  const style = getComputedStyle(element);
-  const base = style.getPropertyValue("--nle-media-bg");
-  const contrast = style.getPropertyValue("--nle-alpha-checker");
+  const { base, contrast } = readCheckerThemeColors(element);
   if (checkerTile?.base !== base || checkerTile.contrast !== contrast) {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = checkerSize * 2;
@@ -41,12 +52,15 @@ function sampleAt(sources: readonly FilmstripSamples[], seconds: number): Pictur
     const block = sourceBlock(blocks, seconds);
     if (block === undefined) continue;
     if (block.image === undefined) return { block, density, tile: null };
-    const { atlas, positions } = block;
+    const { atlas, positions, tileBySeconds } = block;
     if (atlas === undefined) return { block, density, tile: 0 };
     const index = Math.max(0, Math.min((positions?.length ?? 1) - 1,
       Math.floor((seconds - block.start) * density + 1e-8)));
     const at = positions?.[index];
-    const tile = at === undefined ? undefined : atlas.samples.find(sample => mediaSeconds(sample.at) === mediaSeconds(at))?.tile;
+    const atSeconds = at === undefined ? undefined : mediaSeconds(at);
+    const tile = atSeconds === undefined ? undefined
+      : tileBySeconds !== undefined ? tileBySeconds.get(atSeconds)
+      : atlas.samples.find(sample => mediaSeconds(sample.at) === atSeconds)?.tile;
     return { block, density, tile: tile ?? null };
   }
 }
@@ -65,24 +79,35 @@ function availablePictures(sources: readonly FilmstripSamples[]): TimedPictureSa
         at: at === undefined ? (Number.isFinite(block.start) ? block.start : 0) : mediaSeconds(at) });
     }
   }
+  if (pictures.length > 1) pictures.sort((left, right) => left.at - right.at);
   return pictures;
 }
 
 function nearestPicture(pictures: readonly TimedPictureSample[], seconds: number): PictureSample | undefined {
-  let nearest: TimedPictureSample | undefined;
-  for (const picture of pictures) {
-    if (nearest === undefined || Math.abs(picture.at - seconds) < Math.abs(nearest.at - seconds)) nearest = picture;
+  const n = pictures.length;
+  if (n === 0) return undefined;
+  if (n === 1) return pictures[0];
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (pictures[mid]!.at < seconds) lo = mid + 1;
+    else hi = mid;
   }
-  return nearest;
+  const right = pictures[lo]!;
+  if (lo === 0) return right;
+  const left = pictures[lo - 1]!;
+  return Math.abs(left.at - seconds) <= Math.abs(right.at - seconds) ? left : right;
 }
 
-export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
-  active = true, firstPicture, timed = false, fit = "cover", backdrop: backdropMode = "checker", onPictureAspect, className, placeholder }: {
+export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
+  active = true, interacting = false, firstPicture, timed = false, fit = "cover", backdrop: backdropMode = "checker", onPictureAspect, className, placeholder }: {
   readonly source: PreviewSource;
   readonly sourceAt: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
   readonly tileRatio: number;
   readonly layout?: FilmstripSize;
   readonly active?: boolean;
+  readonly interacting?: boolean;
   readonly firstPicture?: "visible" | "nearby";
   readonly timed?: boolean;
   readonly fit?: "cover" | "contain";
@@ -92,12 +117,12 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
   readonly placeholder?: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const scratch = useRef<HTMLCanvasElement>(undefined);
   const retained = useRef<{ readonly identity: string; readonly samples: readonly FilmstripSamples[] }>(undefined);
   const sourceIdentity = source.target === undefined ? JSON.stringify([source.media, source.version ?? source.generation])
     : JSON.stringify(source.target);
   const [presented, setPresented] = useState(false);
   const hasPlaceholder = placeholder !== undefined;
+  const themeRev = usePreviewThemeRevision();
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
   const { width: spanWidth, height: spanHeight } = layout ?? measured;
   const observeSize = layout === undefined;
@@ -144,9 +169,10 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
     return picturePreviewRates.find(rate => step * rate >= 1) ?? picturePreviewRates.at(-1)!;
   }, [cells.length, sourceAt, spanWidth, timed, width]);
   const fineSelection = useMemo(() => density === 2 ? undefined : { ...selection, samplesPerSecond: density }, [density, selection]);
+  const allowFetch = !interacting;
   const coarse = useSourcePreview(source, selection, active,
-    firstPicture === "visible" ? "picture" : firstPicture === "nearby" ? "nearby-picture" : "detail");
-  const fine = useSourcePreview(source, fineSelection, active);
+    firstPicture === "visible" ? "picture" : firstPicture === "nearby" ? "nearby-picture" : "detail", allowFetch);
+  const fine = useSourcePreview(source, fineSelection, active, "detail", allowFetch);
   const positions = useMemo(() => cells.map(position => position === undefined ? undefined : mediaSeconds(position)), [cells]);
   const actualAspect = (fine.find(block => block.displayAspectRatio !== undefined)
     ?? coarse.find(block => block.displayAspectRatio !== undefined))?.displayAspectRatio;
@@ -154,21 +180,37 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
     if (actualAspect !== undefined) onPictureAspect?.(actualAspect);
   }, [actualAspect, onPictureAspect]);
 
+  const useBucket = !observeSize && spanWidth > 64;
+
   useLayoutEffect(() => {
     const element = canvas.current;
     if (!active || !element || spanWidth <= 0 || spanHeight <= 0 || width <= 0) return;
     const ratio = window.devicePixelRatio || 1;
-    const pixelWidth = Math.min(8192, Math.ceil(spanWidth * ratio));
+    const pixelWidth = Math.min(maxCanvasWidth, Math.ceil(spanWidth * ratio));
     const pixelHeight = Math.ceil(spanHeight * ratio);
-    const buffer = scratch.current ??= document.createElement("canvas");
-    if (buffer.width !== pixelWidth) buffer.width = pixelWidth;
-    if (buffer.height !== pixelHeight) buffer.height = pixelHeight;
-    const context = buffer.getContext("2d");
-    const output = element.getContext("2d");
-    if (context === null || output === null) return;
-    context.clearRect(0, 0, pixelWidth, pixelHeight);
-    context.imageSmoothingQuality = "high";
     const pixelScale = pixelWidth / spanWidth;
+    const allocWidth = useBucket ? bucketCanvasWidth(element.width, pixelWidth, interacting) : pixelWidth;
+    if (element.width !== allocWidth) element.width = allocWidth;
+    if (element.height !== pixelHeight) element.height = pixelHeight;
+    if (useBucket && allocWidth !== pixelWidth) {
+      const cssWidth = `${allocWidth / pixelScale}px`;
+      if (element.style.width !== cssWidth) element.style.width = cssWidth;
+      if (element.style.maxWidth !== "none") element.style.maxWidth = "none";
+    } else {
+      if (element.style.width) element.style.width = "";
+      if (element.style.maxWidth) element.style.maxWidth = "";
+    }
+    const context = element.getContext("2d");
+    if (context === null) return;
+    context.clearRect(0, 0, allocWidth, pixelHeight);
+    context.imageSmoothingQuality = interacting ? "low" : "high";
+    const clipped = allocWidth > pixelWidth;
+    if (clipped) {
+      context.save();
+      context.beginPath();
+      context.rect(0, 0, pixelWidth, pixelHeight);
+      context.clip();
+    }
     const backdrop = backdropMode === "checker" ? transparencyPattern(context, element, pixelScale, pixelHeight / spanHeight) : null;
     if (backdrop !== null) context.fillStyle = backdrop;
     const aspect = width / spanHeight;
@@ -193,8 +235,9 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
       if (right <= left) continue;
       painted = true;
       const columns = atlas?.columns ?? 1;
-      const sourceWidth = atlas?.tileWidth ?? image.naturalWidth;
-      const sourceHeight = atlas?.tileHeight ?? image.naturalHeight;
+      const natural = atlas === undefined ? previewImageSize(image) : undefined;
+      const sourceWidth = atlas?.tileWidth ?? natural!.width;
+      const sourceHeight = atlas?.tileHeight ?? natural!.height;
       if (backdrop !== null) context.fillRect(left, 0, right - left, pixelHeight);
       if (fit === "contain") {
         const pad = Math.round(2 * pixelScale);
@@ -222,14 +265,11 @@ export function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
           left, 0, right - left, pixelHeight);
       }
     }
-    if (element.width !== pixelWidth) element.width = pixelWidth;
-    if (element.height !== pixelHeight) element.height = pixelHeight;
-    output.clearRect(0, 0, pixelWidth, pixelHeight);
-    output.drawImage(buffer, 0, 0);
+    if (clipped) context.restore();
     if (used.size > 0) retained.current = { identity: sourceIdentity,
       samples: [...used].sort(([left], [right]) => right - left).map(([density, blocks]) => ({ density, blocks: [...blocks] })) };
     if (hasPlaceholder) setPresented(painted);
-  }, [active, backdropMode, coarse, density, fine, fit, hasPlaceholder, positions, sourceIdentity, spanWidth, spanHeight, width]);
+  }, [active, backdropMode, coarse, density, fine, fit, hasPlaceholder, interacting, positions, sourceIdentity, spanWidth, spanHeight, themeRev, useBucket, width]);
 
   return <><canvas ref={canvas} className={className} aria-hidden="true"/>{!presented && placeholder}</>;
-}
+});

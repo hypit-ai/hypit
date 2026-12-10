@@ -492,6 +492,8 @@ const zhTW: NleMessages = {
   "monitor.cache": "快取",
   "monitor.prerender": "預算繪",
   "monitor.clearCache": "清除快取",
+  "monitor.renderer": "算繪引擎",
+  "monitor.renderer.svgFallback": "SVG 回退",
   "monitor.restorePreview": "恢復預覽",
   "monitor.expandPreview": "放大預覽",
   "monitor.cannotPreview": "無法預覽素材：{title}",

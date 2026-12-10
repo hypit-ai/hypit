@@ -464,6 +464,11 @@ export const hypitPackage = {
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "utime-ramp" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-counter" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-checkpoint" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-dashboard-card" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-sparse-noop-card" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-vector-badge" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-canvas-field" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-static-slide" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           animBadgeDef,
         ],
       },
@@ -584,6 +589,118 @@ export const hypitPackage = {
                       ctx.fillRect(0, 10, w, canvas.height - 20);
                     },
                   };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "mg-dashboard-card",
+          prepare(params) {
+            const ch = Number(params?.channelIndex ?? 0);
+            return {
+              region: { x: 0, y: 0, width: 580, height: 300 },
+              visual: {
+                html: '<div class="mg-card"><div class="mg-hdr"><span class="mg-tag">CH ' + (ch + 1) + '</span><span class="mg-val">0.00</span></div><div class="mg-track"><div class="mg-bar"></div></div><svg viewBox="0 0 520 140" width="520" height="140"><polyline class="mg-wave" fill="none" stroke="#38bdf8" stroke-width="4" points="0,70 520,70"/></svg></div>',
+                css: ':scope .mg-card{width:100%;height:100%;padding:20px;border-radius:16px;background:linear-gradient(135deg,#0f172a,#1e293b);border:2px solid #334155;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;gap:14px;box-sizing:border-box}:scope .mg-hdr{display:flex;justify-content:space-between;align-items:center;font-size:24px;font-weight:700}:scope .mg-tag{background:#0284c7;padding:4px 12px;border-radius:8px}:scope .mg-track{width:100%;height:18px;background:#334155;border-radius:9px;overflow:hidden}:scope .mg-bar{height:100%;background:linear-gradient(90deg,#38bdf8,#818cf8);border-radius:9px}',
+                data: { ch },
+                setup: \`const valEl = root.querySelector('.mg-val');
+                  const barEl = root.querySelector('.mg-bar');
+                  const waveEl = root.querySelector('.mg-wave');
+                  return (time) => {
+                    const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                    valEl.textContent = (t * 120 + data.ch * 17.5).toFixed(2) + ' Hz';
+                    barEl.style.width = ((Math.sin(t * 3 + data.ch) * 0.4 + 0.5) * 100).toFixed(1) + '%';
+                    let pts = '';
+                    for (let i = 0; i <= 26; i++) {
+                      const px = i * 20;
+                      const py = 70 + Math.sin(i * 0.45 + t * 6 + data.ch) * 52;
+                      pts += px + ',' + py.toFixed(1) + ' ';
+                    }
+                    waveEl.setAttribute('points', pts.trim());
+                  };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "mg-sparse-noop-card",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 640, height: 220 },
+              visual: {
+                html: '<div class="sp-wrap"><div class="sp-pill">PHASE 0</div><div class="sp-title">STATIC CONTENT</div></div>',
+                css: ':scope .sp-wrap{width:100%;height:100%;padding:24px;border-radius:18px;background:#1e293b;border:3px solid #38bdf8;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;justify-content:center;gap:12px;box-sizing:border-box}:scope.p1 .sp-wrap{background:#14532d;border-color:#4ade80}:scope.p2 .sp-wrap{background:#7c2d12;border-color:#fb923c}:scope.p3 .sp-wrap{background:#3b0764;border-color:#c084fc}:scope.p4 .sp-wrap{background:#172554;border-color:#60a5fa}:scope.p5 .sp-wrap{background:#701a75;border-color:#f472b6}:scope .sp-pill{font-size:20px;font-weight:700;color:#e2e8f0}:scope .sp-title{font-size:38px;font-weight:800}',
+                setup: \`const pillEl = root.querySelector('.sp-pill');
+                  const titleEl = root.querySelector('.sp-title');
+                  return (time) => {
+                    const sec = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                    const phase = Math.min(5, Math.floor(sec * 2 + 1e-6));
+                    // Intentionally re-assign identical values on every frame to exercise MutationObserver no-op filtering.
+                    root.className = 'p' + phase;
+                    pillEl.textContent = 'PHASE ' + phase;
+                    titleEl.textContent = 'SPARSE STEP #' + (phase + 1);
+                    titleEl.style.letterSpacing = '1px';
+                  };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "mg-vector-badge",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 240, height: 90 },
+              visual: {
+                html: '<div class="vb"><div class="vb-bars"><span></span><span></span><span></span></div><div class="vb-txt">HYPIT 3.5X</div><svg viewBox="0 0 60 60" width="52" height="52"><circle cx="30" cy="30" r="22" fill="none" stroke="#38bdf8" stroke-width="2"/><circle cx="30" cy="30" r="10" fill="#ffffff"/></svg></div>',
+                css: ':scope .vb{width:100%;height:100%;padding:12px 16px;border-radius:10px;background:#0f172a;border:2px solid #ffffff;color:#ffffff;font-family:sans-serif;display:flex;align-items:center;justify-content:space-between;box-sizing:border-box}:scope .vb-bars{display:flex;gap:4px;height:44px}:scope .vb-bars span{width:4px;height:100%;background:#ffffff;display:block}:scope .vb-txt{font-size:18px;font-weight:800;letter-spacing:0.5px}',
+              },
+            };
+          },
+        },
+        {
+          symbol: "mg-canvas-field",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 1280, height: 720 },
+              visual: {
+                kind: "canvas",
+                temporal: { mode: "pure" },
+                setup: \`const ctx = canvas.getContext('2d');
+                  return (time) => {
+                    const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                    const w = canvas.width, h = canvas.height;
+                    ctx.fillStyle = '#070b14';
+                    ctx.fillRect(0, 0, w, h);
+                    ctx.lineWidth = Math.max(2, w / 320);
+                    for (let band = 0; band < 4; band++) {
+                      ctx.beginPath();
+                      ctx.strokeStyle = ['#38bdf8', '#a78bfa', '#34d399', '#f472b6'][band];
+                      for (let i = 0; i <= 48; i++) {
+                        const x = (i / 48) * w;
+                        const y = h * (0.25 + band * 0.16) + Math.sin(i * 0.35 + t * 5 + band * 1.1) * (h * 0.08);
+                        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                      }
+                      ctx.stroke();
+                    }
+                    ctx.fillStyle = '#f8fafc';
+                    for (let p = 0; p < 24; p++) {
+                      const px = ((p * 97 + t * 180) % w + w) % w;
+                      const py = h * 0.5 + Math.cos(p * 0.8 + t * 3) * (h * 0.36);
+                      ctx.fillRect(px, py, Math.max(4, w / 160), Math.max(4, w / 160));
+                    }
+                  };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "mg-static-slide",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 960, height: 240 },
+              visual: {
+                html: '<div class="st-slide">WORK-STEALING TAIL SLIDE</div>',
+                css: ':scope .st-slide{width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#1e293b;border:3px solid #64748b;border-radius:20px;color:#f8fafc;font-family:sans-serif;font-size:46px;font-weight:800;box-sizing:border-box}',
               },
             };
           },
@@ -3275,6 +3392,363 @@ export const hypitPackage = {
         htmlRast: 0,
         staticReuse: res25.execution.timings?.staticReuseFrames ?? 0,
         minYavg: stats25.minYavg, maxYdif: stats25.maxYdif,
+      });
+    }
+
+    // Helper for extracting raw RGB24 of a specific video frame for MG pixel assertions
+    const extractFrameRgb24 = async (mp4Path, frameIndex) => {
+      const { stdout } = await execFileAsync("ffmpeg", [
+        "-hide_banner", "-loglevel", "error",
+        "-i", mp4Path,
+        "-vf", `select=eq(n\\,${frameIndex})`,
+        "-vframes", "1",
+        "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "pipe:1",
+      ], { encoding: "buffer", maxBuffer: 32 * 1024 * 1024, timeout: 30_000 });
+      return stdout;
+    };
+    const computeRgbPsnr = (a, b) => {
+      assert(a.length === b.length && a.length > 0, `RGB buffer length mismatch (${a.length} vs ${b.length})`);
+      let mse = 0;
+      for (let i = 0; i < a.length; i += 1) {
+        const d = a[i] - b[i];
+        mse += d * d;
+      }
+      mse /= a.length;
+      return mse === 0 ? 99.99 : Number((10 * Math.log10((255 * 255) / mse)).toFixed(2));
+    };
+
+    // Case 26a: Multi-leaf dynamic SVG/DOM MG dashboard (4 concurrent dynamic html-leaf cards updating every frame)
+    {
+      const t0 = performance.now();
+      const placements = [
+        { x: 40, y: 40 },
+        { x: 660, y: 40 },
+        { x: 40, y: 380 },
+        { x: 660, y: 380 },
+      ];
+      const base = createNleProject({ id: "case-26a-mg-dashboard", name: "26a-mg-multi-leaf-dashboard", canvas: { width: 1280, height: 720 } });
+      const proj = {
+        ...base,
+        compositions: [{
+          ...base.compositions[0],
+          canvas: { width: 1280, height: 720 },
+          tracks: placements.map((pos, idx) => ({
+            id: `mg-ch-${idx}`, kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: `card-${idx}`, kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "mg-dashboard-card" },
+              start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+              parameters: { channelIndex: idx },
+              picture: { layout: { x: pos.x, y: pos.y, width: 580, height: 300, fit: "contain" } },
+            }],
+          })),
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj), "utf8");
+      const h = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26a-mg-multi-leaf-dashboard.mp4",
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#090d16", quality: "standard" } },
+      });
+      const res = await awaitDelivery(h, "26a-mg-multi-leaf-dashboard");
+      const probe = await probeMedia(res.resource.address);
+      assert(Number(probe.video?.nb_read_frames) === 60, `26a-mg-multi-leaf-dashboard: expected 60 frames, got ${probe.video?.nb_read_frames}`);
+      const rasts = res.execution.timings?.htmlLeafRasterizations ?? 0;
+      assert(rasts === 240, `26a-mg-multi-leaf-dashboard: expected 240 htmlRast (4 cards x 60f), got ${rasts}`);
+      const stats = await probeSignalStats(res.resource.address);
+      assert(stats.frameCount === 60 && stats.maxYdif > 0.3, `26a-mg-multi-leaf-dashboard: expected animated output, got ${JSON.stringify(stats)}`);
+      const wallMs = Math.round(performance.now() - t0);
+      console.log(`  PASS 26a-mg-multi-leaf-dashboard | 60f x 4 dynamic SVG/HTML leaves | htmlRast=${rasts} | rnd=${res.execution.timings?.renderMs ?? 0}ms | ${res.execution.throughputFps} fps | ${(wallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26a-mg-multi-leaf-dashboard",
+        frames: 60, wallMs, fps: res.execution.throughputFps ?? 0,
+        capture: res.execution.capture, encoder: res.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: res.execution.timings?.decodeMs ?? 0,
+        renderMs: res.execution.timings?.renderMs ?? 0,
+        encodeMs: res.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: rasts, staticReuse: res.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats.minYavg, maxYdif: stats.maxYdif,
+      });
+    }
+
+    // Case 26b: Sparse mutations + every-frame no-op DOM writes (verifies MutationObserver oldValue filtering)
+    {
+      const t0 = performance.now();
+      const base = createNleProject({ id: "case-26b-mg-sparse", name: "26b-mg-sparse-noop-mutations", canvas: { width: 1280, height: 720 } });
+      const proj = {
+        ...base,
+        compositions: [{
+          ...base.compositions[0],
+          canvas: { width: 1280, height: 720 },
+          tracks: [{
+            id: "mg-sparse", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "sparse-card", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "mg-sparse-noop-card" },
+              start: sec(0), duration: sec(3), enabled: true, sourceTime: linearMap(3, 1),
+              parameters: {},
+              picture: { layout: { x: 320, y: 250, width: 640, height: 220, fit: "contain" } },
+            }],
+          }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj), "utf8");
+      const h = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26b-mg-sparse-noop-mutations.mp4",
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#090d16", quality: "standard" } },
+      });
+      const res = await awaitDelivery(h, "26b-mg-sparse-noop-mutations");
+      const probe = await probeMedia(res.resource.address);
+      assert(Number(probe.video?.nb_read_frames) === 90, `26b-mg-sparse-noop-mutations: expected 90 frames, got ${probe.video?.nb_read_frames}`);
+      const rasts = res.execution.timings?.htmlLeafRasterizations ?? 0;
+      assert(rasts >= 6 && rasts <= 8, `26b-mg-sparse-noop-mutations: expected 6..8 htmlRast (no-op writes must hit cache), got ${rasts}`);
+      const f5 = await extractFrameRgb24(res.resource.address, 5);
+      const f35 = await extractFrameRgb24(res.resource.address, 35);
+      const f75 = await extractFrameRgb24(res.resource.address, 75);
+      const psnrEarlyMid = computeRgbPsnr(f5, f35);
+      const psnrMidLate = computeRgbPsnr(f35, f75);
+      assert(psnrEarlyMid < 32 && psnrMidLate < 32,
+        `26b-mg-sparse-noop-mutations: expected visible phase transitions (psnr=${psnrEarlyMid}/${psnrMidLate} dB)`);
+      const wallMs = Math.round(performance.now() - t0);
+      console.log(`  PASS 26b-mg-sparse-noop-mutations | 90f (6 phases + 84 no-op frames) | htmlRast=${rasts} | rnd=${res.execution.timings?.renderMs ?? 0}ms | ${(wallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26b-mg-sparse-noop-mutations",
+        frames: 90, wallMs, fps: res.execution.throughputFps ?? 0,
+        capture: res.execution.capture, encoder: res.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: res.execution.timings?.decodeMs ?? 0,
+        renderMs: res.execution.timings?.renderMs ?? 0,
+        encodeMs: res.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: rasts, staticReuse: res.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 26c: High-zoom vector MG supersampling (1.0x -> 3.5x scale ramp verifies crisp edges, zero 1x blur)
+    {
+      const t0 = performance.now();
+      const base = createNleProject({ id: "case-26c-mg-zoom", name: "26c-mg-zoom-supersample", canvas: { width: 1280, height: 720 } });
+      const proj = {
+        ...base,
+        compositions: [{
+          ...base.compositions[0],
+          canvas: { width: 1280, height: 720 },
+          tracks: [{
+            id: "mg-zoom", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "zoom-badge", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "mg-vector-badge" },
+              start: sec(0), duration: sec(3, 2), enabled: true, sourceTime: linearMap(3, 2),
+              parameters: {},
+              picture: {
+                layout: { x: 520, y: 315, width: 240, height: 90, anchorX: 0.5, anchorY: 0.5, fit: "contain" },
+                animations: {
+                  scale: {
+                    type: "vec2",
+                    keyframes: [
+                      { at: sec(0), value: [1.0, 1.0], easing: "linear" },
+                      { edge: "end", at: sec(0), value: [3.5, 3.5] },
+                    ],
+                  },
+                },
+              },
+            }],
+          }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj), "utf8");
+      const h = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26c-mg-zoom-supersample.mp4",
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#090d16", quality: "high" } },
+      });
+      const res = await awaitDelivery(h, "26c-mg-zoom-supersample");
+      const probe = await probeMedia(res.resource.address);
+      assert(Number(probe.video?.nb_read_frames) === 45, `26c-mg-zoom-supersample: expected 45 frames, got ${probe.video?.nb_read_frames}`);
+      // Measure peak horizontal edge sharpness on the zoomed vertical white bars at frame 42 (~3.3x scale).
+      const f42 = await extractFrameRgb24(res.resource.address, 42);
+      let maxHorizGrad = 0;
+      for (let y = 260; y < 460; y += 2) {
+        for (let x = 220; x < 480; x += 1) {
+          const i0 = (y * 1280 + x) * 3;
+          const i1 = (y * 1280 + x + 1) * 3;
+          const g = Math.abs(f42[i1] - f42[i0]);
+          if (g > maxHorizGrad) maxHorizGrad = g;
+        }
+      }
+      // Crisp supersampled edge transitions from ~15 to ~250 in 1-2px (grad >= 170); blurry 1x upscale stays <= ~110.
+      assert(maxHorizGrad >= 165,
+        `26c-mg-zoom-supersample: zoomed 3.3x badge edge too soft (maxHorizGrad=${maxHorizGrad} < 165, likely upscaled 1x texture)`);
+      const wallMs = Math.round(performance.now() - t0);
+      console.log(`  PASS 26c-mg-zoom-supersample | 45f (1.0x->3.5x) | maxEdgeGrad=${maxHorizGrad} | htmlRast=${res.execution.timings?.htmlLeafRasterizations ?? 0} | ${(wallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26c-mg-zoom-supersample",
+        frames: 45, wallMs, fps: res.execution.throughputFps ?? 0,
+        capture: res.execution.capture, encoder: res.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: res.execution.timings?.decodeMs ?? 0,
+        renderMs: res.execution.timings?.renderMs ?? 0,
+        encodeMs: res.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 26d: Full-screen native canvas-leaf field + 2 dynamic HTML HUD overlays
+    {
+      const t0 = performance.now();
+      const base = createNleProject({ id: "case-26d-mg-canvas-hud", name: "26d-mg-canvas-plus-hud", canvas: { width: 1280, height: 720 } });
+      const proj = {
+        ...base,
+        compositions: [{
+          ...base.compositions[0],
+          canvas: { width: 1280, height: 720 },
+          tracks: [
+            {
+              id: "mg-bg-canvas", kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: "bg-field", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-canvas-field" },
+                start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+                parameters: {},
+                picture: { layout: { x: 0, y: 0, width: 1280, height: 720, fit: "fill" } },
+              }],
+            },
+            {
+              id: "mg-hud-0", kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: "hud-0", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+                parameters: { channelIndex: 0 },
+                picture: { layout: { x: 40, y: 40, width: 420, height: 220, fit: "contain" }, opacity: 0.92 },
+              }],
+            },
+            {
+              id: "mg-hud-1", kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: "hud-1", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+                parameters: { channelIndex: 1 },
+                picture: { layout: { x: 820, y: 460, width: 420, height: 220, fit: "contain" }, opacity: 0.92 },
+              }],
+            },
+          ],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj), "utf8");
+      const h = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26d-mg-canvas-plus-hud.mp4",
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#070b14", quality: "standard" } },
+      });
+      const res = await awaitDelivery(h, "26d-mg-canvas-plus-hud");
+      const probe = await probeMedia(res.resource.address);
+      assert(Number(probe.video?.nb_read_frames) === 60, `26d-mg-canvas-plus-hud: expected 60 frames, got ${probe.video?.nb_read_frames}`);
+      const rasts = res.execution.timings?.htmlLeafRasterizations ?? 0;
+      assert(rasts === 120, `26d-mg-canvas-plus-hud: expected 120 htmlRast (2 HUD leaves x 60f, native canvas=0), got ${rasts}`);
+      const stats = await probeSignalStats(res.resource.address);
+      assert(stats.frameCount === 60 && stats.maxYdif > 0.3, `26d-mg-canvas-plus-hud: expected animated canvas+HUD, got ${JSON.stringify(stats)}`);
+      const wallMs = Math.round(performance.now() - t0);
+      console.log(`  PASS 26d-mg-canvas-plus-hud | 60f (1080p-style canvas-leaf + 2 HTML HUDs) | htmlRast=${rasts} | rnd=${res.execution.timings?.renderMs ?? 0}ms | ${res.execution.throughputFps} fps | ${(wallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26d-mg-canvas-plus-hud",
+        frames: 60, wallMs, fps: res.execution.throughputFps ?? 0,
+        capture: res.execution.capture, encoder: res.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: res.execution.timings?.decodeMs ?? 0,
+        renderMs: res.execution.timings?.renderMs ?? 0,
+        encodeMs: res.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: rasts, staticReuse: res.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats.minYavg, maxYdif: stats.maxYdif,
+      });
+    }
+
+    // Case 26e: Uneven heavy-MG + light-tail work-stealing timeline (240f: 0..120f heavy 4-leaf MG, 120..240f light static slide)
+    {
+      const t0 = performance.now();
+      const placements = [
+        { x: 40, y: 40 },
+        { x: 660, y: 40 },
+        { x: 40, y: 380 },
+        { x: 660, y: 380 },
+      ];
+      const base = createNleProject({ id: "case-26e-mg-worksteal", name: "26e-mg-uneven-workstealing", canvas: { width: 1280, height: 720 } });
+      const proj = {
+        ...base,
+        compositions: [{
+          ...base.compositions[0],
+          canvas: { width: 1280, height: 720 },
+          tracks: [
+            ...placements.map((pos, idx) => ({
+              id: `ws-ch-${idx}`, kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: `ws-card-${idx}`, kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                start: sec(0), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+                parameters: { channelIndex: idx },
+                picture: { layout: { x: pos.x, y: pos.y, width: 580, height: 300, fit: "contain" } },
+              }],
+            })),
+            {
+              id: "ws-tail", kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: "ws-slide", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-static-slide" },
+                start: sec(4), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+                parameters: {},
+                picture: { layout: { x: 160, y: 240, width: 960, height: 240, fit: "contain" } },
+              }],
+            },
+          ],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj), "utf8");
+      const h = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26e-mg-uneven-workstealing.mp4",
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#090d16", quality: "standard" } },
+      });
+      const res = await awaitDelivery(h, "26e-mg-uneven-workstealing");
+      const probe = await probeMedia(res.resource.address);
+      assert(Number(probe.video?.nb_read_frames) === 240, `26e-mg-uneven-workstealing: expected 240 frames, got ${probe.video?.nb_read_frames}`);
+      const rasts = res.execution.timings?.htmlLeafRasterizations ?? 0;
+      const workersUsed = res.execution.timings?.parallelWorkers ?? 1;
+      // 4 cards x 120f = 480 + 1..2 static slide rasterizations (up to 1 per worker lane that touches tail)
+      assert(rasts >= 481 && rasts <= 484, `26e-mg-uneven-workstealing: expected 481..484 htmlRast (verifies sibling syncDocument), got ${rasts}`);
+      // Verify frames in owned heavy chunk (f15), potentially stolen heavy chunk (f95), and light tail (f180) are all non-black and distinct.
+      const f15 = await extractFrameRgb24(res.resource.address, 15);
+      const f95 = await extractFrameRgb24(res.resource.address, 95);
+      const f180 = await extractFrameRgb24(res.resource.address, 180);
+      assert(computeRgbPsnr(f15, f95) < 35 && computeRgbPsnr(f95, f180) < 25,
+        `26e-mg-uneven-workstealing: expected distinct animated heavy chunks and static tail slide`);
+      const wallMs = Math.round(performance.now() - t0);
+      console.log(`  PASS 26e-mg-uneven-workstealing | 240f (4s heavy MG + 4s static) | workers=${workersUsed} | htmlRast=${rasts} | ${res.execution.throughputFps} fps | ${(wallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26e-mg-uneven-workstealing",
+        frames: 240, wallMs, fps: res.execution.throughputFps ?? 0,
+        capture: res.execution.capture, encoder: `webcodecs(${workersUsed}w)`,
+        decMode: "-", decodeMs: res.execution.timings?.decodeMs ?? 0,
+        renderMs: res.execution.timings?.renderMs ?? 0,
+        encodeMs: res.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: rasts, staticReuse: res.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
       });
     }
 

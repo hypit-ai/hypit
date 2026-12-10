@@ -1,19 +1,19 @@
-import { useMemo, type CSSProperties, type PointerEvent } from "react";
+import { memo, useMemo, type CSSProperties, type PointerEvent } from "react";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { timecode } from "./timecode.js";
 
 const frameIntervals = [1, 2, 5, 10, 15];
 const secondIntervals = [1, 2, 5, 10, 30, 60, 120, 300, 600];
 
-function TimelineRulerFrame({ playheadClock, pixels }: {
+const TimelineRulerFrame = memo(function TimelineRulerFrame({ playheadClock, pixels }: {
   readonly playheadClock: PlayheadClock;
   readonly pixels: number;
 }) {
   const frame = usePlayheadFrame(playheadClock);
   return <i className={`nle-ruler-frame${pixels >= 8 ? " visible" : ""}`} style={{ left: frame * pixels, width: pixels }}/>;
-}
+});
 
-export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pixels, fps, playheadClock, onSeek }: {
+export const TimelineRuler = memo(function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pixels, fps, playheadClock, onSeek }: {
   readonly viewportLeft: number;
   readonly width: number;
   readonly viewportWidth: number;
@@ -52,4 +52,4 @@ export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pi
       <TimelineRulerFrame playheadClock={playheadClock} pixels={pixels}/>
     </div>
   </div>;
-}
+});

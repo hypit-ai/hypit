@@ -69,6 +69,7 @@ type SourceHandle = {
   lastFedDecodeIndex: number;
   needsKey: boolean;
   eofFlushed: boolean;
+  eofFlushPromise: Promise<void> | null;
   decoderError: unknown;
   serial: Promise<void>;
   /** Closed-loop AIMD in-flight surface window (unconsumed ring frames + decodeQueueSize). */
@@ -77,6 +78,8 @@ type SourceHandle = {
   minKeepPtsUs: number;
   /** Earliest PTS that may still be emitted or present in the ring without a decoder reset. */
   minRetainedPtsUs: number;
+  /** Highest presentation timestamp already emitted by the current decoder instance. */
+  maxEmittedPtsUs: number;
   /** EWMA of inter-output decode duration (ms) for adaptive stall detection. */
   ewmaDecodeMs: number;
   lastOutputAt: number;
@@ -1018,6 +1021,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   function putRingFrame(handle: SourceHandle, frame: VideoFrame, ringLimit: number): void {
     const ptsUs = frame.timestamp;
     if (ptsUs < handle.minKeepPtsUs) {
+      if (ptsUs + 1 > handle.minRetainedPtsUs) {
+        handle.minRetainedPtsUs = ptsUs + 1;
+      }
       try { frame.close(); } catch { /* ignore */ }
       return;
     }
@@ -1081,9 +1087,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     handle.lastFedDecodeIndex = -1;
     handle.needsKey = true;
     handle.eofFlushed = false;
+    handle.eofFlushPromise = null;
     handle.decoderError = null;
     handle.minKeepPtsUs = -Infinity;
     handle.minRetainedPtsUs = -Infinity;
+    handle.maxEmittedPtsUs = -Infinity;
     handle.lastOutputAt = 0;
   }
 
@@ -1130,6 +1138,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             : dt;
         }
         handle.lastOutputAt = now;
+        if (frame.timestamp > handle.maxEmittedPtsUs) {
+          handle.maxEmittedPtsUs = frame.timestamp;
+        }
 
         let matched = false;
         for (const waiter of [...handle.waiters]) {
@@ -1147,6 +1158,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             }
           }
         } else {
+          if (frame.timestamp + 1 > handle.minRetainedPtsUs) {
+            handle.minRetainedPtsUs = frame.timestamp + 1;
+          }
           try { frame.close(); } catch { /* ignore */ }
         }
         recordInFlight(handle);
@@ -1170,8 +1184,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     handle.lastFedDecodeIndex = -1;
     handle.needsKey = true;
     handle.eofFlushed = false;
+    handle.eofFlushPromise = null;
     handle.minKeepPtsUs = -Infinity;
     handle.minRetainedPtsUs = -Infinity;
+    handle.maxEmittedPtsUs = -Infinity;
     handle.lastOutputAt = 0;
     activeDecoders.add(handle);
     evictIdleDecoders(handle);
@@ -1286,15 +1302,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return out;
   }
 
-  function triggerEofFlush(handle: SourceHandle, dec: VideoDecoder): void {
-    if (handle.eofFlushed || dec.state !== "configured") return;
+  function triggerEofFlush(handle: SourceHandle, dec: VideoDecoder): Promise<void> {
+    if (handle.eofFlushPromise) return handle.eofFlushPromise;
+    if (handle.eofFlushed || dec.state !== "configured") return Promise.resolve();
     handle.eofFlushed = true;
-    void dec.flush().catch(() => undefined).finally(() => {
+    const p = dec.flush().catch(() => undefined).finally(() => {
       if (handle.decoder === dec && handle.eofFlushed) {
         handle.needsKey = true;
         notifyProgress(handle);
       }
     });
+    handle.eofFlushPromise = p;
+    return p;
   }
 
   function feedSyncTopUp(handle: SourceHandle, track: WebCodecsParsedTrack): void {
@@ -1396,7 +1415,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const inCurrentGopOrAhead = targetDecodeIndex > handle.lastFedDecodeIndex
       && (targetDecodeIndex <= handle.lastFedDecodeIndex + 96 || target.keyIndex <= handle.lastFedDecodeIndex + 1);
     const stillInReorderPipeline = targetDecodeIndex <= handle.lastFedDecodeIndex
-      && target.ptsUs + toleranceUs >= handle.minRetainedPtsUs;
+      && target.ptsUs + toleranceUs >= handle.minRetainedPtsUs
+      && target.ptsUs + toleranceUs >= handle.maxEmittedPtsUs;
     const canContinue = !handle.needsKey
       && handle.streamStartIndex >= 0
       && targetDecodeIndex >= handle.streamStartIndex
@@ -1420,7 +1440,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       handle.lastFedDecodeIndex = target.keyIndex - 1;
       handle.needsKey = false;
       handle.eofFlushed = false;
+      handle.eofFlushPromise = null;
       handle.minRetainedPtsUs = -Infinity;
+      handle.maxEmittedPtsUs = -Infinity;
       handle.minKeepPtsUs = mode === "sequential" ? target.ptsUs - toleranceUs : -Infinity;
     }
 
@@ -1495,11 +1517,24 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const requestFlush = (isEof: boolean) => {
       if (flushed || done || activeDec.state !== "configured") return;
       flushed = true;
+      const onFlushDone = () => {
+        if (done || !waiter || !handle.waiters.has(waiter)) return;
+        const late = findInRing(handle, target.ptsUs, toleranceUs);
+        if (late) {
+          handle.waiters.delete(waiter);
+          waiter.resolve(late);
+          return;
+        }
+        handle.waiters.delete(waiter);
+        const err = new Error(`WebCodecs decoder flushed without emitting pts ${target.ptsUs}us.`);
+        err.name = "WebCodecsDecoderMissError";
+        waiter.reject(err);
+      };
       if (isEof) {
-        triggerEofFlush(handle, activeDec);
+        void triggerEofFlush(handle, activeDec).finally(onFlushDone);
       } else {
         handle.needsKey = true;
-        void activeDec.flush().catch(() => undefined);
+        void activeDec.flush().catch(() => undefined).finally(onFlushDone);
       }
     };
 
@@ -1540,25 +1575,30 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             }
             // In scrub mode, trim past frames if total pinned surfaces reach the window budget
             // so hardware surface count stays bounded without blocking forward decoding.
-            if (handle.ring.size + activeDec.decodeQueueSize >= handle.windowSize && futureRingCount < handle.ring.size) {
+            while (handle.ring.size + activeDec.decodeQueueSize >= handle.windowSize && futureRingCount < handle.ring.size) {
               let oldestPast: number | undefined;
               for (const pts of handle.ring.keys()) {
                 if (pts < target.ptsUs - toleranceUs && (oldestPast === undefined || pts < oldestPast)) {
                   oldestPast = pts;
                 }
               }
-              if (oldestPast !== undefined) {
-                const victim = handle.ring.get(oldestPast);
-                handle.ring.delete(oldestPast);
-                if (victim) {
-                  try { victim.frame.close(); } catch { /* ignore */ }
-                }
+              if (oldestPast === undefined) break;
+              const victim = handle.ring.get(oldestPast);
+              handle.ring.delete(oldestPast);
+              if (victim) {
+                try { victim.frame.close(); } catch { /* ignore */ }
+              }
+              if (oldestPast + 1 > handle.minRetainedPtsUs) {
+                handle.minRetainedPtsUs = oldestPast + 1;
               }
             }
             const starvingForTarget = futureRingCount === 0;
-            const room = starvingForTarget
+            const rawRoom = starvingForTarget
               ? handle.windowSize - activeDec.decodeQueueSize
               : handle.windowSize - (futureRingCount + activeDec.decodeQueueSize);
+            // If the decoder is completely idle (decodeQueueSize === 0) and we still haven't seen the target,
+            // feed at least 1 more sample (up to MAX_INTERNAL_PIPELINE_AHEAD -> flush) instead of deadlocking.
+            const room = rawRoom <= 0 && activeDec.decodeQueueSize === 0 ? 1 : rawRoom;
             if (room <= 0) break;
 
             const nextStart = handle.lastFedDecodeIndex + 1;
@@ -1663,11 +1703,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       lastFedDecodeIndex: -1,
       needsKey: true,
       eofFlushed: false,
+      eofFlushPromise: null,
       decoderError: null,
       serial: Promise.resolve(),
       windowSize: 0,
       minKeepPtsUs: -Infinity,
       minRetainedPtsUs: -Infinity,
+      maxEmittedPtsUs: -Infinity,
       ewmaDecodeMs: 0,
       lastOutputAt: 0,
       ring: new Map(),
@@ -1699,6 +1741,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       } catch (error) {
         if (signal?.aborted) throw error;
         const minWin = minWindowFor(track);
+        // Fast clean recovery if a continued stream flushed without emitting the target PTS:
+        // reset to the target keyframe without downgrading hardware acceleration.
+        if (error instanceof Error && error.name === "WebCodecsDecoderMissError") {
+          closeDecoderOnly(handle);
+          try {
+            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
+            return ringFrame.clone();
+          } catch (retryError) {
+            if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw retryError;
+            error = retryError;
+          }
+        }
         // AIMD Multiplicative Decrease on stall before falling back to software decoding.
         if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && handle.windowSize > minWin) {
           handle.windowSize = Math.max(minWin, Math.floor(handle.windowSize / 2));

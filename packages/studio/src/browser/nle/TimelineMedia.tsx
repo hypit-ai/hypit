@@ -2,7 +2,7 @@ import { nleCompositionSourceMap, sliceNleCompositionTime, sliceNleTimeMapping }
 import { addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator,
   exactTemporalRational, exactTemporalZero, isAffineTemporalMapPiece, projectTemporalMapSample,
   subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRate } from "@hypit/temporal/algebra";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { NleStudioTimelineAudioPreviewSource, NleStudioTimelinePreview, NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
 import { studioFrameTime } from "@hypit/nle/session/shared";
@@ -93,17 +93,21 @@ function trimSourceTime(source: TemporalMap | undefined, start: ExactTemporalVal
   return { start, clock };
 }
 
-function TimelineAudio({ source, clock, generation, pixelsPerSecond, from, until, active, visible }: {
+const TimelineAudio = memo(function TimelineAudio({ source, clock, generation, pixelsPerSecond, stripHeight, from, until, active, visible, interacting }: {
   readonly source: NleStudioTimelineAudioPreviewSource;
   readonly clock: TemporalMap;
   readonly generation: number;
   readonly pixelsPerSecond: number;
+  readonly stripHeight: number;
   readonly from: number;
   readonly until: number;
   readonly active: boolean;
   readonly visible: boolean;
+  readonly interacting: boolean;
 }) {
   const duration = mediaSeconds(source.duration);
+  const audioSource = useMemo(() => "target" in source ? source : { media: source.media, generation, version: source.version },
+    [source, generation]);
   const windows = useMemo(() => {
     const [window, basis] = clock.stages;
     if (window === undefined) return [];
@@ -133,20 +137,42 @@ function TimelineAudio({ source, clock, generation, pixelsPerSecond, from, until
       }
       if (!(end > start)) return [];
       const sample = (fraction: number) => Math.max(0, Math.min(duration, at(start + (end - start) * fraction)));
-      return [{ index, start, end, first: sample(0), last: sample(1), sourceAt: curved ? sample : undefined }];
+      const width = (end - start) * pixelsPerSecond;
+      const layout = stripHeight > 0 ? { width, height: stripHeight * 0.82 } : undefined;
+      return [{ index, start, width, layout, first: sample(0), last: sample(1), sourceAt: curved ? sample : undefined }];
     });
-  }, [clock, duration, from, until, pixelsPerSecond]);
-  return windows.map(({ index, start, end, first, last, sourceAt }) => <span key={index} className="nle-clip-media waveform"
-    style={{ left: start * pixelsPerSecond - from, width: (end - start) * pixelsPerSecond }}>
-    <SourceWaveform source={"target" in source ? source : { media: source.media, generation, version: source.version }}
-      duration={duration} active={active} prioritize={visible} fromSeconds={first} toSeconds={last}
+  }, [clock, duration, from, until, pixelsPerSecond, stripHeight]);
+  return windows.map(({ index, start, width, layout, first, last, sourceAt }) => <span key={index} className="nle-clip-media waveform"
+    style={{ left: start * pixelsPerSecond - from, width }}>
+    <SourceWaveform source={audioSource} duration={duration} active={active} interacting={interacting} prioritize={visible}
+      fromSeconds={first} toSeconds={last}
+      {...(layout === undefined ? {} : { layout })}
       {...(sourceAt === undefined ? {} : { sourceAt })}/>
   </span>);
-}
+});
 
 const stampSize = 24;
+const stampLayout = { width: stampSize, height: stampSize } as const;
 
-export function TimelineSourcePreview({ source, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true }: {
+const TimelineStampPreview = memo(function TimelineStampPreview({ picture, generation, active, visible, interacting }: {
+  readonly picture: NonNullable<NleStudioTimelinePreview["picture"]>;
+  readonly generation: number;
+  readonly active: boolean;
+  readonly visible: boolean;
+  readonly interacting: boolean;
+}) {
+  const range = "range" in picture ? picture.range : undefined;
+  const pictureSource = useMemo(() => "target" in picture ? picture : { media: picture.media, generation, version: picture.version },
+    [picture, generation]);
+  const stampAt = useCallback(() => range?.start ?? exactTemporalZero(), [range]);
+  return <span className="nle-clip-stamp" aria-hidden="true">
+    <SourceFilmstrip className="nle-clip-filmstrip" active={active} interacting={interacting} firstPicture={visible ? "visible" : "nearby"}
+      source={pictureSource} sourceAt={stampAt} tileRatio={1} layout={stampLayout}
+      timed={false} fit="contain" backdrop="none"/>
+  </span>;
+});
+
+export const TimelineSourcePreview = memo(function TimelineSourcePreview({ source, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true, interacting = false }: {
   readonly source: NleStudioTimelinePreview;
   readonly stamp?: boolean;
   readonly generation: number;
@@ -158,19 +184,23 @@ export function TimelineSourcePreview({ source, stamp = false, generation, autho
   readonly viewport: PreviewWindow;
   readonly active: boolean;
   readonly visible?: boolean;
+  readonly interacting?: boolean;
 }) {
   const { picture, audio } = source;
   const strip = useRef<HTMLSpanElement>(null);
   const [height, setHeight] = useState(0);
   useLayoutEffect(() => {
     const element = strip.current;
-    if (element === null) return;
-    const measure = () => setHeight(element.getBoundingClientRect().height);
+    if (element === null || stamp) return;
+    const measure = () => {
+      const next = element.getBoundingClientRect().height;
+      setHeight(previous => previous === next ? previous : next);
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [stamp]);
   const sourceTime = picture?.sourceTime ?? audio?.sourceTime;
   const sourceDuration = picture?.duration;
   const clockDuration = sourceDuration ?? audio?.duration;
@@ -200,13 +230,12 @@ export function TimelineSourcePreview({ source, stamp = false, generation, autho
   const until = cellWidth === 0 ? 0 : Math.min(duration * frameWidth,
     Math.ceil((viewport.right - origin * frameWidth) / cellWidth) * cellWidth);
   const drawing = active && from < until;
-  const [lastWindow, setLastWindow] = useState<readonly [number, number]>();
+  const lastWindowRef = useRef<readonly [number, number]>(undefined);
   useLayoutEffect(() => {
-    if (!drawing) return;
-    setLastWindow(previous => previous?.[0] === from && previous[1] === until ? previous : [from, until]);
+    if (drawing) lastWindowRef.current = [from, until];
   }, [drawing, from, until]);
-  const drawFrom = drawing ? from : lastWindow?.[0] ?? 0;
-  const drawUntil = drawing ? until : lastWindow?.[1] ?? 0;
+  const drawFrom = drawing ? from : lastWindowRef.current?.[0] ?? 0;
+  const drawUntil = drawing ? until : lastWindowRef.current?.[1] ?? 0;
   const { numerator, denominator } = editRate;
   const pixelsPerSecond = frameWidth * numerator / denominator;
   const range = picture !== undefined && "range" in picture ? picture.range : undefined;
@@ -232,28 +261,23 @@ export function TimelineSourcePreview({ source, stamp = false, generation, autho
     return time !== undefined && sourceDuration !== undefined && compareExactTemporalValues(time, sourceDuration) < 0 ? time : undefined;
   }, [sample, pixelsPerSecond, drawFrom, sourceDuration, picture?.sourceTime, range, lastComponentFrame, trims]);
   const stripWidth = Math.max(0, drawUntil - drawFrom);
-  const pictureLayout = { width: stripWidth, height };
+  const pictureLayout = useMemo(() => ({ width: stripWidth, height }), [stripWidth, height]);
+  const pictureSource = useMemo(() => picture === undefined ? undefined
+    : "target" in picture ? picture : { media: picture.media, generation, version: picture.version }, [picture, generation]);
   const waveform = drawFrom < drawUntil && audio !== undefined && sample.clock !== undefined
     ? <TimelineAudio source={audio} clock={sample.clock} generation={generation} pixelsPerSecond={pixelsPerSecond}
-        from={drawFrom} until={drawUntil} active={drawing} visible={visible}/>
+        stripHeight={height} from={drawFrom} until={drawUntil} active={drawing} visible={visible} interacting={interacting}/>
     : undefined;
-  const stampAt = useCallback(() => range?.start ?? exactTemporalZero(), [range]);
   if (stamp) {
     if (picture === undefined) return null;
-    return <span className="nle-clip-stamp" aria-hidden="true">
-      <SourceFilmstrip className="nle-clip-filmstrip" active={active} firstPicture={visible ? "visible" : "nearby"}
-        source={"target" in picture ? picture : { media: picture.media, generation, version: picture.version }}
-        sourceAt={stampAt} tileRatio={1} layout={{ width: stampSize, height: stampSize }}
-        timed={false} fit="contain" backdrop="none"/>
-    </span>;
+    return <TimelineStampPreview picture={picture} generation={generation} active={active} visible={visible} interacting={interacting}/>;
   }
   return <span ref={strip} className="nle-clip-media" aria-hidden="true"
     style={{ left: (origin - window.start) * frameWidth + drawFrom, width: stripWidth }}>
-    {picture !== undefined
-      ? (drawFrom < drawUntil && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} firstPicture={visible ? "visible" : "nearby"}
-          source={"target" in picture ? picture : { media: picture.media, generation, version: picture.version }}
-          sourceAt={sourceAt} tileRatio={tileRatio} layout={pictureLayout}
+    {pictureSource !== undefined
+      ? (drawFrom < drawUntil && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} interacting={interacting} firstPicture={visible ? "visible" : "nearby"}
+          source={pictureSource} sourceAt={sourceAt} tileRatio={tileRatio} layout={pictureLayout}
           timed={range !== undefined || sourceTime !== undefined} onPictureAspect={onPictureAspect}/>)
       : waveform}
   </span>;
-}
+});

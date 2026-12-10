@@ -38,6 +38,7 @@ export class ChromiumHtmlPage {
   readonly #sessionId: string;
   readonly #targetId: string;
   readonly #ownsBrowser: boolean;
+  readonly #browserContextId: string | undefined;
   readonly #pending = new Map<number, PendingCall>();
   readonly #events = new Map<string, PendingCall[]>();
   readonly #onMessage: (event: MessageEvent) => void;
@@ -53,6 +54,7 @@ export class ChromiumHtmlPage {
     targetId: string,
     ownsBrowser: boolean,
     gpuInfo?: GpuRendererInfo,
+    browserContextId?: string,
   ) {
     this.#process = process;
     this.#socket = socket;
@@ -60,6 +62,7 @@ export class ChromiumHtmlPage {
     this.#sessionId = sessionId;
     this.#targetId = targetId;
     this.#ownsBrowser = ownsBrowser;
+    this.#browserContextId = browserContextId;
     this.gpuInfo = gpuInfo;
     this.#onMessage = (event) => {
       const message = JSON.parse(String(event.data)) as ProtocolMessage;
@@ -252,7 +255,11 @@ export class ChromiumHtmlPage {
     }
   }
 
-  /** Open a lightweight sibling tab inside this already-warm Chromium process (shares GPU + encoder daemon). */
+  /**
+   * Open a lightweight sibling tab in an isolated BrowserContext inside this already-warm
+   * Chromium process: shares GPU + hardware encoder daemon while guaranteeing a dedicated
+   * Blink renderer process and main thread so parallel workers never serialize on JS/DOM/SVG.
+   */
   async openSibling(input: {
     readonly url: string;
     readonly width: number;
@@ -261,7 +268,25 @@ export class ChromiumHtmlPage {
     readonly signal?: AbortSignal;
   }): Promise<ChromiumHtmlPage> {
     input.signal?.throwIfAborted();
-    const target = await this.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
+    let browserContextId: string | undefined;
+    try {
+      const ctx = await this.#call("Target.createBrowserContext", { disposeOnDetach: true }) as { browserContextId?: string };
+      browserContextId = ctx.browserContextId;
+    } catch {
+      browserContextId = undefined;
+    }
+    let target: { targetId: string };
+    try {
+      target = await this.#call("Target.createTarget", {
+        url: "about:blank",
+        ...(browserContextId === undefined ? {} : { browserContextId, newWindow: true }),
+      }) as { targetId: string };
+    } catch (error) {
+      if (browserContextId !== undefined) {
+        await this.#call("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
+      }
+      throw error;
+    }
     const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
     const sibling = new ChromiumHtmlPage(
       this.#process,
@@ -271,6 +296,7 @@ export class ChromiumHtmlPage {
       target.targetId,
       false,
       this.gpuInfo,
+      browserContextId,
     );
     try {
       await sibling.#initializeLoadedProgram(input.url, input.width, input.height, input.selection);
@@ -285,8 +311,13 @@ export class ChromiumHtmlPage {
   async close(): Promise<void> {
     if (!this.#ownsBrowser) {
       try {
-        if (this.#socket.readyState === WebSocket.OPEN && this.#targetId.length > 0) {
-          await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
+        if (this.#socket.readyState === WebSocket.OPEN) {
+          if (this.#targetId.length > 0) {
+            await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
+          }
+          if (this.#browserContextId !== undefined) {
+            await this.#call("Target.disposeBrowserContext", { browserContextId: this.#browserContextId }).catch(() => undefined);
+          }
         }
       } finally {
         this.#detach();

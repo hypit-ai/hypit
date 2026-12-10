@@ -513,6 +513,8 @@ export const nleEn = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Prerender",
   "monitor.clearCache": "Clear cache",
+  "monitor.renderer": "Renderer",
+  "monitor.renderer.svgFallback": "SVG fallback",
   "monitor.restorePreview": "Restore preview",
   "monitor.expandPreview": "Expand preview",
   "monitor.cannotPreview": "Unable to preview media: {title}",

@@ -658,7 +658,25 @@
   color: var(--pink);
 }
 .nle-monitor-menu {
-  min-width: 184px;
+  min-width: 196px;
+  max-height: min(440px, calc(var(--available-height) - 12px));
+}
+.nle-monitor-menu-separator {
+  flex: none;
+  background: var(--border);
+}
+.nle-monitor-menu-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 10px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  user-select: none;
+  white-space: nowrap;
 }
 .nle-monitor-title > .icon-button { flex-shrink: 0; width: 26px; min-width: 26px; height: 26px; }
 .nle-monitor-title .select-trigger { height: 26px; min-height: 26px; }

@@ -154,8 +154,14 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
       if (!information.isFile()) { response.writeHead(404).end(); return; }
       const type = mediaTypes[extname(path).toLowerCase()] ?? "application/octet-stream";
       const range = /^bytes=(\d+)-(\d*)$/u.exec(request.headers.range ?? "");
+      const isHtml = extname(path).toLowerCase() === ".html";
       if (range === null) {
-        response.writeHead(200, { "Content-Type": type, "Content-Length": information.size, "Accept-Ranges": "bytes" });
+        response.writeHead(200, {
+          "Content-Type": type,
+          "Content-Length": information.size,
+          "Accept-Ranges": "bytes",
+          ...(isHtml ? { "Cache-Control": "no-store" } : {}),
+        });
         if (information.size === 0) { response.end(); return; }
         const stream = createReadStream(path);
         response.once("close", () => stream.destroy());
