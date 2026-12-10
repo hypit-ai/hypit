@@ -979,6 +979,8 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
   let imgScaleCanvas = null;
   let svgRasterCanvas = null;
   let svgRasterCtx = null;
+  let nestedCanvasTex = null;
+  const canUseHtmlInCanvas = typeof supportsHtmlInCanvas !== 'undefined' && supportsHtmlInCanvas && typeof device.queue.drawElementImageToTexture === 'function';
   let cachedFontCatalogKey = '';
   let cachedFontFaces = [];
   let cachedFontExtraCss = '';
@@ -1254,15 +1256,83 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     if (fastKey !== null) {
       if (node.hasSetup) {
         const dyn = dynamicLeafTextures.get(nodeId);
-        if (dyn && dyn.key === fastKey && dyn.width >= pw && dyn.height >= ph) {
+        if (dyn && dyn.key === fastKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
           return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
         }
       }
-      const hit = touchLeafCache(fastKey, pw, ph);
+      const hit = touchLeafCache(fastKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
       if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
     }
-    // Flush any pending command encoder BEFORE awaiting async image decode so GPUExternalTexture never expires!
+    // Flush any pending command encoder BEFORE awaiting async paint/decode so GPUExternalTexture never expires!
     flushEncoder();
+    if (canUseHtmlInCanvas) {
+      try {
+        const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
+        await waitDrawablePaint(canvas, signal);
+        signal?.throwIfAborted();
+        assertAlive('hic-upload');
+        const defSize = canvas.getElementImageDefaultSize(targetEl);
+        const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
+        const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
+        if (hw > 0 && hh > 0) {
+          let entry;
+          const isDynamic = node.hasSetup || hasNestedCanvas;
+          if (isDynamic) {
+            entry = dynamicLeafTextures.get(nodeId);
+            if (!entry || entry.width !== hw || entry.height !== hh) {
+              if (entry) pendingTexturesToDestroy.push(entry.tex);
+              entry = createUploadTexture(hw, hh);
+              dynamicLeafTextures.set(nodeId, entry);
+            }
+            entry.key = fastKey;
+            entry.hic = true;
+          } else {
+            entry = createUploadTexture(hw, hh);
+          }
+          clearTarget(entry.view, [0, 0, 0, 0]);
+          flushEncoder();
+          device.queue.drawElementImageToTexture({ source: targetEl }, { texture: entry.tex, premultipliedAlpha: true });
+          if (hasNestedCanvas) {
+            const tRect = targetEl.getBoundingClientRect();
+            const invTW = 1 / Math.max(1e-6, tRect.width);
+            const invTH = 1 / Math.max(1e-6, tRect.height);
+            const leafReg = { x: 0, y: 0, width: totalW, height: totalH };
+            const origCanvases = el.querySelectorAll('canvas');
+            for (let i = 0; i < origCanvases.length; i++) {
+              const c = origCanvases[i];
+              if (c.width <= 0 || c.height <= 0 || isElementHiddenInLeaf(c, el)) continue;
+              const cRect = c.getBoundingClientRect();
+              if (cRect.width < 0.5 || cRect.height < 0.5) continue;
+              if (!nestedCanvasTex || nestedCanvasTex.width !== c.width || nestedCanvasTex.height !== c.height) {
+                if (nestedCanvasTex) pendingTexturesToDestroy.push(nestedCanvasTex.tex);
+                nestedCanvasTex = createUploadTexture(c.width, c.height);
+              }
+              device.queue.copyExternalImageToTexture(
+                { source: c, flipY: false },
+                { texture: nestedCanvasTex.tex, premultipliedAlpha: true },
+                [c.width, c.height],
+              );
+              const qRect = {
+                x: (cRect.left - tRect.left) * invTW * totalW,
+                y: (cRect.top - tRect.top) * invTH * totalH,
+                width: cRect.width * invTW * totalW,
+                height: cRect.height * invTH * totalH,
+              };
+              drawQuad(entry.view, offscreenFmt, leafReg, hw, hh, nestedCanvasTex.view, qRect, mat4Identity(), 1, null, 'normal', 0, false, null);
+              flushEncoder();
+            }
+          }
+          statHtmlLeafRasterizations += 1;
+          if (!isDynamic && fastKey !== null) {
+            putLeafCache(fastKey, nodeId, entry.tex, entry.view, hw, hh);
+          }
+          return { tex: entry.tex, view: entry.view, width: hw, height: hh, region, pooled: false };
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        // Fallback to foreignObject path if HTML-in-Canvas fails for an exotic element.
+      }
+    }
     const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
     const clone = el.cloneNode(true);
     clone.style.display = ''; clone.style.visibility = 'visible'; clone.style.position = 'relative';
@@ -2240,6 +2310,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     flushEncoder();
     try { ctx.unconfigure(); } catch {}
     if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
+    if (nestedCanvasTex) { try { nestedCanvasTex.tex.destroy(); } catch {} nestedCanvasTex = null; }
     for (const entry of leafTextureLru.values()) { try { entry.tex.destroy(); } catch {} }
     for (const entry of dynamicLeafTextures.values()) { try { entry.tex.destroy(); } catch {} }
     for (const entry of canvasTextures.values()) { try { entry.tex.destroy(); } catch {} }

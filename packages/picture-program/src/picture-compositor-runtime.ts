@@ -1089,7 +1089,12 @@ function createPictureCompositor(canvas, epoch = 0) {
   const imageTextures = new Map();
   const videoTextures = new Map();
   const leafTextureLru = new Map(); // key -> { tex, nodeId, width, height, bytes }
-  const dynamicLeafTextures = new Map(); // nodeId -> { tex, width, height, key }
+  const dynamicLeafTextures = new Map(); // nodeId -> { tex, width, height, key, hic? }
+  let hicFbo = null;
+  let nestedCanvasTex = null;
+  let nestedCanvasW = 0;
+  let nestedCanvasH = 0;
+  const canUseHtmlInCanvas = typeof supportsHtmlInCanvas !== 'undefined' && supportsHtmlInCanvas && typeof gl.texElementSubImage2D === 'function';
   let leafTextureBytes = 0;
   const maxLeafTextureBytes = 64 * 1024 * 1024;
   const maxLeafTextureCount = 48;
@@ -1747,13 +1752,98 @@ function createPictureCompositor(canvas, epoch = 0) {
     if (fastKey !== null) {
       if (node.hasSetup) {
         const dyn = dynamicLeafTextures.get(nodeId);
-        if (dyn && dyn.key === fastKey && dyn.width >= pw && dyn.height >= ph) {
+        if (dyn && dyn.key === fastKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
           return { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
         }
       }
-      const hit = touchLeafCache(fastKey, pw, ph);
+      const hit = touchLeafCache(fastKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
       if (hit) {
         return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false };
+      }
+    }
+    if (canUseHtmlInCanvas) {
+      try {
+        const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
+        await waitDrawablePaint(canvas, signal);
+        signal?.throwIfAborted();
+        assertAlive('hic-gl-upload');
+        const defSize = canvas.getElementImageDefaultSize(targetEl);
+        const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
+        const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
+        if (hw > 0 && hh > 0) {
+          const isDynamic = node.hasSetup || hasNestedCanvas;
+          let tex;
+          let needsAlloc = true;
+          if (isDynamic) {
+            let dyn = dynamicLeafTextures.get(nodeId);
+            if (!dyn) {
+              tex = gl.createTexture();
+              if (!tex) throw createContextLostError('hic-gl-tex');
+              dyn = { tex, width: hw, height: hh, key: fastKey, hic: true };
+              dynamicLeafTextures.set(nodeId, dyn);
+            } else {
+              tex = dyn.tex;
+              needsAlloc = dyn.width !== hw || dyn.height !== hh;
+              dyn.width = hw;
+              dyn.height = hh;
+              dyn.key = fastKey;
+              dyn.hic = true;
+            }
+          } else {
+            tex = gl.createTexture();
+            if (!tex) throw createContextLostError('hic-gl-tex');
+          }
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          setTexParams(gl.TEXTURE_2D, gl.LINEAR);
+          if (needsAlloc) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, hw, hh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          }
+          if (!hicFbo) hicFbo = gl.createFramebuffer();
+          gl.bindFramebuffer(gl.FRAMEBUFFER, hicFbo);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+          clearTarget(hicFbo, hw, hh, [0, 0, 0, 0]);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+          gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, targetEl);
+          if (hasNestedCanvas) {
+            const tRect = targetEl.getBoundingClientRect();
+            const invTW = 1 / Math.max(1e-6, tRect.width);
+            const invTH = 1 / Math.max(1e-6, tRect.height);
+            const leafReg = { x: 0, y: 0, width: totalW, height: totalH };
+            const origCanvases = el.querySelectorAll('canvas');
+            gl.bindFramebuffer(gl.FRAMEBUFFER, hicFbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+            for (let i = 0; i < origCanvases.length; i++) {
+              const c = origCanvases[i];
+              if (c.width <= 0 || c.height <= 0 || isElementHiddenInLeaf(c, el)) continue;
+              const cRect = c.getBoundingClientRect();
+              if (cRect.width < 0.5 || cRect.height < 0.5) continue;
+              if (!nestedCanvasTex) nestedCanvasTex = gl.createTexture();
+              const sameSize = nestedCanvasW === c.width && nestedCanvasH === c.height;
+              uploadDomTexture(nestedCanvasTex, c, { subImage: sameSize });
+              nestedCanvasW = c.width;
+              nestedCanvasH = c.height;
+              const qRect = {
+                x: (cRect.left - tRect.left) * invTW * totalW,
+                y: (cRect.top - tRect.top) * invTH * totalH,
+                width: cRect.width * invTW * totalW,
+                height: cRect.height * invTH * totalH,
+              };
+              drawQuad(hicFbo, leafReg, hw, hh, nestedCanvasTex, qRect, mat4Identity(), 1, null, false);
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          }
+          statHtmlLeafRasterizations += 1;
+          if (!isDynamic && fastKey !== null) {
+            putLeafCache(fastKey, nodeId, tex, hw, hh);
+          }
+          return { fbo: null, tex, width: hw, height: hh, region, pooled: false };
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        // Fallback to foreignObject path if HTML-in-Canvas fails for an exotic element.
       }
     }
     const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
@@ -3420,6 +3510,8 @@ function createPictureCompositor(canvas, epoch = 0) {
       for (const s of fboLru) { gl.deleteFramebuffer(s.fbo); gl.deleteTexture(s.tex); }
       for (const entry of customPrograms.values()) gl.deleteProgram(entry.program);
       if (canvasSurfaceFbo) gl.deleteFramebuffer(canvasSurfaceFbo);
+      if (hicFbo) gl.deleteFramebuffer(hicFbo);
+      if (nestedCanvasTex) gl.deleteTexture(nestedCanvasTex);
       if (emptyLut) gl.deleteTexture(emptyLut);
       for (const p of [blitProg, videoNormProg, blendProg, matteProg, alphaMixProg, rgbProg, blurProg, detailProg]) {
         if (p) gl.deleteProgram(p);
@@ -3444,6 +3536,10 @@ function createPictureCompositor(canvas, epoch = 0) {
     svgPadCache.clear();
     evaluatorCache.clear();
     canvasSurfaceFbo = null;
+    hicFbo = null;
+    nestedCanvasTex = null;
+    nestedCanvasW = 0;
+    nestedCanvasH = 0;
     canvasInputCanvases.clear();
     rgbaScratchCanvases.clear();
   }

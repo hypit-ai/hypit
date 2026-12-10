@@ -42,6 +42,7 @@ export function canRunCompositorOnWebGpu(
   sources?: readonly WebGpuSourceHint[] | undefined,
   canvas?: { readonly alpha?: "opaque" | "straight" } | undefined,
   setups?: readonly string[] | undefined,
+  htmlInCanvas?: boolean,
 ): boolean {
   if (!compositor || !compositor.nodes || !compositor.root) return false;
   if (canvas?.alpha === "straight") return false;
