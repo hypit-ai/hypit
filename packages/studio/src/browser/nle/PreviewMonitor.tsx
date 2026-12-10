@@ -250,7 +250,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   const transportLabel = t("monitor.transport");
   const settingsLabel = t("monitor.settings");
   const settingsPinned = preference !== "auto" || transport !== "realtime";
-  const settingsSummary = `${tierSummary} · ${transportLabels[transport]}`;
+  const settingsSummary = `${tierSummary}, ${transportLabels[transport]}`;
   const dropped = progress === undefined ? 0 : Math.max(0, progress.sent - progress.shown);
   const playing = source === undefined ? programme.playing : playback.playing;
   // Stabilize drop indicator over a 600ms sliding window so transient 1-frame jitters never flash or shift layout.
@@ -348,7 +348,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
           className="icon-button nle-monitor-icon-trigger"
           data-pinned={settingsPinned || undefined}
           aria-label={`${settingsLabel}: ${settingsSummary}`}
-          title={`${settingsLabel} · ${settingsSummary}`}>
+          title={`${settingsLabel}: ${settingsSummary}`}>
           <Gauge size={15} strokeWidth={1.75} aria-hidden="true"/>
         </Menu.Trigger>
         <Menu.Portal>

@@ -24,6 +24,16 @@ body {
   color: var(--studio-text);
   background: var(--studio-bg);
   -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+textarea,
+[contenteditable="true"],
+[contenteditable=""] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .spin { animation: studio-spin 0.9s linear infinite; }
@@ -96,10 +106,8 @@ body {
 
 .studio-topbar--solid[data-surface="home"],
 .studio-topbar--solid[data-surface="settings"] {
-  position: sticky;
-  top: 0;
-  background: color-mix(in srgb, var(--studio-bg) 84%, transparent);
-  backdrop-filter: blur(14px);
+  position: relative;
+  background: var(--studio-bg);
 }
 
 .studio-topbar-left,
@@ -471,10 +479,20 @@ body {
 /* ── Home (/new-tab) ────────────────────────────────────────────────────── */
 .home-shell,
 .settings-shell {
-  min-height: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--studio-bg);
+}
+.home-scroll,
+.settings-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar) transparent;
 }
 
 .home-section-title {
@@ -792,7 +810,7 @@ body {
 
 .settings-rail {
   position: sticky;
-  top: 92px;
+  top: 28px;
   width: 220px;
   flex: 0 0 220px;
   display: flex;
@@ -800,8 +818,8 @@ body {
 }
 
 .settings-rail-top {
-  padding-bottom: 10px;
-  margin-bottom: 10px;
+  padding-bottom: 16px;
+  margin-bottom: 12px;
   border-bottom: 1px solid var(--studio-border);
 }
 
@@ -922,15 +940,15 @@ body {
   max-width: 720px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .settings-pane-head {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 4px;
+  min-height: 36px;
 }
 .settings-pane-head h1 {
   margin: 0;
@@ -938,12 +956,6 @@ body {
   font-weight: 620;
   letter-spacing: -0.02em;
   line-height: 1.25;
-}
-.settings-pane-sub {
-  margin: 5px 0 0;
-  font-size: 13px;
-  color: var(--studio-text-2);
-  line-height: 1.45;
 }
 
 .settings-card {
@@ -1402,10 +1414,10 @@ body {
 }
 .byok-modal-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 20px 16px;
+  padding: 16px 20px;
   border-bottom: 1px solid var(--studio-border);
 }
 .byok-modal-title-group {

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type CSSProperties } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Handle, NodeResizeControl, Position, useStore, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
@@ -167,6 +167,8 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
   const isNeutralProblem = run !== undefined && (run.phase === "cancelled" || run.phase === "empty" || run.phase === "unconfirmed");
   const PhaseIcon = isQueued ? Clock3 : active ? LoaderCircle : problem ? CircleAlert : undefined;
   const media = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [hovered, setHovered] = useState(false);
   const reduced = useReducedMotion();
@@ -194,6 +196,22 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
 
   const hasHistory = isRecipe && (files.length > 0 || data.runsCount > 0 || run !== undefined);
   const showToolbar = selected && data.singleSelected && !data.renaming;
+
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    const toolbar = toolbarRef.current;
+    if (!header || !toolbar || !showToolbar) {
+      header?.style.removeProperty("--node-toolbar-width");
+      return;
+    }
+    const sync = () => {
+      header.style.setProperty("--node-toolbar-width", `${toolbar.offsetWidth}px`);
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(toolbar);
+    return () => observer.disconnect();
+  }, [showToolbar, hasHistory, files.length, isRecipe, Boolean(data.onReplaceMedia), Boolean(resource)]);
   const mediaAsset = !isRecipe ? catalog.media.entries.find(entry => entry.reference.path === node.media.path) : undefined;
   const isAudio = isRecipe
     ? node.media === "audio"
@@ -209,7 +227,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     className={`graph-object${selected ? " selected" : ""}${showToolbar ? " has-toolbar" : ""}${resource ? " graph-object-has-media" : ""}${isEmpty ? " is-empty" : ""}${active ? " is-generating" : ""}${isAudio ? " is-audio" : ""}${data.fresh ? " is-fresh" : ""}`}
     onPointerDownCapture={data.onPress}
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
-    <header className="graph-object-header">
+    <header ref={headerRef} className="graph-object-header">
       <Icon size={15} aria-hidden="true"/>
       <InlineTitle id={id} title={title} revision={data.revision} busy={data.busy} renaming={data.renaming}
         onStartRename={data.onStartRename} onStopRename={data.onStopRename}/>
@@ -220,7 +238,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
       {!showToolbar && !isRecipe && data.mediaSpec && <span className="graph-object-header-badge">{data.mediaSpec}</span>}
     </header>
 
-    <AnimatePresence>{showToolbar && <motion.div key="toolbar" className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("node.actionsAria")}
+    <AnimatePresence>{showToolbar && <motion.div key="toolbar" ref={toolbarRef} className="graph-node-toolbar nodrag nopan nowheel" role="toolbar" aria-label={t("node.actionsAria")}
       {...toolbarMotion(reduced)}
       onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>

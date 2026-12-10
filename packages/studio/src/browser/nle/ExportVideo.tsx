@@ -3,8 +3,8 @@ import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
-import { ArrowUpFromLine, Link2, Unlink2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowUpFromLine, Check, CircleAlert, Link2, Unlink2 } from "lucide-react";
+import { useEffect, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { cancelAction, readAction, resolveStudioUrl, startAction } from "./api.js";
 import { NumberField, Row, SelectField } from "./controls.js";
@@ -91,11 +91,14 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function formatElapsed(seconds: number): string {
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const m = Math.floor(seconds / 60);
-  const s = Math.round(seconds % 60);
-  return `${m}m ${s}s`;
+function formatDuration(seconds: number): string {
+  const whole = Math.max(0, Math.round(seconds));
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
 function computeVideoBitrateBps(quality: ExportQuality, width: number, height: number, fps: number): number {
@@ -142,8 +145,6 @@ export function ExportVideo({
   const [lockAspect, setLockAspect] = useState(true);
   const [outputRate, setOutputRate] = useState<TemporalRate>();
   const [quality, setQuality] = useState<ExportQuality>("standard");
-  const [elapsedSec, setElapsedSec] = useState<number>();
-  const startedAtRef = useRef<number>(0);
 
   const pending = action?.state === "queued" || action?.state === "running";
   const pendingHandle = pending ? action?.handle : undefined;
@@ -159,12 +160,7 @@ export function ExportVideo({
           if (!active) return;
           setFailure("");
           setAction(value);
-          if (value.state !== "queued" && value.state !== "running") {
-            if (startedAtRef.current > 0) {
-              setElapsedSec(Math.max(0.1, (performance.now() - startedAtRef.current) / 1000));
-            }
-            return;
-          }
+          if (value.state !== "queued" && value.state !== "running") return;
         } catch (error) {
           if (active) setFailure(error instanceof Error ? error.message : String(error));
         }
@@ -253,10 +249,8 @@ export function ExportVideo({
     }
     setStarting(true);
     setAction(undefined);
-    setElapsedSec(undefined);
     setSubmittedPath(targetDestination);
     setFailure("");
-    startedAtRef.current = performance.now();
     try {
       setAction(deliveryAction(await startAction({
         kind: "delivery",
@@ -290,34 +284,16 @@ export function ExportVideo({
     ? Math.min(100, Math.round((visual.completedFrames / visual.totalFrames) * 100))
     : undefined;
   const progressLabel = visual === undefined ? undefined
-    : `${percent}% · ${visual.completedFrames}/${visual.totalFrames} ${t("export.frames")}`;
+    : `${percent}% (${visual.completedFrames}/${visual.totalFrames} ${t("export.frames")})`;
 
   const error = failure || (action?.state === "failed" && action.diagnostic);
-  const execution = action?.state === "complete" ? action.result.execution : undefined;
-  const softwareWarning = delivery.hardware?.hardwareGpu === false
-    ? t("export.softwareGpuWarning")
-    : undefined;
-
-  const diagnosticSummary = execution === undefined ? undefined : [
-    execution.capture === "webcodecs"
-      ? `WebCodecs (${execution.hardwareEncoder ? "HW" : "SW"}${execution.codec ? ` ${execution.codec}` : ""})`
-      : `Fallback (${execution.encoder}${execution.hardwareEncoder ? " HW" : " SW"})`,
-    execution.gpuRenderer,
-    execution.timings
-      ? [
-          `decode ${execution.timings.decodeMs}ms${execution.timings.decoderMode && execution.timings.decoderMode !== "none" ? ` (${execution.timings.decoderMode.toUpperCase()})` : ""}`,
-          `render ${execution.timings.renderMs}ms`,
-          `encode ${execution.timings.encodeMs}ms`,
-          execution.timings.tierCFrames > 0
-            ? `tierC ${execution.timings.tierCFrames}f${execution.timings.tierCSpawns ? `/${execution.timings.tierCSpawns}p` : ""}`
-            : undefined,
-          execution.timings.decoderResets !== undefined && execution.timings.decoderResets > 0
-            ? `resets ${execution.timings.decoderResets}`
-            : undefined,
-        ].filter(Boolean).join(" · ")
-      : undefined,
-    execution.fallbackReason,
-  ].filter(Boolean).join(" · ");
+  const alertMessage = validation || error || undefined;
+  const fpsText = Number.isInteger(fps) ? String(fps) : fps.toFixed(2).replace(/\.?0+$/u, "");
+  const statusTone = alertMessage
+    ? "error"
+    : !starting && !pending && action?.state === "complete"
+      ? "complete"
+      : undefined;
 
   return <Dialog.Root>
     <Dialog.Trigger className="button primary nle-export-trigger" disabled={!action && !starting && (disabled || !delivery.hasProgramme)}>
@@ -328,65 +304,82 @@ export function ExportVideo({
       <Dialog.Popup className="studio-dialog nle-editor-dialog nle-export-dialog" initialFocus={false}>
         <Dialog.Title>{t("export.title")}</Dialog.Title>
         <form onSubmit={event => { event.preventDefault(); void begin(); }}>
-          <Row label={t("export.filename")}>
-            <div className="nle-export-filename" data-invalid={nameError !== undefined || undefined} title={destination || undefined}>
-              {!activeStem.includes("/") && <span className="nle-export-filename-affix" aria-hidden="true">exports/</span>}
-              <input className="nle-export-filename-input" aria-label={t("export.filenameAria")}
-                aria-invalid={nameError !== undefined} spellCheck={false}
-                value={activeStem} disabled={busy} onChange={event => setStemDraft(event.target.value)}/>
-              <span className="nle-export-filename-affix" aria-hidden="true">.mp4</span>
-            </div>
-          </Row>
-          <Row label={t("export.resolution")}>
-            <SelectField label={t("export.resolutionAria")} value={resolutionPreset} options={resolutionOptions}
-              size="long" showHintInTrigger disabled={busy} onChange={handleSelectResolution}/>
-          </Row>
-          {resolutionPreset === "custom" && <Row label={t("export.size")}>
-            <div className="nle-export-custom-size" role="group" aria-label={t("export.sizeAria")}>
-              <NumberField label={t("export.widthAria")} prefix="W" min={2} whole value={width} disabled={busy} onCommit={handleWidthCommit}/>
-              <button type="button" className="icon-button nle-export-aspect-lock" aria-pressed={lockAspect}
-                title={lockAspect ? t("export.aspectLocked") : t("export.aspectUnlocked")}
-                aria-label={lockAspect ? t("export.unlockAspect") : t("export.lockAspect")}
-                disabled={busy} onClick={() => setLockAspect(value => !value)}>
-                {lockAspect ? <Link2 size={14}/> : <Unlink2 size={14}/>}
-              </button>
-              <NumberField label={t("export.heightAria")} prefix="H" min={2} whole value={height} disabled={busy} onCommit={handleHeightCommit}/>
-            </div>
-          </Row>}
-          <Row label={t("export.frameRate")}>
-            <FrameRateField label={t("export.frameRateAria")} value={frameRate} timelineRate={editRate} size="long" disabled={busy} onChange={setOutputRate}/>
-          </Row>
-          <Row label={t("export.bitrate")}>
-            <SelectField label={t("export.bitrateAria")} value={quality} options={bitrateOptions}
-              size="long" showHintInTrigger disabled={busy} onChange={value => {
-                const selected = bitrateTiers.find(option => option.value === value);
-                if (selected !== undefined) setQuality(selected.value);
-              }}/>
-          </Row>
-          {softwareWarning && !error && <p className="nle-export-note" role="note">{softwareWarning}</p>}
-          {(validation || error) && <p role="alert">{validation || error}</p>}
-          {(starting || pending) && <div className="nle-export-progress">
-            <div className="nle-export-progress-label">
-              <p role="status">{stageLabel}</p>
-              {progressLabel && <span aria-hidden="true">{progressLabel}</span>}
-            </div>
-            {visual && <progress aria-label={t("export.progressAria")}
-              aria-valuetext={progressLabel}
-              value={visual.completedFrames} max={visual.totalFrames}/>}
-          </div>}
-          {action?.state === "cancelled" && <p role="status">{t("export.cancelled")}</p>}
-          {action?.state === "complete" && <div className="nle-export-complete" role="status">
-            <p>
-              {t("export.savedTo")}<code>{submittedPath}</code>
-              {elapsedSec !== undefined ? ` · ${formatElapsed(elapsedSec)}` : ""}
-              {execution?.throughputFps !== undefined ? ` · ${execution.throughputFps.toFixed(0)} fps` : ""}
-            </p>
-            {diagnosticSummary && <p className="nle-export-note" title={diagnosticSummary}>{diagnosticSummary}</p>}
-          </div>}
+          <div className="nle-export-fields">
+            <Row label={t("export.filename")}>
+              <div className="nle-export-filename" data-invalid={nameError !== undefined || undefined} title={destination || undefined}>
+                {!activeStem.includes("/") && <span className="nle-export-filename-affix" aria-hidden="true">exports/</span>}
+                <input className="nle-export-filename-input" aria-label={t("export.filenameAria")}
+                  aria-invalid={nameError !== undefined} spellCheck={false}
+                  value={activeStem} disabled={busy} onChange={event => setStemDraft(event.target.value)}/>
+                <span className="nle-export-filename-affix" aria-hidden="true">.mp4</span>
+              </div>
+            </Row>
+            <Row label={t("export.resolution")}>
+              <div className={`nle-export-resolution${resolutionPreset === "custom" ? " is-custom" : ""}`}>
+                <SelectField label={t("export.resolutionAria")} value={resolutionPreset} options={resolutionOptions}
+                  size={resolutionPreset === "custom" ? "short" : "long"} showHintInTrigger disabled={busy} onChange={handleSelectResolution}/>
+                {resolutionPreset === "custom" && <div className="nle-export-custom-size" role="group" aria-label={t("export.sizeAria")}>
+                  <NumberField label={t("export.widthAria")} prefix="W" min={2} whole value={width} disabled={busy} onCommit={handleWidthCommit}/>
+                  <button type="button" className="icon-button nle-export-aspect-lock" aria-pressed={lockAspect}
+                    title={lockAspect ? t("export.aspectLocked") : t("export.aspectUnlocked")}
+                    aria-label={lockAspect ? t("export.unlockAspect") : t("export.lockAspect")}
+                    disabled={busy} onClick={() => setLockAspect(value => !value)}>
+                    {lockAspect ? <Link2 size={14}/> : <Unlink2 size={14}/>}
+                  </button>
+                  <NumberField label={t("export.heightAria")} prefix="H" min={2} whole value={height} disabled={busy} onCommit={handleHeightCommit}/>
+                </div>}
+              </div>
+            </Row>
+            <Row label={t("export.frameRate")}>
+              <FrameRateField label={t("export.frameRateAria")} value={frameRate} timelineRate={editRate} size="long" disabled={busy} onChange={setOutputRate}/>
+            </Row>
+            <Row label={t("export.bitrate")}>
+              <SelectField label={t("export.bitrateAria")} value={quality} options={bitrateOptions}
+                size="long" showHintInTrigger disabled={busy} onChange={value => {
+                  const selected = bitrateTiers.find(option => option.value === value);
+                  if (selected !== undefined) setQuality(selected.value);
+                }}/>
+            </Row>
+          </div>
+          <div className="nle-export-status" data-tone={statusTone}>
+            {alertMessage ? (
+              <div className="nle-export-status-row">
+                <CircleAlert size={14} className="nle-export-status-icon is-error" aria-hidden="true"/>
+                <p className="nle-export-alert" role="alert" title={alertMessage}>{alertMessage}</p>
+              </div>
+            ) : (starting || pending) ? (
+              <div className="nle-export-progress">
+                <div className="nle-export-progress-label">
+                  <p role="status">{stageLabel}</p>
+                  {progressLabel && <span aria-hidden="true">{progressLabel}</span>}
+                </div>
+                {visual && <progress aria-label={t("export.progressAria")}
+                  aria-valuetext={progressLabel}
+                  value={visual.completedFrames} max={visual.totalFrames}/>}
+              </div>
+            ) : action?.state === "cancelled" ? (
+              <p className="nle-export-note" role="status">{t("export.cancelled")}</p>
+            ) : action?.state === "complete" ? (
+              <div className="nle-export-status-row">
+                <Check size={14} className="nle-export-status-icon is-success" aria-hidden="true"/>
+                <p className="nle-export-complete" role="status" title={submittedPath}>
+                  {t("export.savedTo")}<code>{submittedPath}</code>
+                </p>
+              </div>
+            ) : (
+              <div className="nle-export-summary">
+                <span className="nle-export-summary-spec">
+                  <span>{width}×{height}</span>
+                  <span>{fpsText} fps</span>
+                  {durationSec > 0 && <span>{formatDuration(durationSec)}</span>}
+                </span>
+                {durationSec > 0 && (
+                  <span className="nle-export-summary-size">{t("export.estimatedSize", { size: formatBytes(estimatedBytes) })}</span>
+                )}
+              </div>
+            )}
+          </div>
           <footer className="nle-export-footer">
-            <span className="nle-export-footer-meta">
-              {durationSec > 0 ? t("export.estimatedSize", { size: formatBytes(estimatedBytes) }) : ""}
-            </span>
             <div className="nle-export-footer-actions">
               <Dialog.Close className="button">{t("common.close")}</Dialog.Close>
               {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{t("export.cancel")}</button>

@@ -10,6 +10,7 @@ export type SettingControlProps = {
   readonly field: Field;
   readonly control: SettingControlKind;
   readonly showLabel?: boolean;
+  readonly menuSide?: "top" | "bottom";
   readonly value: string;
   readonly displayOverride?: string;
   readonly boolValue?: boolean;
@@ -89,7 +90,7 @@ function selectOptions(field: Field): readonly { readonly value: string; readonl
  * free numbers (like `seed`) and free text render as compact inline 30px inputs on the same row.
  */
 export function SettingControl({
-  field, control, showLabel = false, value, displayOverride, boolValue, modified = false, randomizable, locked = false, lockedHint, disabled, revision, onChange, onSave,
+  field, control, showLabel = false, menuSide = "bottom", value, displayOverride, boolValue, modified = false, randomizable, locked = false, lockedHint, disabled, revision, onChange, onSave,
 }: SettingControlProps) {
   const t = useCanvasT();
   const label = field.label ?? fieldLabel(field.name);
@@ -115,7 +116,7 @@ export function SettingControl({
       const tooltip = lockedHint ?? (isLocked ? t("setting.lockedInMode", { label, value: valueText }) : undefined);
       return <Picker
         className={`setting-select-quiet${showLabel ? " has-prefix" : ""}${modified && !isLocked ? " is-modified" : ""}${isLocked ? " is-locked" : ""}`}
-        label={ariaLabel} {...(tooltip === undefined ? {} : { title: tooltip })} value={currentVal} {...(showLabel ? { prefix: label } : {})} displayValue={displayValue} options={list} disabled={isDisabled || singleOption}
+        label={ariaLabel} {...(tooltip === undefined ? {} : { title: tooltip })} value={currentVal} {...(showLabel ? { prefix: label } : {})} displayValue={displayValue} options={list} disabled={isDisabled || singleOption} side={menuSide}
         onChange={next => { if (next !== currentVal) onChange(next); }}/>;
     }
   }
@@ -127,7 +128,7 @@ export function SettingControl({
       const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
       onChange(String(randomSeed));
     };
-    return <div className={`setting-inline-input${modified ? " is-modified" : ""}`}>
+    return <div className={`setting-inline-input${randomizable ? " is-randomizable" : ""}${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
         placeholder={field.placeholder ?? label} onSave={onSave}/>
@@ -158,12 +159,13 @@ export function SettingControl({
   </div>;
 }
 
-export function GenerationSettings({ items, showLabel = false, disabled, revision, onChange, onSave }: {
+export function GenerationSettings({ items, showLabel = false, menuSide = "bottom", disabled, revision, onChange, onSave }: {
   items: readonly (
     | { readonly field: Field; readonly binding: ReactNode }
-    | Omit<SettingControlProps, "showLabel" | "disabled" | "revision" | "onChange" | "onSave">
+    | Omit<SettingControlProps, "showLabel" | "menuSide" | "disabled" | "revision" | "onChange" | "onSave">
   )[];
   showLabel?: boolean;
+  menuSide?: "top" | "bottom";
   disabled: boolean;
   revision: string;
   onChange(field: string, value: string): void;
@@ -172,7 +174,7 @@ export function GenerationSettings({ items, showLabel = false, disabled, revisio
   return <div className={`generation-parameters${showLabel ? " is-extra" : ""}`}>
     {items.map(item => "binding" in item
       ? <div key={item.field.name}>{item.binding}</div>
-      : <SettingControl key={item.field.name} {...item} showLabel={showLabel} disabled={disabled} revision={revision}
+      : <SettingControl key={item.field.name} {...item} showLabel={showLabel} menuSide={menuSide} disabled={disabled} revision={revision}
           onChange={next => onChange(item.field.name, next)}
           onSave={(next, at) => onSave(item.field.name, next, at)}/>)}
   </div>;
