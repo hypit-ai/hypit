@@ -35,6 +35,12 @@ export type {
   NleRenderValue, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
+  type HtmlAudioDeliveryPlan,
+  type HtmlAudioDeliveryProfile,
+  type HtmlAudioStemEntry,
+  type HtmlAudioStemsDeliveryPlan,
+  type HtmlAudioStemsDeliveryProfile,
+  type HtmlDeliveryProfile,
   type HtmlVideoCapabilities,
   type HtmlVideoDeliveryPlan,
   type HtmlVideoDeliveryProfile,
@@ -45,9 +51,11 @@ import {
   type MeasureHtmlPictures,
 } from "@hypit/picture-program/video";
 import {
+  defaultNleAudioBusId,
   snapshotNleProject,
   readNleProject,
   selectNleCompositionOutputs,
+  type NleAssetReference,
   type NleCompositionOutputs,
   type NleComponentItem,
   type NleComposition,
@@ -56,16 +64,18 @@ import {
   type NleTrack,
 } from "../index.js";
 import type { ResolvedMedia } from "@hypit/media";
+import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import { resolveNleComponentDefinitions } from "../surface/index.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
-import { prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/node";
+import { prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/node";
 
 type ComponentInput = { readonly composition: NleComposition; readonly track: NleTrack; readonly item: NleComponentItem };
 
 function compositionInputs(project: NleProject, entry: string, outputs: NleCompositionOutputs, selection?: NlePictureSelection) {
   const compositions = new Map(project.compositions.map(value => [value.id, value] as const));
   const visited = new Set<string>();
-  const references: NleMediaReference[] = [];
+  const mediaReferences: NleMediaReference[] = [];
+  const assetReferences: NleAssetReference[] = [];
   const components = new Map<string, ComponentInput>();
   const visit = (id: string, { picture, audio }: NleCompositionOutputs) => {
     const key = JSON.stringify([id, picture, audio]);
@@ -75,30 +85,40 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
     const { located, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
     for (const { item, track } of located.values()) {
       if (item.kind === "adjust") {
-        references.push(...Object.values(item.media ?? {}));
+        assetReferences.push(...Object.values(item.assets ?? {}));
         continue;
       }
       if (item.kind !== "present") continue;
       const needsPicture = requiredPicture.has(item.id);
       const needsAudio = requiredAudio.has(item.id);
       if (!needsPicture && !needsAudio) continue;
-      if ("asset" in item) references.push(item.asset);
+      if ("asset" in item) mediaReferences.push(item.asset);
       else if (item.source === "component") {
-        references.push(...Object.values(item.media ?? {}));
+        assetReferences.push(...Object.values(item.assets ?? {}));
         if (needsPicture) components.set(item.id, { composition, track, item });
       } else visit(item.composition, { picture: needsPicture, audio: needsAudio });
-      if (needsPicture) for (const process of item.picture?.processes ?? []) references.push(...Object.values(process.media ?? {}));
-      if (needsAudio) for (const process of item.audio?.processes ?? []) references.push(...Object.values(process.media ?? {}));
+      if (needsPicture) for (const process of item.picture?.processes ?? []) assetReferences.push(...Object.values(process.assets ?? {}));
+      if (needsAudio) for (const process of item.audio?.processes ?? []) assetReferences.push(...Object.values(process.assets ?? {}));
+    }
+    for (const transition of composition.transitions) {
+      if (transition.enabled === false) continue;
+      const active = (requiredPicture.has(transition.outgoing) && requiredPicture.has(transition.incoming))
+        || (requiredAudio.has(transition.outgoing) && requiredAudio.has(transition.incoming));
+      if (active) assetReferences.push(...Object.values(transition.assets ?? {}));
     }
     if (audio) {
+      for (const track of composition.tracks) {
+        if (track.kind !== "audio" || !track.enabled) continue;
+        for (const process of track.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
+      }
       for (const bus of composition.audioBuses ?? []) {
         if (!bus.enabled) continue;
-        for (const process of bus.processes ?? []) if (process.enabled) references.push(...Object.values(process.media ?? {}));
+        for (const process of bus.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
       }
     }
   };
   visit(entry, outputs);
-  return { references, components: [...components.values()] };
+  return { mediaReferences, assetReferences, components: [...components.values()] };
 }
 
 export type PreparedNleCompilation = {
@@ -134,7 +154,8 @@ function readCompilationProject(input: NleCompilationInput, files: ProjectFileRe
 }
 
 async function prepareRenderResolver(input: NleCompilationInput, files: ProjectFileReads, project: NleProject,
-  references: readonly NleMediaReference[], components: readonly ComponentInput[], validateProject = true) {
+  mediaReferences: readonly NleMediaReference[], assetReferences: readonly NleAssetReference[],
+  components: readonly ComponentInput[], validateProject = true) {
   const definitions = resolveNleComponentDefinitions(input.host.packages);
   if (validateProject) definitions.assertProject(project);
   else {
@@ -143,10 +164,15 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
       if (referenced.has(record.id)) definitions.assertParameterRecord(record);
     }
   }
-  const resolved = new Map<string, ResolvedMedia>();
-  for (const reference of references) {
+  const resolvedMedia = new Map<string, ResolvedMedia>();
+  for (const reference of [...mediaReferences, ...assetReferences.filter(entry => entry.path.endsWith(".media.json"))]) {
     input.signal?.throwIfAborted();
-    if (!resolved.has(reference.path)) resolved.set(reference.path, await input.host.assets.resolveMedia(reference, files));
+    if (!resolvedMedia.has(reference.path)) resolvedMedia.set(reference.path, await input.host.assets.resolveMedia(reference, files));
+  }
+  const resolvedAssets = new Map<string, ResolvedProjectAsset>();
+  for (const reference of assetReferences) {
+    input.signal?.throwIfAborted();
+    if (!resolvedAssets.has(reference.path)) resolvedAssets.set(reference.path, await input.host.assets.resolveAsset(reference, files));
   }
   const contributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => {
     if (entry.value === null || typeof entry.value !== "object" || Array.isArray(entry.value)) {
@@ -187,8 +213,12 @@ async function prepareRenderResolver(input: NleCompilationInput, files: ProjectF
   const resolveFont = createProjectFontResolver(input.host.boundary.root, files, resolvePackageResource);
   const resolveLut = createProjectLutResolver(files, input.cache, assetCatalog, resolvePackageResource);
   const resolver = createNleRenderResolver(contributions, definitions, reference => {
-    const value = resolved.get(reference.path);
+    const value = resolvedMedia.get(reference.path);
     if (value === undefined) throw new Error(`NLE delivery did not resolve Media ${reference.path}.`);
+    return structuredClone(value);
+  }, reference => {
+    const value = resolvedAssets.get(reference.path);
+    if (value === undefined) throw new Error(`NLE delivery did not resolve Asset ${reference.path}.`);
     return structuredClone(value);
   }, resolveFont, resolveLut, files, input.cache, resolvePackageResource);
   const intrinsic = components.flatMap(({ track, item }) => {
@@ -233,7 +263,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const item = track?.items.find(value => value.id === input.item);
   if (composition === undefined || track === undefined || item?.kind !== "present" || item.source !== "component"
     || item.picture === undefined) throw new Error(`NLE Composition ${input.composition} has no Picture Component ${input.item}.`);
-  const resolver = await prepareRenderResolver(input, files, project, Object.values(item.media ?? {}), [{ composition, track, item }]);
+  const resolver = await prepareRenderResolver(input, files, project, [], Object.values(item.assets ?? {}), [{ composition, track, item }]);
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
   const occurrence = program.occurrences[item.id];
@@ -267,14 +297,16 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
       const located = affected.map(id => previous.lowering.input(project, id));
       const components = located.filter((value): value is ComponentInput =>
         value.item.kind === "present" && value.item.source === "component");
-      const references = located.flatMap(({ item }) => {
-        if (item.kind === "adjust") return Object.values(item.media ?? {});
-        const base = "asset" in item ? [item.asset] : item.source === "component" ? Object.values(item.media ?? {}) : [];
-        const procMedia = [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
-          .flatMap(process => Object.values(process.media ?? {}));
-        return [...base, ...procMedia];
+      const mediaReferences = located.flatMap(({ item }) =>
+        item.kind === "present" && "asset" in item ? [item.asset] : []);
+      const assetReferences = located.flatMap(({ item }) => {
+        if (item.kind === "adjust") return Object.values(item.assets ?? {});
+        const base = item.source === "component" ? Object.values(item.assets ?? {}) : [];
+        const procAssets = [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
+          .flatMap(process => Object.values(process.assets ?? {}));
+        return [...base, ...procAssets];
       });
-      const resolver = await prepareRenderResolver(input, files, project, references, components, false);
+      const resolver = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components, false);
       const lowering = previous.lowering.update(project, affected, resolver);
       input.signal?.throwIfAborted();
       if (lowering !== undefined && files.isCurrent()) {
@@ -290,8 +322,8 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
     input.cache?.pictureDemandIndices.set(project, indices);
     selection = pictureDemandSelection(project, composition, input.pictureDemand, indices);
   }
-  const { references, components } = compositionInputs(project, selected, outputs, selection);
-  const resolver = await prepareRenderResolver(input, files, project, references, components);
+  const { mediaReferences, assetReferences, components } = compositionInputs(project, selected, outputs, selection);
+  const resolver = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components);
   const units = new Map<string, NleLoweringUnit>();
   const program = lowerNleProject(project, resolver, composition, outputs, (composition, track, item, context, value) => {
     units.set(item.id, { composition, track, item, context, value });
@@ -322,6 +354,76 @@ export async function prepareNleCompositionAudio(input: Omit<NleCompilationInput
   if (selectNleCompositionOutputs(project, composition, { picture: false, audio: true }).audioOrder.length === 0) return undefined;
   const { program } = await prepareCompositionGraph({ ...input, snapshot: project, fileReads: files }, { picture: false, audio: true });
   return program.audio === undefined ? undefined : compileAudio({ program, ...input.profile });
+}
+
+/** Prepare a pure-audio delivery plan without lowering or measuring Picture tracks. */
+export async function prepareNleAudioDelivery(input: Omit<NleCompilationInput, "pictureOnly" | "pictureDemand"> & {
+  readonly profile: HtmlAudioDeliveryProfile;
+  readonly range?: TemporalRange;
+  readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
+}): Promise<HtmlAudioDeliveryPlan> {
+  const audio = await prepareNleCompositionAudio({
+    ...input,
+    profile: { sampleRate: input.profile.audio.sampleRate, channels: input.profile.audio.channels },
+  });
+  if (audio === undefined) {
+    throw new Error(`NLE Composition ${input.composition ?? "root"} has no Audio output to deliver.`);
+  }
+  input.validateAudio?.(audio, input.range);
+  return {
+    audio,
+    format: input.profile.audio.format,
+    ...(input.profile.audio.bitrateKbps === undefined ? {} : { bitrateKbps: input.profile.audio.bitrateKbps }),
+    ...(input.range === undefined ? {} : { range: input.range }),
+  };
+}
+
+/** Prepare one sample-aligned Audio Program per selected Composition Audio Bus. */
+export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInput, "pictureOnly" | "pictureDemand"> & {
+  readonly profile: HtmlAudioStemsDeliveryProfile;
+  readonly range?: TemporalRange;
+  readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
+}): Promise<HtmlAudioStemsDeliveryPlan> {
+  input.signal?.throwIfAborted();
+  const files = input.fileReads ?? new ProjectFileReads(input.host.files);
+  const project = readCompilationProject(input, files);
+  const selected = input.composition ?? project.rootComposition;
+  const composition = project.compositions.find(value => value.id === selected);
+  if (composition === undefined) throw new Error(`NLE Project ${project.id} has no Composition ${selected}.`);
+  if (selectNleCompositionOutputs(project, composition, { picture: false, audio: true }).audioOrder.length === 0) {
+    throw new Error(`NLE Composition ${selected} has no Audio output to deliver as stems.`);
+  }
+  const { program } = await prepareCompositionGraph(
+    { ...input, composition: selected, snapshot: project, fileReads: files },
+    { picture: false, audio: true },
+  );
+  if (program.audio === undefined) {
+    throw new Error(`NLE Composition ${selected} has no Audio output to deliver as stems.`);
+  }
+  const declared = new Map((composition.audioBuses ?? []).map(bus => [bus.id, bus] as const));
+  const orderedIds: string[] = [];
+  for (const bus of composition.audioBuses ?? []) orderedIds.push(bus.id);
+  if (!declared.has(defaultNleAudioBusId)) orderedIds.push(defaultNleAudioBusId);
+  const requestedIds = input.profile.buses !== undefined && input.profile.buses.length > 0
+    ? [...new Set(input.profile.buses)]
+    : orderedIds;
+  const stems: HtmlAudioStemEntry[] = requestedIds.map(busId => {
+    const stemProgram = compileAudio({
+      program,
+      sampleRate: input.profile.audio.sampleRate,
+      channels: input.profile.audio.channels,
+      bus: busId,
+    });
+    input.validateAudio?.(stemProgram, input.range);
+    const name = declared.get(busId)?.name ?? (busId === defaultNleAudioBusId ? "Master" : busId);
+    return { bus: busId, name, program: stemProgram };
+  });
+  return {
+    stems,
+    format: input.profile.audio.format,
+    ...(input.profile.audio.bitrateKbps === undefined ? {} : { bitrateKbps: input.profile.audio.bitrateKbps }),
+    ...(input.range === undefined ? {} : { range: input.range }),
+  };
 }
 
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
@@ -358,14 +460,24 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
     compileAudio: audioProgram,
     compileVideo(profile, range, validateAudio) {
       if (input.pictureDemand !== undefined) throw new Error("Video delivery requires complete preparation.");
+      const format = profile.picture.format ?? "mp4";
+      const alpha = profile.picture.alpha ?? "opaque";
+      if (alpha === "straight" && format === "mp4") {
+        throw new Error('MP4 (H.264) delivery does not support straight alpha; choose "mov-prores4444" or "webm-vp9".');
+      }
       const audio = audioProgram(profile.audio);
       if (audio !== undefined) validateAudio?.(audio, range);
       const { width, height, background, frameRate, quality } = profile.picture;
       const visual = compilePicture(program, {
-        frameRate, canvas: { width, height, background }, ...(range === undefined ? {} : { range }),
+        frameRate, canvas: { width, height, background, alpha }, ...(range === undefined ? {} : { range }),
       });
       return {
-        visual: { program: visual, picture: { alpha: "opaque", matte: background }, quality },
+        visual: {
+          program: visual,
+          picture: alpha === "straight" ? { alpha: "straight" } : { alpha: "opaque", matte: background },
+          quality,
+        },
+        ...(format === "mp4" ? {} : { format }),
         ...(audio === undefined ? {} : { audio }),
         ...(range === undefined ? {} : { range }),
       };
@@ -377,13 +489,15 @@ export async function prepareNleDelivery(input: {
   readonly host: ProjectHost;
   readonly document: string;
   readonly profile: HtmlVideoDeliveryProfile;
+  readonly composition?: string;
+  readonly range?: TemporalRange;
   readonly snapshot?: NleProject;
   readonly signal?: AbortSignal;
   readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
   readonly measurePictures?: MeasureHtmlPictures | undefined;
 }): Promise<HtmlVideoDeliveryPlan> {
   const compilation = await prepareNleCompilation(input);
-  return compilation.compileVideo(input.profile, undefined, input.validateAudio);
+  return compilation.compileVideo(input.profile, input.range, input.validateAudio);
 }
 
 export type NleDeliveryActionHandle = string;
@@ -400,7 +514,9 @@ export type NleDeliveryActionListener = (observation: NleDeliveryActionObservati
 export type NleDeliveryRequest = {
   readonly document: string;
   readonly destination: string;
-  readonly profile: HtmlVideoDeliveryProfile;
+  readonly profile: HtmlDeliveryProfile;
+  readonly composition?: string;
+  readonly range?: TemporalRange;
   readonly renderer?: HtmlVideoRenderer;
   readonly snapshot?: NleProject;
 };
@@ -439,9 +555,12 @@ class ProjectNleDeliveryService implements NleDeliveryService {
     if (this.#closed) throw new Error("NLE Delivery Service is closed.");
     const root = this.#host.boundary.root;
     const { path: document } = await resolveNodeProjectFile(root, request.document, "NLE delivery document");
-    const { address: destination } = await prepareNodeProjectFile(root, request.destination, {
-      label: "NLE delivery destination", createDirectories: true,
-    });
+    const isStems = !("picture" in request.profile) && "stems" in request.profile && request.profile.stems;
+    const { address: destination } = isStems
+      ? await prepareNodeProjectDirectory(root, request.destination, "NLE delivery destination")
+      : await prepareNodeProjectFile(root, request.destination, {
+          label: "NLE delivery destination", createDirectories: true,
+        });
     if (this.#closed) throw new Error("NLE Delivery Service is closed.");
     const handle = randomUUID();
     const action: Action = {
@@ -493,28 +612,68 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 
   async #run(action: Action, request: NleDeliveryRequest, destination: string): Promise<void> {
     const handle = action.observation.handle;
+    const onProgress = (progress: HtmlVideoExecutionProgress) => {
+      if (!action.abort.signal.aborted && action.observation.state === "running") {
+        this.#publish(action, { handle, state: "running", progress });
+      }
+    };
     try {
       this.#publish(action, { handle, state: "running", progress: { phase: "prepare" } });
+      if (!("picture" in request.profile)) {
+        if ("stems" in request.profile && request.profile.stems) {
+          if (this.#executor.executeAudioStems === undefined) {
+            throw new Error("Audio Bus Stems delivery is unavailable on this executor.");
+          }
+          const plan = await prepareNleAudioStemsDelivery({
+            host: this.#host,
+            document: request.document,
+            profile: request.profile,
+            signal: action.abort.signal,
+            ...(request.composition === undefined ? {} : { composition: request.composition }),
+            ...(request.range === undefined ? {} : { range: request.range }),
+            ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
+            ...(this.#executor.validateAudio === undefined ? {} : { validateAudio: this.#executor.validateAudio.bind(this.#executor) }),
+          });
+          action.abort.signal.throwIfAborted();
+          const result = await this.#executor.executeAudioStems(plan, { destination, signal: action.abort.signal, onProgress });
+          this.#publish(action, { handle, state: "complete", result });
+          return;
+        }
+        if (this.#executor.executeAudio === undefined) {
+          throw new Error("Audio-only delivery is unavailable on this executor.");
+        }
+        const plan = await prepareNleAudioDelivery({
+          host: this.#host,
+          document: request.document,
+          profile: request.profile,
+          signal: action.abort.signal,
+          ...(request.composition === undefined ? {} : { composition: request.composition }),
+          ...(request.range === undefined ? {} : { range: request.range }),
+          ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
+          ...(this.#executor.validateAudio === undefined ? {} : { validateAudio: this.#executor.validateAudio.bind(this.#executor) }),
+        });
+        action.abort.signal.throwIfAborted();
+        const result = await this.#executor.executeAudio(plan, { destination, signal: action.abort.signal, onProgress });
+        this.#publish(action, { handle, state: "complete", result });
+        return;
+      }
       const execution = await this.#executor.prepare(request.renderer, action.abort.signal);
       const compilation = await prepareNleCompilation({
         host: this.#host, document: request.document, signal: action.abort.signal,
         measurePictures: execution.measurePictures?.bind(execution),
+        ...(request.composition === undefined ? {} : { composition: request.composition }),
         ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
       });
       const plan = compilation.compileVideo(
         request.profile,
-        undefined,
+        request.range,
         this.#executor.validateAudio?.bind(this.#executor),
       );
       action.abort.signal.throwIfAborted();
       const result = await execution.execute(plan, {
         destination,
         signal: action.abort.signal,
-        onProgress: progress => {
-          if (!action.abort.signal.aborted && action.observation.state === "running") {
-            this.#publish(action, { handle, state: "running", progress });
-          }
-        },
+        onProgress,
       });
       this.#publish(action, { handle, state: "complete", result });
     } catch (error) {

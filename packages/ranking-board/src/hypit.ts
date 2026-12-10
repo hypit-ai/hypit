@@ -84,7 +84,6 @@ const tierBoard = defineComponent({
   id: "tier-board",
   title: msg("board.title", "Tier List"),
   role: "component",
-  subcategory: "infographic",
   duration: 8,
   sourceTime: () => ({ kind: "timed" }),
   props: {

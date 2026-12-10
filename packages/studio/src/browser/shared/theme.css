@@ -215,7 +215,7 @@
      Shell chrome flips polarity (light paper <-> warm charcoal); timeline clip objects stay
      visually invariant: rich mid-lightness solid fills + crisp white ink in BOTH light & dark.
      - Media cards (picture / component / audio): neutral --nle-media-bg + dark-scrim white chip
-     - Audio waveform (bin / timeline / video audio-band / monitor / canvas): #398d9c (light) / #4fa6b5 (dark)
+     - Audio waveform (bin / timeline / monitor / canvas): #398d9c (light) / #4fa6b5 (dark)
      - 6 Borderless Solid Bars in 3 OKLCH quadrants (cherry-rose 355°–30° reserved for #E83F5F playhead):
        · Words    : Warm Orange ( 58° ± 12° -> text 46°, subtitle 70°)
        · Graphics : Emerald     (148° ± 12° -> sticker 136°, shape 160°)

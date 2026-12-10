@@ -5,13 +5,16 @@ import {
 import { sealNleProject } from "./project.js";
 import { nleLinearTimeMapping } from "./source-time.js";
 import {
-  defaultNleEditRate, nleProjectFormat, type NleComposition, type NleEditGroup, type NleItem, type NleMatte, type NleMediaItem, type NleComponentItem,
-  type NlePresentItem, type NleProject, type NleTrack, type NleTransition,
+  defaultNleEditRate, nleProjectFormat, type NleAudioAnimations, type NleAudioBus, type NleAudioSend, type NleComposition, type NleEditGroup, type NleItem,
+  type NleMatte, type NleMediaAudioItem, type NleMediaItem, type NleMediaPictureItem, type NleComponentItem,
+  type NleParameterRecord, type NlePictureTrackRole, type NlePresentItem, type NleProcess, type NleProject, type NleTrack, type NleTransition,
 } from "./types.js";
 
 type Declaration =
   | { readonly kind: "composition"; readonly value: NleComposition }
+  | { readonly kind: "parameter-record"; readonly value: NleParameterRecord }
   | { readonly kind: "track"; readonly value: NleTrack }
+  | { readonly kind: "audio-bus"; readonly value: NleAudioBus }
   | { readonly kind: "item"; readonly value: NleItem }
   | { readonly kind: "transition"; readonly value: NleTransition }
   | { readonly kind: "matte"; readonly value: NleMatte }
@@ -38,49 +41,85 @@ export namespace jsx {
 
 export function Composition({ children, id, name = id, width, height }:
   ElementProps & { readonly id: string; readonly name?: string; readonly width: number; readonly height: number }): Declaration {
-  const tracks: NleTrack[] = [], transitions: NleTransition[] = [], mattes: NleMatte[] = [], groups: NleEditGroup[] = [];
+  const tracks: NleTrack[] = [], audioBuses: NleAudioBus[] = [], transitions: NleTransition[] = [], mattes: NleMatte[] = [], groups: NleEditGroup[] = [];
   for (const entry of collect(children)) {
     switch (entry.kind) {
       case "track": tracks.push(entry.value); break;
+      case "audio-bus": audioBuses.push(entry.value); break;
       case "transition": transitions.push(entry.value); break;
       case "matte": mattes.push(entry.value); break;
       case "group": groups.push(entry.value); break;
       default: throw new Error(`Composition ${id} cannot contain ${entry.kind}.`);
     }
   }
-  return { kind: "composition", value: { id, name, canvas: { width, height }, tracks, transitions, mattes, groups } };
+  return {
+    kind: "composition",
+    value: {
+      id, name, canvas: { width, height }, tracks,
+      ...(audioBuses.length === 0 ? {} : { audioBuses }),
+      transitions, mattes, groups,
+    },
+  };
 }
 
-export function Track({ children, id, kind, role, name = id, pictureEnabled = kind === "picture", audioEnabled = true }:
-  ElementProps & Pick<NleTrack, "id" | "kind" | "role">
-  & Partial<Pick<NleTrack, "name" | "pictureEnabled" | "audioEnabled">>): Declaration {
-  const items = collect(children).map(entry => {
-    if (entry.kind !== "item") throw new Error(`Track ${id} cannot contain ${entry.kind}.`);
+export function Track(props: ElementProps & (
+  | { readonly id: string; readonly kind: "picture"; readonly role: NlePictureTrackRole; readonly name?: string; readonly enabled?: boolean }
+  | { readonly id: string; readonly kind: "audio"; readonly role: "audio"; readonly name?: string; readonly enabled?: boolean;
+      readonly audioBus?: string; readonly gain?: number; readonly pan?: number; readonly animations?: NleAudioAnimations;
+      readonly sends?: readonly NleAudioSend[]; readonly processes?: readonly NleProcess[] }
+)): Declaration {
+  const items = collect(props.children).map(entry => {
+    if (entry.kind !== "item") throw new Error(`Track ${props.id} cannot contain ${entry.kind}.`);
     return entry.value;
   });
-  return { kind: "track", value: { id, name, kind, role, pictureEnabled, audioEnabled, items } };
+  const enabled = props.enabled ?? true;
+  const name = props.name ?? props.id;
+  if (props.kind === "audio") {
+    return {
+      kind: "track",
+      value: {
+        id: props.id, name, kind: "audio", role: "audio", enabled,
+        ...(props.audioBus === undefined ? {} : { audioBus: props.audioBus }),
+        ...(props.gain === undefined ? {} : { gain: props.gain }),
+        ...(props.pan === undefined ? {} : { pan: props.pan }),
+        ...(props.animations === undefined ? {} : { animations: props.animations }),
+        ...(props.sends === undefined ? {} : { sends: props.sends }),
+        ...(props.processes === undefined ? {} : { processes: props.processes }),
+        items,
+      },
+    };
+  }
+  return { kind: "track", value: { id: props.id, name, kind: "picture", role: props.role, enabled, items } };
 }
 
+export function ParameterRecord({ value }: { readonly value: NleParameterRecord }): Declaration {
+  return { kind: "parameter-record", value };
+}
+export function AudioBus({ value }: { readonly value: NleAudioBus }): Declaration { return { kind: "audio-bus", value }; }
 export function Item({ value }: { readonly value: NleItem }): Declaration { return { kind: "item", value }; }
 export function Transition({ value }: { readonly value: NleTransition }): Declaration { return { kind: "transition", value }; }
 export function Matte({ value }: { readonly value: NleMatte }): Declaration { return { kind: "matte", value }; }
 export function Group({ value }: { readonly value: NleEditGroup }): Declaration { return { kind: "group", value }; }
 
-type PresentProperties<T extends NlePresentItem> = Omit<T, "kind" | "source" | "start" | "duration" | "enabled" | "sourceTime"> & {
+type PresentProperties<T extends NlePresentItem> = T extends unknown ? Omit<T, "kind" | "source" | "start" | "duration" | "enabled" | "sourceTime"> & {
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
   readonly sourceTime?: T["sourceTime"];
   readonly enabled?: boolean;
-};
+} : never;
+export function mediaItem(props: PresentProperties<NleMediaPictureItem>): NleMediaPictureItem;
+export function mediaItem(props: PresentProperties<NleMediaAudioItem>): NleMediaAudioItem;
 export function mediaItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
   PresentProperties<NleMediaItem>): NleMediaItem {
-  return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "media" };
+  return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "media" } as NleMediaItem;
 }
 export function componentItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
   PresentProperties<NleComponentItem>): NleComponentItem {
   return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "component" };
 }
-export function Media(props: PresentProperties<NleMediaItem>): Declaration { return Item({ value: mediaItem(props) }); }
+export function Media(props: PresentProperties<NleMediaItem>): Declaration {
+  return Item({ value: mediaItem(props as PresentProperties<NleMediaPictureItem>) });
+}
 export function Component(props: PresentProperties<NleComponentItem>): Declaration { return Item({ value: componentItem(props) }); }
 
 export type CompositionSource<Inputs> = (inputs: Inputs) => Children;
@@ -92,15 +131,23 @@ export function materializeComposition<Inputs>(
   compose: CompositionSource<Inputs>, inputs: Inputs,
 ): NleProject {
   const compositions: NleComposition[] = [];
+  const parameterRecords: NleParameterRecord[] = [];
   const declarations = compose(inputs);
   if (declarations && typeof declarations === "object" && "then" in declarations) {
     throw new Error("A Composition Source must return declarations synchronously.");
   }
   for (const entry of collect(declarations)) {
     if (entry.kind === "composition") compositions.push(entry.value);
+    else if (entry.kind === "parameter-record") parameterRecords.push(entry.value);
     else throw new Error(`Project ${project.id} cannot contain ${entry.kind}.`);
   }
-  return sealNleProject({ ...project, editRate: project.editRate ?? defaultNleEditRate, format: nleProjectFormat, compositions });
+  return sealNleProject({
+    ...project,
+    editRate: project.editRate ?? defaultNleEditRate,
+    format: nleProjectFormat,
+    ...(parameterRecords.length === 0 ? {} : { parameterRecords }),
+    compositions,
+  });
 }
 
 /** Exact seconds, either an integer/decimal string or an explicit rational. */

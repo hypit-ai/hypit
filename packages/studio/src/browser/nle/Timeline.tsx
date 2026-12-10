@@ -11,18 +11,18 @@ import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, AudioLines, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
+  ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlink2, Unlock,
   Ungroup, Volume2, X,
 } from "lucide-react";
 import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, NleStudioRelationSourcesProjection, NleStudioRelationSourceSelection,
-  NleStudioRenderSegmentsProjection, NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
+  NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
-import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackLayoutLinkIcons, unavailableTrackIcons } from "./studio-icons.js";
-import { isVisualCardTrackRole, labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
+import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackAudioSettingsIcon as AudioSettingsIcon, trackLayoutLinkIcons } from "./studio-icons.js";
+import { labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
   timelineOrigin, timelineSnapBoundaries, timelineStartPadding, timelineTrackPresentation, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek } from "./useTimelineSeek.js";
@@ -184,15 +184,18 @@ function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, 
   </>;
 }
 
-export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, renderSegments, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
-  onItemEnabled, onTrackSignal, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
+export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+  onItemEnabled, onTrackEnabled, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
-  onBindMatte, onRemoveMatte, onDetachAudio,
+  onBindMatte, onRemoveMatte,
   canUndo, canRedo, onUndo, onRedo, drop, placement, fileDrop, isSampledMedia, onFreeze,
+  selectedTrack, onSelectTrack,
   selectedTransition, onSelectTransition, onTransitionResize, exportControl, ref }: {
   readonly ref?: Ref<HTMLElement>;
   readonly exportControl?: React.ReactNode;
+  readonly selectedTrack?: string | undefined;
+  readonly onSelectTrack?: ((track: string) => void) | undefined;
   readonly selectedTransition: string | undefined;
   readonly onSelectTransition: (id: string) => void;
   readonly onTransitionResize: (id: string, durationFrames: number) => Promise<void>;
@@ -219,7 +222,6 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly frame: number;
   readonly playing: boolean;
   readonly reveal: { readonly frame: number } | undefined;
-  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly selection: readonly string[];
   readonly busy: boolean;
   readonly gestureBlocked: boolean;
@@ -233,7 +235,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly onSplit: (items: readonly string[], position: number) => void;
   readonly onRemove: () => void;
   readonly onItemEnabled: (item: string, enabled: boolean) => void;
-  readonly onTrackSignal: (track: string, signal: "picture" | "audio", enabled: boolean) => void;
+  readonly onTrackEnabled: (track: string, enabled: boolean) => void;
   readonly onTrackLocked: (track: string, locked: boolean) => void;
   readonly onTrackLayoutLinked: (track: string, linked: boolean) => void;
   readonly onTrackMove: (track: string, before?: string) => Promise<void>;
@@ -245,7 +247,6 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly onEditGroup: (items: readonly string[]) => void;
   readonly onBindMatte: (content: string, source: string) => void;
   readonly onRemoveMatte: (matte: string) => void;
-  readonly onDetachAudio: (item: string) => void;
   readonly onUndo: () => void;
   readonly onRedo: () => void;
   readonly canUndo: boolean;
@@ -360,7 +361,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     return { previewTrims: edits, durationEdits };
   }, [pending, pendingTrims, draft]);
   const programme = session.preview.state === "available" ? session.preview.programme : undefined;
-  const pictureProgramme = scene.transitions.length > 0 && programme?.composition === scene.composition
+  const pictureProgramme = scene.transitions.some(t => t.medium === "picture" && t.enabled)
+    && programme?.composition === scene.composition
     && programme.projectRevision === session.status.projectRevision ? programme.document : undefined;
   const [pictureRoom, setPictureRoom] = useState<ReadonlyMap<string, TransitionRoom>>();
   const sceneItems = useMemo(() => new Map(scene.tracks.flatMap(track => track.items.map(item => [item.id, item] as const))), [scene.tracks]);
@@ -375,7 +377,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       const values = await response.json() as NleStudioTransitionPictureRoom;
       if (controller.signal.aborted) return;
       const rooms = new Map<string, TransitionRoom>();
-      for (const { id, incoming, outgoing, cutFrame } of endpoints.transitions) {
+      for (const { id, medium, incoming, outgoing, cutFrame } of endpoints.transitions) {
+        if (medium !== "picture") continue;
         const room = values[id];
         const left = endpoints.items.get(outgoing), right = endpoints.items.get(incoming);
         if (room !== undefined && left !== undefined && right !== undefined) {
@@ -390,6 +393,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const { trackTransitions, clipTransitions } = useMemo(() => {
     const trackTransitions = new Map<string, TransitionWindow[]>();
     const clipTransitions = new Map<string, ClipTransitions>();
+    const wider = (current: TransitionWindow | undefined, candidate: TransitionWindow) =>
+      current === undefined || (candidate.end - candidate.start) > (current.end - current.start) ? candidate : current;
     for (const { id, outgoing, incoming, durationFrames, cutFrame } of scene.transitions) {
       const left = sceneItems.get(outgoing);
       if (left === undefined) continue;
@@ -403,8 +408,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       const windows = trackTransitions.get(left.track) ?? [];
       windows.push(transition);
       trackTransitions.set(left.track, windows);
-      clipTransitions.set(outgoing, { ...clipTransitions.get(outgoing), outgoing: transition });
-      clipTransitions.set(incoming, { ...clipTransitions.get(incoming), incoming: transition });
+      clipTransitions.set(outgoing, { ...clipTransitions.get(outgoing), outgoing: wider(clipTransitions.get(outgoing)?.outgoing, transition) });
+      clipTransitions.set(incoming, { ...clipTransitions.get(incoming), incoming: wider(clipTransitions.get(incoming)?.incoming, transition) });
     }
     return { trackTransitions, clipTransitions };
   }, [sceneItems, scene.transitions, shift, shiftedByMedia, previewTrims, durationEdits]);
@@ -549,9 +554,6 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       });
     }
     if (single?.kind === "present" && single.signals.picture) {
-      if (single.source === "media" && single.signals.audio) {
-        actions.push({ label: t("timeline.clip.detachAudio"), Icon: AudioLines, run: () => onDetachAudio(single.id) });
-      }
       if (track.role === "picture" && single.source === "media" && single.enabled && isSampledMedia(single.id)) {
         const outside = frame < single.startFrame || frame >= single.startFrame + single.durationFrames;
         const freeze = cuts?.freeze?.item === single.id ? cuts.freeze : undefined;
@@ -765,18 +767,22 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       <div className="nle-tracks" style={{ width: timelineOrigin + width, minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
         "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
         <TimelineRuler width={width} viewportLeft={timeViewport.left} viewportWidth={timeViewport.width} endFrame={endFrame}
-          pixels={pixels} fps={fps} playheadClock={playheadClock} renderSegments={renderSegments} onSeek={seek.start}/>
+          pixels={pixels} fps={fps} playheadClock={playheadClock} onSeek={seek.start}/>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
         <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
           const TrackIcon = studioIcons[track.role];
           const picture = track.kind === "picture";
-          const audio = track.kind === "audio" || track.items.some(item => item.signals.audio);
-          const hasLayout = track.layoutCount > 0;
-          const PictureIcon = picture ? Eye : unavailableTrackIcons.picture;
-          const AudioIcon = audio ? Volume2 : unavailableTrackIcons.audio;
+          const hasLayout = picture && track.layoutCount > 0;
           const LayoutIcon = hasLayout ? trackLayoutLinkIcons.available : trackLayoutLinkIcons.unavailable;
-          const adjustment = acceptsNleAdjustTrackRole(track.role, track.kind);
+          const adjustTrack = acceptsNleAdjustTrackRole(track.role, track.kind);
           const reordering = reorder.position?.trackId === track.id;
+          const zoneCount = visibleTracks.filter(candidate => candidate.kind === track.kind).length;
+          const busName = !picture && track.audioBus !== undefined
+            ? (scene.audioBuses.find(bus => bus.id === track.audioBus)?.name ?? track.audioBus)
+            : undefined;
+          const audioSettingsLabel = busName !== undefined
+            ? `${t("timeline.track.audioSettings")} · ${busName}`
+            : t("timeline.track.audioSettings");
           const intervals = [...track.items].sort((left, right) => left.startFrame - right.startFrame);
           let end = 0;
           const gaps = intervals.flatMap(item => {
@@ -788,31 +794,41 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
           return <motion.div {...fade} layout={reduced || reordering || reorder.pending ? false : "position"} layoutDependency={trackLayout}
             transition={{ ...fade.transition, layout: { duration: reduced ? 0 : .22, ease: softEase } }}
             className={`nle-track${rowSize(track) === 36 ? " compact" : ""}${track.locked ? " locked" : ""}`}
-            data-track-id={track.id} data-reordering={reordering ? "" : undefined} key={track.id} style={{ height: rowSize(track) }}>
+            data-track-id={track.id} data-track-kind={track.kind}
+            data-reordering={reordering ? "" : undefined} key={track.id} style={{ height: rowSize(track) }}>
           <TrackMenu disabled={busy || track.locked} pixels={pixels} gaps={gaps}
             onCloseGap={frames => onCloseGap(track.id, frames)}>
-          <div className="nle-track-label" data-reorderable={!track.locked && !busy && !gestureBlocked && visibleTracks.length > 1}
-            title={track.name ?? t(trackRoleKeys[track.role])} onPointerDown={event => reorder.start(event, track)}>
+          <div className="nle-track-label" data-reorderable={!track.locked && !busy && !gestureBlocked && zoneCount > 1}
+            data-track-process-drop={!picture ? track.id : undefined}
+            data-drop-target={!picture && drop?.trackProcess === track.id ? "" : undefined}
+            title={track.name ?? t(trackRoleKeys[track.role])}
+            onPointerDown={event => reorder.start(event, track)}>
             <span className="nle-track-icons">
               <span className="nle-track-kind"><TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/></span>
-              <IconButton className="nle-track-signal" label={!picture ? t("timeline.track.noPicture") : adjustment ? (track.pictureEnabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
-                : (track.pictureEnabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"))} disabled={!picture || busy || track.locked}
-                data-slashed={picture && !track.pictureEnabled || undefined}
-                aria-pressed={picture ? !track.pictureEnabled : undefined} onClick={() => onTrackSignal(track.id, "picture", !track.pictureEnabled)}>
-                <PictureIcon size={14} strokeWidth={1.75}/>
-              </IconButton>
-              <IconButton className="nle-track-signal" label={!audio ? t("timeline.track.noAudio") : track.audioEnabled ? t("timeline.track.mute") : t("timeline.track.unmute")}
-                data-slashed={audio && !track.audioEnabled || undefined}
-                disabled={!audio || busy || track.locked}
-                aria-pressed={audio ? !track.audioEnabled : undefined} onClick={() => onTrackSignal(track.id, "audio", !track.audioEnabled)}>
-                <AudioIcon size={14} strokeWidth={1.75}/>
-              </IconButton>
-              <IconButton className="nle-track-signal nle-track-layout-link" label={!hasLayout ? t("timeline.track.noLinkableLayout")
+              {picture ? <IconButton className="nle-track-signal"
+                label={adjustTrack ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
+                  : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"))}
+                disabled={busy || track.locked}
+                data-slashed={!track.enabled || undefined}
+                aria-pressed={!track.enabled} onClick={() => onTrackEnabled(track.id, !track.enabled)}>
+                <Eye size={14} strokeWidth={1.75}/>
+              </IconButton> : <IconButton className="nle-track-signal"
+                label={track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute")}
+                data-slashed={!track.enabled || undefined}
+                disabled={busy || track.locked}
+                aria-pressed={!track.enabled} onClick={() => onTrackEnabled(track.id, !track.enabled)}>
+                <Volume2 size={14} strokeWidth={1.75}/>
+              </IconButton>}
+              {picture ? <IconButton className="nle-track-signal nle-track-layout-link" label={!hasLayout ? t("timeline.track.noLinkableLayout")
                 : track.layoutLinked ? t("timeline.track.unlinkLayout") : t("timeline.track.linkLayout")}
                 disabled={!hasLayout || track.locked || busy || canvasDragging}
                 aria-pressed={hasLayout ? track.layoutLinked : undefined} onClick={() => onTrackLayoutLinked(track.id, !track.layoutLinked)}>
                 <LayoutIcon size={14} strokeWidth={1.75}/>
-              </IconButton>
+              </IconButton> : <IconButton className="nle-track-settings"
+                label={audioSettingsLabel} disabled={busy}
+                aria-pressed={selectedTrack === track.id} onClick={() => onSelectTrack?.(track.id)}>
+                <AudioSettingsIcon size={14} strokeWidth={1.75}/>
+              </IconButton>}
               <IconButton label={track.locked ? t("timeline.track.unlock") : t("timeline.track.lock")} className="nle-track-lock" disabled={busy}
                 aria-pressed={track.locked} onClick={() => onTrackLocked(track.id, !track.locked)}>
                 {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
@@ -893,7 +909,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                     setCutCursor(canSplitAt(item, at, transitions) ? { track: track.id, frame: at } : undefined);
                   }} onPointerLeave={() => setCutCursor(undefined)}>
                 <div className="nle-clip-content">
-                  {previewSource !== undefined && (previewActive || previewViewport.retained.has(item.id)) && <TimelineSourcePreview source={previewSource} pictureItem={item.signals.picture}
+                  {previewSource !== undefined && (previewActive || previewViewport.retained.has(item.id)) && <TimelineSourcePreview source={previewSource}
                     stamp={timelineTrackPresentation(track.role) === "stamp-bar"}
                     generation={session.media.generation} authored={item} window={current} trims={edits}
                     frameWidth={pixels} editRate={scene.editRate} viewport={previewViewport} active={previewActive}
@@ -1044,7 +1060,6 @@ function TimelinePlacementPreview({ draft, editRate, generation }: {
     <div className={`nle-clip ${draft.role}`} data-clip-presentation={timelineTrackPresentation(draft.role)} style={{ inset: 0 }}>
       <div className="nle-clip-content">
         {draft.preview !== undefined && <TimelineSourcePreview source={draft.preview}
-          pictureItem={isVisualCardTrackRole(draft.role)}
           stamp={timelineTrackPresentation(draft.role) === "stamp-bar"}
           generation={generation} authored={{ startFrame: frame, durationFrames }} window={{ start: frame, duration: durationFrames }}
           frameWidth={pixels} editRate={editRate} viewport={{ left: origin, right: origin + window.innerWidth }} active/>}

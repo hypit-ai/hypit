@@ -1,7 +1,7 @@
 import { htmlLineUnionRuntime, htmlTextBackdropCss, type HtmlPictureOutset, type HtmlTextDecoration, type HtmlTextPaintLayer, type HtmlVisual } from "@hypit/picture-program";
 import { assertNleTextTypography, nleTextFragment, type NleTextNode, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
 import { captionFineHtmlRuntime } from "./runtime.js";
-import { readCaptionContent, type CaptionPart } from "./content.js";
+import { readCaptionContent, type CaptionPart, type CaptionSegment } from "./content.js";
 import { captionSegmentsInPlaybackOrder } from "./timing.js";
 
 export const oneShotMotions = [
@@ -149,41 +149,51 @@ function wordTypography(word: CaptionPart, faces: readonly AttributeFace[]): Nle
   return Object.keys(typography).length === 0 ? undefined : typography;
 }
 
-function captionTextNodes(parts: readonly CaptionPart[], faces: readonly AttributeFace[], maxWordsPerLine?: number) {
+function captionTextNodes(
+  parts: readonly CaptionPart[],
+  faces: readonly AttributeFace[],
+  segments: readonly CaptionSegment[] = [],
+) {
   const nodes: NleTextNode[] = [];
   const paintRuns = new Map<string, { readonly id: string; readonly text: string }[]>();
-  let wordsOnLine = 0;
-  let inWord = false;
+  const underlineSpaces = new Map<string, string[]>();
   let lineCount = 1;
   const breakLine = () => {
     nodes.push({ kind: "break", id: `caption-newline-${nodes.length}` });
-    wordsOnLine = 0;
-    inWord = false;
     lineCount++;
   };
   const lineBreak = /\r\n|[\r\n\v\f\u0085\u2028\u2029]/u;
-  for (const part of parts) {
+  const segmentForIntraSpace = (partIndex: number): string | undefined => {
+    for (const seg of segments) {
+      if (partIndex > seg.start && partIndex < seg.end) return seg.id;
+    }
+    return undefined;
+  };
+  for (const [partIndex, part] of parts.entries()) {
     const { segment, text } = part;
     const typography = wordTypography(part, faces);
     if (segment === undefined) {
+      const ownerSegment = segmentForIntraSpace(partIndex);
       for (const space of text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u).filter(Boolean)) {
         if (lineBreak.test(space)) breakLine();
         else {
-          if (/[^\u00a0\u2007\u202f\ufeff]/u.test(space)) inWord = false;
+          const id = `caption-space-${nodes.length}`;
           nodes.push({
-            kind: "text", id: `caption-space-${nodes.length}`, text: space,
+            kind: "text", id, text: space,
             style: { paints: [], ...(typography === undefined ? {} : { typography }) },
           });
+          if (ownerSegment !== undefined) {
+            let owned = underlineSpaces.get(ownerSegment);
+            if (owned === undefined) {
+              owned = [];
+              underlineSpaces.set(ownerSegment, owned);
+            }
+            owned.push(id);
+          }
         }
       }
       continue;
     }
-    // A word starts after a breakable separator, even when one timed segment spans several words.
-    if (!inWord) {
-      if (wordsOnLine === maxWordsPerLine) breakLine();
-      wordsOnLine++;
-    }
-    inWord = true;
     const id = `caption-run-${nodes.length}`;
     nodes.push({ kind: "text", id, text, ...(typography === undefined ? {} : { style: { typography } }) });
     let runs = paintRuns.get(segment);
@@ -193,7 +203,7 @@ function captionTextNodes(parts: readonly CaptionPart[], faces: readonly Attribu
     }
     runs.push({ id, text });
   }
-  return { nodes, paintRuns, lineCount };
+  return { nodes, paintRuns, underlineSpaces, lineCount };
 }
 
 function assertCaptionLineCount(lineCount: number, maxLines?: number): void {
@@ -203,9 +213,8 @@ function assertCaptionLineCount(lineCount: number, maxLines?: number): void {
 
 export function validateCaptionLineLimit(parts: readonly CaptionPart[], style: Record<string, unknown>): void {
   if (style.maxLines !== undefined) {
-    const maxWords = typeof style.maxWordsPerLine === "number" ? style.maxWordsPerLine : undefined;
     const maxLines = typeof style.maxLines === "number" ? style.maxLines : undefined;
-    assertCaptionLineCount(captionTextNodes(parts, [], maxWords).lineCount, maxLines);
+    assertCaptionLineCount(captionTextNodes(parts, []).lineCount, maxLines);
   }
 }
 
@@ -247,7 +256,7 @@ export function compileCaptionFine(
   const item = { id: source.id };
   exactKeys(style, [
     "color", "typography",
-    "textAlign", "maxWordsPerLine", "maxLines", "outlineColor", "outlineWidth",
+    "textAlign", "maxLines", "outlineColor", "outlineWidth",
     "shadowColor", "shadowBlur", "shadowOffsetX",
     "shadowOffsetY", "shadowSpread", "glow", "longShadow", "gradient", "opacity",
     "cueBox", "activeBox", "karaoke", "activePaint", "motionRate", "atom", "activeResponse", "loop",
@@ -263,8 +272,6 @@ export function compileCaptionFine(
   const typography: NleTextTypography = { ...captionTypographyDefaults, ...authoredTypography };
   const direction = typography.direction ?? "ltr";
   const textAlign = optionalChoice(style.textAlign, "center", ["left", "center", "right"] as const, "Fine Caption textAlign");
-  const maxWordsPerLine = style.maxWordsPerLine === undefined ? undefined
-    : optionalInteger(style.maxWordsPerLine, 1, "Fine Caption maxWordsPerLine", 1, 10_000);
   const maxLines = style.maxLines === undefined ? undefined
     : optionalInteger(style.maxLines, 1, "Fine Caption maxLines", 1, 1_000);
   const outlineColor = optionalColor(style.outlineColor, "#000000", "Fine Caption outlineColor");
@@ -442,7 +449,7 @@ export function compileCaptionFine(
     glow: activeGlow, longShadow: activeLongShadow,
   });
 
-  const { nodes: textNodes, paintRuns, lineCount } = captionTextNodes(parts, attributeFaces, maxWordsPerLine);
+  const { nodes: textNodes, paintRuns, underlineSpaces, lineCount } = captionTextNodes(parts, attributeFaces, segments);
   assertCaptionLineCount(lineCount, maxLines);
 
   const decoration = (value: CaptionUnderlineStyle): HtmlTextDecoration | undefined => value.mode === "off"
@@ -556,7 +563,12 @@ export function compileCaptionFine(
     dependencies: text.dependencies,
     ...(outset === undefined ? {} : { outset }),
     data: {
-      timed: timed.map(({ id, timing }) => ({ timing, runs: paintRuns.get(id) ?? [] })),
+      timed: timed.map(({ id, timing }) => ({
+        timing,
+        runs: paintRuns.get(id) ?? [],
+        underlineSpaces: underlineSpaces.get(id) ?? [],
+      })),
+      language: typography.language ?? "und",
       karaoke, cueBox, activeBox, motionRate, atom,
       activeResponse, loop, slideDistance, direction,
       loopPaint: {

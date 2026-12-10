@@ -1,5 +1,4 @@
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import { catalogSubcategories, catalogSubcategoryLabel } from "@hypit/nle/session/shared";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
@@ -14,7 +13,7 @@ import type {
   NleStudioMediaProjection,
 } from "@hypit/nle/session/protocol";
 import { useLocale } from "../shared/i18n.js";
-import { catalogDragId, type StudioCatalogActivation } from "./catalogDrag.js";
+import { cardToActivation, catalogDragId, defaultCatalogTab, type StudioCatalogActivation, type StudioCatalogTab } from "./catalogDrag.js";
 import { IconButton } from "./common.js";
 import { useNleT, type NleMessageKey } from "./i18n.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
@@ -32,7 +31,13 @@ import {
 } from "./api.js";
 import { studioIcons } from "./studio-icons.js";
 
-type ProcessSignals = Readonly<Record<"picture" | "audio", boolean>>;
+type ProcessSignals = {
+  readonly picture: boolean;
+  readonly audio: boolean;
+  readonly audioTrack?: boolean;
+  readonly audioBus?: boolean;
+  readonly audioBusName?: string;
+};
 
 const fileNameSegments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 function mediaDuration(duration: ExactTemporalValue): string {
@@ -79,7 +84,7 @@ function BinCategories({ choices, current, onSelect, dividerAfter }: {
   </nav>;
 }
 
-const defaultCategoryLabelKeys: Readonly<Record<NleStudioCatalogEntry["category"], NleMessageKey>> = {
+const defaultCategoryLabelKeys: Readonly<Record<StudioCatalogTab, NleMessageKey>> = {
   text: "bin.tab.text",
   subtitle: "bin.tab.subtitle",
   sticker: "bin.tab.sticker",
@@ -183,7 +188,7 @@ type UnifiedCatalogCardItem = {
   readonly package: string;
   readonly offering: string;
   readonly title: string;
-  readonly category: NleStudioCatalogEntry["category"];
+  readonly category: StudioCatalogTab | "audio";
   readonly subcategories: readonly string[];
   readonly isLocal: boolean;
   readonly resident: boolean;
@@ -208,10 +213,10 @@ function CatalogCard({ item, disabled, unavailable, loading, onBeginDrag, onActi
   // Precedence: local components use package preview; curated cards prefer CDN poster/motion first.
   const poster = item.isLocal
     ? item.activation?.preview?.poster
-    : (item.card?.posterUrl ?? item.activation?.preview?.poster);
+    : (item.card?.preview?.poster ?? item.activation?.preview?.poster);
   const motion = item.isLocal
     ? item.activation?.preview?.motion
-    : (item.card?.motionUrl ?? item.activation?.preview?.motion);
+    : (item.card?.preview?.motion ?? item.activation?.preview?.motion);
   useEffect(() => {
     if (!hovered || motion === undefined) return;
     const timer = window.setTimeout(() => setPlayMotion(true), 140);
@@ -264,7 +269,7 @@ function Browser({
   category, entries, componentDiagnostics, globalLibrary, ensuringKey,
   onActivate, onEnsureComponent, onEjectComponent, disabled, onBeginDrag, processSignals,
 }: {
-  readonly category: NleStudioCatalogEntry["category"];
+  readonly category: StudioCatalogTab;
   readonly disabled: boolean;
   readonly onBeginDrag: (event: PointerEvent, entry: StudioCatalogActivation) => void;
   readonly entries: readonly NleStudioCatalogEntry[];
@@ -283,7 +288,8 @@ function Browser({
   const mainRef = useRef<HTMLDivElement>(null);
 
   const globalCardsForCategory = useMemo(
-    () => (globalLibrary?.cards ?? []).filter(card => card.category === category && (card.medium ?? "picture") !== "audio"),
+    () => (globalLibrary?.cards ?? []).filter(card =>
+      card.category === category && (category === "transition" || (card.medium ?? "picture") !== "audio")),
     [globalLibrary, category],
   );
   const globalPackageSet = useMemo(
@@ -303,8 +309,8 @@ function Browser({
           package: active.package,
           offering: active.offering,
           title: active.title,
-          category: active.category,
-          subcategories: active.subcategory === undefined ? [] : [active.subcategory],
+          category,
+          subcategories: [],
           isLocal: true,
           resident: true,
           activation: active,
@@ -322,13 +328,7 @@ function Browser({
         const resolvedTitle = resolveLibraryText(card.title, locale) || active?.title || card.offering;
         const activation: StudioCatalogActivation | undefined = active === undefined
           ? undefined
-          : {
-              ...active,
-              title: resolvedTitle,
-              cardId: card.id,
-              displayName: resolvedTitle,
-              ...(card.parameters === undefined ? {} : { parametersOverride: card.parameters }),
-            };
+          : cardToActivation(active, card, locale);
         libraryList.push({
           key: card.id,
           package: card.package,
@@ -350,8 +350,8 @@ function Browser({
           package: active.package,
           offering: active.offering,
           title: active.title,
-          category: active.category,
-          subcategories: active.subcategory === undefined ? [] : [active.subcategory],
+          category,
+          subcategories: [],
           isLocal: false,
           resident: true,
           activation: active,
@@ -362,7 +362,9 @@ function Browser({
     const search = query.trim().toLocaleLowerCase();
     const matchItem = (item: UnifiedCatalogCardItem, isLocal: boolean) =>
       (!residentOnly || isLocal || item.resident)
-      && (search === "" || item.title.toLocaleLowerCase().includes(search));
+      && (search === ""
+        || item.title.toLocaleLowerCase().includes(search)
+        || (item.card?.tags?.some(tag => tag.toLocaleLowerCase().includes(search)) === true));
 
     const built: { readonly id: string; readonly label: string; readonly isLocal: boolean; readonly items: readonly UnifiedCatalogCardItem[] }[] = [];
     const showLocal = localItems.length > 0 || (category === "component" && (componentDiagnostics?.length ?? 0) > 0);
@@ -374,9 +376,8 @@ function Browser({
     }
 
     const curatedSubs = globalLibrary?.subcategories?.[category];
-    const declaredSubs: readonly { readonly id: string; readonly label: string }[] = curatedSubs !== undefined
-      ? curatedSubs.map(sub => ({ id: sub.id, label: resolveLibraryText(sub.label, locale) || sub.id }))
-      : (catalogSubcategories[category] ?? []).map(sub => ({ id: sub.id, label: catalogSubcategoryLabel(sub, locale) }));
+    const declaredSubs: readonly { readonly id: string; readonly label: string }[] =
+      (curatedSubs ?? []).map(sub => ({ id: sub.id, label: resolveLibraryText(sub.label, locale) || sub.id }));
 
     const assigned = new Set<string>();
     for (const choice of declaredSubs) {
@@ -490,7 +491,7 @@ function Browser({
 
 function AudioBin({
   media, catalogEntries, globalLibrary, usedMedia, ensuringKey, disabled,
-  onPlaceMedia, onPreviewMedia, onBeginMediaDrag, onEnsureAsset, onActivateProcess, processSignals,
+  onPlaceMedia, onPreviewMedia, onBeginMediaDrag, onBeginPresetDrag, onEnsureAsset, onEnsureComponent, onEjectComponent, onActivateProcess, processSignals,
 }: {
   readonly media: NleStudioMediaProjection;
   readonly catalogEntries: readonly NleStudioCatalogEntry[];
@@ -501,8 +502,11 @@ function AudioBin({
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
   readonly onBeginMediaDrag: (event: PointerEvent, entry: NleStudioMediaEntry, onClick: () => void) => void;
+  readonly onBeginPresetDrag: (event: PointerEvent, entry: StudioCatalogActivation) => void;
   readonly onEnsureAsset?: ((asset: StudioGlobalLibraryAsset) => void) | undefined;
-  readonly onActivateProcess: (entry: NleStudioCatalogEntry) => void;
+  readonly onEnsureComponent?: ((card: StudioGlobalLibraryCard) => void) | undefined;
+  readonly onEjectComponent?: ((packageName: string) => void) | undefined;
+  readonly onActivateProcess: (entry: StudioCatalogActivation) => void;
   readonly processSignals: ProcessSignals | undefined;
 }) {
   const t = useNleT();
@@ -518,23 +522,83 @@ function AudioBin({
   );
   const globalAudioAssets = useMemo(
     () => (globalLibrary?.assets ?? []).filter(asset =>
-      (asset.kind === "audio" || asset.category === "audio")
-      && resolveLibraryText(asset.title, locale).toLocaleLowerCase().includes(search)),
+      asset.kind === "audio"
+      && (search === ""
+        || resolveLibraryText(asset.title, locale).toLocaleLowerCase().includes(search)
+        || (asset.tags?.some(tag => tag.toLocaleLowerCase().includes(search)) === true))),
     [globalLibrary, locale, search],
   );
-  const audioProcesses = useMemo(
-    () => catalogEntries.filter(entry => entry.kind === "process" && entry.medium === "audio"
-      && entry.title.toLocaleLowerCase().includes(search)),
-    [catalogEntries, search],
-  );
+  const audioFxItems = useMemo(() => {
+    const activeEntries = catalogEntries.filter(entry =>
+      entry.kind === "process" && entry.medium === "audio");
+    const globalPackageSet = new Set(Object.keys(globalLibrary?.packages ?? {}));
+    const activeByOffering = new Map<string, NleStudioCatalogEntry>();
+    const items: (UnifiedCatalogCardItem & { readonly tags?: readonly string[] })[] = [];
+    for (const active of activeEntries) {
+      if (isProjectLocalPackage(active.package, globalPackageSet)) {
+        items.push({
+          key: catalogDragId(active),
+          package: active.package,
+          offering: active.offering,
+          title: active.title,
+          category: "audio",
+          subcategories: [],
+          isLocal: true,
+          resident: true,
+          activation: active,
+        });
+      } else {
+        activeByOffering.set(`${active.package}#${active.offering}`, active);
+      }
+    }
+    const curatedAudioCards = (globalLibrary?.cards ?? []).filter(card => card.category === "audio");
+    if (curatedAudioCards.length > 0) {
+      for (const card of curatedAudioCards) {
+        const active = activeByOffering.get(`${card.package}#${card.offering}`);
+        const title = resolveLibraryText(card.title, locale) || active?.title || card.offering;
+        const activation = active === undefined ? undefined : cardToActivation(active, card, locale);
+        items.push({
+          key: card.id,
+          package: card.package,
+          offering: card.offering,
+          title,
+          category: "audio",
+          subcategories: [],
+          isLocal: false,
+          resident: card.resident || active !== undefined,
+          ...(activation === undefined ? {} : { activation }),
+          card,
+          ...(card.tags === undefined ? {} : { tags: card.tags }),
+        });
+      }
+    } else if (globalLibrary === undefined) {
+      for (const active of activeByOffering.values()) {
+        items.push({
+          key: catalogDragId(active),
+          package: active.package,
+          offering: active.offering,
+          title: active.title,
+          category: "audio",
+          subcategories: [],
+          isLocal: false,
+          resident: true,
+          activation: active,
+        });
+      }
+    }
+    return items.filter(item =>
+      search === ""
+      || item.title.toLocaleLowerCase().includes(search)
+      || (item.tags?.some(tag => tag.toLocaleLowerCase().includes(search)) === true));
+  }, [catalogEntries, globalLibrary, locale, search]);
 
   const audioSections = useMemo(() => {
     const list: { readonly id: string; readonly label: string }[] = [];
     if (projectAudio.length > 0) list.push({ id: "local", label: t("bin.media.import") });
     if (globalAudioAssets.length > 0) list.push({ id: "stock", label: t("bin.audio.stock") });
-    if (audioProcesses.length > 0) list.push({ id: "fx", label: t("bin.audio.fx") });
+    if (audioFxItems.length > 0) list.push({ id: "fx", label: t("bin.audio.fx") });
     return list;
-  }, [projectAudio.length, globalAudioAssets.length, audioProcesses.length, t]);
+  }, [projectAudio.length, globalAudioAssets.length, audioFxItems.length, t]);
 
   const navChoices = useMemo(
     () => (audioSections.length > 0 ? audioSections : [{ id: "local", label: t("bin.media.import") }]),
@@ -597,7 +661,7 @@ function AudioBin({
               {showSectionHeaders && <h4 className="nle-bin-section-title">{t("bin.audio.stock")}</h4>}
               <div className="nle-preset-grid">{globalAudioAssets.map(asset => {
                 const loading = ensuringKey === `asset:${asset.id}`;
-                const assetTitle = resolveLibraryText(asset.title, locale) || asset.filename;
+                const assetTitle = resolveLibraryText(asset.title, locale) || asset.file.name;
                 return <article className="nle-preset" key={`asset:${asset.id}`}>
                   <button type="button" className="nle-preset-card" disabled={disabled || loading}
                     onClick={() => onEnsureAsset?.(asset)}>
@@ -617,20 +681,51 @@ function AudioBin({
               })}</div>
             </section>
           )}
-          {audioProcesses.length > 0 && (
+          {audioFxItems.length > 0 && (
             <section ref={registerSection("fx")} className="nle-bin-section">
               {showSectionHeaders && <h4 className="nle-bin-section-title">{t("bin.audio.fx")}</h4>}
-              <div className="nle-preset-grid">{audioProcesses.map(entry => {
-                const unavailable = disabled || !processSignals?.audio;
-                return <article className="nle-preset" key={catalogDragId(entry)}>
-                  <button type="button" className="nle-preset-card" disabled={disabled}
-                    onClick={() => { if (!unavailable) onActivateProcess(entry); }}>
-                    <span className="nle-preset-preview" aria-hidden="true"><studioIcons.audio size={22}/></span>
-                    <span className="nle-preset-name" title={entry.title}>{entry.title}</span>
-                  </button>
-                  <IconButton className="nle-preset-add" label={t("bin.audio.applyToSelected")}
-                    disabled={unavailable} onClick={() => onActivateProcess(entry)}><Plus size={14}/></IconButton>
+              <div className="nle-preset-grid">{audioFxItems.map(item => {
+                const loading = ensuringKey === item.key;
+                const scopes = item.activation?.kind === "process" ? item.activation.scopes : (["item"] as const);
+                const canApplyItem = scopes.includes("item") && processSignals?.audio === true;
+                const canApplyTrack = scopes.includes("track") && processSignals?.audioTrack === true;
+                const canApplyBus = scopes.includes("bus") && processSignals?.audioBus === true;
+                const canApply = canApplyItem || canApplyTrack || canApplyBus;
+                const unavailable = disabled || (item.resident && !canApply);
+                const actionLabel = !item.resident
+                  ? t("bin.downloadAndApply")
+                  : canApplyItem ? t("bin.applyToSelected")
+                    : canApplyTrack ? t("bin.audio.applyToTrack")
+                      : canApplyBus && processSignals?.audioBusName !== undefined
+                        ? t("bin.audio.applyToBus", { name: processSignals.audioBusName })
+                        : t("bin.audio.applyToTarget");
+                const canEject = !item.isLocal && onEjectComponent !== undefined && !item.package.startsWith("local/");
+                const cardArticle = <article className="nle-preset" key={item.key}>
+                  <CatalogCard item={item} disabled={disabled} unavailable={unavailable} loading={loading}
+                    onBeginDrag={onBeginPresetDrag} onActivate={onActivateProcess} onEnsure={onEnsureComponent}/>
+                  <IconButton className="nle-preset-add" label={actionLabel}
+                    disabled={unavailable || loading} onClick={() => {
+                      if (loading) return;
+                      if (item.activation !== undefined) {
+                        if (!unavailable) onActivateProcess(item.activation);
+                      } else if (item.card !== undefined) {
+                        onEnsureComponent?.(item.card);
+                      }
+                    }}>
+                    {loading ? <LoaderCircle size={13} className="nle-spin"/> : item.resident ? <Plus size={14}/> : <ArrowDownToLine size={13}/>}
+                  </IconButton>
                 </article>;
+                if (!canEject) return cardArticle;
+                return <ContextMenu.Root key={item.key}>
+                  <ContextMenu.Trigger render={cardArticle}/>
+                  <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner">
+                    <ContextMenu.Popup className="dropdown-content dropdown-menu library-context-menu">
+                      <ContextMenu.Item className="dropdown-item" onClick={() => onEjectComponent(item.package)}>
+                        <Copy size={13} aria-hidden="true"/> {t("bin.copyToLocal")}
+                      </ContextMenu.Item>
+                    </ContextMenu.Popup>
+                  </ContextMenu.Positioner></ContextMenu.Portal>
+                </ContextMenu.Root>;
               })}</div>
             </section>
           )}
@@ -673,7 +768,14 @@ function LibraryItemMenu({ target, canRename = true, canRemove = true, onSelect 
   </ContextMenu.Positioner></ContextMenu.Portal>;
 }
 
-const stockAssetCategoryLabelKeys: Readonly<Record<Exclude<StudioGlobalLibraryAsset["category"], "audio">, NleMessageKey>> = {
+type StockAssetGroup = "media" | "lut" | "font" | "lottie" | "model-3d" | "data";
+
+function stockAssetGroup(kind: StudioGlobalLibraryAsset["kind"]): StockAssetGroup | "audio" {
+  if (kind === "video" || kind === "image") return "media";
+  return kind;
+}
+
+const stockAssetCategoryLabelKeys: Readonly<Record<StockAssetGroup, NleMessageKey>> = {
   media: "bin.stock.media",
   lut: "bin.stock.lut",
   font: "bin.stock.font",
@@ -726,17 +828,16 @@ function Assets({
   // Group non-audio stock assets into flat ordered sections (shown when switching off Local).
   const stockSections = useMemo(() => {
     const stockSearch = stockQuery.trim().toLocaleLowerCase();
-    const nonAudio = (globalLibrary?.assets ?? []).filter(
-      asset => asset.kind !== "audio" && asset.category !== "audio",
-    );
-    const byCategory = new Map<string, StudioGlobalLibraryAsset[]>();
+    const nonAudio = (globalLibrary?.assets ?? []).filter(asset => asset.kind !== "audio");
+    const byCategory = new Map<StockAssetGroup, StudioGlobalLibraryAsset[]>();
     for (const asset of nonAudio) {
-      const cat = asset.category;
+      const cat = stockAssetGroup(asset.kind);
+      if (cat === "audio") continue;
       const list = byCategory.get(cat) ?? [];
       list.push(asset);
       byCategory.set(cat, list);
     }
-    const order: readonly Exclude<StudioGlobalLibraryAsset["category"], "audio">[] = [
+    const order: readonly StockAssetGroup[] = [
       "media", "lut", "font", "lottie", "model-3d", "data",
     ];
     const sections: { readonly id: string; readonly label: string; readonly items: readonly StudioGlobalLibraryAsset[] }[] = [];
@@ -745,7 +846,9 @@ function Assets({
       if (!raw || raw.length === 0) continue;
       const filtered = stockSearch === ""
         ? raw
-        : raw.filter(asset => resolveLibraryText(asset.title, locale).toLocaleLowerCase().includes(stockSearch));
+        : raw.filter(asset =>
+          resolveLibraryText(asset.title, locale).toLocaleLowerCase().includes(stockSearch)
+          || (asset.tags?.some(tag => tag.toLocaleLowerCase().includes(stockSearch)) === true));
       sections.push({ id: `stock:${cat}`, label: t(stockAssetCategoryLabelKeys[cat]), items: filtered });
     }
     return sections;
@@ -884,13 +987,14 @@ function Assets({
               {showHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
               <div className="nle-preset-grid">{section.items.map(asset => {
                 const loading = ensuringKey === `asset:${asset.id}`;
-                const assetTitle = resolveLibraryText(asset.title, locale) || asset.filename;
+                const assetTitle = resolveLibraryText(asset.title, locale) || asset.file.name;
+                const poster = asset.preview?.poster;
                 return <article className="nle-preset" key={`asset:${asset.id}`}>
                   <button type="button" className="nle-preset-card" disabled={disabled || loading}
                     onClick={() => onEnsureAsset?.(asset)}>
                     <span className="nle-preset-preview" aria-hidden="true">
-                      {asset.posterUrl !== undefined
-                        ? <img className="is-ready" src={resolveStudioUrl(asset.posterUrl)} alt="" loading="lazy" decoding="async"/>
+                      {poster !== undefined
+                        ? <img className="is-ready" src={resolveStudioUrl(poster)} alt="" loading="lazy" decoding="async"/>
                         : <studioIcons.assets size={22}/>}
                       {asset.durationSeconds !== undefined && <span className="library-duration">{secondsDuration(asset.durationSeconds)}</span>}
                       {!asset.resident && !loading && <span className="nle-preset-download"><ArrowDownToLine size={12}/></span>}
@@ -1091,9 +1195,11 @@ export function StudioBin({
     onPreview={onPreviewMedia} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag} onEnsureAsset={onEnsureGlobalAsset}/>;
   if (tab === "audio") return <AudioBin media={media} catalogEntries={catalog.entries} globalLibrary={globalLibrary}
     usedMedia={usedMedia} ensuringKey={ensuringKey} disabled={disabled}
-    onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onBeginMediaDrag={onBeginMediaDrag}
-    onEnsureAsset={onEnsureGlobalAsset} onActivateProcess={onActivate} processSignals={processSignals}/>;
-  return <Browser category={tab} entries={catalog.entries.filter(entry => entry.category === tab)}
+    onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onBeginMediaDrag={onBeginMediaDrag} onBeginPresetDrag={onBeginPresetDrag}
+    onEnsureAsset={onEnsureGlobalAsset} onEnsureComponent={onEnsureGlobalComponent} onEjectComponent={onEjectComponent}
+    onActivateProcess={onActivate} processSignals={processSignals}/>;
+  return <Browser category={tab} entries={catalog.entries.filter(entry =>
+    defaultCatalogTab(entry) === tab && (entry.kind !== "process" || entry.scopes.includes("item")))}
     componentDiagnostics={catalog.componentDiagnostics}
     globalLibrary={globalLibrary} ensuringKey={ensuringKey}
     disabled={disabled} processSignals={processSignals}

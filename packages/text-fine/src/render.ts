@@ -1,5 +1,6 @@
 import { htmlTextBackdropCss, type HtmlPictureOutset, type HtmlVisual } from "@hypit/picture-program";
 import { nleTextFragment, type NleComponentPicture, type NleComponentPreparation, type NleTextNode } from "@hypit/nle/delivery";
+import { graphemeSegments, wordSegments } from "./multilingual.js";
 import { assertTextFineParameters } from "./parameters.js";
 import { htmlPathTextRuntime } from "./path-text.js";
 import { htmlTextSequenceRuntime } from "./text-sequence.js";
@@ -94,46 +95,23 @@ type TextSequenceUnitIndex = {
   readonly graphemes: ReadonlyMap<string, readonly (readonly string[])[]>;
 };
 
-function wordSegments(value: string): readonly string[] {
-  const segments = [...new Intl.Segmenter("und", { granularity: "word" }).segment(value)];
-  const result: string[] = [];
-  let pending = "";
-  for (const segment of segments) {
-    if (/^\s+$/u.test(segment.segment)) {
-      pending += segment.segment;
-    } else if (segment.isWordLike || result.length === 0) {
-      result.push(`${pending}${segment.segment}`);
-      pending = "";
-    } else {
-      result[result.length - 1] += `${pending}${segment.segment}`;
-      pending = "";
-    }
-  }
-  if (pending.length > 0) {
-    if (result.length === 0) result.push(pending);
-    else result[result.length - 1] += pending;
-  }
-  return result;
-}
-
-function graphemeSegments(value: string): readonly string[] {
-  return [...new Intl.Segmenter("und", { granularity: "grapheme" }).segment(value)]
-    .map((segment) => segment.segment);
-}
-
 function sequenceTextNodes(
   children: readonly NleTextNode[],
   sequences: readonly TextFineSequence[],
   followsPath: boolean,
+  rootLanguage?: string,
 ): { readonly children: readonly NleTextNode[]; readonly index: TextSequenceUnitIndex } {
   const split = followsPath || sequences.some((sequence) => sequence.unit !== "node");
   const order: string[] = [];
   const nodes = new Map<string, readonly (readonly string[])[]>();
   const words = new Map<string, readonly (readonly string[])[]>();
   const graphemes = new Map<string, readonly (readonly string[])[]>();
-  const visit = (node: NleTextNode): NleTextNode => {
+  const visit = (node: NleTextNode, language: string | undefined): NleTextNode => {
     if (node.kind === "break") return structuredClone(node);
-    if (node.kind === "group") return { ...structuredClone(node), children: node.children.map(visit) };
+    const activeLanguage = node.style?.typography?.language ?? language;
+    if (node.kind === "group") {
+      return { ...structuredClone(node), children: node.children.map((child) => visit(child, activeLanguage)) };
+    }
     order.push(node.id);
     if (!split || node.text.length === 0) {
       const units = [[node.id]] as const;
@@ -142,11 +120,11 @@ function sequenceTextNodes(
       graphemes.set(node.id, units);
       return structuredClone(node);
     }
-    const wordUnits = wordSegments(node.text);
+    const wordUnits = wordSegments(node.text, activeLanguage);
     const wordTargets: string[][] = [];
     const graphemeTargets: string[][] = [];
     const wordNodes: NleTextNode[] = wordUnits.map((word, wordIndex) => {
-      const parts = graphemeSegments(word);
+      const parts = graphemeSegments(word, activeLanguage);
       const leaves = parts.map((part, graphemeIndex) => {
         const id = `${node.id}:grapheme:${wordIndex}:${graphemeIndex}`;
         graphemeTargets.push([id]);
@@ -161,7 +139,7 @@ function sequenceTextNodes(
     graphemes.set(node.id, graphemeTargets);
     return { kind: "group", id: node.id, children: wordNodes, ...(node.style === undefined ? {} : { style: node.style }) };
   };
-  return { children: children.map(visit), index: { order, nodes, words, graphemes } };
+  return { children: children.map((child) => visit(child, rootLanguage)), index: { order, nodes, words, graphemes } };
 }
 
 function normalizedSequenceState(value: TextFineSequenceState) {
@@ -222,7 +200,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
   assertTextFineParameters(parameters);
   const { placement } = parameters;
   const sequences = parameters.sequences ?? [];
-  const sequenced = sequenceTextNodes(parameters.children, sequences, placement.kind === "path");
+  const sequenced = sequenceTextNodes(parameters.children, sequences, placement.kind === "path", parameters.typography.language);
   const compiledSequences = compileTextSequences(sequences, sequenced.index);
   const text = nleTextFragment({
     id: item.id, typography: parameters.typography, paints: parameters.paints, children: sequenced.children,

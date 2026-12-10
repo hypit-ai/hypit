@@ -380,10 +380,6 @@ export function styleInspector(style: StyleRecord, text: NleInspectorText): NleI
     metric("wordSpacingPx"),
     metric("lineHeight"),
   ];
-  const wordLimit: NleInspectorFieldDraft[] = typeof style.maxWordsPerLine === "number" ? [
-    numberField("maxWordsPerLine", { key: "text.maxWordsPerLine", fallback: "Words per line", minimum: 1, maximum: 10_000, step: 1 },
-      style.maxWordsPerLine, value => ({ kind: "words-per-line.set", value }), text),
-  ] : [];
   const flatPaint = (field: string) => (value: unknown) => ({ kind: "paint.set", field, value });
   const outlineColor = (style.outlineColor as string | undefined) ?? "#000000";
   const outlineWidth = (style.outlineWidth as number | undefined) ?? 0;
@@ -442,7 +438,7 @@ export function styleInspector(style: StyleRecord, text: NleInspectorText): NleI
   const localId = (effect: string, field: string) => `${effect}:${field}`;
   return {
     fields: [
-      ...fields, ...fillFields, ...wordLimit, ...spacing, ...backdrop.fields,
+      ...fields, ...fillFields, ...spacing, ...backdrop.fields,
       ...effects.flatMap(effect => effect.fields.map(field => ({ ...field, id: localId(effect.id, field.id) }))),
       ...highlights, ...wordBox.fields, ...segmentMotion,
     ],
@@ -574,11 +570,6 @@ export function editStyle(edit: StyleRecord, style: StyleRecord, item: string): 
       const { strikethrough: _strikethrough, ...rest } = style;
       return value ? { ...rest, strikethrough: true } : rest;
     }
-    case "words-per-line.set":
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 10_000) {
-        return { ...style, maxWordsPerLine: value };
-      }
-      break;
     case "karaoke.set":
       if ((field === "mode" && karaokeModes.some(option => option.value === value))
         || (field === "transition" && karaokeTransitions.some(option => option.value === value))) {

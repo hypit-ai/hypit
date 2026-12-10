@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hypitPackage as audioFinePackage } from "@hypit/audio-fine/hypit";
@@ -8,12 +8,14 @@ import { hypitPackage as motionFinePackage } from "@hypit/motion-fine/hypit";
 import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/hypit";
 import { hypitPackage as textFinePackage } from "@hypit/text-fine/hypit";
 import {
+  createApplicationJobTracker,
   openApplicationHost,
   type ApplicationAccountController,
   type ApplicationByokStore,
   type ApplicationCapabilities,
   type ApplicationExecutionDirectory,
   type ApplicationHost,
+  type ApplicationJobTracker,
   type ApplicationProductProvider,
   type ApplicationStateStore,
 } from "@hypit/application";
@@ -22,11 +24,11 @@ import {
   openNodeApplicationByokStore,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
-  openNodeGlobalLibrary,
+  openNodeApplicationLibrary,
   type NodeApplicationExecutionAdapter,
+  type NodeApplicationLibraryService,
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
-  type NodeGlobalLibrary,
 } from "@hypit/application/node";
 import { studioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas } from "@hypit/canvas/node";
@@ -67,7 +69,8 @@ export type OpenNodeHypitApplicationOptions = {
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
   readonly byok?: ApplicationByokStore;
-  readonly library?: NodeGlobalLibrary;
+  readonly library?: NodeApplicationLibraryService;
+  readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
@@ -157,49 +160,59 @@ export function openNodeHypitApplication(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const byok = options.byok ?? openNodeApplicationByokStore({ dataRoot });
+  const jobs = options.jobs ?? createApplicationJobTracker();
   const bundledPackages = bundledStandardLibrary();
-  const library = options.library ?? openNodeGlobalLibrary({
+  const ownsLibrary = options.library === undefined;
+  const library = options.library ?? openNodeApplicationLibrary({
     dataRoot,
     bundledPackages,
+    jobs,
     catalogUrl: () => state.settings().registryUrl,
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
     ...(options.localHtmlVideo ?? {}),
-    segmentCacheRoot: join(cacheRoot, "render-segments"),
-    remuxCacheRoot: join(cacheRoot, "render-remux"),
+    cacheRoot,
   });
-  const video = renderRuntime.video;
+  const trackedMediaRuntime = {
+    inspectMedia: renderRuntime.inspectMedia.bind(renderRuntime),
+    mediaProxyDirectory: renderRuntime.mediaProxyDirectory.bind(renderRuntime),
+    openMediaViewExecutor: renderRuntime.openMediaViewExecutor.bind(renderRuntime),
+    mediaProxyExecutor: {
+      generate: (generation: Parameters<typeof renderRuntime.generateMediaProxy>[0]) => {
+        const controller = new AbortController();
+        const upstream = generation.signal;
+        const signal = upstream === undefined ? controller.signal : AbortSignal.any([upstream, controller.signal]);
+        const label = generation.address.split(/[\\/]/u).at(-1) ?? "media";
+        return jobs.track({
+          kind: "proxy",
+          title: `Generating preview proxy (${label})`,
+          cancel: () => controller.abort(new Error("Preview proxy generation cancelled.")),
+        }, () => renderRuntime.generateMediaProxy({ ...generation, signal }, signal));
+      },
+      close: () => renderRuntime.mediaProxyExecutor.close(),
+    },
+  };
   return openApplicationHost({
     state,
     byok,
+    library,
+    closeLibrary: ownsLibrary,
+    runtime: renderRuntime,
+    closeRuntime: ownsRenderRuntime,
+    jobs,
     ...(options.account === undefined ? {} : { account: options.account }),
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
-    onProjectUnregistered: async (id) => {
-      await Promise.all([
-        renderRuntime.segmentStore?.clearScope(id).catch(() => undefined),
-        rm(join(cacheRoot, "media-proxies", id), { recursive: true, force: true }).catch(() => undefined),
-      ]);
-    },
-    ...(ownsRenderRuntime ? { onClose: () => renderRuntime.close() } : {}),
     projects: createNodeApplicationProjectProvider({
       bundledPackages,
       packageLocator: library.packageLocator(),
-      mediaInspector: (path, mediaType, signal) => renderRuntime.inspectMedia(path, mediaType, signal),
-      mediaProxyDirectory: root => {
-        const id = state.projectByRoot(root)?.id;
-        return id === undefined ? undefined : join(cacheRoot, "media-proxies", id);
-      },
-      mediaProxyExecutor: {
-        generate: generation => renderRuntime.generateMediaProxy(generation),
-        close: async () => {},
-      },
-      mediaViewExecutor: directory => renderRuntime.openMediaViewExecutor(directory),
+      mediaRuntime: trackedMediaRuntime,
+      projectIdForRoot: root => state.projectByRoot(root)?.id,
     }),
     products: [createNleStudioProductProvider({
-      deliveryExecutor: video,
-      frameExecutor: video,
+      deliveryExecutor: renderRuntime.video,
+      frameExecutor: renderRuntime.video,
       ...(renderRuntime.segmentStore === undefined ? {} : {
         segmentStore: renderRuntime.segmentStore,
         segmentScope: project => state.projectByRoot(project.boundary.root)?.id
@@ -223,16 +236,10 @@ export function openNodeHypitApplicationServer(
     dataRoot,
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
-  const library = options.library ?? openNodeGlobalLibrary({
-    dataRoot,
-    bundledPackages: bundledStandardLibrary(),
-    catalogUrl: () => state.settings().registryUrl,
-  });
-  const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state, library });
+  const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state });
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
-    library,
     home: studioAppNodeAdapter,
     projectAdapters: [canvasProjectAdapter()],
     release: hypitRelease,

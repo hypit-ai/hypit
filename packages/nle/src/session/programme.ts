@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import type { AudioProgram } from "@hypit/picture-program/audio";
+import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
 import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
@@ -50,6 +50,9 @@ export type ProgrammeWebAudioCue = {
   readonly sourceOffsetSec: number;
   readonly playbackRate: number;
   readonly gain: number;
+  readonly gainTracks?: readonly AudioAutomationTrack[];
+  readonly pan?: number;
+  readonly panTrack?: AudioAutomationTrack;
 };
 
 export type ProgrammeAudioPlan =
@@ -71,7 +74,15 @@ function buildWebAudioPlan(
   if (!(durationSec > 0)) return { kind: "silent" };
   const cues: ProgrammeWebAudioCue[] = [];
 
-  const visit = (nodeId: string, clipStart: number, clipEnd: number, gain: number): boolean => {
+  const visit = (
+    nodeId: string,
+    clipStart: number,
+    clipEnd: number,
+    gain: number,
+    gainTracks: readonly AudioAutomationTrack[],
+    pan: number | undefined,
+    panTrack: AudioAutomationTrack | undefined,
+  ): boolean => {
     if (clipEnd <= clipStart) return true;
     const node = program.nodes[nodeId];
     if (node === undefined) return false;
@@ -80,13 +91,34 @@ function buildWebAudioPlan(
         return true;
       case "mix":
         for (const input of node.inputs) {
-          if (!visit(input, clipStart, clipEnd, gain)) return false;
+          if (!visit(input, clipStart, clipEnd, gain, gainTracks, pan, panTrack)) return false;
         }
         return true;
       case "restrict": {
         const rStart = Math.max(clipStart, exactSeconds(node.range.start));
         const rEnd = Math.min(clipEnd, exactSeconds(node.range.end));
-        return visit(node.input, rStart, rEnd, gain);
+        return visit(node.input, rStart, rEnd, gain, gainTracks, pan, panTrack);
+      }
+      case "automation": {
+        let nextGain = gain;
+        let nextGainTracks = gainTracks;
+        if (typeof node.gain === "number") {
+          nextGain *= node.gain;
+        } else if (node.gain !== undefined) {
+          nextGainTracks = [...gainTracks, node.gain];
+        }
+        let nextPan = pan;
+        let nextPanTrack = panTrack;
+        if (node.pan !== undefined) {
+          const isStaticCenter = typeof node.pan === "number" && node.pan === 0;
+          if (!isStaticCenter) {
+            // Multiple stacked panners compose non-linearly in equal-power stereo matrix -> render exact server WAV.
+            if (nextPan !== undefined || nextPanTrack !== undefined) return false;
+            if (typeof node.pan === "number") nextPan = node.pan;
+            else nextPanTrack = node.pan;
+          }
+        }
+        return visit(node.input, clipStart, clipEnd, nextGain, nextGainTracks, nextPan, nextPanTrack);
       }
       case "process": {
         if (Object.keys(node.program.controls).length > 0) return false;
@@ -96,7 +128,7 @@ function buildWebAudioPlan(
         if (match === null) return false;
         const factor = Number(match[1]);
         if (!Number.isFinite(factor) || factor < 0) return false;
-        return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor);
+        return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor, gainTracks, pan, panTrack);
       }
       case "media": {
         if (node.mapping.stages.length !== 1) return false;
@@ -122,6 +154,9 @@ function buildWebAudioPlan(
             sourceOffsetSec: Math.max(0, sourceOffsetSec),
             playbackRate: rate,
             gain,
+            ...(gainTracks.length === 0 ? {} : { gainTracks }),
+            ...(pan === undefined ? {} : { pan }),
+            ...(panTrack === undefined ? {} : { panTrack }),
           });
         }
         return true;
@@ -131,7 +166,7 @@ function buildWebAudioPlan(
     }
   };
 
-  if (!visit(program.root, 0, durationSec, 1)) return { kind: "server-wav" };
+  if (!visit(program.root, 0, durationSec, 1, [], undefined, undefined)) return { kind: "server-wav" };
   if (cues.length === 0) return { kind: "silent" };
   cues.sort((a, b) => a.startSec - b.startSec);
   return { kind: "webaudio", durationSec, cues };
@@ -183,25 +218,34 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
     const composition = project.compositions.find(entry => entry.id === id);
     if (composition === undefined) return null;
     const tracks = composition.tracks.flatMap(track => {
-      if (!track.audioEnabled) return [];
+      if (track.kind !== "audio" || !track.enabled) return [];
       const items = track.items.flatMap<unknown>(item => {
         if (!item.enabled || item.kind === "adjust" || item.audio === undefined) return [];
         const processes = (item.audio.processes ?? []).filter(p => p.enabled).map(p => ({
           id: p.id, operator: p.operator, parameters: p.parameters, parameterRefs: p.parameterRefs,
-          media: p.media, activeRange: p.activeRange, controlTime: p.controlTime,
+          assets: p.assets, activeRange: p.activeRange, controlTime: p.controlTime, animations: p.animations,
         }));
         return [{
           kind: "present", id: item.id, source: item.source, start: item.start, duration: item.duration,
           sourceTime: item.sourceTime,
+          gain: item.audio.gain, pan: item.audio.pan, animations: item.audio.animations,
           ...(item.source === "media" ? { asset: item.asset } : {}),
           ...(item.source === "composition" ? { sourceWindow: item.sourceWindow, child: visit(item.composition) } : {}),
-          bus: item.audio.bus,
           processes,
         }];
       });
-      return items.length === 0 ? [] : [{ id: track.id, kind: track.kind, audioBus: track.audioBus, items }];
+      if (items.length === 0) return [];
+      const trackProcesses = (track.processes ?? []).filter(p => p.enabled).map(p => ({
+        id: p.id, operator: p.operator, parameters: p.parameters, parameterRefs: p.parameterRefs,
+        assets: p.assets, activeRange: p.activeRange, controlTime: p.controlTime, animations: p.animations,
+      }));
+      return [{
+        id: track.id, kind: track.kind, audioBus: track.audioBus, gain: track.gain, pan: track.pan,
+        animations: track.animations, sends: track.sends, processes: trackProcesses, items,
+      }];
     });
-    const audioTransitions = composition.transitions.filter(t => t.medium === "audio");
+    const audioItems = new Set(composition.tracks.flatMap(track => track.kind === "audio" ? track.items.map(item => item.id) : []));
+    const audioTransitions = composition.transitions.filter(t => audioItems.has(t.outgoing) && t.enabled !== false);
     return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audioBuses, audioTransitions };
   };
   const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
@@ -526,7 +570,7 @@ export class NleStudioProgramme {
     const nextProgramme: Programme = {
       key, revision: this.#revision, projection, snapshot, rate, tier,
       controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
-      usedMedia: new Set(indexNleProject(snapshot).mediaAssetPaths()), resolvedMedia: new Map(),
+      usedMedia: new Set(indexNleProject(snapshot).assetPaths()), resolvedMedia: new Map(),
     };
     this.#current = nextProgramme;
     if (draft === undefined) {
@@ -649,9 +693,11 @@ export class NleStudioProgramme {
     if (value.compilation !== undefined) return value.compilation;
     const { snapshot, projection: { composition }, controller: { signal }, files } = value;
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
-    const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
-    const frames = [...new Set(selected.transitions.map(transition =>
-      Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.start, value.rate)))))].sort((a,b) => a-b);
+    const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
+    const frames = [...new Set(selected.transitions
+      .filter(transition => items.get(transition.outgoing)?.track.kind === "picture" && transition.enabled !== false)
+      .map(transition =>
+        Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.item.start, value.rate)))))].sort((a,b) => a-b);
     const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, cache: this.#compilationCache,
       pictureDemand: { frameRate: value.rate, frames },
@@ -736,7 +782,9 @@ export class NleStudioProgramme {
 
   async transitionPictures(generation: string): Promise<NleStudioTransitionPictureRoom> {
     const value = this.#find(generation);
-    if (!value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!.transitions.length) return {};
+    const active = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
+    const pictureItems = new Set(active.tracks.flatMap(track => track.kind === "picture" ? track.items.map(item => item.id) : []));
+    if (!active.transitions.some(t => pictureItems.has(t.outgoing) && t.enabled !== false)) return {};
     const { transitionPictureRoom } = await this.#compile(value);
     value.controller.signal.throwIfAborted();
     const frame = (time: ExactTemporalValue) => studioFramePosition(time, value.rate);

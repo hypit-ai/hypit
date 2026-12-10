@@ -1,3 +1,4 @@
+import { evaluateAudioAutomationTrack, type AudioAutomationTrack } from "@hypit/picture-program/audio";
 import { programmeAudioFrames } from "@hypit/nle/session/shared";
 import { resolveStudioUrl } from "./api.js";
 import { nleT } from "./i18n.js";
@@ -24,7 +25,24 @@ type WebAudioCue = {
   readonly sourceOffsetSec: number;
   readonly playbackRate: number;
   readonly gain: number;
+  readonly gainTracks?: readonly AudioAutomationTrack[];
+  readonly pan?: number;
+  readonly panTrack?: AudioAutomationTrack;
 };
+
+function sampleAutomationCurve(
+  startSec: number,
+  durationSec: number,
+  sample: (t: number) => number,
+): Float32Array<ArrayBuffer> {
+  const count = Math.max(2, Math.min(2048, Math.ceil(durationSec * 60) + 1));
+  const curve = new Float32Array(new ArrayBuffer(count * 4));
+  const step = durationSec / (count - 1);
+  for (let i = 0; i < count; i += 1) {
+    curve[i] = sample(startSec + i * step);
+  }
+  return curve;
+}
 
 type AudioPlanResponse =
   | { readonly kind: "silent" }
@@ -111,7 +129,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
   const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
   const controller = new AbortController();
   const sources = new Set<AudioBufferSourceNode>();
-  const gains = new Set<GainNode>();
+  const nodes = new Set<AudioNode>();
   let animation = 0;
   let lastFrame = start;
 
@@ -123,9 +141,9 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       try { source.stop(); } catch { /* ignore */ }
       source.disconnect();
     }
-    for (const gain of gains) gain.disconnect();
+    for (const node of nodes) node.disconnect();
     sources.clear();
-    gains.clear();
+    nodes.clear();
   };
 
   const runSilentClock = () => {
@@ -278,19 +296,53 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       source.buffer = buffer;
       source.playbackRate.value = cue.playbackRate;
       const gainNode = context.createGain();
-      gainNode.gain.value = cue.gain;
-      source.connect(gainNode);
-      gainNode.connect(output);
       const when = anchorTime + (clipStart - startSec);
+      const actualTimelineDur = actualSourceDur / cue.playbackRate;
+      if (cue.gainTracks !== undefined && cue.gainTracks.length > 0 && actualTimelineDur > 1e-4) {
+        const curve = sampleAutomationCurve(clipStart, actualTimelineDur, t => {
+          let value = cue.gain;
+          for (const track of cue.gainTracks!) {
+            value *= Math.max(0, evaluateAudioAutomationTrack(track, t));
+          }
+          return value;
+        });
+        gainNode.gain.setValueAtTime(curve[0]!, when);
+        gainNode.gain.setValueCurveAtTime(curve, when, actualTimelineDur);
+      } else {
+        gainNode.gain.value = cue.gain;
+      }
+      source.connect(gainNode);
+      let panNode: StereoPannerNode | undefined;
+      if (cue.panTrack !== undefined || (cue.pan !== undefined && cue.pan !== 0)) {
+        panNode = context.createStereoPanner();
+        if (cue.panTrack !== undefined && actualTimelineDur > 1e-4) {
+          const panCurve = sampleAutomationCurve(clipStart, actualTimelineDur, t =>
+            Math.max(-1, Math.min(1, evaluateAudioAutomationTrack(cue.panTrack!, t))),
+          );
+          panNode.pan.setValueAtTime(panCurve[0]!, when);
+          panNode.pan.setValueCurveAtTime(panCurve, when, actualTimelineDur);
+        } else {
+          panNode.pan.value = Math.max(-1, Math.min(1, cue.pan ?? 0));
+        }
+        gainNode.connect(panNode);
+        panNode.connect(output);
+        nodes.add(panNode);
+      } else {
+        gainNode.connect(output);
+      }
       source.onended = () => {
         sources.delete(source);
-        gains.delete(gainNode);
+        nodes.delete(gainNode);
         source.disconnect();
         gainNode.disconnect();
+        if (panNode !== undefined) {
+          nodes.delete(panNode);
+          panNode.disconnect();
+        }
       };
       source.start(when, sourceOffset, actualSourceDur);
       sources.add(source);
-      gains.add(gainNode);
+      nodes.add(gainNode);
     }
 
     const tick = () => {

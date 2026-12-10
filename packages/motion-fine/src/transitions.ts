@@ -63,7 +63,6 @@ const ease = (x, kind) => kind === 'ease-in' ? x * x
 export const dissolveTransition = defineTransition({
   id: "dissolve",
   title: msg("transition.dissolve.title", "Cross Dissolve"),
-  subcategory: "dissolve",
   duration: { ticks: "1", timeBase: { numerator: 1, denominator: 2 } },
   props: {
     easing: easingField,
@@ -86,7 +85,6 @@ return frame => {
 export const wipeTransition = defineTransition({
   id: "wipe",
   title: msg("transition.wipe.title", "Wipe"),
-  subcategory: "wipe",
   duration: { ticks: "1", timeBase: { numerator: 1, denominator: 2 } },
   props: {
     direction: wipeDirectionField,

@@ -16,11 +16,13 @@ if (cue === null || cueUnion === null || activeUnion === null || baseLayer === n
   throw new Error('Fine Caption HTML structure is incomplete.');
 }
 
-const textMap = layer => new Map([...layer?.querySelectorAll('[data-hypit-text-node^="caption-run-"]') ?? []]
-  .map(element => [element.getAttribute('data-hypit-text-node'), element]));
+const textMap = (layer, includeSpaces = false) => new Map([...layer?.querySelectorAll(
+  includeSpaces ? '[data-hypit-text-node^="caption-run-"],[data-hypit-text-node^="caption-space-"]'
+    : '[data-hypit-text-node^="caption-run-"]',
+) ?? []].map(element => [element.getAttribute('data-hypit-text-node'), element]));
 const baseRuns = textMap(baseLayer);
 const activeRuns = textMap(activeLayer);
-const underlineRuns = textMap(underlineLayer);
+const underlineRuns = textMap(underlineLayer, true);
 const isolatedBoxes = root.querySelector('[data-caption-isolated-boxes]');
 const rational = value => [BigInt(value.ticks) * BigInt(value.timeBase.numerator), BigInt(value.timeBase.denominator)];
 const seconds = value => Number(value[0]) / Number(value[1]);
@@ -66,7 +68,7 @@ setStyle(activeUnion.closest('svg'), 'filter', boxFilter(data.activeBox.shadow))
 setStyle(isolatedBoxes, 'filter', boxFilter(data.activeBox.shadow));
 
 const segmenter = data.atom.reveal === 'typewriter'
-  ? new Intl.Segmenter('und', { granularity: 'grapheme' }) : undefined;
+  ? new Intl.Segmenter(data.language || 'und', { granularity: 'grapheme' }) : undefined;
 const prepareGraphemes = (text, elements) => {
   if (segmenter === undefined) return [];
   const graphemes = [...segmenter.segment(text)].map(part => part.segment);
@@ -86,7 +88,7 @@ const prepareGraphemes = (text, elements) => {
   }
   return columns;
 };
-const records = data.timed.map(({ timing, runs }, index, timed) => {
+const records = data.timed.map(({ timing, runs, underlineSpaces = [] }, index, timed) => {
   const start = rational(timing.start);
   const end = rational(timing.end);
   const next = timed[index + 1];
@@ -95,6 +97,7 @@ const records = data.timed.map(({ timing, runs }, index, timed) => {
   const base = runs.map(({ id }) => baseRuns.get(id));
   const active = runs.map(({ id }) => activeRuns.get(id));
   const underline = runs.map(({ id }) => underlineRuns.get(id));
+  const underlineExtras = underlineSpaces.map(id => underlineRuns.get(id)).filter(Boolean);
   if (base.some(element => element === undefined)
     || data.karaoke.mode !== 'off' && active.some(element => element === undefined)) {
     throw new Error('Fine Caption segment layers are incomplete.');
@@ -104,7 +107,9 @@ const records = data.timed.map(({ timing, runs }, index, timed) => {
     startFrame: seconds(start) * fps,
     endFrame: seconds(end) * fps,
     activationEndFrame: seconds(activationEnd) * fps,
-    base, active, underline,
+    base, active, underline, underlineExtras,
+    origins: base.map(() => 'center'),
+    wipeSlices: base.map(() => ({ start: 0, end: 1 })),
     graphemes: runs.flatMap(({ text }, index) => prepareGraphemes(text, [base[index], active[index], underline[index]])),
     revealed: -1,
     currentPath: '',
@@ -114,11 +119,70 @@ const records = data.timed.map(({ timing, runs }, index, timed) => {
 
 const prepareBoxes = () => {
   const measureBoxes = data.cueBox.continuity === 'joined' || data.activeBox.mode !== 'off';
-  const measurements = measureBoxes
+  const needRunGeometry = measureBoxes
+    || (data.karaoke.mode !== 'off' && data.karaoke.transition === 'wipe')
+    || (data.activeResponse.kind !== 'none' && records.some(record => record.base.length > 1));
+  const measurements = needRunGeometry
     ? hypitMeasureLineUnion(cue, activeUnion.ownerSVGElement, baseRuns.values()) : undefined;
   const pathFor = (elements, treatment) => hypitLineUnionOutline(hypitLineUnionRectangles(
     measurements, elements, treatment.paddingX, treatment.paddingY, treatment.borderWidth,
   ), treatment.borderRadius);
+  if (measurements !== undefined) {
+    for (const record of records) {
+      if (record.base.length > 1) {
+        const widths = record.base.map(element => {
+          const rects = measurements.get(element) ?? [];
+          const width = rects.reduce((sum, rect) => sum + Math.max(0, rect.right - rect.left), 0);
+          return width > 0 ? width : 1;
+        });
+        const total = widths.reduce((sum, width) => sum + width, 0);
+        let cursor = 0;
+        record.wipeSlices = widths.map(width => {
+          const start = cursor / total;
+          cursor += width;
+          return { start, end: cursor / total };
+        });
+        const items = record.base.map((element, index) => {
+          const rects = measurements.get(element) ?? [];
+          if (rects.length === 0) return undefined;
+          let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
+          for (const rect of rects) {
+            left = Math.min(left, rect.left);
+            right = Math.max(right, rect.right);
+            top = Math.min(top, rect.top);
+            bottom = Math.max(bottom, rect.bottom);
+          }
+          return { index, left, right, top, bottom };
+        }).filter(Boolean);
+        const clusters = [];
+        for (const entry of items) {
+          let cluster;
+          for (const candidate of clusters) {
+            const overlap = Math.min(candidate.bottom, entry.bottom) - Math.max(candidate.top, entry.top);
+            const minHeight = Math.min(candidate.bottom - candidate.top, entry.bottom - entry.top);
+            if (minHeight > 0 && overlap > minHeight * 0.45) { cluster = candidate; break; }
+          }
+          if (cluster === undefined) {
+            clusters.push({ left: entry.left, right: entry.right, top: entry.top, bottom: entry.bottom, entries: [entry] });
+          } else {
+            cluster.left = Math.min(cluster.left, entry.left);
+            cluster.right = Math.max(cluster.right, entry.right);
+            cluster.top = Math.min(cluster.top, entry.top);
+            cluster.bottom = Math.max(cluster.bottom, entry.bottom);
+            cluster.entries.push(entry);
+          }
+        }
+        for (const cluster of clusters) {
+          if (cluster.entries.length <= 1) continue;
+          const cx = (cluster.left + cluster.right) / 2;
+          const cy = (cluster.top + cluster.bottom) / 2;
+          for (const entry of cluster.entries) {
+            record.origins[entry.index] = (cx - entry.left) + 'px ' + (cy - entry.top) + 'px';
+          }
+        }
+      }
+    }
+  }
   if (data.cueBox.continuity === 'joined') {
     setAttribute(cueUnion, 'fill', data.cueBox.background);
     setAttribute(cueUnion, 'stroke', data.cueBox.borderColor);
@@ -213,14 +277,14 @@ const oneShot = (kind, progress, startScale) => {
   if (kind === 'slide-up') return state(eased, 'translateY(' + -remaining + 'px)' + optionalScale(eased));
   return state(eased, 'translateY(' + remaining + 'px)' + optionalScale(eased));
 };
-const applyMotion = (element, states) => {
+const applyMotion = (element, states, origin = 'center') => {
   if (element === undefined) return;
   setStyle(element, 'opacity', String(states.reduce((amount, state) => amount * state.opacity, 1)));
   setStyle(element, 'transform', states.map(state => state.transform).filter(Boolean).join(' '));
   setStyle(element, 'filter', states.map(state => state.filter).filter(Boolean).join(' '));
   const clipped = [...states].reverse().find(state => state.clipPath);
   setStyle(element, 'clipPath', clipped?.clipPath || '');
-  setStyle(element, 'transformOrigin', 'center');
+  setStyle(element, 'transformOrigin', origin);
 };
 
 const loopAt = (localFrame, startFrame, activePaint) => {
@@ -298,13 +362,19 @@ const activeResponseAt = (record, localFrame) => {
   }
   return oneShot(data.activeResponse.kind, progress);
 };
-const activationAt = (record, localFrame, started, current, mode, wipe) => {
+const activationAt = (record, localFrame, started, current, mode, wipe, slice) => {
   const active = mode === 'trail' ? started : mode === 'current' && current;
   if (!active) return { ...neutral, opacity: 0 };
   if (!wipe) return neutral;
   const endFrame = mode === 'current' ? record.activationEndFrame : record.endFrame;
-  const progress = clamp((localFrame - record.startFrame) / (endFrame - record.startFrame));
-  const hidden = (1 - progress) * 100;
+  const span = endFrame - record.startFrame;
+  const progress = span <= 0 ? 1 : clamp((localFrame - record.startFrame) / span);
+  const start = slice === undefined ? 0 : slice.start;
+  const end = slice === undefined ? 1 : slice.end;
+  if (progress <= start) return { ...neutral, opacity: 0 };
+  if (progress >= end) return neutral;
+  const localProgress = clamp((progress - start) / Math.max(1e-6, end - start));
+  const hidden = (1 - localProgress) * 100;
   return { ...neutral, clipPath: data.direction === 'rtl'
     ? 'inset(0 0 0 ' + hidden + '%)' : 'inset(0 ' + hidden + '% 0 0)' };
 };
@@ -337,12 +407,16 @@ return sourceTime => {
     const response = current ? activeResponseAt(record, localFrame) : neutral;
     const atomLoop = data.loop.target === 'active-atom' && current
       ? loopAt(localFrame, record.startFrame, true) : neutral;
-    const karaoke = activationAt(record, localFrame, started, current, data.karaoke.mode,
-      data.karaoke.transition === 'wipe');
     const underline = activationAt(record, localFrame, started, current, data.activeUnderline.mode, false);
-    for (const element of record.base) applyMotion(element, [lifecycle, response, atomLoop]);
-    for (const element of record.active) applyMotion(element, [lifecycle, response, atomLoop, karaoke]);
-    for (const element of record.underline) applyMotion(element, [lifecycle, response, atomLoop, underline]);
+    const wipe = data.karaoke.transition === 'wipe';
+    for (let runIndex = 0; runIndex < record.base.length; runIndex += 1) {
+      const origin = record.origins[runIndex] || 'center';
+      const karaoke = activationAt(record, localFrame, started, current, data.karaoke.mode, wipe, record.wipeSlices[runIndex]);
+      applyMotion(record.base[runIndex], [lifecycle, response, atomLoop], origin);
+      applyMotion(record.active[runIndex], [lifecycle, response, atomLoop, karaoke], origin);
+      applyMotion(record.underline[runIndex], [lifecycle, response, atomLoop, underline], origin);
+    }
+    for (const space of record.underlineExtras) applyMotion(space, [lifecycle, underline]);
     revealGraphemes(record, localFrame);
 
     const box = data.activeBox.mode === 'current' && !current || !started

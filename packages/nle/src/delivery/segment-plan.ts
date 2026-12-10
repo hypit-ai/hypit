@@ -392,7 +392,13 @@ function normalizeSegmentFromGraph(
           const oEnd = exactTemporalRational(occ.placement.active.end);
           if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
         }
-        return { kind: "use", occurrence: normalizeOccurrence(occ, origin) };
+        if (node.animatedParams !== undefined) hasAnimatedNode = true;
+        return {
+          kind: "use",
+          occurrence: normalizeOccurrence(occ, origin),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
+        };
       }
       case "restrict": {
         if (activeStart !== undefined && activeEnd !== undefined) {
@@ -459,12 +465,13 @@ function normalizeSegmentFromGraph(
       case "rgb-transfer": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        if (node.evaluate !== undefined) hasAnimatedNode = true;
+        if (node.evaluate !== undefined || node.animatedParams !== undefined) hasAnimatedNode = true;
         return {
           kind: "rgb-transfer",
           transfer: node.transfer,
           evaluate: node.evaluate,
           data: node.data,
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           controls: normalizeControlMappings(node.controlMappings),
           input: child,
         };
@@ -550,6 +557,7 @@ function normalizeSegmentFromGraph(
         return {
           kind: "canvas",
           visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, temporal: node.visual.temporal, deps },
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           controls: normalizeControlMappings(node.controlMappings),
           inputs: entries,
         };

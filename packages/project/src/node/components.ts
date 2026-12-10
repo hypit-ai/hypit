@@ -44,7 +44,6 @@ type DeclarativeComponentConfig = {
   readonly kind: "sticker" | "effect-overlay" | "lottie" | "lut-filter";
   readonly title: string;
   readonly file: string;
-  readonly subcategory?: string;
   readonly poster?: string;
   readonly motion?: string;
   readonly duration?: number;
@@ -190,7 +189,6 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
         id,
         kind: "hypit.nle-adjust",
         title: cfg.title,
-        ...(cfg.subcategory === undefined ? {} : { subcategory: cfg.subcategory }),
         ...(preview === undefined ? {} : { preview }),
         value: {
           role: "filter",
@@ -292,7 +290,6 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
         id,
         kind: "hypit.nle-component",
         title: cfg.title,
-        ...(cfg.subcategory === undefined ? {} : { subcategory: cfg.subcategory }),
         ...(preview === undefined ? {} : { preview }),
         value: {
           component: symbol,
@@ -423,7 +420,6 @@ function buildDeclarativeModule(id: string, directory: string, rawConfig: unknow
         id,
         kind: "hypit.nle-component",
         title: cfg.title,
-        ...(cfg.subcategory === undefined ? {} : { subcategory: cfg.subcategory }),
         ...(preview === undefined ? {} : { preview }),
         value: {
           component: symbol,
@@ -562,7 +558,6 @@ return sourceTime => {
       id,
       kind: "hypit.nle-component",
       title: cfg.title,
-      ...(cfg.subcategory === undefined ? {} : { subcategory: cfg.subcategory }),
       ...(preview === undefined ? {} : { preview }),
       value: {
         component: symbol,

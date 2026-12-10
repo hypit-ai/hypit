@@ -1,5 +1,5 @@
 import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/picture-program";
-import type { HtmlVideoCaptureMode, HtmlVideoEncoder, HtmlVideoExecutionTimings } from "@hypit/picture-program/video";
+import type { HtmlVideoCaptureMode, HtmlVideoEncoder, HtmlVideoExecutionTimings, HtmlVideoFormat } from "@hypit/picture-program/video";
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
 import type { ExportStreamHandle } from "./server.js";
@@ -62,6 +62,7 @@ export type LocalHtmlRenderOptions = {
   /** Release the heavy Chromium/WebGL preview worker after this many ms of inactivity (0 disables). */
   readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: HtmlVideoEncoder;
+  readonly format?: HtmlVideoFormat;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;

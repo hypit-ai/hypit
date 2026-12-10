@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleCompositionSourceMap,
-  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime, resolveNleItemAudioBus,
-  type NleCommand, type NleComposition, type NleCompositionItem, type NleItem, type NlePresentItem, type NleProject, type NleTrack,
+  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime,
+  type NleAudioBus, type NleAudioTrack, type NleCommand, type NleComposition, type NleCompositionItem, type NleItem,
+  type NlePictureTrack, type NlePresentItem, type NleProject, type NleTrack,
 } from "../index.js";
 import {
   addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational,
@@ -79,12 +80,12 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
   // Each overlapping stationary contribution constrains the replacement to the original side of that contribution.
   for (const { item, track, order } of selected) {
     if (!item.enabled || item.kind !== "present") continue;
-    const picture = track.pictureEnabled && item.picture !== undefined && !matteSources.has(item.id);
+    const picture = track.kind === "picture" && track.enabled && item.picture !== undefined && !matteSources.has(item.id);
     const end = nleItemEnd(item);
     for (const [index, other] of entries.entries()) {
       if (replaced.has(other.item.id) || !other.item.enabled
         || compare(item.start, nleItemEnd(other.item)) >= 0 || compare(other.item.start, end) >= 0) continue;
-      const sharesPicture = picture && other.track.pictureEnabled && (other.item.kind === "adjust"
+      const sharesPicture = picture && other.track.kind === "picture" && other.track.enabled && (other.item.kind === "adjust"
         || (other.item.kind === "present" && other.item.picture !== undefined && !matteSources.has(other.item.id)));
       if (!sharesPicture) continue;
       if (index < order && index + 1 > minimum) {
@@ -128,9 +129,30 @@ function addTrackBlock(parent: NleComposition, tracks: readonly NleTrack[], befo
   return tracks.map(track => ({ kind: "track.add", composition: parent.id, track, ...(before === undefined ? {} : { before }) }));
 }
 
+function collectReferencedBuses(parent: NleComposition, tracks: readonly NleTrack[]): readonly NleAudioBus[] {
+  const declared = new Map((parent.audioBuses ?? []).map(bus => [bus.id, bus] as const));
+  const needed = new Set<string>();
+  const add = (id: string | undefined) => {
+    if (id === undefined || id === defaultNleAudioBusId || needed.has(id) || !declared.has(id)) return;
+    needed.add(id);
+    const bus = declared.get(id)!;
+    add(bus.output);
+    for (const send of bus.sends ?? []) add(send.to);
+    for (const process of bus.processes ?? []) {
+      for (const source of Object.values(process.busInputs ?? {})) add(source);
+    }
+  };
+  for (const track of tracks) {
+    if (track.kind !== "audio") continue;
+    add(track.audioBus);
+    for (const send of track.sends ?? []) add(send.to);
+  }
+  return (parent.audioBuses ?? []).filter(bus => needed.has(bus.id)).map(bus => structuredClone(bus));
+}
+
 export function planCompound(project: NleProject, parent: NleComposition, ids: readonly string[], name: string, locks: ReadonlySet<string>, locale?: string) {
   const selected = new Set(ids);
-  const tracks = parent.tracks.map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
+  const tracks: readonly NleTrack[] = parent.tracks.map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
     .filter(track => track.items.length > 0);
   const items = tracks.flatMap(track => track.items);
   if (items.length === 0 || items.length !== selected.size) throw new Error(nleSessionMessage(locale, "compoundSelectClips"));
@@ -153,6 +175,7 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   const groups = parent.groups.filter(group => group.items.some(item => selected.has(item)));
   const start = items.reduce((earliest, item) =>
     compareExactTemporalValues(item.start, earliest) < 0 ? item.start : earliest, items[0]!.start);
+  const audioBuses = collectReferencedBuses(parent, tracks);
   const child: NleComposition = {
     id: `composition-${randomUUID()}`, name, canvas: structuredClone(parent.canvas),
     tracks: tracks.map(track => ({
@@ -160,20 +183,49 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
         ...structuredClone(item), start: subtractExactTemporalValues(item.start, start),
       })),
     })),
+    ...(audioBuses.length === 0 ? {} : { audioBuses }),
     transitions: structuredClone(transitions),
     mattes: structuredClone(mattes),
     groups: structuredClone(groups),
   };
-  const preferred = tracks.find(track => track.kind === "picture") ?? tracks[0]!;
+  const pictureTracks = tracks.filter((track): track is NlePictureTrack => track.kind === "picture");
+  const audioTracks = tracks.filter((track): track is NleAudioTrack => track.kind === "audio");
   const end = addExactTemporalValues(start, nleCompositionDuration(project, child));
-  const reuse = tracks.length === 1 && preferred.role === "picture"
-    && preferred.pictureEnabled
-    && (preferred.audioEnabled || active.every(item => item.audio === undefined))
-    && preferred.items.every(item => selected.has(item.id) || compare(nleItemEnd(item), start) <= 0
-      || compare(end, item.start) <= 0);
-  const slot = replacementSlot(parent, selected, preferred, reuse, locale);
-  const outerTrack: NleTrack = { id: `track-${randomUUID()}`, name, kind: "picture", role: "picture", pictureEnabled: true, audioEnabled: true, items: [] };
-  const placement = slot.kind === "item" ? [] : addTrackBlock(parent, [outerTrack], slot.beforeTrack);
+  const hasFreeSpan = (trackId: string) => {
+    const full = parent.tracks.find(track => track.id === trackId)!;
+    return full.items.every(item => selected.has(item.id) || compare(nleItemEnd(item), start) <= 0 || compare(end, item.start) <= 0);
+  };
+  const placement: NleCommand[] = [];
+  let pictureSlot: ReplacementSlot | undefined;
+  let outerPictureTrack: NlePictureTrack | undefined;
+  if (pictureTracks.length > 0) {
+    const preferredPicture = pictureTracks[0]!;
+    const reusePicture = pictureTracks.length === 1 && preferredPicture.role === "picture"
+      && preferredPicture.enabled && hasFreeSpan(preferredPicture.id);
+    const pictureIds = new Set(pictureTracks.flatMap(track => track.items.map(item => item.id)));
+    pictureSlot = replacementSlot(parent, pictureIds, preferredPicture, reusePicture, locale);
+    if (pictureSlot.kind === "tracks") {
+      outerPictureTrack = { id: `track-${randomUUID()}`, name, kind: "picture", role: "picture", enabled: true, items: [] };
+      placement.push(...addTrackBlock(parent, [outerPictureTrack], pictureSlot.beforeTrack));
+    }
+  }
+  let audioTargetTrackId: string | undefined;
+  let audioBefore: string | undefined;
+  if (audioTracks.length > 0) {
+    const preferredAudio = audioTracks[0]!;
+    const fullAudio = parent.tracks.find(track => track.id === preferredAudio.id)!;
+    const reuseAudio = audioTracks.length === 1 && preferredAudio.enabled && hasFreeSpan(preferredAudio.id)
+      && (preferredAudio.processes?.length ?? 0) === 0 && (preferredAudio.sends?.length ?? 0) === 0
+      && preferredAudio.audioBus === undefined;
+    if (reuseAudio) {
+      audioTargetTrackId = preferredAudio.id;
+      audioBefore = fullAudio.items.find(item => !selected.has(item.id) && compare(item.start, start) >= 0)?.id;
+    } else {
+      const outerAudioTrack: NleAudioTrack = { id: `track-${randomUUID()}`, name, kind: "audio", role: "audio", enabled: true, items: [] };
+      placement.push({ kind: "track.add", composition: parent.id, track: outerAudioTrack });
+      audioTargetTrackId = outerAudioTrack.id;
+    }
+  }
   const commands: NleCommand[] = [
     ...placement,
     ...transitions.map(relation => ({ kind: "transition.remove" as const, id: relation.id })),
@@ -182,17 +234,40 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
     { kind: "composition.add", composition: child },
   ];
   const prepared = placement.length === 0 ? project : applyNleTransaction(project, { commands: placement });
-  const item = `compound-${randomUUID()}`;
-  const materialized = createCompositionMaterialization(prepared, {
-    id: item, track: slot.kind === "item" ? slot.track : outerTrack.id, composition: child, at: start,
-  });
-  const before = slot.kind === "item" ? slot.before : undefined;
-  for (const command of materialized.commands) {
-    commands.push(command.kind === "item.add"
-      ? { ...command, item: { ...command.item, name }, ...(before === undefined ? {} : { before }) }
-      : command);
+  let pictureItemId: string | undefined;
+  let audioItemId: string | undefined;
+  if (pictureSlot !== undefined) {
+    pictureItemId = `compound-${randomUUID()}`;
+    const trackId = pictureSlot.kind === "item" ? pictureSlot.track : outerPictureTrack!.id;
+    const before = pictureSlot.kind === "item" ? pictureSlot.before : undefined;
+    const materialized = createCompositionMaterialization(prepared, {
+      id: pictureItemId, track: trackId, composition: child, at: start,
+    });
+    for (const command of materialized.commands) {
+      commands.push(command.kind === "item.add"
+        ? { ...command, item: { ...command.item, name }, ...(before === undefined ? {} : { before }) }
+        : command);
+    }
   }
-  return { commands, item, composition: child.id };
+  if (audioTargetTrackId !== undefined) {
+    audioItemId = `compound-${randomUUID()}`;
+    const materialized = createCompositionMaterialization(prepared, {
+      id: audioItemId, track: audioTargetTrackId, composition: child, at: start,
+    });
+    for (const command of materialized.commands) {
+      commands.push(command.kind === "item.add"
+        ? { ...command, item: { ...command.item, name }, ...(audioBefore === undefined ? {} : { before: audioBefore }) }
+        : command);
+    }
+  }
+  if (pictureItemId !== undefined && audioItemId !== undefined) {
+    commands.push({
+      kind: "group.add",
+      composition: parent.id,
+      group: { id: `group-${randomUUID()}`, items: [pictureItemId, audioItemId] },
+    });
+  }
+  return { commands, item: (pictureItemId ?? audioItemId)!, composition: child.id };
 }
 
 function nestedItem(parent: NleComposition, id: string) {
@@ -268,6 +343,7 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
     || compare(only.target.end, item.duration) !== 0 || compare(item.duration, nleCompositionDuration(project, source)) !== 0) {
     return false;
   }
+  if (item.picture === undefined) return true;
   const { crop, layout } = item.picture;
   return !Object.values(crop ?? {}).some(inset => (inset ?? 0) > 0)
     && layout.x === 0 && layout.y === 0 && (layout.rotationDegrees ?? 0) % 360 === 0 && layout.mirrored !== true
@@ -281,66 +357,114 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   assertWritable(track, locks, locale);
   const source = project.compositions.find(composition => composition.id === item.composition)!;
   if (!item.enabled) throw new Error(nleSessionMessage(locale, "explodeEnableFirst"));
-  const childItems = source.tracks.flatMap(childTrack => childTrack.items);
+  const index = indexNleComposition(parent);
+  const group = parent.groups.find(group => group.items.includes(item.id));
+  const partner = group !== undefined && group.items.length === 2
+    ? (() => {
+        const otherId = group.items.find(member => member !== item.id)!;
+        const other = index.item(otherId);
+        if (other === undefined || other.item.kind !== "present" || other.item.source !== "composition"
+          || other.item.composition !== item.composition || other.track.kind === track.kind
+          || compare(other.item.start, item.start) !== 0 || compare(other.item.duration, item.duration) !== 0) {
+          return undefined;
+        }
+        return { ...other, item: other.item };
+      })()
+    : undefined;
+  const targets = partner === undefined ? [located] : [located, partner];
+  const pictureTarget = targets.find(entry => entry.track.kind === "picture");
+  const audioTarget = targets.find(entry => entry.track.kind === "audio");
+  for (const entry of targets) {
+    assertWritable(entry.track, locks, locale);
+    if (!entry.item.enabled) throw new Error(nleSessionMessage(locale, "explodeEnableFirst"));
+    if (entry.item.audio?.processes?.some(process => process.enabled) || entry.item.picture?.processes?.some(process => process.enabled)) {
+      throw new Error(nleSessionMessage(locale, "explodeDisableOuter"));
+    }
+    if (!identityPlacement(project, entry.item, parent, source)) throw new Error(nleSessionMessage(locale, "explodeIdentityRequired"));
+    if (index.transitionParticipants(entry.item.id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveTransition"));
+    if (index.matteParticipants(entry.item.id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveMatte"));
+  }
+  const relevantKinds = new Set(targets.map(entry => entry.track.kind));
+  const childTracks = source.tracks.filter(childTrack => relevantKinds.has(childTrack.kind) && childTrack.items.length > 0);
+  const childItems = childTracks.flatMap(childTrack => childTrack.items);
   if (childItems.length === 0) throw new Error(nleSessionMessage(locale, "explodeEmpty"));
   const adjust = childItems.find(member => member.kind === "adjust");
   if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "explodeAdjustScope", { name: label(adjust) }));
-  const bus = source.audioBuses?.[0];
-  if (bus !== undefined) throw new Error(nleSessionMessage(locale, "explodeBusScope", { name: bus.name }));
-  if (item.audio.processes?.some(process => process.enabled) || item.picture.processes?.some(process => process.enabled)) {
-    throw new Error(nleSessionMessage(locale, "explodeDisableOuter"));
+  if (audioTarget !== undefined) {
+    const bus = source.audioBuses?.[0];
+    if (bus !== undefined) throw new Error(nleSessionMessage(locale, "explodeBusScope", { name: bus.name }));
   }
-  if (!identityPlacement(project, item, parent, source)) throw new Error(nleSessionMessage(locale, "explodeIdentityRequired"));
-  const index = indexNleComposition(parent);
-  if (index.transitionParticipants(id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveTransition"));
-  if (index.matteParticipants(id).length > 0) throw new Error(nleSessionMessage(locale, "explodeRemoveMatte"));
+  if (group !== undefined && partner === undefined) {
+    for (const member of group.items) assertWritable(index.item(member)!.track, locks, locale);
+  }
   const copy = copyDefinition(source, source.id);
-  // Expanded sound keeps its Bus: the nested `master` stem followed this occurrence's route.
-  const route = resolveNleItemAudioBus(track, item);
-  const parentBus = (bus: string) => bus === defaultNleAudioBusId ? route : bus;
-  const expanded = copy.tracks.filter(childTrack => childTrack.items.length > 0).map(childTrack => ({
-    ...childTrack,
-    pictureEnabled: track.pictureEnabled && childTrack.pictureEnabled,
-    audioEnabled: track.audioEnabled && childTrack.audioEnabled,
-    items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
-  }));
-  const [first] = expanded;
-  const reuse = expanded.length === 1 && first !== undefined && first.kind === track.kind && first.role === track.role
-    && first.pictureEnabled === track.pictureEnabled && first.audioEnabled === track.audioEnabled;
-  const routeTo = (childTrack: NleTrack, destination: string | undefined): NleTrack => ({
-    ...childTrack,
-    items: childTrack.items.map(member => {
-      if (member.kind !== "present" || member.audio === undefined) return member;
-      const target = parentBus(resolveNleItemAudioBus(childTrack, member));
-      const { bus: _bus, ...audio } = member.audio;
-      return { ...member, audio: target === (destination ?? defaultNleAudioBusId) ? audio : { ...audio, bus: target } };
-    }),
-  });
-  const tracks = expanded.map((childTrack): NleTrack => {
-    const { audioBus: _audioBus, ...rest } = childTrack;
-    if (reuse) return { ...rest, items: routeTo(childTrack, track.audioBus).items };
-    const destination = parentBus(childTrack.audioBus ?? defaultNleAudioBusId);
-    const { items } = routeTo(childTrack, destination);
-    return destination === defaultNleAudioBusId ? { ...rest, items } : { ...rest, audioBus: destination, items };
-  });
-  const items = tracks.flatMap(childTrack => childTrack.items);
-  const group = parent.groups.find(group => group.items.includes(item.id));
-  if (group !== undefined) for (const member of group.items) assertWritable(index.item(member)!.track, locks, locale);
-  const slot = replacementSlot(parent, new Set([item.id]), track, reuse, locale);
-  const commands: NleCommand[] = slot.kind === "item"
-    ? items.map(member => ({ kind: "item.add", track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))
-    : addTrackBlock(parent, tracks, slot.beforeTrack);
-  if (group !== undefined) {
+  const expanded = copy.tracks
+    .filter(childTrack => relevantKinds.has(childTrack.kind) && childTrack.items.length > 0)
+    .map((childTrack): NleTrack => {
+      const hostTrack = childTrack.kind === "picture" ? pictureTarget!.track : audioTarget!.track;
+      const shiftedItems = childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) }));
+      if (childTrack.kind === "audio") {
+        const hostAudio = hostTrack as NleAudioTrack;
+        const audioBus = hostAudio.audioBus;
+        return {
+          ...childTrack,
+          enabled: hostAudio.enabled && childTrack.enabled,
+          ...(audioBus === undefined ? {} : { audioBus }),
+          items: shiftedItems,
+        };
+      }
+      return {
+        ...childTrack,
+        enabled: hostTrack.enabled && childTrack.enabled,
+        items: shiftedItems,
+      };
+    });
+  const keptIds = new Set(expanded.flatMap(childTrack => childTrack.items.map(member => member.id)));
+  const expandedPicture = expanded.filter((childTrack): childTrack is NlePictureTrack => childTrack.kind === "picture");
+  const expandedAudio = expanded.filter((childTrack): childTrack is NleAudioTrack => childTrack.kind === "audio");
+  const commands: NleCommand[] = [];
+  if (pictureTarget !== undefined && expandedPicture.length > 0) {
+    const [first] = expandedPicture;
+    const reuse = expandedPicture.length === 1 && first !== undefined && first.role === pictureTarget.track.role
+      && first.enabled === pictureTarget.track.enabled;
+    const slot = replacementSlot(parent, new Set([pictureTarget.item.id]), pictureTarget.track, reuse, locale);
+    commands.push(...(slot.kind === "item"
+      ? first!.items.map(member => ({ kind: "item.add" as const, track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))
+      : addTrackBlock(parent, expandedPicture, slot.beforeTrack)));
+  }
+  if (audioTarget !== undefined && expandedAudio.length > 0) {
+    const [first] = expandedAudio;
+    const hostAudio = audioTarget.track as NleAudioTrack;
+    const reuse = expandedAudio.length === 1 && first !== undefined
+      && first.enabled === hostAudio.enabled
+      && (first.processes?.length ?? 0) === 0 && (first.sends?.length ?? 0) === 0
+      && (first.audioBus ?? defaultNleAudioBusId) === (hostAudio.audioBus ?? defaultNleAudioBusId);
+    if (reuse) {
+      const before = hostAudio.items.find(member => member.id !== audioTarget.item.id && compare(member.start, item.start) >= 0)?.id;
+      for (const member of first!.items) {
+        commands.push({ kind: "item.add", track: hostAudio.id, item: member, ...(before === undefined ? {} : { before }) });
+      }
+    } else {
+      commands.push(...addTrackBlock(parent, expandedAudio, undefined));
+    }
+  }
+  const items = expanded.flatMap(childTrack => childTrack.items);
+  if (group !== undefined && partner === undefined) {
     commands.push({ kind: "group.replace", composition: parent.id, group: {
       ...group, items: group.items.flatMap(member => member === item.id ? items.map(value => value.id) : [member]),
     } });
   } else {
-    for (const childGroup of copy.groups) commands.push({ kind: "group.add", composition: parent.id, group: childGroup });
+    for (const childGroup of copy.groups) {
+      const members = childGroup.items.filter(member => keptIds.has(member));
+      if (members.length >= 2) commands.push({ kind: "group.add", composition: parent.id, group: { ...childGroup, items: members } });
+    }
   }
   commands.push(
-    { kind: "item.remove", ids: [item.id] },
-    ...copy.transitions.map(transition => ({ kind: "transition.add" as const, composition: parent.id, transition })),
-    ...copy.mattes.map(matte => ({ kind: "matte.add" as const, composition: parent.id, matte })),
+    { kind: "item.remove", ids: targets.map(entry => entry.item.id) },
+    ...copy.transitions.filter(transition => keptIds.has(transition.outgoing) && keptIds.has(transition.incoming))
+      .map(transition => ({ kind: "transition.add" as const, composition: parent.id, transition })),
+    ...copy.mattes.filter(matte => keptIds.has(matte.content) && keptIds.has(matte.matte))
+      .map(matte => ({ kind: "matte.add" as const, composition: parent.id, matte })),
   );
   return { commands, item: items[0]!.id, count: items.length };
 }

@@ -34,7 +34,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     let pointer = { x, y, alt: event.altKey }, viewport: HTMLElement | undefined;
     const boundaries = timelineSnapBoundaries(scene);
     const id = source.kind === "media" ? source.entry.id : catalogDragId(source.entry);
-    const cuts = offering?.kind === "transition" ? transitionCuts(scene) : undefined;
+    const cuts = offering?.kind === "transition" ? transitionCuts(scene, offering.medium) : undefined;
     const medium = asset?.kind === "audio" ? "audio" : "picture";
     const placement = offering?.kind === "component" || offering?.kind === "adjust" ? offering : undefined;
     const destinationRole = placement?.role ?? medium;
@@ -66,15 +66,18 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const process = offering?.kind === "process" ? offering.medium
         : offering?.kind === "adjust" && location.gap === undefined ? offering.onItem : undefined;
       if (process !== undefined) {
-        const clip = hit?.closest<HTMLElement>("[data-clip-id]");
-        const item = clip?.dataset.clipId;
-        const trackId = clip?.closest<HTMLElement>(".nle-track[data-track-id]")?.dataset.trackId;
-        const track = scene.tracks.find(candidate => candidate.id === trackId);
-        if (item !== undefined && track !== undefined && !track.locked
-          && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
-          heldSnap = undefined;
-          snapDestination = undefined;
-          drop = { id, frame: Math.max(0, studioGridPosition(frameAtPointer, scene.editRate, scroller.dataset.frameGrid !== "false")), item };
+        const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
+        if (allowItem) {
+          const clip = hit?.closest<HTMLElement>("[data-clip-id]");
+          const item = clip?.dataset.clipId;
+          const trackId = clip?.closest<HTMLElement>(".nle-track[data-track-id]")?.dataset.trackId;
+          const track = scene.tracks.find(candidate => candidate.id === trackId);
+          if (item !== undefined && track !== undefined && !track.locked
+            && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
+            heldSnap = undefined;
+            snapDestination = undefined;
+            drop = { id, frame: Math.max(0, studioGridPosition(frameAtPointer, scene.editRate, scroller.dataset.frameGrid !== "false")), item };
+          }
         }
       }
       if (offering?.kind === "process" || drop !== undefined) return;
@@ -82,7 +85,9 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const before = location.gap?.before;
       const target = location.gap !== undefined
         ? { gap: true as const, ...(before === undefined ? {} : { before }) }
-        : track !== undefined && acceptsTimelinePlacement(track, medium, destinationRole, placement === undefined && medium === "picture") ? { track: track.id } : undefined;
+        : track !== undefined && (acceptsTimelinePlacement(track, medium, destinationRole, placement === undefined && medium === "picture")
+            || (asset?.kind === "audiovisual" && acceptsTimelinePlacement(track, "audio", "audio", false)))
+          ? { track: track.id } : undefined;
       const key = target === undefined ? undefined : "track" in target ? `track:${target.track}` : `gap:${target.before ?? ""}`;
       if (key !== snapDestination) heldSnap = undefined;
       snapDestination = key;
@@ -115,7 +120,22 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const folderId = asset !== undefined ? hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop : undefined;
       folder = folderId === "" ? null : folderId;
       drop = undefined;
-      const position = timeline === undefined ? undefined : locatePlacement(timeline, hit);
+      if (offering?.kind === "process" && offering.medium === "audio") {
+        if (offering.scopes.includes("bus")) {
+          const busId = hit?.closest<HTMLElement>("[data-bus-process-drop]")?.dataset.busProcessDrop;
+          if (busId !== undefined && busId.length > 0) {
+            drop = { id, frame: 0, busProcess: busId };
+          }
+        }
+        if (drop === undefined && offering.scopes.includes("track")) {
+          const trackId = hit?.closest<HTMLElement>("[data-track-process-drop]")?.dataset.trackProcessDrop;
+          const track = trackId === undefined ? undefined : scene.tracks.find(candidate => candidate.id === trackId);
+          if (track !== undefined && track.kind === "audio" && !track.locked) {
+            drop = { id, frame: 0, trackProcess: track.id };
+          }
+        }
+      }
+      const position = drop !== undefined || timeline === undefined ? undefined : locatePlacement(timeline, hit);
       setDrag({ ...source, x: pointer.x, y: pointer.y, role: destinationRole,
         ...(drop === undefined ? {} : { drop }), ...(folder === undefined ? {} : { folder }),
         ...(position === undefined ? {} : { position }) });

@@ -3,6 +3,10 @@ import type { HtmlFrameRequest, HtmlRasterRequest, HtmlVisual } from "../index.j
 import type { MediaResource } from "@hypit/media";
 import type { TemporalRange } from "@hypit/temporal/algebra";
 
+export type HtmlVideoFormat = "mp4" | "mov-prores4444" | "webm-vp9";
+
+export type HtmlAudioFormat = "wav-16" | "wav-24" | "mp3" | "aac" | "flac";
+
 export type HtmlVideoDeliveryProfile = {
   readonly picture: {
     readonly width: number;
@@ -10,13 +14,59 @@ export type HtmlVideoDeliveryProfile = {
     readonly frameRate: { readonly numerator: number; readonly denominator: number };
     readonly background: string;
     readonly quality: "draft" | "standard" | "high";
+    /** Pixel alpha channel output. Defaults to "opaque". "straight" requires "mov-prores4444" or "webm-vp9". */
+    readonly alpha?: "opaque" | "straight";
+    /** Container and video codec. Defaults to "mp4" (H.264 + AAC). */
+    readonly format?: HtmlVideoFormat;
   };
   readonly audio?: { readonly sampleRate: number; readonly channels: 1 | 2 };
 };
 
+export type HtmlAudioDeliveryProfile = {
+  readonly audio: {
+    readonly sampleRate: number;
+    readonly channels: 1 | 2;
+    readonly format: HtmlAudioFormat;
+    /** Optional target bitrate in kbps for lossy formats ("mp3" | "aac"). */
+    readonly bitrateKbps?: number;
+  };
+};
+
+export type HtmlAudioStemsDeliveryProfile = HtmlAudioDeliveryProfile & {
+  readonly stems: true;
+  /** Optional subset of declared Audio Bus IDs to export; omits to export all declared Buses (including "master"). */
+  readonly buses?: readonly string[];
+};
+
+export type HtmlDeliveryProfile =
+  | HtmlVideoDeliveryProfile
+  | HtmlAudioDeliveryProfile
+  | HtmlAudioStemsDeliveryProfile;
+
 export type HtmlVideoDeliveryPlan = {
   readonly visual: HtmlRasterRequest;
+  readonly format?: HtmlVideoFormat;
   readonly audio?: AudioProgram;
+  readonly range?: TemporalRange;
+};
+
+export type HtmlAudioDeliveryPlan = {
+  readonly audio: AudioProgram;
+  readonly format: HtmlAudioFormat;
+  readonly bitrateKbps?: number;
+  readonly range?: TemporalRange;
+};
+
+export type HtmlAudioStemEntry = {
+  readonly bus: string;
+  readonly name: string;
+  readonly program: AudioProgram;
+};
+
+export type HtmlAudioStemsDeliveryPlan = {
+  readonly stems: readonly HtmlAudioStemEntry[];
+  readonly format: HtmlAudioFormat;
+  readonly bitrateKbps?: number;
   readonly range?: TemporalRange;
 };
 
@@ -51,7 +101,7 @@ export interface HtmlSourceFrames {
 
 export type HtmlVideoRenderer = "chromium";
 
-export type HtmlVideoCaptureMode = "webcodecs" | "frame-buffer";
+export type HtmlVideoCaptureMode = "webcodecs" | "frame-buffer" | "audio-only";
 
 export type HtmlVideoEncoder =
   | "webcodecs"
@@ -61,7 +111,10 @@ export type HtmlVideoEncoder =
   | "h264_qsv"
   | "h264_vaapi"
   | "h264_mf"
-  | "libx264";
+  | "libx264"
+  | "prores_ks"
+  | "libvpx-vp9"
+  | "audio-only";
 
 export type HtmlVideoHardwareProfile = {
   readonly platform: string;
@@ -108,15 +161,22 @@ export type HtmlVideoExecutionReport = {
   readonly fallbackReason?: string;
 };
 
+export type HtmlAudioStemResult = {
+  readonly bus: string;
+  readonly name: string;
+  readonly resource: MediaResource;
+};
+
 export type HtmlVideoExecutionResult = {
   readonly resource: MediaResource;
   readonly execution: HtmlVideoExecutionReport;
+  readonly stems?: readonly HtmlAudioStemResult[];
 };
 
 export type HtmlVideoExecutionProgress =
   | { readonly phase: "visual"; readonly attempt: "initial" | "retry";
       readonly completedFrames: number; readonly totalFrames: number }
-  | { readonly phase: "audio" }
+  | { readonly phase: "audio"; readonly completedStems?: number; readonly totalStems?: number }
   | { readonly phase: "mux" };
 
 export type HtmlVideoExecutionOptions = {
@@ -136,6 +196,8 @@ export interface HtmlVideoExecution {
 export interface HtmlVideoExecutor {
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
   prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution>;
+  executeAudio?(plan: HtmlAudioDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
+  executeAudioStems?(plan: HtmlAudioStemsDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
   validateAudio?(program: AudioProgram, range?: TemporalRange): void;
 }
 

@@ -2,9 +2,11 @@ import { assertHtmlPictureGeometry, type HtmlPictureGeometry, type HtmlPictureRe
 import type { MediaResource, PictureInterpretation } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
+  assertHtmlPictureAnimatedParams,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
+  type HtmlPictureAnimatedTrack,
   type HtmlPictureBlendMode,
   type HtmlPictureShaderProgram,
   type HtmlPictureSpatialProgram,
@@ -73,6 +75,7 @@ export type HtmlPictureElement =
       readonly evaluate?: string;
       readonly data?: unknown;
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     })
   | (HtmlRasterExtent & { readonly kind: "raster-reference"; readonly snapshot: string })
   | (HtmlPictureElementBase & {
@@ -99,12 +102,15 @@ export type HtmlPictureElement =
       readonly program: HtmlCanvasVisual;
       readonly inputs?: readonly { readonly name: string; readonly element: HtmlPictureElement }[];
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       /** Source visuals receive only this exact time. Keys use local sample indices. */
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "program";
       readonly program: HtmlVisual;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       /** Source visuals receive only this exact time. Keys use local sample indices. */
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     })
@@ -161,6 +167,7 @@ export type HtmlPictureDocument = {
     readonly kind?: "html" | "canvas";
     readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     readonly controls?: Readonly<Record<string, number>>;
+    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     readonly data?: unknown;
     readonly reference?: HtmlPictureRect;
     readonly prepare?: number;
@@ -326,6 +333,9 @@ export function computeHtmlPictureSegments(input: {
       if (node.kind === "html-leaf") {
         const entry = entryById.get(nodeId);
         let motionKey: unknown = null;
+        if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
+          isStatic = false;
+        }
         if (node.hasSetup) {
           if (entry?.sourceTimes !== undefined) {
             const motion = motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
@@ -342,7 +352,7 @@ export function computeHtmlPictureSegments(input: {
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
           ]));
         activeParts.push([
-          "html-leaf", nodeId, node.reference, node.hasSetup, node.outset,
+          "html-leaf", nodeId, node.reference, node.hasSetup, node.outset, node.animatedParams,
           doc.nodes[nodeId]?.html, doc.styles[nodeId], doc.transforms[nodeId],
           entry?.setup === undefined ? undefined : doc.setups[entry.setup],
           entry?.data, entryResources, motionKey, controlKeys,
@@ -361,7 +371,7 @@ export function computeHtmlPictureSegments(input: {
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
           ]));
         activeParts.push([
-          "canvas-leaf", nodeId, node.reference, node.temporal,
+          "canvas-leaf", nodeId, node.reference, node.temporal, node.animatedParams,
           entry?.prepare === undefined ? undefined : doc.setups[entry.prepare],
           entry?.setup === undefined ? undefined : doc.setups[entry.setup],
           entry?.data, entryResources, motion.key, controlKeys,
@@ -373,7 +383,7 @@ export function computeHtmlPictureSegments(input: {
       }
       if (node.kind === "rgb-transfer") {
         const transfer = doc.transfers[node.transfer];
-        if (node.evaluate !== undefined || (transfer?.detail?.grain ?? 0) > 0) isStatic = false;
+        if (node.evaluate !== undefined || node.animatedParams !== undefined || (transfer?.detail?.grain ?? 0) > 0) isStatic = false;
         const controlKeys = node.controls === undefined ? undefined
           : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
@@ -382,13 +392,13 @@ export function computeHtmlPictureSegments(input: {
           "rgb-transfer", nodeId, node.reference,
           transfer === undefined ? undefined : { ...transfer, lut: transfer.lut === undefined ? undefined : { hash: lutHashes[transfer.lut.table], amount: transfer.lut.amount } },
           node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
-          node.data, controlKeys,
+          node.data, node.animatedParams, controlKeys,
         ]);
         visit(node.input);
         return;
       }
       if (node.kind === "spatial") {
-        if (node.evaluate !== undefined) isStatic = false;
+        if (node.evaluate !== undefined || node.animatedParams !== undefined) isStatic = false;
         const controlKeys = node.controls === undefined ? undefined
           : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
@@ -396,14 +406,15 @@ export function computeHtmlPictureSegments(input: {
         activeParts.push([
           "spatial", nodeId, node.reference, node.state,
           node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
-          node.data, controlKeys,
+          node.data, node.animatedParams, controlKeys,
         ]);
         visit(node.input);
         return;
       }
       if (node.kind === "shader") {
         const passSources = node.passes.map(p => doc.compositor.shaders[p.shader] ?? "");
-        if (node.evaluate !== undefined || passSources.some(s => s.includes("u_source_time") || s.includes("u_frame"))) {
+        if (node.evaluate !== undefined || node.uniformBindings !== undefined || node.animatedParams !== undefined
+          || passSources.some(s => s.includes("u_source_time") || s.includes("u_frame"))) {
           isStatic = false;
         }
         const controlKeys = node.controls === undefined ? undefined
@@ -413,7 +424,7 @@ export function computeHtmlPictureSegments(input: {
         const motion = node.sourceTimes === undefined ? null
           : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => node.sourceTimes![f]).key;
         activeParts.push([
-          "shader", nodeId, node.reference, node.uniforms, node.spatial,
+          "shader", nodeId, node.reference, node.uniforms, node.uniformBindings, node.animatedParams, node.spatial,
           node.passes.map((p, idx) => [p.id, p.inputs, p.scale, p.outset, passSources[idx]]),
           node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
           node.data, controlKeys, motion,
@@ -641,11 +652,12 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
       if (element.kind === "alpha-mix") validate(element.effect);
       if (element.kind === "rgb-transfer") {
-        const { transfer, evaluate, controlPositions } = element;
+        const { transfer, evaluate, controlPositions, animatedParams } = element;
         assertHtmlRgbTransfer(transfer);
         if (evaluate !== undefined && (typeof evaluate !== "string" || evaluate.trim().length === 0)) {
           throw new Error(`HTML Picture ${element.id} rgb-transfer evaluator must be a non-empty string.`);
         }
+        assertHtmlPictureAnimatedParams(animatedParams, `HTML Picture ${element.id} animatedParams`);
         validateControls(element.id, controlPositions);
         const table = transfer.lut?.table;
         if (table !== undefined && !lutTables.has(table)) {
@@ -672,6 +684,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       validateControls(element.id, element.controlPositions);
     } else if (element.kind === "canvas") {
       assertHtmlCanvasVisual(element.program);
+      assertHtmlPictureAnimatedParams(element.animatedParams, `HTML Picture ${element.id} animatedParams`);
       (element.inputs ?? []).forEach(entry => validate(entry.element));
       for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
         assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
@@ -681,11 +694,13 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       validateControls(element.id, element.controlPositions);
     } else if (element.kind === "program") {
       assertHtmlVisual(element.program);
+      assertHtmlPictureAnimatedParams(element.animatedParams, `HTML Picture ${element.id} animatedParams`);
       for (const [key, time] of Object.entries(element.sourceTimes ?? {})) {
         assert(Number.isSafeInteger(Number(key)) && Number(key) >= 0 && Number(key) < input.frameCount,
           `HTML Picture ${element.id} source sampling index is invalid.`);
         assertExactTemporalValue(time, `HTML Picture ${element.id} source time`);
       }
+      validateControls(element.id, element.controlPositions);
     } else if (element.kind === "video") {
       assert(Number.isSafeInteger(element.streamIndex) && element.streamIndex >= 0
         && element.sourceFrames.length === input.frameCount,
@@ -723,6 +738,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     readonly kind?: "html" | "canvas";
     readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
     readonly controls?: Readonly<Record<string, number>>;
+    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     readonly data?: unknown;
     readonly reference?: HtmlPictureRect;
     readonly prepare?: number;
@@ -850,6 +866,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(element.evaluate !== undefined ? { evaluate: intern(evaluators, element.evaluate) } : {}),
         ...(element.data !== undefined ? { data: element.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
+        ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
       };
       return `<div ${common}>${content}</div>`;
@@ -864,6 +881,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(element.spatial.evaluate !== undefined ? { evaluate: intern(evaluators, element.spatial.evaluate) } : {}),
         ...(element.spatial.data !== undefined ? { data: element.spatial.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
+        ...(element.spatial.animatedParams !== undefined ? { animatedParams: element.spatial.animatedParams } : {}),
         reference,
       };
       return `<div ${common}>${content}</div>`;
@@ -899,6 +917,8 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
         })),
         ...(element.shader.uniforms !== undefined ? { uniforms: element.shader.uniforms } : {}),
+        ...(element.shader.uniformBindings !== undefined ? { uniformBindings: element.shader.uniformBindings } : {}),
+        ...(element.shader.animatedParams !== undefined ? { animatedParams: element.shader.animatedParams } : {}),
         ...(element.shader.evaluate !== undefined ? { evaluate: intern(evaluators, element.shader.evaluate) } : {}),
         ...(element.shader.data !== undefined ? { data: element.shader.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
@@ -924,6 +944,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         reference,
         ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
         ...(controls === undefined ? {} : { controls }),
+        ...(element.animatedParams === undefined ? {} : { animatedParams: element.animatedParams }),
         ...(element.program.data === undefined ? {} : { data: element.program.data }),
         ...(element.program.prepare === undefined ? {} : { prepare: intern(setups, element.program.prepare) }),
         setup: intern(setups, element.program.setup),
@@ -937,6 +958,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           inputs: Object.fromEntries(childInputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
         } : {}),
         ...(controls === undefined ? {} : { controls }),
+        ...(element.animatedParams === undefined ? {} : { animatedParams: element.animatedParams }),
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
       };
       const fragment = (element.program.html ?? "<canvas></canvas>").replace(
@@ -961,11 +983,14 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
         fontRules.add(fontRule(dependency, artifactUrl(dependency.resource)));
       }
+      const controls = internControls(element.controlPositions);
       if (element.program.setup !== undefined) {
         programs.push({
           id: domId,
           ...(element.geometry === undefined ? {} : { reference: element.geometry.reference }),
           ...(element.sourceTimes === undefined ? {} : { sourceTimes: element.sourceTimes }),
+          ...(controls === undefined ? {} : { controls }),
+          ...(element.animatedParams === undefined ? {} : { animatedParams: element.animatedParams }),
           ...(element.program.data === undefined ? {} : { data: element.program.data }),
           setup: intern(setups, element.program.setup),
           resources,
@@ -977,6 +1002,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         hasSetup: element.program.setup !== undefined,
         ...(element.program.outset === undefined ? {} : { outset: element.program.outset }),
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
+        ...(element.animatedParams === undefined ? {} : { animatedParams: element.animatedParams }),
       };
       const fragment = element.program.html.replace(
         /hypit-dependency:\/\/([^\s"'<>]+)/gu,
@@ -1143,22 +1169,29 @@ export class HtmlPictureCompilation {
         || record.element.kind !== element.kind
         || JSON.stringify(elementChildren(record.element).map(child => child.id)) !== JSON.stringify(elementChildren(element).map(child => child.id))) return this.#reset(input);
       if (element.kind === "program" && record.element.kind === "program"
-        && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes)) return this.#reset(input);
+        && (element.program.setup !== record.element.program.setup || element.sourceTimes !== record.element.sourceTimes
+          || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.animatedParams) !== JSON.stringify(record.element.animatedParams))) return this.#reset(input);
       if (element.kind === "canvas" && record.element.kind === "canvas"
         && (element.program.setup !== record.element.program.setup
           || element.program.prepare !== record.element.program.prepare
           || JSON.stringify(element.program.temporal) !== JSON.stringify(record.element.program.temporal)
           || element.sourceTimes !== record.element.sourceTimes
-          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+          || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.animatedParams) !== JSON.stringify(record.element.animatedParams))) return this.#reset(input);
       if (element.kind === "rgb-transfer" && record.element.kind === "rgb-transfer"
         && (element.evaluate !== record.element.evaluate
-          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+          || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.animatedParams) !== JSON.stringify(record.element.animatedParams))) return this.#reset(input);
       if (element.kind === "spatial" && record.element.kind === "spatial"
         && (element.spatial.evaluate !== record.element.spatial.evaluate
-          || element.controlPositions !== record.element.controlPositions)) return this.#reset(input);
+          || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.spatial.animatedParams) !== JSON.stringify(record.element.spatial.animatedParams))) return this.#reset(input);
       if (element.kind === "shader" && record.element.kind === "shader"
         && (element.shader.evaluate !== record.element.shader.evaluate
           || element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.shader.animatedParams) !== JSON.stringify(record.element.shader.animatedParams)
+          || JSON.stringify(element.shader.uniformBindings) !== JSON.stringify(record.element.shader.uniformBindings)
           || JSON.stringify(element.shader.passes.map(p => p.fragment)) !== JSON.stringify(record.element.shader.passes.map(p => p.fragment)))) return this.#reset(input);
       const fragment = compileHtmlPictureProgram({ ...input, root: ownElement(element) });
       compiled.push({ element, previous: record.element, fragment });

@@ -2,7 +2,7 @@ import type { ExactTemporalValue, TemporalRate } from "@hypit/temporal/algebra";
 import type { NlePictureExtent, NlePictureRect } from "../picture.js";
 import type { NleSpatialEdit } from "../spatial-authoring.js";
 import type { NleParameterSourceEdit } from "../managed-parameters.js";
-import type { NleCanvas, NleEditGroup, NleParameterGroup, NlePictureCrop, NlePictureLayout, NlePresentItem, NleTrack } from "../types.js";
+import type { NleAudioBus, NleCanvas, NleEditGroup, NleParameterGroup, NlePictureCrop, NlePictureLayout, NlePresentItem, NleTrack } from "../types.js";
 
 /** Invocation-local package or Host description for one exact Item. */
 export type NleTimelineItemObservation = {
@@ -56,8 +56,11 @@ export type NleTimelineSceneTrack = {
   readonly name?: string;
   readonly kind: NleTrack["kind"];
   readonly role: NleTrack["role"];
-  readonly pictureEnabled: boolean;
-  readonly audioEnabled: boolean;
+  readonly enabled: boolean;
+  readonly audioBus?: string;
+  readonly audioGain?: number;
+  readonly audioSendCount?: number;
+  readonly audioProcessCount?: number;
   readonly locked: boolean;
   readonly layoutCount: number;
   readonly layoutLinked: boolean;
@@ -69,8 +72,11 @@ export type NleTimelineScene = {
   readonly composition: string;
   readonly editRate: TemporalRate;
   readonly groups: readonly NleEditGroup[];
+  readonly audioBuses: readonly NleAudioBus[];
   readonly transitions: readonly {
     readonly id: string;
+    readonly medium: "picture" | "audio";
+    readonly enabled: boolean;
     readonly outgoing: string;
     readonly incoming: string;
     readonly operator: import("../implementation.js").PackageSymbol;
@@ -80,6 +86,7 @@ export type NleTimelineScene = {
     readonly endFrame: number;
   }[];
   readonly transitionCuts: readonly {
+    readonly medium: "picture" | "audio";
     readonly frame: number;
     readonly track: string;
     readonly outgoing: string;
@@ -117,7 +124,7 @@ export type NleCanvasSceneLayer = {
   readonly role: "present" | "adjust";
   readonly source: NleTimelineSceneItem["source"];
   readonly enabled: boolean;
-  readonly trackPictureEnabled: boolean;
+  readonly trackEnabled: boolean;
   readonly layout?: NlePictureLayout;
   readonly crop?: NlePictureCrop;
   readonly content?: NlePictureRect;
@@ -425,6 +432,8 @@ export type NleInspectorScene = {
 
 export type NleTransitionInspectorScene = {
   readonly id: string;
+  readonly medium: "picture" | "audio";
+  readonly enabled: boolean;
   readonly title: string;
   readonly track: string;
   readonly outgoing: string;
@@ -447,9 +456,50 @@ export type NleEdgeProcessTiming = {
   readonly durationFrames: number;
 };
 
+export type NleInspectorAudioBusInput = {
+  readonly name: string;
+  readonly label: string;
+  readonly bus?: string;
+  readonly options: readonly { readonly value: string; readonly label: string }[];
+};
+
 export type NleInspectorProcess = NleProcessAddressProjection & {
   readonly enabled: boolean;
   readonly editable: boolean;
   readonly timing?: NleEdgeProcessTiming | { readonly edge: "mapping"; readonly canAlign: boolean };
+  readonly busInputs?: readonly NleInspectorAudioBusInput[];
   readonly sections: readonly NleInspectorSection[];
+};
+
+export type NleTrackInspectorScene = {
+  readonly id: string;
+  readonly name?: string;
+  readonly kind: "audio";
+  readonly enabled: boolean;
+  readonly editable: boolean;
+  readonly gain: number;
+  readonly pan: number;
+  readonly audioBus?: string;
+  readonly sends: readonly { readonly to: string; readonly gain: number; readonly animations?: import("../types.js").NleAudioSendAnimations }[];
+  readonly processes: readonly NleInspectorProcess[];
+};
+
+export type NleInspectorAudioBus = {
+  readonly id: string;
+  readonly name: string;
+  readonly declared: boolean;
+  readonly master: boolean;
+  readonly enabled: boolean;
+  readonly output?: string;
+  readonly gain: number;
+  readonly pan: number;
+  readonly sends: readonly { readonly to: string; readonly gain: number; readonly animations?: import("../types.js").NleAudioSendAnimations }[];
+  readonly validOutputs: readonly string[];
+  readonly validSendTargets: readonly string[];
+  readonly processes: readonly NleInspectorProcess[];
+};
+
+export type NleAudioMixInspectorScene = {
+  readonly composition: string;
+  readonly buses: readonly NleInspectorAudioBus[];
 };

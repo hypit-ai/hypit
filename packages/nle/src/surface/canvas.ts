@@ -104,7 +104,7 @@ export function projectNleCanvas(
         role: item.kind,
         source: source(item),
         enabled: item.enabled,
-        trackPictureEnabled: track.pictureEnabled,
+        trackEnabled: track.enabled,
       } as const;
       if (item.kind === "adjust") {
         layers.push({

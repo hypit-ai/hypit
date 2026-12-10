@@ -92,3 +92,23 @@ export async function prepareNodeProjectFile(root: string, path: string, options
   });
   return exists ? await resolveNodeProjectFile(root, canonical, label) : { path: canonical, address };
 }
+
+/** Resolve or create an output directory strictly inside one canonical Project Boundary. */
+export async function prepareNodeProjectDirectory(
+  root: string,
+  path: string,
+  label = "Project directory",
+): Promise<NodeProjectFile> {
+  assertProjectRelativePath(path, label);
+  let current = root;
+  for (const part of path.split("/")) {
+    const directory = resolve(current, part);
+    await mkdir(directory).catch(error => {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+    });
+    current = await realpath(directory);
+    within(root, current, label);
+    if (!(await stat(current)).isDirectory()) throw new Error(`${label} requires a directory at ${part}.`);
+  }
+  return { path: within(root, current, label), address: current };
+}

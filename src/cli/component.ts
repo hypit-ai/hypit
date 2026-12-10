@@ -20,7 +20,9 @@ type ComponentOffering = {
   readonly role: string;
   readonly scope: "local" | "official";
   readonly title: string;
-  readonly subcategory?: string;
+  readonly medium?: "picture" | "audio";
+  readonly scopes?: readonly ("item" | "bus")[];
+  readonly temporal?: boolean;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration?: unknown;
   readonly inspector?: unknown;
@@ -60,8 +62,8 @@ async function resolveProjectId(host: LocalHostClient, projectOption: string | u
 
 function formatOfferingSummary(offering: ComponentOffering): string {
   const presetSuffix = offering.id !== offering.symbol ? `  [preset:${offering.id}]` : "";
-  const sub = offering.subcategory ? `/${offering.subcategory}` : "";
-  return `${offering.key.padEnd(36)} ${offering.scope.padEnd(8)} ${(offering.role + sub).padEnd(20)} ${offering.title}${presetSuffix}`;
+  const mediumSuffix = offering.medium === "audio" && offering.role !== "audio" ? "/audio" : "";
+  return `${offering.key.padEnd(36)} ${offering.scope.padEnd(8)} ${(offering.role + mediumSuffix).padEnd(20)} ${offering.title}${presetSuffix}`;
 }
 
 export async function componentCommand(
@@ -173,7 +175,8 @@ export async function componentCommand(
   const lines = [
     `${primary.key}  (${primary.scope} · ${primary.kind} · role=${primary.role})`,
     `Title: ${primary.title}`,
-    ...(primary.subcategory ? [`Subcategory: ${primary.subcategory}`] : []),
+    ...(primary.medium === undefined ? [] : [`Medium: ${primary.medium}`]),
+    ...(primary.scopes === undefined ? [] : [`Scopes: ${primary.scopes.join(", ")}`]),
     `Presets (${presets.length}): ${presets.map(p => p.id).join(", ")}`,
     `Default parameters:\n${JSON.stringify(primary.parameters, null, 2)}`,
     ...(primary.inspector === undefined ? [] : [`Inspector schema:\n${JSON.stringify(primary.inspector, null, 2)}`]),

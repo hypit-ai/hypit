@@ -1,4 +1,11 @@
-import { htmlVisualDependencyUrl, type HtmlPictureOutset, type HtmlVisual, type HtmlVisualDependency } from "@hypit/picture-program";
+import {
+  htmlVisualDependencyUrl,
+  type HtmlPictureAnimatedTrack,
+  type HtmlPictureOutset,
+  type HtmlVisual,
+  type HtmlVisualDependency,
+} from "@hypit/picture-program";
+import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
 import {
   isLocalizedMessageRef,
   normalizeLocaleTag,
@@ -20,8 +27,8 @@ const sdkFallbackInfoLabels = {
     en: "Process", "zh-CN": "处理", "zh-TW": "處理", ja: "処理", ko: "처리",
     es: "Proceso", fr: "Traitement", de: "Verarbeitung", pt: "Processamento",
   },
-  adjustment: {
-    en: "Adjustment", "zh-CN": "调节", "zh-TW": "調整", ja: "調整", ko: "조정",
+  adjust: {
+    en: "Adjust", "zh-CN": "调节", "zh-TW": "調整", ja: "調整", ko: "조정",
     es: "Ajuste", fr: "Réglage", de: "Anpassung", pt: "Ajuste",
   },
   transition: {
@@ -30,13 +37,22 @@ const sdkFallbackInfoLabels = {
   },
 } as const satisfies Record<string, Record<SupportedLocale, string>>;
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type {
-  NleCanvas,
-  NleComponentTrackRole,
-  NlePictureLayout,
-  NlePictureRect,
-  NleProcessControlTime,
-  NleSourceTimeBounds,
+import {
+  compileNleAnimatedTrack,
+  computeCompiledNleNumberBounds,
+  computeCompiledNleSpatialBounds,
+  evaluateCompiledNleAnimatedTrack,
+  evaluateNleEasing,
+  type CompiledNleAnimatedTrack,
+  type NleAnimatedVec2,
+  type NleAnimationMap,
+  type NleCanvas,
+  type NleComponentTrackRole,
+  type NlePictureLayout,
+  type NlePictureRect,
+  type NleProcessControlTime,
+  type NleProcessScope,
+  type NleSourceTimeBounds,
 } from "../index.js";
 import type {
   NleAudioEffect,
@@ -78,9 +94,194 @@ import {
   extractSchemaMediaInputs,
   projectSchemaForm,
   readSchemaValues,
+  validateSchemaAnimations,
   type InferSchema,
   type SdkSchemaShape,
 } from "./schema.js";
+
+export type SdkAnimatedContext = {
+  /** Pre-compiled SVML `<animate>` tracks attached to this host. */
+  readonly tracks: Readonly<Record<string, CompiledNleAnimatedTrack>>;
+  /** True when at least one `<animate>` track is present. */
+  readonly any: boolean;
+  /** True when `path` has an explicit `<animate>` track. */
+  readonly has: (path: string) => boolean;
+  /** Return selected (or all) compiled `<animate>` tracks for `@hypit/picture-program`. */
+  readonly compilePictureParams: (paths?: readonly string[]) => Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  /** Conservative `[min, max]` bounds of a numeric property (including cubic-bezier overshoot), falling back to `base`. */
+  readonly numberBounds: (path: string, base: number) => { readonly min: number; readonly max: number };
+  /** Conservative `[min, max]` bounds for both components of a `vec2` property (supporting whole `vec2` or `.0`/`.1` tracks). */
+  readonly vec2Bounds: (path: string, base: readonly [number, number]) => readonly [
+    { readonly min: number; readonly max: number },
+    { readonly min: number; readonly max: number },
+  ];
+  /** Convert one numeric property track into an `AudioAutomationTrack`. */
+  readonly compileAudioTrack: (path: string) => AudioAutomationTrack | undefined;
+  /** Build an FFmpeg filter expression (referencing `{{control:time}}`) for a numeric animated property. */
+  readonly audioExpression: (path: string, base: number, options?: { readonly control?: string }) => string;
+};
+
+function formatFfmpegNum(value: number): string {
+  if (!Number.isFinite(value) || Object.is(value, -0)) return "0";
+  const rounded = Number(value.toPrecision(10));
+  return String(rounded);
+}
+
+function compileNumberTrackToAudioExpression(
+  compiled: CompiledNleAnimatedTrack<number>,
+  controlName: string,
+): string {
+  const kfs = compiled.keyframes;
+  if (kfs.length === 1) return formatFfmpegNum(kfs[0]!.v);
+  const first = kfs[0]!;
+  const last = kfs[kfs.length - 1]!;
+  const tVar = compiled.loop === undefined || compiled.loop === "continue" ? "ld(7)" : "ld(8)";
+
+  const buildPiecewise = (): string => {
+    let expr = formatFfmpegNum(last.v);
+    for (let i = kfs.length - 2; i >= 0; i -= 1) {
+      const left = kfs[i]!;
+      const right = kfs[i + 1]!;
+      const span = right.t - left.t;
+      if (span <= 0) continue;
+      let segExpr: string;
+      if (left.e === "hold") {
+        segExpr = formatFfmpegNum(left.v);
+      } else if (left.e === undefined || left.e === "linear") {
+        const dv = right.v - left.v;
+        segExpr = dv === 0
+          ? formatFfmpegNum(left.v)
+          : `(${formatFfmpegNum(left.v)}+(${formatFfmpegNum(dv)})*((${tVar}-${formatFfmpegNum(left.t)})/${formatFfmpegNum(span)}))`;
+      } else {
+        // Approximate cubic-bezier segment with 12 piecewise-linear subsegments (max error < 0.001).
+        const steps = 12;
+        let sub = formatFfmpegNum(right.v);
+        for (let s = steps - 1; s >= 0; s -= 1) {
+          const u0 = s / steps;
+          const u1 = (s + 1) / steps;
+          const t0 = left.t + span * u0;
+          const t1 = left.t + span * u1;
+          const v0 = left.v + (right.v - left.v) * evaluateNleEasing(left.e, u0);
+          const v1 = left.v + (right.v - left.v) * evaluateNleEasing(left.e, u1);
+          const dv = v1 - v0;
+          const dt = t1 - t0;
+          const piece = dv === 0 || dt <= 0
+            ? formatFfmpegNum(v0)
+            : `(${formatFfmpegNum(v0)}+(${formatFfmpegNum(dv)})*((${tVar}-${formatFfmpegNum(t0)})/${formatFfmpegNum(dt)}))`;
+          sub = s === steps - 1 ? piece : `if(lt(${tVar}\\,${formatFfmpegNum(t1)})\\,${piece}\\,${sub})`;
+        }
+        segExpr = sub;
+      }
+      expr = `if(lt(${tVar}\\,${formatFfmpegNum(right.t)})\\,${segExpr}\\,${expr})`;
+    }
+    return `if(lte(${tVar}\\,${formatFfmpegNum(first.t)})\\,${formatFfmpegNum(first.v)}\\,${expr})`;
+  };
+
+  const span = last.t - first.t;
+  const piecewise = buildPiecewise();
+  const storeRaw = `st(7\\,{{control:${controlName}}})`;
+  if (compiled.loop === undefined || span <= 0) {
+    return `(${storeRaw}*0+(${piecewise}))`;
+  }
+  if (compiled.loop === "cycle") {
+    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(span)})))`;
+    return `(${storeRaw}*0+${wrapped}*0+(${piecewise}))`;
+  }
+  if (compiled.loop === "pingpong") {
+    const phase = `st(9\\,mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(2 * span)}))`;
+    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,if(lte(ld(9)\\,${formatFfmpegNum(span)})\\,${formatFfmpegNum(first.t)}+ld(9)\\,${formatFfmpegNum(last.t)}-(ld(9)-${formatFfmpegNum(span)}))))`;
+    return `(${storeRaw}*0+${phase}*0+${wrapped}*0+(${piecewise}))`;
+  }
+  if (compiled.loop === "offset") {
+    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(span)})))`;
+    const delta = last.v - first.v;
+    const offsetTerm = delta === 0
+      ? "0"
+      : `if(gt(ld(7)\\,${formatFfmpegNum(last.t)})\\,floor((ld(7)-${formatFfmpegNum(first.t)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})\\,0)`;
+    return `(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`;
+  }
+  // continue
+  const slope = evaluateCompiledNleAnimatedTrack(compiled, last.t + 1) - last.v;
+  const contExpr = slope === 0
+    ? formatFfmpegNum(last.v)
+    : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(last.t)}))`;
+  return `(${storeRaw}*0+if(gt(ld(7)\\,${formatFfmpegNum(last.t)})\\,${contExpr}\\,${piecewise}))`;
+}
+
+function createSdkAnimatedContextFromCompiled(
+  compiledMap: Readonly<Record<string, CompiledNleAnimatedTrack>> | undefined,
+  durationSeconds?: number,
+): SdkAnimatedContext {
+  const tracks: Readonly<Record<string, CompiledNleAnimatedTrack>> = compiledMap ?? {};
+  const keys = Object.keys(tracks).filter(key => tracks[key] !== undefined);
+  const any = keys.length > 0;
+  const has = (path: string): boolean => tracks[path] !== undefined;
+  const compilePictureParams = (paths?: readonly string[]): Readonly<Record<string, HtmlPictureAnimatedTrack>> => {
+    const selected = paths ?? keys;
+    const result: Record<string, HtmlPictureAnimatedTrack> = {};
+    for (const path of selected) {
+      const track = tracks[path];
+      if (track === undefined) continue;
+      result[path] = track;
+    }
+    return result;
+  };
+  const numberBounds = (path: string, base: number): { readonly min: number; readonly max: number } => {
+    const track = tracks[path];
+    if (track === undefined || track.type !== "number") return { min: base, max: base };
+    return computeCompiledNleNumberBounds(track as CompiledNleAnimatedTrack<number>, durationSeconds);
+  };
+  const vec2Bounds = (path: string, base: readonly [number, number]) => {
+    const whole = tracks[path];
+    if (whole !== undefined && whole.type === "vec2") {
+      const [xBounds, yBounds] = computeCompiledNleSpatialBounds(whole as CompiledNleAnimatedTrack<NleAnimatedVec2>, durationSeconds);
+      return [xBounds!, yBounds!] as const;
+    }
+    return [
+      numberBounds(`${path}.0`, base[0]),
+      numberBounds(`${path}.1`, base[1]),
+    ] as const;
+  };
+  const compileAudioTrack = (path: string): AudioAutomationTrack | undefined => {
+    const compiled = tracks[path];
+    if (compiled === undefined) return undefined;
+    if (compiled.type !== "number") {
+      throw new Error(`Audio animation "${path}" requires a numeric track.`);
+    }
+    return {
+      ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+      keyframes: (compiled as CompiledNleAnimatedTrack<number>).keyframes.map(kf => ({
+        time: kf.t,
+        value: kf.v,
+        ...(kf.e === undefined ? {} : {
+          easing: typeof kf.e === "string" ? kf.e : kf.e.cubicBezier,
+        }),
+      })),
+    };
+  };
+  const audioExpression = (path: string, base: number, options?: { readonly control?: string }): string => {
+    const compiled = tracks[path];
+    if (compiled === undefined) return formatFfmpegNum(base);
+    if (compiled.type !== "number") {
+      throw new Error(`Audio animation "${path}" requires a numeric track.`);
+    }
+    return compileNumberTrackToAudioExpression(compiled as CompiledNleAnimatedTrack<number>, options?.control ?? "time");
+  };
+  return { tracks, any, has, compilePictureParams, numberBounds, vec2Bounds, compileAudioTrack, audioExpression };
+}
+
+function createSdkAnimatedContext(
+  animations: NleAnimationMap | undefined,
+  duration: ExactTemporalValue,
+): SdkAnimatedContext {
+  const compiledMap: Record<string, CompiledNleAnimatedTrack> = {};
+  for (const [path, track] of Object.entries(animations ?? {})) {
+    if (track === undefined) continue;
+    compiledMap[path] = compileNleAnimatedTrack(track, duration);
+  }
+  const durationSeconds = (Number(duration.ticks) * duration.timeBase.numerator) / duration.timeBase.denominator;
+  return createSdkAnimatedContextFromCompiled(compiledMap, durationSeconds);
+}
 
 export type SdkPreview = {
   readonly poster: string;
@@ -97,6 +298,7 @@ export type SdkPackageAssetHandle = {
 export type SdkComponentRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly animated: SdkAnimatedContext;
   readonly sourceSize?: NleCanvas;
   readonly sourceDuration?: ExactTemporalValue;
   readonly resources: NleComponentPreparation["resources"];
@@ -116,6 +318,7 @@ export type SdkComponentHtmlResult = {
   readonly dependencies?: readonly HtmlVisualDependency[];
   readonly outset?: HtmlPictureOutset;
   readonly temporal?: HtmlVisual["temporal"];
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
 export type SdkComponentSceneResult = {
@@ -136,7 +339,6 @@ export type {
 export type SdkComponentPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly layout?: NlePictureLayout | ((canvas: NleCanvas) => NlePictureLayout);
@@ -156,7 +358,6 @@ type ComponentRoleFields<S extends SdkSchemaShape> =
 export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly sourceTime?: (props: InferSchema<S>) => NleSourceTimeBounds;
@@ -167,12 +368,9 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly render: (ctx: SdkComponentRenderContext<S>) => SdkComponentRenderResult;
 } & ComponentRoleFields<S>;
 
-export type SdkProcessCategory = "style" | "animation";
-
 export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
@@ -181,6 +379,7 @@ export type SdkProcessPreset<S extends SdkSchemaShape> = {
 export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly animated: SdkAnimatedContext;
   readonly controlDuration: ExactTemporalValue;
   readonly resources?: NleProcessRenderContext["resources"];
 };
@@ -188,8 +387,6 @@ export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
 export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly category: SdkProcessCategory;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly processTiming?: false;
@@ -199,10 +396,14 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 } & (
   | {
       readonly medium?: "picture";
+      readonly scopes?: readonly ("item")[];
       readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
     }
   | {
       readonly medium: "audio";
+      readonly scopes?: readonly NleProcessScope[];
+      /** Optional auxiliary Audio Bus input ports consumed by this Bus Operator (e.g. `{ sidechain: { label } }`). */
+      readonly busInputs?: Readonly<Record<string, { readonly label: LocalizedLabel }>>;
       readonly render: (ctx: SdkProcessRenderContext<S>) => NleAudioEffect;
     }
 );
@@ -212,7 +413,6 @@ export type SdkAdjustRole = import("../index.js").NleAdjustTrackRole;
 export type SdkAdjustPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
@@ -222,7 +422,6 @@ export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
   readonly role: SdkAdjustRole;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly processTiming?: false;
@@ -237,7 +436,6 @@ export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 export type SdkTransitionPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
@@ -246,13 +444,14 @@ export type SdkTransitionPreset<S extends SdkSchemaShape> = {
 export type SdkTransitionRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly animated: SdkAnimatedContext;
   readonly domain: NleTransitionRenderContext["domain"];
+  readonly resources?: NleTransitionRenderContext["resources"];
 };
 
 export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
-  readonly subcategory?: string;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: S;
@@ -407,6 +606,7 @@ function normalizeComponentPicture(result: SdkComponentRenderResult): NleCompone
   return {
     region: result.region ?? { x: 0, y: 0, width: 100, height: 100 },
     visual,
+    ...(result.animatedParams === undefined ? {} : { animatedParams: result.animatedParams }),
   };
 }
 
@@ -465,6 +665,8 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           symbol: spec.id,
           prepare(input) {
             const props = readSchemaValues(schema, input.parameters);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, input.compiledAnimations, `Component ${packageName}#${spec.id}`);
+            const animated = createSdkAnimatedContextFromCompiled(input.compiledAnimations);
             let assetCounter = 0;
             const packageAsset: SdkComponentRenderContext<S>["packageAsset"] = (path, options) => {
               if (input.resources.resolvePackageResource === undefined) {
@@ -483,12 +685,17 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
             const output = spec.render({
               id: input.id,
               props,
+              animated,
               ...(input.sourceSize === undefined ? {} : { sourceSize: input.sourceSize }),
               ...(input.sourceDuration === undefined ? {} : { sourceDuration: input.sourceDuration }),
               resources: input.resources,
               packageAsset,
             });
-            return normalizeComponentPicture(output);
+            const normalized = normalizeComponentPicture(output);
+            if (animated.any && normalized.animatedParams === undefined) {
+              return { ...normalized, animatedParams: animated.compilePictureParams() };
+            }
+            return normalized;
           },
         }],
       };
@@ -506,7 +713,6 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           kind: "hypit.nle-component",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
             component: symbol,
@@ -548,6 +754,15 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
   const medium = spec.medium ?? "picture";
+  const scopes: readonly NleProcessScope[] = spec.scopes === undefined ? ["item"] : [...spec.scopes];
+  if (scopes.length === 0 || new Set(scopes).size !== scopes.length
+    || !scopes.every(scope => scope === "item" || (medium === "audio" && (scope === "track" || scope === "bus")))) {
+    throw new Error(`SDK Process ${spec.id} scopes must be non-empty distinct values ("item", or "track"/"bus" for audio).`);
+  }
+  const busInputSpecs = spec.medium === "audio" ? spec.busInputs : undefined;
+  if (busInputSpecs !== undefined && !scopes.includes("bus")) {
+    throw new Error(`SDK Process ${spec.id} busInputs requires "bus" in scopes.`);
+  }
   return {
     hypitSdkKind: "process",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -555,6 +770,14 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
       const locBag: LocalizationBag = new Map();
       const specTitle = resolveTitleBinding(`sdk.process.${spec.id}.title`, spec.title, locBag);
+      const busInputs = busInputSpecs === undefined ? undefined : Object.entries(busInputSpecs).map(([name, input]) => {
+        const binding = resolveTitleBinding(`sdk.process.${spec.id}.busInput.${name}`, input.label, locBag);
+        return {
+          name,
+          label: binding.title,
+          ...(binding.titleMessage === undefined ? {} : { labelMessage: binding.titleMessage }),
+        };
+      });
       const operatorAuthoring: NleOperatorParameterAuthoring = {
         operator,
         editParameters: (operation, { parameters }) =>
@@ -565,6 +788,7 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
+        ...(busInputs === undefined || busInputs.length === 0 ? {} : { busInputs }),
         ...(spec.inspector !== undefined
           ? { project: ({ parameters }, text) => spec.inspector!(readSchemaValues(schema, parameters), text) }
           : hasSchemaFields
@@ -583,9 +807,12 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
               symbol: spec.id,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Process ${packageName}#${spec.id}`);
+                const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium: "audio" }>).render({
                   id: value.id,
                   props,
+                  animated,
                   controlDuration: context.controlDuration,
                   ...(context.resources === undefined ? {} : { resources: context.resources }),
                 });
@@ -597,9 +824,12 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
               symbol: spec.id,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Process ${packageName}#${spec.id}`);
+                const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).render({
                   id: value.id,
                   props,
+                  animated,
                   controlDuration: context.controlDuration,
                   ...(context.resources === undefined ? {} : { resources: context.resources }),
                 });
@@ -610,19 +840,21 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
       const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
       const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
         const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
+        const timing = preset.timing ?? spec.timing;
+        const temporal = timing !== undefined || spec.processTiming !== false;
         return {
           id: preset.id,
           kind: "hypit.nle-process",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
-            category: spec.category,
             medium,
+            scopes,
+            temporal,
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
-            ...((preset.timing ?? spec.timing) === undefined ? {} : { timing: preset.timing ?? spec.timing }),
+            ...(timing === undefined ? {} : { timing }),
           },
         };
       });
@@ -677,7 +909,7 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
                 project: ({ parameters }, text) => {
                   const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
                   const form = projectSchemaForm(schema, parameters, resolveLabel);
-                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.adjustment, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
+                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.adjust, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
             : {}),
@@ -687,9 +919,12 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
           symbol: spec.id,
           render(value, context) {
             const props = readSchemaValues(schema, value.parameters);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Adjust ${packageName}#${spec.id}`);
+            const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
             return spec.render({
               id: value.id,
               props,
+              animated,
               controlDuration: context.controlDuration,
               ...(context.resources === undefined ? {} : { resources: context.resources }),
             });
@@ -707,7 +942,6 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
           kind: "hypit.nle-adjust",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
             role: spec.role,
@@ -784,10 +1018,14 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
               symbol: spec.id,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
+                const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
                 return (spec as Extract<SdkTransitionSpec<S>, { readonly medium: "audio" }>).render({
                   id: value.id,
                   props,
+                  animated,
                   domain: context.domain,
+                  ...(context.resources === undefined ? {} : { resources: context.resources }),
                 });
               },
             }],
@@ -797,10 +1035,14 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
               symbol: spec.id,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
+                const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
                 return (spec as Extract<SdkTransitionSpec<S>, { readonly medium?: "picture" }>).render({
                   id: value.id,
                   props,
+                  animated,
                   domain: context.domain,
+                  ...(context.resources === undefined ? {} : { resources: context.resources }),
                 });
               },
             }],
@@ -814,9 +1056,9 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
           kind: "hypit.nle-transition",
           title: presetTitle.title,
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.subcategory ?? spec.subcategory) === undefined ? {} : { subcategory: preset.subcategory ?? spec.subcategory }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
+            medium,
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
             duration: normalizeDuration(preset.duration ?? spec.duration, 1),

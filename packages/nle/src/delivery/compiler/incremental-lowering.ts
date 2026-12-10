@@ -27,19 +27,29 @@ export class NleIncrementalLowering {
   units = new Map<string, NleLoweringUnit>();
   readonly #locations = new Map<string, Location>();
   readonly #dependents = new Map<string, Set<string>>();
+  readonly #transitionParameterRecords = new Set<string>();
   readonly #graphs = new Map<string, CompilationGraph>();
   readonly #parents = new Map<string, { graph: string; node: string }[]>();
   constructor(readonly snapshot: NleProject, readonly graph: CompilationGraph, previous?: NleIncrementalLowering,
     replacements?: ReadonlyMap<string, CompilationGraph>) {
     if (previous !== undefined) {
-      this.#locations = previous.#locations; this.#dependents = previous.#dependents; this.#parents = previous.#parents;
+      this.#locations = previous.#locations; this.#dependents = previous.#dependents;
+      this.#transitionParameterRecords = previous.#transitionParameterRecords; this.#parents = previous.#parents;
       this.#graphs = new Map(previous.#graphs);
       for (const [id, value] of replacements ?? []) this.#graphs.set(id, value);
       return;
     }
-    snapshot.compositions.forEach((composition, c) => composition.tracks.forEach((track, t) => track.items.forEach((item, i) => {
-      this.#locations.set(item.id, { path: ["compositions", String(c), "tracks", String(t), "items", String(i)], composition: c, track: t, item: i });
-    })));
+    snapshot.compositions.forEach((composition, c) => {
+      composition.tracks.forEach((track, t) => track.items.forEach((item, i) => {
+        this.#locations.set(item.id, { path: ["compositions", String(c), "tracks", String(t), "items", String(i)], composition: c, track: t, item: i });
+      }));
+      for (const transition of composition.transitions) {
+        for (const reference of transition.parameterRefs ?? []) {
+          const index = snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
+          if (index >= 0) this.#transitionParameterRecords.add(JSON.stringify(["parameterRecords", String(index)]));
+        }
+      }
+    });
     const visit = (value: CompilationGraph) => {
       if (this.#graphs.has(value.id)) return;
       this.#graphs.set(value.id, value);
@@ -80,7 +90,9 @@ export class NleIncrementalLowering {
     for (const path of paths) {
       const before = at(this.snapshot, path), after = at(next, path);
       if (same(before, after)) continue;
-      const dependents = this.#dependents.get(JSON.stringify(path));
+      const key = JSON.stringify(path);
+      if (this.#transitionParameterRecords.has(key)) return undefined;
+      const dependents = this.#dependents.get(key);
       if (path[0] === "compositions" && !same(connection(before as NleItem), connection(after as NleItem))) return undefined;
       if (dependents === undefined) {
         if (path.length === 6 && path[0] === "compositions" && path[4] === "items"

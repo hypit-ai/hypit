@@ -38,21 +38,31 @@ const hypitMeasureLineUnion = (container, svg, elements) => {
 };
 
 const hypitLineUnionRectangles = (measurements, elements, paddingX, paddingY, borderWidth) => {
-  const lines = new Map();
+  const collected = [];
   for (const element of elements) {
-    for (const rect of measurements.get(element) ?? []) {
-      const key = Math.round(rect.top * 100) / 100;
-      const current = lines.get(key);
-      if (current === undefined) lines.set(key, { ...rect });
-      else {
-        current.left = Math.min(current.left, rect.left);
-        current.right = Math.max(current.right, rect.right);
-        current.top = Math.min(current.top, rect.top);
-        current.bottom = Math.max(current.bottom, rect.bottom);
+    for (const rect of measurements.get(element) ?? []) collected.push(rect);
+  }
+  collected.sort((left, right) => ((left.top + left.bottom) / 2) - ((right.top + right.bottom) / 2));
+  const lines = [];
+  for (const rect of collected) {
+    let matched;
+    for (const line of lines) {
+      const overlap = Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top);
+      const minHeight = Math.min(line.bottom - line.top, rect.bottom - rect.top);
+      if (minHeight > 0 && overlap > minHeight * 0.45) {
+        matched = line;
+        break;
       }
     }
+    if (matched === undefined) lines.push({ ...rect });
+    else {
+      matched.left = Math.min(matched.left, rect.left);
+      matched.right = Math.max(matched.right, rect.right);
+      matched.top = Math.min(matched.top, rect.top);
+      matched.bottom = Math.max(matched.bottom, rect.bottom);
+    }
   }
-  return [...lines.values()].map(rect => ({
+  return lines.map(rect => ({
     left: rect.left - paddingX - borderWidth / 2,
     right: rect.right + paddingX + borderWidth / 2,
     top: rect.top - paddingY - borderWidth / 2,

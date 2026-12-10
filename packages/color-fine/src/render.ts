@@ -1,12 +1,12 @@
-import { htmlRgbCurveSamples, type HtmlRgbCurveName } from "@hypit/picture-program";
-import { compileNleAnimatedTrack, nleAnimatedEvaluatorHelper } from "@hypit/nle";
+import { htmlRgbCurveSamples, type HtmlPictureAnimatedTrack, type HtmlRgbCurveName } from "@hypit/picture-program";
+import { compileNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 import type { NlePictureProcessEffect } from "@hypit/nle/delivery";
 import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
+  assertColorFineAnimations,
   assertColorFineParameters,
   colorFineCurves,
-  type ColorFineAnimatedProperty,
   type ColorFineCurveName,
   type ColorFineParameters,
   type ColorFineWheelName,
@@ -15,15 +15,11 @@ import {
 type RgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
 type RgbTransfer = RgbTransferEffect["rgbTransfer"];
 
-const gradeControl = "grade";
-
-const gradeAnimationEvaluator = `${nleAnimatedEvaluatorHelper}
-return (frame) => {
-  const t = ctrlSec(context, "${gradeControl}", frame);
-  const b = data.base, tr = data.tracks;
-  const val = (k, lo, hi) => Math.max(lo, Math.min(hi, tr[k] ? evalTrack(tr[k], t) : b[k]));
+const gradeAnimationEvaluator = `return (frame) => {
+  const b = data.base, anim = data.animated;
+  const val = (k, lo, hi) => Math.max(lo, Math.min(hi, context.param(k, frame, b[k])));
   const out = {};
-  if (tr.exposure || tr.contrast || tr.temperature || tr.tint || tr.saturation) {
+  if (anim.linear) {
     const exposure = val("exposure", -4, 4);
     const contrast = val("contrast", -1, 1);
     const temperature = val("temperature", -1, 1);
@@ -39,14 +35,14 @@ return (frame) => {
       out.linear = { gains: [red * gain, green * gain, blue * gain], contrast: Math.pow(2, contrast), pivot: 0.18, saturation: 1 + saturation };
     }
   }
-  if (tr.sharpen || tr.clarity || tr.vignette || tr.grain) {
+  if (anim.detail) {
     const sharpen = val("sharpen", 0, 1);
     const clarity = val("clarity", -1, 1);
     const vignette = val("vignette", -1, 1);
     const grain = val("grain", 0, 1);
     out.detail = sharpen || clarity || vignette || grain ? { sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }) } : undefined;
   }
-  if (tr.lutAmount) out.lutAmount = val("lutAmount", 0, 1);
+  if (anim.lutAmount) out.lutAmount = val("lut.amount", 0, 1);
   return out;
 };`;
 
@@ -138,26 +134,36 @@ function closeTransfer(grade: ColorFineParameters): RgbTransfer {
   };
 }
 
-export function renderColorFine(parameters: unknown, duration: ExactTemporalValue): RgbTransferEffect {
+export function renderColorFine(
+  parameters: unknown,
+  duration: ExactTemporalValue,
+  animations?: NleAnimationMap,
+): RgbTransferEffect {
   assertColorFineParameters(parameters);
+  assertColorFineAnimations(animations, parameters);
   const rgbTransfer = closeTransfer(parameters);
-  const tracks: Partial<Record<ColorFineAnimatedProperty, ReturnType<typeof compileNleAnimatedTrack>>> = {};
-  for (const [key, track] of Object.entries(parameters.animations ?? {})) {
-    if (track !== undefined) tracks[key as ColorFineAnimatedProperty] = compileNleAnimatedTrack(track, duration);
+  const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+  for (const [key, track] of Object.entries(animations ?? {})) {
+    if (track !== undefined) animatedParams[key] = compileNleAnimatedTrack(track, duration);
   }
-  if (Object.keys(tracks).length === 0) return { rgbTransfer };
+  if (Object.keys(animatedParams).length === 0) return { rgbTransfer };
   return {
     rgbTransfer,
-    controls: [gradeControl],
+    controls: ["time"],
     evaluate: gradeAnimationEvaluator,
+    animatedParams,
     data: {
       base: {
         exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0, temperature: parameters.temperature ?? 0,
         tint: parameters.tint ?? 0, saturation: parameters.saturation ?? 0, sharpen: parameters.sharpen ?? 0,
         clarity: parameters.clarity ?? 0, vignette: parameters.vignette ?? 0, grain: parameters.grain ?? 0,
-        lutAmount: parameters.lut?.amount ?? 0,
+        "lut.amount": parameters.lut?.amount ?? 0,
       },
-      tracks,
+      animated: {
+        linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
+        detail: Boolean(animatedParams.sharpen || animatedParams.clarity || animatedParams.vignette || animatedParams.grain),
+        lutAmount: Boolean(animatedParams["lut.amount"]),
+      },
     },
   };
 }

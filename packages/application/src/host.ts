@@ -1,15 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import {
+  createProjectManifest,
   defaultProjectWorkspaceMode,
   parseLocalePreference,
   type ProjectHost,
+  type ProjectManifest,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
 import {
   ApplicationExecutionDirectory,
   openApplicationExecutionDirectory,
 } from "./execution.js";
+import { ApplicationJobTracker, createApplicationJobTracker } from "./jobs.js";
+import type { ApplicationLibraryService } from "./library.js";
+import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
 import type {
   AgentHandoffEntry,
   AgentHandoffInput,
@@ -84,16 +89,17 @@ export type OpenApplicationHostOptions = {
   readonly products?: readonly ApplicationProductProvider[];
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
+  readonly library?: ApplicationLibraryService;
+  readonly closeLibrary?: boolean;
+  readonly runtime?: ApplicationMediaRuntime;
+  readonly closeRuntime?: boolean;
+  readonly jobs?: ApplicationJobTracker;
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
   readonly byok?: ApplicationByokStore;
   readonly capabilities?: ApplicationCapabilities;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
-  /** Optional host-level cleanup invoked after a project is unregistered (e.g. reclaim external caches). */
-  readonly onProjectUnregistered?: (id: ApplicationProjectId) => Promise<void> | void;
-  /** Optional host-level cleanup invoked when ApplicationHost closes (e.g. shut down shared executors). */
-  readonly onClose?: () => Promise<void> | void;
 };
 
 function productIdentity(value: string): void {
@@ -325,14 +331,17 @@ function createSignedOutAccountController(): ApplicationAccountController {
 export class ApplicationHost {
   readonly execution: ApplicationExecutionDirectory;
   readonly #closeExecution: boolean;
+  readonly library: ApplicationLibraryService | undefined;
+  readonly #closeLibrary: boolean;
+  readonly runtime: ApplicationMediaRuntime | undefined;
+  readonly #closeRuntime: boolean;
+  readonly jobs: ApplicationJobTracker;
   readonly #projectProvider: ApplicationProjectProvider;
   readonly #state: ApplicationStateStore;
   readonly #account: ApplicationAccountController;
   readonly #byok: ApplicationByokStore;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
-  readonly #onProjectUnregistered: ((id: ApplicationProjectId) => Promise<void> | void) | undefined;
-  readonly #onClose: (() => Promise<void> | void) | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
   readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
@@ -348,6 +357,8 @@ export class ApplicationHost {
   readonly #listeners = new Set<ApplicationEventListener>();
   readonly #unsubscribeExecution: () => void;
   readonly #unsubscribeAccount: () => void;
+  readonly #unsubscribeLibrary: () => void;
+  readonly #unsubscribeJobs: () => void;
   #generation = 0;
   #closed = false;
   #closePromise: Promise<void> | undefined;
@@ -359,14 +370,25 @@ export class ApplicationHost {
     this.#byok = options.byok ?? createMemoryByokStore();
     this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#ensureDocument = options.ensureDocument;
-    this.#onProjectUnregistered = options.onProjectUnregistered;
-    this.#onClose = options.onClose;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
+    this.library = options.library;
+    this.#closeLibrary = options.closeLibrary === true;
+    this.runtime = options.runtime;
+    this.#closeRuntime = options.closeRuntime === true;
+    this.jobs = options.jobs ?? createApplicationJobTracker();
     this.#unsubscribeExecution = this.execution.subscribe(() =>
       this.#emit({ kind: "execution.changed", invalidated: ["application"] }));
-    this.#unsubscribeAccount = this.#account.subscribe(() =>
-      this.#emit({ kind: "account.changed", invalidated: ["application"] }));
+    this.#unsubscribeAccount = this.#account.subscribe(() => {
+      this.#emit({ kind: "account.changed", invalidated: ["application"] });
+      if (!this.#closed) {
+        void this.execution.refresh().catch(() => undefined);
+      }
+    });
+    this.#unsubscribeLibrary = this.library?.subscribe(event =>
+      this.#emit({ kind: "library.changed", scope: event.scope, invalidated: ["application"] })) ?? (() => {});
+    this.#unsubscribeJobs = this.jobs.subscribe(() =>
+      this.#emit({ kind: "jobs.changed", invalidated: ["application"] }));
     for (const provider of options.products ?? []) {
       productIdentity(provider.product);
       if (this.#products.has(provider.product)) {
@@ -416,6 +438,7 @@ export class ApplicationHost {
     readonly projectLeases: number;
     readonly sessions: number;
     readonly retainedSessions: number;
+    readonly jobs: number;
   } {
     let retainedSessions = 0;
     for (const entry of this.#sessions.values()) {
@@ -430,6 +453,7 @@ export class ApplicationHost {
       projectLeases: this.#projectLeases.size,
       sessions: this.#sessions.size,
       retainedSessions,
+      jobs: this.jobs.count(),
     };
   }
 
@@ -529,15 +553,36 @@ export class ApplicationHost {
     return this.#toRegisteredSummary(updated);
   }
 
+  /** Rename a project through its single-writer ProjectHost manifest authority and sync the app registry. */
+  async renameProject(id: ApplicationProjectId, name: string): Promise<ProjectManifest> {
+    this.#assertOpen();
+    const trimmed = name.trim();
+    if (trimmed.length === 0) throw new Error("Project name must be non-empty text.");
+    const lease = await this.openProject({ id });
+    try {
+      const updated = await lease.host.updateManifest(current => createProjectManifest({
+        name: trimmed,
+        ...(current.standardLibrary === undefined ? {} : { standardLibrary: current.standardLibrary }),
+        packages: current.packages,
+      }));
+      await this.#state.upsertProject({
+        root: lease.host.boundary.root,
+        name: updated.name,
+      });
+      this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
+      return updated;
+    } finally {
+      await lease.close().catch(() => undefined);
+    }
+  }
+
   async unregisterProject(id: ApplicationProjectId): Promise<void> {
     this.#assertOpen();
     if (this.#projectsById.has(id)) {
       throw new Error("Close active sessions for this project before removing it from the project list.");
     }
     await this.#state.removeProject(id);
-    if (this.#onProjectUnregistered !== undefined) {
-      await Promise.resolve(this.#onProjectUnregistered(id)).catch(() => undefined);
-    }
+    await this.runtime?.clearProjectCache(id).catch(() => undefined);
     this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
   }
 
@@ -561,6 +606,9 @@ export class ApplicationHost {
           name: identified.boundary.manifest.name,
           lastOpenedAt: new Date().toISOString(),
         });
+        if (this.library !== undefined && identified.boundary.manifest.packages.length > 0) {
+          await this.library.components.ensureProjectPackages(identified.boundary.manifest, identified.boundary.root);
+        }
         const clients = await this.execution.openProjectClients(identified.boundary);
         let host: ProjectHost;
         try {
@@ -1136,12 +1184,20 @@ export class ApplicationHost {
     return await this.execution.doctor(environment, signal);
   }
 
+  async hardwareProfile(): Promise<ApplicationHardwareProfile | undefined> {
+    this.#assertOpen();
+    return this.runtime === undefined ? undefined : await this.runtime.hardwareProfile();
+  }
+
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       if (this.#closed) return;
       this.#closed = true;
       this.#unsubscribeExecution();
       this.#unsubscribeAccount();
+      this.#unsubscribeLibrary();
+      this.#unsubscribeJobs();
+      this.jobs.clear();
       this.#listeners.clear();
       await this.#account.close?.();
       await Promise.allSettled(this.#openingProjects.values());
@@ -1157,9 +1213,8 @@ export class ApplicationHost {
       for (const result of projectResults) if (result.status === "rejected") failures.push(result.reason);
       await Promise.allSettled(this.#closingProjects.values());
       if (this.#closeExecution) await this.execution.close().catch((error) => failures.push(error));
-      if (this.#onClose !== undefined) {
-        await Promise.resolve(this.#onClose()).catch((error) => failures.push(error));
-      }
+      if (this.#closeLibrary) await Promise.resolve(this.library?.close?.()).catch((error) => failures.push(error));
+      if (this.#closeRuntime) await this.runtime?.close().catch((error) => failures.push(error));
       if (failures.length > 0) throw failures[0];
     })();
     return this.#closePromise;

@@ -3,19 +3,27 @@ import { Select } from "@base-ui/react/select";
 import { Slider } from "@base-ui/react/slider";
 import type { NleInspectorSlider, NleInspectorTextEdit, NleInspectorTextReplacement } from "@hypit/nle/surface";
 import { Check as CheckIcon, ChevronDown, ChevronUp, Triangle } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { enterMotion, expandMotion } from "./motion.js";
 import { decimalParts, inspectorNumberFormat, stepDecimal } from "./number-format.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 
-export function Section({ title, actions, children, defaultOpen = true, nested = false }: {
+export function Section({ title, actions, children, defaultOpen = true, nested = false, openTrigger }: {
   readonly title: ReactNode;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
   readonly defaultOpen?: boolean;
   readonly nested?: boolean;
+  readonly openTrigger?: number | undefined;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const lastTrigger = useRef(openTrigger);
+  useEffect(() => {
+    if (openTrigger !== undefined && openTrigger !== lastTrigger.current) {
+      lastTrigger.current = openTrigger;
+      setOpen(true);
+    }
+  }, [openTrigger]);
   const reduced = useReducedMotion();
   return <motion.section className="nle-section" data-nested={nested || undefined} {...enterMotion(reduced)}><header className="nle-section-header">
     <button type="button" className="nle-section-title" aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -35,9 +43,10 @@ export function Row({ label, children }: {
   </div>;
 }
 
-export function TextField({ label, value, size = "long", disabled, title, invalid, describedBy, unit, commitEqualInput = false, onCancel, onPreview, onCommit }: {
+export function TextField({ label, value, placeholder, size = "long", disabled, title, invalid, describedBy, unit, commitEqualInput = false, onCancel, onPreview, onCommit }: {
   readonly label: string;
   readonly value: string;
+  readonly placeholder?: string | undefined;
   readonly size?: "short" | "long" | undefined;
   readonly disabled?: boolean;
   readonly title?: string | undefined;
@@ -51,7 +60,7 @@ export function TextField({ label, value, size = "long", disabled, title, invali
 }) {
   const [draft, setDraft] = useState<string>();
   const cancelled = useRef(false);
-  const input = <input className="nle-text-field" data-field-size={size} aria-label={label} disabled={disabled} value={draft ?? value}
+  const input = <input className="nle-text-field" data-field-size={size} aria-label={label} placeholder={placeholder} disabled={disabled} value={draft ?? value}
     title={title} aria-invalid={invalid} aria-describedby={describedBy}
     onFocus={() => { cancelled.current = false; }} onChange={event => { setDraft(event.target.value); onPreview?.(event.target.value); }}
     onBlur={event => {

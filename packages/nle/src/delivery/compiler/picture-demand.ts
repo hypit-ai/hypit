@@ -94,6 +94,8 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
     });
     const available = new Set(full.pictureOrder);
     for (const transition of composition.transitions) {
+      if (transition.enabled === false)
+        continue;
       if (!available.has(transition.incoming) || !available.has(transition.outgoing))
         continue;
       for (const [a, b] of [[transition.incoming, transition.outgoing], [transition.outgoing, transition.incoming]] as const) {

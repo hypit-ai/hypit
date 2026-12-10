@@ -3,8 +3,9 @@ import type { ProjectComponentService } from "./components.js";
 import { ProjectDocumentRegistry, type OpenProjectDocumentObservation } from "./document-registry.js";
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectFiles } from "./files.js";
+import { sealProjectManifest } from "./manifest.js";
 import type { ProjectResourceGateway } from "./resources.js";
-import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient } from "./types.js";
+import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient, ProjectManifest } from "./types.js";
 
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
@@ -27,6 +28,8 @@ export type ProjectCanonicalFileObserver = () => Promise<ProjectCanonicalFiles>;
 export type OpenProjectHostOptions = Omit<ProjectHostContext, "refreshExecutionClients"> & {
   readonly discoverExecutionClients?: ProjectExecutionDiscovery;
   readonly observeCanonicalFiles?: ProjectCanonicalFileObserver;
+  /** Optional persistence writer invoked by `updateManifest()` before committing in-memory manifest changes. */
+  readonly persistManifest?: (manifest: ProjectManifest) => Promise<void>;
 };
 
 export type ProjectHostEvent =
@@ -37,6 +40,7 @@ export type ProjectHostEvent =
     }
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
+  | { readonly kind: "manifest.changed"; readonly manifest: ProjectManifest; readonly invalidated: readonly ["manifest"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
@@ -52,7 +56,7 @@ export type ProjectHostProjection = {
 };
 
 export class ProjectHost {
-  readonly boundary: ProjectBoundary;
+  #boundary: ProjectBoundary;
   readonly #staticPackages: ProjectPackageEnvironment;
   readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
@@ -62,6 +66,8 @@ export class ProjectHost {
   readonly #executionClients = new Map<string, ProjectExecutionClient>();
   readonly #discoverExecutionClients: ProjectExecutionDiscovery | undefined;
   readonly #observeCanonicalFiles: ProjectCanonicalFileObserver | undefined;
+  readonly #persistManifest: ((manifest: ProjectManifest) => Promise<void>) | undefined;
+  #manifestWriteChain: Promise<unknown> = Promise.resolve();
   readonly #lifetime = new AbortController();
   #refreshingExecution: Promise<readonly ProjectExecutionClient[]> | undefined;
   readonly documents: ProjectDocumentRegistry<ProjectHostContext>;
@@ -82,7 +88,7 @@ export class ProjectHost {
       }
       this.#executionClients.set(entry.environment, entry);
     }
-    this.boundary = {
+    this.#boundary = {
       root: options.boundary.root,
       manifest: structuredClone(options.boundary.manifest),
     };
@@ -94,6 +100,7 @@ export class ProjectHost {
     this.#initialExecutionClients = [...options.executionClients];
     this.#discoverExecutionClients = options.discoverExecutionClients;
     this.#observeCanonicalFiles = options.observeCanonicalFiles;
+    this.#persistManifest = options.persistManifest;
     this.documents = new ProjectDocumentRegistry<ProjectHostContext>(this);
     let catalogEntries: ReadonlyMap<string, string> | undefined;
     const unsubscribeCatalog = this.assets.subscribe(({ generation, entries }) => {
@@ -113,8 +120,36 @@ export class ProjectHost {
       this.#emit({ kind: "documents.changed", invalidated: ["documents"] }));
   }
 
+  get boundary(): ProjectBoundary {
+    return this.#boundary;
+  }
+
   get packages(): ProjectPackageEnvironment {
     return this.components?.environment ?? this.#staticPackages;
+  }
+
+  /** Single-writer update for `hypit.project.json`, keeping disk, live boundary, and components in sync. */
+  updateManifest(
+    updater: ProjectManifest | ((current: ProjectManifest) => ProjectManifest),
+  ): Promise<ProjectManifest> {
+    if (this.#closePromise !== undefined) return Promise.reject(new Error("ProjectHost is closed."));
+    const nextRun = this.#manifestWriteChain.then(async () => {
+      if (this.#closePromise !== undefined) throw new Error("ProjectHost is closed.");
+      const next = sealProjectManifest(
+        typeof updater === "function" ? updater(structuredClone(this.#boundary.manifest)) : updater,
+      );
+      if (this.#persistManifest !== undefined) {
+        await this.#persistManifest(next);
+      }
+      this.#boundary = { root: this.#boundary.root, manifest: next };
+      if (this.components?.updateManifest !== undefined) {
+        await this.components.updateManifest(next);
+      }
+      this.#emit({ kind: "manifest.changed", manifest: structuredClone(next), invalidated: ["manifest"] });
+      return structuredClone(next);
+    });
+    this.#manifestWriteChain = nextRun.catch(() => undefined);
+    return nextRun;
   }
 
   get executionClients(): readonly ProjectExecutionClient[] { return [...this.#executionClients.values()]; }

@@ -128,10 +128,18 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
   for (const element of [document.documentElement, document.body]) {
     element.style.width = "100%";
     element.style.height = "100%";
+    element.style.background = "#050506";
   }
   root.style.cssText += `;width:${width}px;height:${height}px;transform-origin:0 0`;
   const fit = (): void => {
-    const scale = Math.min(innerWidth / width, innerHeight / height);
+    const scaleX = innerWidth / width;
+    const scaleY = innerHeight / height;
+    const maxScale = Math.max(scaleX, scaleY);
+    if (maxScale > 0 && Math.abs(scaleX - scaleY) / maxScale <= 0.02) {
+      root.style.transform = `translate(0px,0px) scale(${scaleX},${scaleY})`;
+      return;
+    }
+    const scale = Math.min(scaleX, scaleY);
     const x = (innerWidth - width * scale) / 2;
     const y = (innerHeight - height * scale) / 2;
     root.style.transform = `translate(${x}px,${y}px) scale(${scale})`;

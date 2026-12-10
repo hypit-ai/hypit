@@ -2,6 +2,7 @@ import type { AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
   HtmlCanvasVisual,
   HtmlContentVisual,
+  HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
@@ -11,8 +12,9 @@ import type {
   HtmlVisual,
 } from "@hypit/picture-program";
 import type { ResolvedMedia } from "@hypit/media";
+import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import type {
-  NleCanvas, NleMediaReference, NlePictureRect, NlePictureReconstruction,
+  CompiledNleAnimatedTrack, NleAnimationMap, NleAssetReference, NleCanvas, NleMediaReference, NlePictureRect, NlePictureReconstruction,
 } from "../index.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { ResolveNleTextFont } from "./text.js";
@@ -23,16 +25,19 @@ export type NleRenderValue = {
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 
-/** Immutable preparation inputs plus tracked resource resolution ports. Placement belongs to NLE. */
+/** Immutable preparation inputs plus tracked resource resolution ports. Placement and timeline duration belong to NLE. */
 export type NleComponentPreparation = {
   readonly id: string;
   readonly parameters: Readonly<Record<string, unknown>>;
+  /** Optional pre-compiled SVML `<animate>` tracks resolved by NLE without exposing external timeline duration to the Component. */
+  readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
   /** Optional source-side logical extent declared on the occurrence before crop and layout fitting. */
   readonly sourceSize?: NleCanvas;
   /** Optional source-side clock duration declared on the occurrence before sourceTime remapping. */
   readonly sourceDuration?: ExactTemporalValue;
   readonly resources: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
+    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
     readonly resolveTextFont: ResolveNleTextFont;
     /** Resolve a private file packaged alongside the Component (returns file path and inferred/explicit mediaType). */
     readonly resolvePackageResource?: (path: string, mediaType?: string) => {
@@ -48,8 +53,13 @@ export type NlePictureReconstructionContext = Record<string, never>;
 export type NleProcessRenderContext = {
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly controlDuration: ExactTemporalValue;
+  /** Optional authored SVML `<animate>` tracks targeting this Operator's parameters on its enclosing clock. */
+  readonly animations?: NleAnimationMap;
+  /** Owning scope duration (Item, Adjust, or Composition) for resolving end-anchored keyframes in `animations`. */
+  readonly scopeDuration?: ExactTemporalValue;
   readonly resources?: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
+    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
     /** Resolve a private file packaged alongside the Operator (textures, .cube LUTs, shaders, etc.). */
     readonly resolvePackageResource?: (path: string, mediaType?: string) => {
       readonly address: string;
@@ -61,6 +71,18 @@ export type NleProcessRenderContext = {
 
 export type NleTransitionRenderContext = {
   readonly domain: import("@hypit/temporal/algebra").LocalTemporalDomain;
+  /** Optional authored SVML `<animate>` tracks targeting this Transition's parameters in Transition-local time. */
+  readonly animations?: NleAnimationMap;
+  readonly resources?: {
+    readonly media: Readonly<Record<string, ResolvedMedia>>;
+    readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
+    /** Resolve a private file packaged alongside the Transition (textures, masks, .cube LUTs, etc.). */
+    readonly resolvePackageResource?: (path: string, mediaType?: string) => {
+      readonly address: string;
+      readonly mediaType: string;
+      readonly size?: number;
+    };
+  };
 };
 
 /** Temporal sampling mode for a declared image or video media input inside a component or GPU operator. */
@@ -93,6 +115,7 @@ export type NlePictureCanvasEffect = {
   readonly canvas: HtmlCanvasVisual;
   readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
   readonly controls?: readonly string[];
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
 export type NlePictureTemporalEffect = {
@@ -113,6 +136,7 @@ export type NlePictureProcessEffect =
         };
       };
       readonly controls?: readonly string[];
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       /** Optional synchronous JS evaluator `(data, context) => (frame) => { linear?, lutAmount?, detail? }`. */
       readonly evaluate?: string;
       readonly data?: unknown;
@@ -159,6 +183,8 @@ export type NleComponentPicture = {
   readonly visual: NleComponentVisual;
   /** Optional named image/video inputs lowered into GPU `image`/`video` nodes for `canvas` or `shader` visuals. */
   readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+  /** Optional compiled parameter animation tracks exposed via `context.param(name)` in `html`/`canvas`/`shader` visuals. */
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
 export type NleAudioEffect = {
@@ -190,3 +216,4 @@ export type NleRenderContribution = {
 export type SelectedNleRenderContribution = { readonly package: string; readonly value: NleRenderContribution };
 
 export type ResolveNleMedia = (reference: NleMediaReference) => ResolvedMedia;
+export type ResolveNleAsset = (reference: NleAssetReference) => ResolvedProjectAsset;

@@ -28,17 +28,6 @@ export const studioIcons = {
   ]),
 } as const satisfies Record<NleTrackRole, LucideIcon> & Record<string, LucideIcon>;
 
-export const unavailableTrackIcons = {
-  picture: createLucideIcon("EyeMinus", [
-    ["path", { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0", key: "eye" }],
-    ["path", { d: "M8 12h8", key: "minus" }],
-  ]),
-  audio: createLucideIcon("VolumeMinus", [
-    ["path", { d: "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z", key: "speaker" }],
-    ["path", { d: "M15 12h7", key: "minus" }],
-  ]),
-} as const;
-
 // Use the diagonal Link's round end and stop the two arms before the center gap.
 const layoutLinkEnd = "M17.82 13.26 20.54 10.54a5 5 0 0 0-7.07-7.07l-2.72 2.72";
 
@@ -49,6 +38,12 @@ export const trackLayoutLinkIcons = {
     ["path", { d: layoutLinkEnd, transform: "rotate(180 12 12)", key: "lower" }],
   ]),
 } as const;
+
+export const trackAudioSettingsIcon = createLucideIcon("AudioKnob", [
+  ["circle", { cx: "12", cy: "12", r: "7.5", key: "dial" }],
+  ["path", { d: "M12 12l3.8-3.8", key: "pointer" }],
+  ["circle", { cx: "12", cy: "12", r: "1", fill: "currentColor", stroke: "none", key: "center" }],
+]);
 
 const matteOutline = { cx: "12", cy: "12", r: "9", key: "edge" };
 

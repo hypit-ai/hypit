@@ -1,5 +1,5 @@
 import { acceptsNleAdjustTrackRole, assertImplementationBinding, assertNlePictureLayout, assertPackageSymbol,
-  type NleCanvas, type NlePictureLayout, type NleProcessControlTime, type PackageSymbol } from "../index.js";
+  type NleCanvas, type NlePictureLayout, type NleProcessControlTime, type NleProcessScope, type PackageSymbol } from "../index.js";
 import {
   createNleAuthoringHost,
   resolveNleComponentDefinitions,
@@ -17,7 +17,7 @@ import {
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 import type { ProjectPackageCatalogResolution, ProjectPackageEnvironment } from "@hypit/project";
-import type { NleStudioAdjustCatalogEntry, NleStudioComponentCatalogEntry, NleStudioProcessCatalogEntry } from "./protocol.js";
+import type { NleStudioAdjustCatalogEntry, NleStudioComponentCatalogEntry } from "./protocol.js";
 
 export const nleStudioComponentOfferingKind = "hypit.nle-component";
 export const nleStudioAdjustOfferingKind = "hypit.nle-adjust";
@@ -52,7 +52,8 @@ type NleStudioProcessRecipe = NleStudioOperatorRecipe & {
 };
 
 export type NleStudioProcessOfferingValue = NleStudioProcessRecipe & {
-  readonly category: NleStudioProcessCatalogEntry["category"];
+  readonly scopes: readonly NleProcessScope[];
+  readonly temporal: boolean;
 };
 
 /**
@@ -79,6 +80,7 @@ export type NleStudioAdjustOffering = {
 };
 
 export type NleStudioTransitionOfferingValue = {
+  readonly medium: "picture" | "audio";
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration: ExactTemporalValue;
@@ -101,7 +103,7 @@ export type NleStudioPackageBridge = {
   readonly transitions: readonly NleStudioTransitionOffering[];
   readonly component: (packageName: string, offering: string) => NleStudioComponentOffering | undefined;
   readonly adjust: (packageName: string, offering: string) => NleStudioAdjustOffering | undefined;
-  readonly process: (packageName: string, offering: string) => NleStudioProcessRecipe | undefined;
+  readonly process: (packageName: string, offering: string) => NleStudioProcessOfferingValue | undefined;
   readonly transition: (packageName: string, offering: string) => NleStudioTransitionOffering | undefined;
 };
 
@@ -227,11 +229,14 @@ function processRecipe(value: unknown, owner: string, label: string): NleStudioP
 function processOffering(entry: ProjectPackageCatalogResolution): NleStudioProcessOffering {
   const label = `NLE Studio Process offering ${entry.package}#${entry.id}`;
   assertClosedRecord(entry.value, label);
-  const { category, ...recipe } = entry.value;
-  assert(category === "style" || category === "animation",
-    `${label} requires an explicit style, animation or effect category.`);
+  const { scopes, temporal, ...recipe } = entry.value;
+  const parsed = processRecipe(recipe, entry.package, label);
+  assert(Array.isArray(scopes) && scopes.length > 0 && new Set(scopes).size === scopes.length
+    && scopes.every(scope => scope === "item" || (parsed.medium === "audio" && (scope === "track" || scope === "bus"))),
+  `${label} scopes must be non-empty distinct values ("item", or "track"/"bus" for audio).`);
+  assert(typeof temporal === "boolean", `${label} temporal must be a boolean.`);
   return { package: entry.package, id: entry.id, title: entry.title,
-    value: { ...processRecipe(recipe, entry.package, label), category } };
+    value: { ...parsed, scopes: [...scopes] as NleProcessScope[], temporal } };
 }
 
 function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTransitionOffering {
@@ -239,9 +244,10 @@ function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTr
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
     `${label} value must be an object.`);
   const value = entry.value as Readonly<Record<string, unknown>>;
-  assert(Object.keys(value).length === 3
-    && ["operator", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
+  assert(Object.keys(value).length === 4
+    && ["medium", "operator", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
     `${label} fields are invalid.`);
+  assert(value.medium === "picture" || value.medium === "audio", `${label} medium is invalid.`);
   assertPackageSymbol(value.operator as PackageSymbol, `${label} Operator`);
   const operator = value.operator as PackageSymbol;
   assert(operator.package === entry.package, `${label} Operator must be owned by its package.`);
@@ -255,6 +261,7 @@ function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTr
     id: entry.id,
     title: entry.title,
     value: {
+      medium: value.medium,
       operator: structuredClone(operator),
       parameters: structuredClone(value.parameters),
       duration: structuredClone(value.duration as ExactTemporalValue),
@@ -296,7 +303,7 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
     process(packageName, offering) {
       return processes.find(entry => entry.package === packageName && entry.id === offering)?.value
         ?? adjusts.flatMap(entry => entry.package === packageName && entry.id === offering && entry.value.onItem !== undefined
-          ? [entry.value.onItem] : [])[0];
+          ? [{ ...entry.value.onItem, scopes: ["item"] as const, temporal: entry.value.onItem.timing !== undefined }] : [])[0];
     },
     transition(packageName, offering) {
       return transitions.find((entry) => entry.package === packageName && entry.id === offering);

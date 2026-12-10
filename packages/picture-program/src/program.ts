@@ -291,7 +291,7 @@ export function materializeHtmlProgramState(program: HtmlProgram, resolve: (reso
 export function htmlProgramDocument(state: HtmlProgramState): string {
   const expand = (id: string): string => state.document.nodes[id]!.html.replace(
     /<template data-hypit-child="([^"]+)"><\/template>/gu, (_match, child: string) => expand(child));
-  return `<!doctype html><html><head><meta charset="utf-8"><style id="hypit-program-style"></style></head><body><div id="hypit-program"><canvas id="hypit-presentation" width="${state.canvas.width}" height="${state.canvas.height}"></canvas><div id="hypit-scene" aria-hidden="true">${expand(state.document.root)}</div></div><script>let state=${JSON.stringify(state).replaceAll("<", "\\u003c")};${htmlPictureRuntime}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style id="hypit-program-style"></style></head><body><div id="hypit-program"><canvas id="hypit-presentation" width="${state.canvas.width}" height="${state.canvas.height}"></canvas><div id="hypit-scene" aria-hidden="true">${expand(state.document.root)}</div></div><script>let state=${JSON.stringify(state).replaceAll("<", "\\u003c")};${htmlPictureRuntime}</script></body></html>`;
 }
 
 export function materializeHtmlProgram(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): string {

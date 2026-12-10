@@ -3,8 +3,16 @@ import { once } from "node:events";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertAudioProgram, type AudioProgram, type RenderedAudio } from "@hypit/picture-program/audio";
+import {
+  assertAudioProgram,
+  evaluateAudioAutomationTrack,
+  stereoPanMatrix,
+  type AudioAutomationTrack,
+  type AudioProgram,
+  type RenderedAudio,
+} from "@hypit/picture-program/audio";
 import type { RenderedVisual } from "@hypit/picture-program";
+import type { HtmlAudioFormat, HtmlVideoFormat } from "@hypit/picture-program/video";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
@@ -80,10 +88,121 @@ export function assertLocalAudioMediaReadExecutable(input: {
   planAudioMediaRead(input.mapping, input.memberMap, input.targetStart, input.targetRange, input.sampleRate, input.subject);
 }
 
+type AudioAutomationEnvelopeTask = {
+  readonly rate: number;
+  readonly channels: 1 | 2;
+  readonly sampleCount: number;
+  readonly gain: number | AudioAutomationTrack;
+  readonly pan: number | AudioAutomationTrack;
+  readonly directPath: string;
+  readonly crossPath?: string;
+};
+
+async function writeAutomationEnvelopeFiles(task: AudioAutomationEnvelopeTask, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const { rate, channels, sampleCount, gain, pan, directPath, crossPath } = task;
+  const evalGain = (t: number) => Math.max(0, typeof gain === "number" ? gain : evaluateAudioAutomationTrack(gain, t));
+  const evalPan = (t: number) => Math.max(-1, Math.min(1, typeof pan === "number" ? pan : evaluateAudioAutomationTrack(pan, t)));
+
+  // Collect explicit step/keyframe boundaries and loop periods so discontinuities never smear across blocks.
+  const criticalTimes: number[] = [];
+  const loopTracks: AudioAutomationTrack[] = [];
+  if (typeof gain !== "number") {
+    for (const kf of gain.keyframes) criticalTimes.push(kf.time);
+    if (gain.loop !== undefined && gain.keyframes.length >= 2) loopTracks.push(gain);
+  }
+  if (typeof pan !== "number") {
+    for (const kf of pan.keyframes) criticalTimes.push(kf.time);
+    if (pan.loop !== undefined && pan.keyframes.length >= 2) loopTracks.push(pan);
+  }
+  criticalTimes.sort((a, b) => a - b);
+  const blockHasCritical = (t0: number, t1: number): boolean => {
+    for (const ct of criticalTimes) {
+      if (ct >= t0 && ct <= t1) return true;
+      if (ct > t1) break;
+    }
+    for (const track of loopTracks) {
+      const firstT = track.keyframes[0]!.time;
+      const lastT = track.keyframes[track.keyframes.length - 1]!.time;
+      const span = lastT - firstT;
+      if (span > 0 && t1 >= lastT) {
+        if (Math.floor((Math.max(t0, firstT) - firstT) / span) !== Math.floor((t1 - firstT) / span)) return true;
+      }
+    }
+    return false;
+  };
+
+  const BLOCK = 64;
+  if (crossPath === undefined) {
+    const buf = new Float32Array(sampleCount * channels);
+    for (let s = 0; s < sampleCount; s += BLOCK) {
+      const end = Math.min(sampleCount, s + BLOCK);
+      const t0 = s / rate;
+      const t1 = (end - 1) / rate;
+      if (end - s <= 2 || blockHasCritical(t0, t1)) {
+        for (let i = s; i < end; i += 1) {
+          const g = evalGain(i / rate);
+          if (channels === 1) buf[i] = g;
+          else { buf[i * 2] = g; buf[i * 2 + 1] = g; }
+        }
+      } else {
+        const g0 = evalGain(t0);
+        const g1 = evalGain(t1);
+        const inv = 1 / (end - 1 - s);
+        for (let i = s; i < end; i += 1) {
+          const g = g0 + (g1 - g0) * ((i - s) * inv);
+          if (channels === 1) buf[i] = g;
+          else { buf[i * 2] = g; buf[i * 2 + 1] = g; }
+        }
+      }
+    }
+    await writeFile(directPath, Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength));
+    return;
+  }
+
+  const dirBuf = new Float32Array(sampleCount * 2);
+  const crsBuf = new Float32Array(sampleCount * 2);
+  const sampleMatrix = (t: number): readonly [number, number, number, number] => {
+    const g = evalGain(t);
+    const [m00, m01, m10, m11] = stereoPanMatrix(evalPan(t));
+    return [g * m00, g * m01, g * m10, g * m11];
+  };
+  for (let s = 0; s < sampleCount; s += BLOCK) {
+    const end = Math.min(sampleCount, s + BLOCK);
+    const t0 = s / rate;
+    const t1 = (end - 1) / rate;
+    if (end - s <= 2 || blockHasCritical(t0, t1)) {
+      for (let i = s; i < end; i += 1) {
+        const [a, b, c, d] = sampleMatrix(i / rate);
+        dirBuf[i * 2] = a;
+        dirBuf[i * 2 + 1] = d;
+        crsBuf[i * 2] = b;
+        crsBuf[i * 2 + 1] = c;
+      }
+    } else {
+      const m0 = sampleMatrix(t0);
+      const m1 = sampleMatrix(t1);
+      const inv = 1 / (end - 1 - s);
+      for (let i = s; i < end; i += 1) {
+        const u = (i - s) * inv;
+        dirBuf[i * 2] = m0[0] + (m1[0] - m0[0]) * u;
+        dirBuf[i * 2 + 1] = m0[3] + (m1[3] - m0[3]) * u;
+        crsBuf[i * 2] = m0[1] + (m1[1] - m0[1]) * u;
+        crsBuf[i * 2 + 1] = m0[2] + (m1[2] - m0[2]) * u;
+      }
+    }
+  }
+  await Promise.all([
+    writeFile(directPath, Buffer.from(dirBuf.buffer, dirBuf.byteOffset, dirBuf.byteLength)),
+    writeFile(crossPath, Buffer.from(crsBuf.buffer, crsBuf.byteOffset, crsBuf.byteLength)),
+  ]);
+}
+
 function audioGraph(program: AudioProgram, start: number, end: number, directory?: string,
   compositionFile: (child: AudioProgram) => string = () => ".") {
   const inputArguments: string[] = [];
   const curves: Omit<Parameters<typeof renderCurveAudio>[0], "ffmpeg" | "signal">[] = [];
+  const envelopes: AudioAutomationEnvelopeTask[] = [];
   const filters: string[] = [];
   const compiled = new Map<string, string[]>();
   const uses = new Map<string, number>();
@@ -100,7 +219,7 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
     if (fullInputs.has(id)) return;
     fullInputs.add(id);
     const node = program.nodes[id]!;
-    if (node.kind === "restrict") retainProcessInputs(node.input);
+    if (node.kind === "restrict" || node.kind === "automation") retainProcessInputs(node.input);
     if (node.kind === "mix") node.inputs.forEach(retainProcessInputs);
     if (node.kind === "process") Object.values(node.inputs).forEach(retainProcessInputs);
   }
@@ -111,7 +230,7 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
     if (count > 0) return;
     const node = program.nodes[id];
     if (node === undefined) throw new Error(`Audio Program references missing node ${id}.`);
-    if (node.kind === "restrict") countUses(node.input);
+    if (node.kind === "restrict" || node.kind === "automation") countUses(node.input);
     if (node.kind === "mix") node.inputs.forEach(countUses);
     if (node.kind === "process") {
       Object.values(node.inputs).forEach(retainProcessInputs);
@@ -259,10 +378,73 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
       filters.push(`[${input}]${chain.join(",")}[${output}]`);
     } else if (node.kind === "mix") {
       output = mix(node.inputs.map(compile));
+    } else if (node.kind === "automation") {
+      const input = compile(node.input);
+      const gain = node.gain ?? 1;
+      const pan = node.pan ?? 0;
+      const gainAnimated = typeof gain !== "number";
+      const panAnimated = typeof pan !== "number";
+      const hasStereoPan = program.channels === 2 && (panAnimated || pan !== 0);
+      if (!gainAnimated && !hasStereoPan) {
+        if (gain === 1) {
+          output = input;
+        } else {
+          output = label("auto_gain");
+          filters.push(`[${input}]volume=${gain},${format}[${output}]`);
+        }
+      } else if (!gainAnimated && !panAnimated && hasStereoPan) {
+        const [m00, m01, m10, m11] = stereoPanMatrix(pan);
+        output = label("auto_pan");
+        filters.push(
+          `[${input}]pan=stereo|c0=${(gain * m00).toFixed(6)}*c0+${(gain * m01).toFixed(6)}*c1|c1=${(gain * m10).toFixed(6)}*c0+${(gain * m11).toFixed(6)}*c1,${format}[${output}]`,
+        );
+      } else {
+        const sampleCount = Math.max(1, Math.max(duration, end));
+        if (!hasStereoPan) {
+          const envIndex = nextInput++;
+          const directPath = join(directory ?? ".", `auto-env-${envIndex}.f32`);
+          if (directory !== undefined) {
+            envelopes.push({ rate, channels: program.channels, sampleCount, gain, pan: 0, directPath });
+          }
+          inputArguments.push("-f", "f32le", "-ar", String(rate), "-ac", String(program.channels), "-i", directPath);
+          const envLabel = label("env");
+          output = label("auto");
+          filters.push(`[${envIndex}:a]${format}[${envLabel}]`);
+          filters.push(`[${input}][${envLabel}]amultiply,${format}[${output}]`);
+        } else {
+          const dirIndex = nextInput++;
+          const crsIndex = nextInput++;
+          const directPath = join(directory ?? ".", `auto-dir-${dirIndex}.f32`);
+          const crossPath = join(directory ?? ".", `auto-crs-${crsIndex}.f32`);
+          if (directory !== undefined) {
+            envelopes.push({ rate, channels: 2, sampleCount, gain, pan, directPath, crossPath });
+          }
+          inputArguments.push(
+            "-f", "f32le", "-ar", String(rate), "-ac", "2", "-i", directPath,
+            "-f", "f32le", "-ar", String(rate), "-ac", "2", "-i", crossPath,
+          );
+          const inA = label("auto_inA");
+          const inB = label("auto_inB");
+          const envDir = label("auto_envDir");
+          const envCrs = label("auto_envCrs");
+          const dirOut = label("auto_dir");
+          const swp = label("auto_swp");
+          const crsOut = label("auto_crs");
+          output = label("auto");
+          filters.push(`[${input}]asplit=2[${inA}][${inB}]`);
+          filters.push(`[${dirIndex}:a]${format}[${envDir}]`);
+          filters.push(`[${crsIndex}:a]${format}[${envCrs}]`);
+          filters.push(`[${inA}][${envDir}]amultiply[${dirOut}]`);
+          filters.push(`[${inB}]pan=stereo|c0=c1|c1=c0,${format}[${swp}]`);
+          filters.push(`[${swp}][${envCrs}]amultiply[${crsOut}]`);
+          filters.push(`[${dirOut}][${crsOut}]amix=inputs=2:duration=shortest:normalize=0,${format}[${output}]`);
+        }
+      }
     } else {
+      const processed = label("process_raw");
       output = label("process");
       const locals = new Map<string, string>();
-      let filter = node.program.filter.replaceAll("{{output}}", `[${output}]`)
+      let filter = node.program.filter.replaceAll("{{output}}", `[${processed}]`)
         .replace(/\{\{local:([A-Za-z0-9_]+)\}\}/gu, (_match, name: string) => {
           let scoped = locals.get(name);
           if (scoped === undefined) { scoped = label(`local_${name}`); locals.set(name, scoped); }
@@ -274,6 +456,8 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
       }
       if (/\{\{(?:input|control|output|local):?/u.test(filter)) throw new Error(`Audio process ${id} left unresolved placeholders.`);
       filters.push(filter);
+      // Restore canonical sample rate/format after arbitrary DSP filters (e.g. loudnorm internally upsamples to 192 kHz).
+      filters.push(`[${processed}]aresample=${rate},${format}[${output}]`);
     }
     const outputs = split(output, uses.get(id)!);
     const first = outputs.shift()!;
@@ -284,7 +468,7 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
   countUses(program.root);
   const root = compile(program.root);
   filters.push(`[${root}]aresample=${rate}:first_pts=0,apad,atrim=start_sample=${start}:end_sample=${end},asetpts=PTS-STARTPTS[audioOut]`);
-  return { inputArguments, filter: filters.join(";"), output: "audioOut", curves };
+  return { inputArguments, filter: filters.join(";"), output: "audioOut", curves, envelopes };
 }
 
 type PreparedChildAudio = { readonly path: string; readonly ready: () => Promise<void> };
@@ -353,6 +537,7 @@ async function prepareAudioGraph(program: AudioProgram, first: number, last: num
   });
   for (const entry of required) await awaitAudioPreparation(entry.ready(), signal);
   for (const input of graph.curves) await renderCurveAudio({ ...input, ffmpeg, ...(signal === undefined ? {} : { signal }) });
+  for (const envelope of graph.envelopes) await writeAutomationEnvelopeFiles(envelope, signal);
   return graph;
 }
 
@@ -371,6 +556,9 @@ async function withAudioGraph<T>(program: AudioProgram, first: number, last: num
   execute: (graph: ReturnType<typeof audioGraph>) => Promise<T>,
   preview?: ReturnType<typeof childAudioPreparation>): Promise<T> {
   const requiresScratch = Object.values(program.nodes).some(node => node.kind === "composition"
+    || (node.kind === "automation"
+      && ((node.gain !== undefined && typeof node.gain !== "number")
+        || (node.pan !== undefined && typeof node.pan !== "number")))
     || node.kind === "media" && (hasCurve(node.mapping)
       || (node.media.interpretation.audio !== undefined && hasCurve(node.media.interpretation.audio.map))));
   if (!requiresScratch) return await execute(audioGraph(program, first, last));
@@ -428,20 +616,54 @@ export function assertLocalAudioProgramExecutable(program: AudioProgram, range?:
   validate(program, first, last);
 }
 
+export type LocalAudioFormatSpec = {
+  readonly codec: string;
+  readonly mediaType: string;
+  readonly extension: string;
+  readonly outputArgs: readonly string[];
+};
+
+export function resolveLocalAudioFormatSpec(
+  format: HtmlAudioFormat = "wav-16",
+  destination = "",
+  bitrateKbps?: number,
+): LocalAudioFormatSpec {
+  const kbps = bitrateKbps === undefined ? undefined : Math.max(32, Math.min(512, Math.round(bitrateKbps)));
+  switch (format) {
+    case "wav-16":
+      return { codec: "pcm_s16le", mediaType: "audio/wav", extension: ".wav", outputArgs: ["-c:a", "pcm_s16le", "-f", "wav"] };
+    case "wav-24":
+      return { codec: "pcm_s24le", mediaType: "audio/wav", extension: ".wav", outputArgs: ["-c:a", "pcm_s24le", "-f", "wav"] };
+    case "flac":
+      return { codec: "flac", mediaType: "audio/flac", extension: ".flac", outputArgs: ["-c:a", "flac", "-f", "flac"] };
+    case "mp3":
+      return { codec: "mp3", mediaType: "audio/mpeg", extension: ".mp3", outputArgs: ["-c:a", "libmp3lame", "-b:a", `${kbps ?? 320}k`, "-f", "mp3"] };
+    case "aac": {
+      const adts = destination.toLowerCase().endsWith(".aac");
+      return adts
+        ? { codec: "aac", mediaType: "audio/aac", extension: ".aac", outputArgs: ["-c:a", "aac", "-b:a", `${kbps ?? 256}k`, "-f", "adts"] }
+        : { codec: "aac", mediaType: "audio/mp4", extension: ".m4a", outputArgs: ["-c:a", "aac", "-b:a", `${kbps ?? 256}k`, "-movflags", "+faststart", "-f", "mp4"] };
+    }
+  }
+}
+
 export async function renderAudioProgramLocally(input: {
   readonly program: AudioProgram;
   readonly destination: string;
+  readonly format?: HtmlAudioFormat;
+  readonly bitrateKbps?: number;
   readonly ffmpegPath?: string;
   readonly signal?: AbortSignal;
   readonly range?: TemporalRange;
 }): Promise<RenderedAudio> {
   const { first, last } = audioInterval(input.program, input.range);
   const ffmpeg = input.ffmpegPath ?? "ffmpeg";
+  const spec = resolveLocalAudioFormatSpec(input.format, input.destination, input.bitrateKbps);
   await withAudioGraph(input.program, first, last, ffmpeg, input.signal, graph => run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y",
     ...graph.inputArguments, "-filter_complex", graph.filter, "-map", `[${graph.output}]`,
-    "-c:a", "pcm_s16le", "-ar", String(input.program.sampleRate), "-ac", String(input.program.channels), input.destination], input.signal));
+    ...spec.outputArgs, "-ar", String(input.program.sampleRate), "-ac", String(input.program.channels), input.destination], input.signal));
   const information = await stat(input.destination);
-  return { resource: { address: input.destination, mediaType: "audio/wav", size: information.size },
+  return { resource: { address: input.destination, mediaType: spec.mediaType, size: information.size },
     sampleRate: input.program.sampleRate, channels: input.program.channels,
     sampleFrames: last - first };
 }
@@ -560,14 +782,27 @@ export async function renderAudioProgramWaveformLocally(input: {
 export async function muxLocalVideo(input: {
   readonly visual: RenderedVisual;
   readonly audio?: RenderedAudio;
+  readonly format?: HtmlVideoFormat;
   readonly destination: string;
   readonly ffmpegPath?: string;
   readonly signal?: AbortSignal;
 }): Promise<import("@hypit/media").MediaResource> {
+  const format = input.format ?? "mp4";
+  const audioArgs = input.audio === undefined
+    ? ["-an"]
+    : format === "mov-prores4444"
+      ? ["-map", "1:a:0", "-c:a", "pcm_s24le"]
+      : format === "webm-vp9"
+        ? ["-map", "1:a:0", "-c:a", "libopus", "-b:a", "192k"]
+        : ["-map", "1:a:0", "-c:a", "aac"];
+  const containerArgs = format === "webm-vp9" ? [] : ["-movflags", "+faststart"];
+  const mediaType = format === "mov-prores4444" ? "video/quicktime"
+    : format === "webm-vp9" ? "video/webm"
+    : "video/mp4";
   await run(input.ffmpegPath ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input.visual.resource.address,
     ...(input.audio === undefined ? [] : ["-i", input.audio.resource.address]), "-map", "0:v:0",
-    ...(input.audio === undefined ? ["-an"] : ["-map", "1:a:0", "-c:a", "aac"]),
-    "-c:v", "copy", "-movflags", "+faststart", input.destination], input.signal);
+    ...audioArgs,
+    "-c:v", "copy", ...containerArgs, input.destination], input.signal);
   const information = await stat(input.destination);
-  return { address: input.destination, mediaType: "video/mp4", size: information.size };
+  return { address: input.destination, mediaType, size: information.size };
 }

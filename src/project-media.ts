@@ -4,14 +4,14 @@ import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas"
 import type { MediaAssetReference } from "@hypit/media/asset";
 import { indexNleProject, readNleProject, type NleProject } from "@hypit/nle";
 import { nleProjectOwnerProvider } from "@hypit/nle/node";
-import type { ProjectHost } from "@hypit/project";
+import { projectCanvasFile, type ProjectHost } from "@hypit/project";
 
 async function* storedDocuments(directory: string): AsyncGenerator<string> {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = resolve(directory, entry.name);
     if (entry.isDirectory() && ![".git", ".hypit", "node_modules"].includes(entry.name)) {
       yield* storedDocuments(path);
-    } else if (entry.isFile() && (entry.name.endsWith(".svml") || entry.name.endsWith(".canvas.json"))) {
+    } else if (entry.isFile() && (entry.name.endsWith(".svml") || entry.name === projectCanvasFile)) {
       yield path;
     }
   }
@@ -37,9 +37,12 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
   };
   const inspectNle = async (document: NleProject, path: string) => {
     const index = indexNleProject(document);
-    for (const name of index.mediaAssetPaths()) {
+    for (const name of index.assetPaths()) {
       if (await matches(resolve(root, name))) {
-        for (const { item } of index.mediaAssetUsers(name)) uses.add(`${path} · ${item.id}`);
+        for (const user of index.assetUsers(name)) {
+          const label = user.kind === "item" ? user.item.id : user.kind === "track" ? user.track.id : user.kind === "audio-bus" ? user.bus.id : user.transition.id;
+          uses.add(`${path} · ${label}`);
+        }
       }
     }
   };

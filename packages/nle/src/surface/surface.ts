@@ -189,6 +189,12 @@ export class NleEditingSurface {
     if (request.kind === "transition-inspector") {
       return { kind: request.kind, value: this.#inspector.transitionScene(project, editing, request.transition, locale) };
     }
+    if (request.kind === "track-inspector") {
+      return { kind: request.kind, value: this.#inspector.trackScene(project, editing, request.track, locale) };
+    }
+    if (request.kind === "audio-mix-inspector") {
+      return { kind: request.kind, value: this.#inspector.audioMixScene(project, editing, locale) };
+    }
     const observations = this.#observations(project, editing, extra, locale);
     if (request.kind === "timeline") {
       const capabilities = resolveNleTimelineItemCapabilities(project, editing);
@@ -233,6 +239,12 @@ export class NleEditingSurface {
         break;
       case "transition-inspector.edit":
         transaction = this.#inspector.planTransitionEdit(project, editing, command.transition, command.section, command.field, command.value);
+        break;
+      case "track-inspector.edit":
+        transaction = this.#inspector.planTrackProcessEdit(project, editing, command.track, command.process, command.section, command.field, command.value);
+        break;
+      case "audio-mix-inspector.edit":
+        transaction = this.#inspector.planBusProcessEdit(project, editing, command.bus, command.process, command.section, command.field, command.value);
         break;
       case "spatial.edit": {
         const capabilities = resolveNleSpatialItemCapabilities(project, editing);

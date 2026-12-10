@@ -1,14 +1,16 @@
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { Dialog } from "@base-ui/react/dialog";
+import { Plus } from "lucide-react";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, transformNlePictureFrame, type NleCommand } from "@hypit/nle";
+import { acceptsNleMediaTrackRole, defaultNleAudioBusId, transformNlePictureFrame, type NleAudioSend, type NleCommand } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPlayheadClock, usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type {
+  NleStudioBusProcessEdit,
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
   NleStudioAdjustCatalogEntry,
@@ -22,6 +24,7 @@ import type {
   NleStudioOperationReceipt,
   NleStudioProcessEdit,
   NleStudioRenderSegmentsProjection,
+  NleStudioTrackProcessEdit,
   NleStudioTransitionCatalogEntry,
 } from "@hypit/nle/session/protocol";
 import {
@@ -29,13 +32,15 @@ import {
   editMediaLibrary,
   ejectComponentToProject,
   ensureGlobalLibraryAsset,
-  ensureGlobalLibraryComponent,
+  prepareGlobalLibraryCard,
   importMedia,
   editMediaAsset,
   NleStudioSaveConflict,
   operate,
+  readAudioMixInspector,
   readGlobalLibrary,
   readInspector,
+  readTrackInspector,
   readTransitionInspector,
   readMediaDrop,
   readOpen,
@@ -55,6 +60,7 @@ import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewT
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
 import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
 import { IconButton } from "./common.js";
+import { AudioMixInspector, AudioTrackInspector, AudioTrackProcessInspector } from "./AudioInspector.js";
 import { InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, ProjectAssetsContext, type InspectorGestures } from "./Inspector.js";
 import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
 import { TimelineSettings } from "./TimelineSettings.js";
@@ -81,7 +87,7 @@ import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { useAssetDrag } from "./useAssetDrag.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import { catalogDragId, type StudioCatalogActivation } from "./catalogDrag.js";
+import { cardToActivation, catalogDragId, defaultCatalogTab, type StudioCatalogActivation } from "./catalogDrag.js";
 import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
@@ -211,6 +217,25 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     transitionRef.current = id;
     setTransition(id);
   }, []);
+  const [selectedAudioTrack, setSelectedAudioTrack] = useState<string>();
+  const audioTrackRef = useRef<string | undefined>(undefined);
+  const [trackInspector, setTrackInspector] = useState<{
+    readonly scene: Awaited<ReturnType<typeof readTrackInspector>>;
+    readonly revision: number;
+  }>();
+  const [audioMixInspector, setAudioMixInspector] = useState<{
+    readonly scene: Awaited<ReturnType<typeof readAudioMixInspector>>;
+    readonly revision: number;
+  }>();
+  const [focusedBus, setFocusedBus] = useState<{ readonly id: string; readonly token: number }>();
+  const [inspectorTabRequest, setInspectorTabRequest] = useState<{ readonly id: string; readonly target: string; readonly token: number }>();
+  const [activeInspectorTab, setActiveInspectorTab] = useState<string>("timeline");
+  const focusToken = useRef(0);
+  const setAudioTrackSelection = useCallback((id: string | undefined) => {
+    if (audioTrackRef.current !== id) setTrackInspector(undefined);
+    audioTrackRef.current = id;
+    setSelectedAudioTrack(id);
+  }, []);
   const [inspector, setInspector] = useState<Awaited<ReturnType<typeof readInspector>> & { readonly revision: number }>();
   const [frame, updateFrame] = useState(0);
   const [frameGrid, setFrameGrid] = useState(() => { try { return localStorage.getItem("hypit.nle.frame-grid") !== "false"; } catch { return true; } });
@@ -301,7 +326,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     && (candidate === undefined || (exactPlacement !== undefined && exactPlacement.preview === undefined));
   const catalogDrag = assetDrag.drag?.kind === "catalog" ? assetDrag.drag : undefined;
   const floatingDrag = assetDrag.drag?.position === undefined ? assetDrag.drag : undefined;
-  const FloatingIcon = floatingDrag?.kind === "catalog" ? studioIcons[floatingDrag.entry.category] : undefined;
+  const FloatingIcon = floatingDrag?.kind === "catalog" ? studioIcons[defaultCatalogTab(floatingDrag.entry)] : undefined;
   const placementDraft: TimelinePlacementDraft | undefined = mediaDrag?.position !== undefined
     ? { position: mediaDrag.position, label: mediaFileLabel(mediaDrag.entry),
       role: mediaDrag.role, blocked: mediaDropBlocked,
@@ -470,7 +495,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const drafts = draftClient.current;
   const sendCommand = (command: NleEditingSurfaceCommand) => drafts.commit(command);
   useEffect(() => () => drafts.cancel(), [drafts]);
-  const draftScope = JSON.stringify([composition, selection, transition, editVersion]);
+  const draftScope = JSON.stringify([composition, selection, transition, selectedAudioTrack, editVersion]);
   useEffect(() => { drafts.cancel(); }, [drafts, draftScope]);
   const drawCanvasDraft = (draft: CanvasDraft | undefined) => {
     if (draft === undefined) drafts.cancel();
@@ -544,11 +569,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const selectItems = useCallback((ids: readonly string[]) => {
     setTransitionSelection(undefined);
+    setAudioTrackSelection(undefined);
     if (ids.length === selectionRef.current.length && ids.every((id, index) => id === selectionRef.current[index])) return;
     selectionRef.current = ids;
     setSelection(ids);
     setInspector(undefined);
-  }, [setTransitionSelection]);
+  }, [setAudioTrackSelection, setTransitionSelection]);
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {
     const read = ++inspectorRead.current;
@@ -556,8 +582,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const selected = selectionRef.current;
     const item = selected.length === 1 ? selected[0] : undefined;
     const transition = transitionRef.current;
+    let audioTrack = audioTrackRef.current;
     const { scene } = current.timeline;
-    if (transition === undefined && item === undefined) return;
     if (transition !== undefined && !scene.transitions.some(entry => entry.id === transition)) {
       setTransitionSelection(undefined);
       return;
@@ -566,9 +592,15 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       selectItems([]);
       return;
     }
+    if (audioTrack !== undefined && !scene.tracks.some(track => track.id === audioTrack && track.kind === "audio")) {
+      setAudioTrackSelection(undefined);
+      audioTrack = undefined;
+    }
+    if (selected.length > 1) return;
     const revision = current.status.projectRevision;
     const isCurrent = () => inspectorRead.current === read && getActiveLocale() === requestLocale
       && selectionRef.current === selected && transitionRef.current === transition
+      && audioTrackRef.current === audioTrack
       && sessionRef.current?.status.projectRevision === revision
       && sessionRef.current.timeline.scene.composition === scene.composition;
     try {
@@ -578,11 +610,17 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       } else if (item !== undefined) {
         const next = await readInspector(item);
         if (isCurrent()) setInspector({ ...next, revision });
+      } else if (audioTrack !== undefined) {
+        const next = await readTrackInspector(audioTrack);
+        if (isCurrent()) setTrackInspector({ scene: next, revision });
+      } else {
+        const next = await readAudioMixInspector();
+        if (isCurrent()) setAudioMixInspector({ scene: next, revision });
       }
     } catch (error) {
       if (isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     }
-  }, [selectItems, setTransitionSelection]);
+  }, [selectItems, setAudioTrackSelection, setTransitionSelection]);
 
   const resizePanel = (side: PanelSide, width: number) => {
     const next = { ...panelWidths, [side]: width };
@@ -701,8 +739,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const select = useCallback((ids: readonly string[]) => {
     const previous = selectionRef.current;
+    const hadTransition = transitionRef.current !== undefined;
+    const hadAudioTrack = audioTrackRef.current !== undefined;
     selectItems(ids);
-    if (previous === selectionRef.current) return;
+    if (previous === selectionRef.current && !hadTransition && !hadAudioTrack) return;
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   }, [refreshInspector, selectItems]);
 
@@ -727,7 +767,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const command = useCallback((value: NleEditingSurfaceCommand) => perform(async () => {
     await acceptReceipt(await sendCommand(value), undefined, {
-      waitForInspector: value.kind === "inspector.edit" || value.kind === "inspector.list" || value.kind === "transition-inspector.edit",
+      waitForInspector: value.kind === "inspector.edit" || value.kind === "inspector.list"
+        || value.kind === "transition-inspector.edit" || value.kind === "track-inspector.edit"
+        || value.kind === "audio-mix-inspector.edit",
     });
   }), [acceptReceipt, perform]);
 
@@ -872,6 +914,23 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const editProcess = (edit: NleStudioProcessEdit) => void perform(async () => {
     await acceptReceipt(await operate({ ...operationContext, ...edit }));
   });
+  const editTrackProcess = (edit: NleStudioTrackProcessEdit) => void perform(async () => {
+    await acceptReceipt(await operate({ ...operationContext, ...edit }), undefined, { waitForInspector: true });
+  });
+  const editBusProcess = (edit: NleStudioBusProcessEdit) => void perform(async () => {
+    await acceptReceipt(await operate({ ...operationContext, ...edit }), undefined, { waitForInspector: true });
+  });
+  const selectAudioTrack = (trackId: string) => {
+    showProgramme();
+    if (audioTrackRef.current === trackId && selectionRef.current.length === 0 && transitionRef.current === undefined) {
+      setAudioTrackSelection(undefined);
+      if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
+      return;
+    }
+    selectItems([]);
+    setAudioTrackSelection(trackId);
+    if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
+  };
   const navigate = (operation: NleStudioOperation) => void perform(async () => {
     showProgramme();
     const receipt = await operate(operation);
@@ -896,6 +955,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     package: entry.package,
     offering: entry.offering,
     ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+    ...(entry.durationOverride === undefined ? {} : { duration: entry.durationOverride }),
+    ...(entry.layoutOverride === undefined ? {} : { layout: entry.layoutOverride }),
+    ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
     ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
   }, drop !== undefined);
   const mediaPlacementAtPlayhead = (): MediaPlacementAt => ({ ...operationContext, at: editTime(Math.max(0, frameRef.current)) });
@@ -958,33 +1020,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     });
   };
 
-  const ensureAndActivateGlobalComponent = (card: StudioGlobalLibraryCard) => {
+  const prepareAndActivateGlobalCard = (card: StudioGlobalLibraryCard, drop?: MediaDrop) => {
     const key = card.id;
     const projectId = studioProjectId();
     setEnsuringKey(key);
     void perform(async () => {
       try {
-        await ensureGlobalLibraryComponent({
+        const prepared = await prepareGlobalLibraryCard({
+          cardId: card.id,
           ...(projectId === undefined ? {} : { projectId }),
-          package: card.package,
-          version: card.version,
-          offering: card.offering,
         });
         await refreshGlobalLibrary();
         const current = sessionRef.current;
         if (current === undefined) return;
-        const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
+        const invalidated: NleStudioInvalidation[] = prepared.adoptedAssets.length > 0
+          ? ["catalog", "media", "media-library"]
+          : ["catalog"];
+        const refreshed = await refreshOpen(current, { status: current.status, invalidated });
         storeSession(refreshed);
         const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
         if (activated !== undefined) {
-          const displayName = resolveLibraryText(card.title, locale) || activated.title;
-          activateCatalogEntry({
-            ...activated,
-            title: displayName,
-            cardId: card.id,
-            displayName,
-            ...(card.parameters === undefined ? {} : { parametersOverride: card.parameters }),
-          });
+          activateCatalogEntryDirect(cardToActivation(activated, card, locale, prepared.resolvedAssets), drop);
         }
       } finally {
         setEnsuringKey(prev => prev === key ? undefined : prev);
@@ -1154,11 +1210,63 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         offering: entry.offering,
         items,
         ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+        ...(entry.controlTimeOverride === undefined ? {} : { controlTime: entry.controlTimeOverride }),
+        ...(entry.activeRangeOverride === undefined ? {} : { activeRange: entry.activeRangeOverride }),
+        ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
         ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
         expectedProjectRevision: status.projectRevision,
       });
       if (target !== undefined) showProgramme();
+      const focusTarget = target ?? (items.length === 1 ? items[0] : undefined);
+      if (focusTarget !== undefined) {
+        const token = ++focusToken.current;
+        setInspectorTabRequest({ id: "process", target: focusTarget, token });
+      }
       await acceptReceipt(receipt, target);
+    }, { afterGestures });
+  };
+  const materializeTrackProcess = (entry: StudioCatalogActivation, trackId: string, afterGestures = false) => {
+    void perform(async () => {
+      const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
+      const receipt = await operate({
+        ...operationContext,
+        kind: "track-process.materialize",
+        package: entry.package,
+        offering: entry.offering,
+        track: trackId,
+        ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+        ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
+        ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
+        expectedProjectRevision: status.projectRevision,
+      });
+      showProgramme();
+      selectItems([]);
+      setAudioTrackSelection(trackId);
+      const token = ++focusToken.current;
+      setInspectorTabRequest({ id: "process", target: trackId, token });
+      await acceptReceipt(receipt, undefined, { waitForInspector: true });
+    }, { afterGestures });
+  };
+  const materializeBusProcess = (entry: StudioCatalogActivation, busId: string, afterGestures = false) => {
+    void perform(async () => {
+      const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
+      const receipt = await operate({
+        ...operationContext,
+        kind: "bus-process.materialize",
+        package: entry.package,
+        offering: entry.offering,
+        bus: busId,
+        ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+        ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
+        ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
+        expectedProjectRevision: status.projectRevision,
+      });
+      showProgramme();
+      selectItems([]);
+      const token = ++focusToken.current;
+      setFocusedBus({ id: busId, token });
+      setInspectorTabRequest({ id: "mix", target: scene.composition, token });
+      await acceptReceipt(receipt, undefined, { waitForInspector: true });
     }, { afterGestures });
   };
   const materializeAdjust = (entry: Extract<StudioCatalogActivation, { kind: "adjust" }>, drop?: MediaDrop) => {
@@ -1169,6 +1277,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       package: entry.package,
       offering: entry.offering,
       ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+      ...(entry.durationOverride === undefined ? {} : { duration: entry.durationOverride }),
+      ...(entry.controlTimeOverride === undefined ? {} : { controlTime: entry.controlTimeOverride }),
+      ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
     }, drop !== undefined);
   };
@@ -1180,34 +1291,67 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   };
   const materializeSelectedTransition = (entry: Extract<StudioCatalogActivation, { kind: "transition" }>, drop?: MediaDrop) => {
-    const cuts = transitionCuts(scene);
+    const cuts = transitionCuts(scene, entry.medium);
     const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
       && (selection.length === 0 || selection.includes(cut.outgoing) || selection.includes(cut.incoming)));
     const cut = drop !== undefined ? drop.transitionCut : selection.length === 2
       ? cuts.find(value => selection.includes(value.outgoing) && selection.includes(value.incoming))
       : selection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
-    const transitionId = drop === undefined ? activeTransition ?? cut?.transition : cut?.transition;
+    const activeMatchesMedium = activeTransition !== undefined
+      && scene.transitions.some(value => value.id === activeTransition && value.medium === entry.medium);
+    const transitionId = drop === undefined ? (activeMatchesMedium ? activeTransition : undefined) ?? cut?.transition : cut?.transition;
     const offering = {
       ...operationContext,
       package: entry.package,
       offering: entry.offering,
       ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
+      ...(entry.durationOverride === undefined ? {} : { duration: entry.durationOverride }),
+      ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
     };
     if (transitionId !== undefined) place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined);
     else if (cut !== undefined) place({ ...offering, kind: "transition.materialize", items: [cut.outgoing, cut.incoming] }, drop !== undefined);
     else setFailure(nleT("studio.transitionNeedsAdjacent"));
   };
-  const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
+  const activateCatalogEntryDirect = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
     switch (entry.kind) {
       case "component": materialize(entry, drop); break;
       case "adjust": materializeAdjust(entry, drop); break;
       case "transition": materializeSelectedTransition(entry, drop); break;
       case "process":
-        if (drop?.item !== undefined) materializeProcess(entry, drop.item);
-        else if (drop === undefined && processTargets(entry.medium, selection).length === selection.length) materializeProcess(entry);
+        if (drop?.busProcess !== undefined && entry.medium === "audio" && entry.scopes.includes("bus")) {
+          materializeBusProcess(entry, drop.busProcess, true);
+        } else if (drop?.trackProcess !== undefined && entry.medium === "audio" && entry.scopes.includes("track")) {
+          materializeTrackProcess(entry, drop.trackProcess, true);
+        } else if (drop?.item !== undefined && entry.scopes.includes("item")) {
+          materializeProcess(entry, drop.item);
+        } else if (drop === undefined) {
+          if (selection.length > 0 && entry.scopes.includes("item") && processTargets(entry.medium, selection).length === selection.length) {
+            materializeProcess(entry);
+          } else if (selectedAudioTrack !== undefined && !scene.tracks.find(item => item.id === selectedAudioTrack)?.locked
+            && entry.medium === "audio" && entry.scopes.includes("track")) {
+            materializeTrackProcess(entry, selectedAudioTrack);
+          } else if (selection.length === 0 && activeTransition === undefined && selectedAudioTrack === undefined
+            && activeInspectorTab === "mix" && entry.medium === "audio" && entry.scopes.includes("bus")) {
+            const targetBus = focusedBus !== undefined && audioMixInspector?.scene.buses.some(bus => bus.id === focusedBus.id)
+              ? focusedBus.id : defaultNleAudioBusId;
+            materializeBusProcess(entry, targetBus);
+          }
+        }
         break;
     }
+  };
+  const cardNeedsAssetPreparation = (assets: Readonly<Record<string, string>> | undefined): boolean =>
+    assets !== undefined && Object.values(assets).some(ref => !ref.startsWith("assets/"));
+  const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
+    if (entry.cardId !== undefined && cardNeedsAssetPreparation(entry.assetsOverride)) {
+      const matchedCard = (globalLibrary?.cards ?? []).find(card => card.id === entry.cardId);
+      if (matchedCard !== undefined) {
+        prepareAndActivateGlobalCard(matchedCard, drop);
+        return;
+      }
+    }
+    activateCatalogEntryDirect(entry, drop);
   };
   const previewAsset = (entry: NleStudioMediaEntry) => { stopPlayback(); setSourceId(entry.id); };
   const revealProgrammeFrame = (value: number) => {
@@ -1238,17 +1382,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id);
     if (matchedCard !== undefined) {
       const base = session.catalog.entries.find(item => item.package === matchedCard.package && item.offering === matchedCard.offering);
-      if (base !== undefined) {
-        const displayName = resolveLibraryText(matchedCard.title, locale) || base.title;
-        activateCatalogEntry({
-          ...base,
-          title: displayName,
-          cardId: matchedCard.id,
-          displayName,
-          ...(matchedCard.parameters === undefined ? {} : { parametersOverride: matchedCard.parameters }),
-        }, drop);
+      if (base === undefined || cardNeedsAssetPreparation(matchedCard.overrides?.assets)) {
+        prepareAndActivateGlobalCard(matchedCard, drop);
         return;
       }
+      activateCatalogEntryDirect(cardToActivation(base, matchedCard, locale), drop);
+      return;
     }
     const entry = session.catalog.entries.find(item => catalogDragId(item) === drop.id);
     if (entry !== undefined) {
@@ -1350,7 +1489,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       if (reviewing) { event.preventDefault(); changeReviewMode(false); return; }
       if (source !== undefined) { event.preventDefault(); showProgramme(); return; }
       if (previewExpanded) { event.preventDefault(); setPreviewExpanded(false); return; }
-      if (selection.length > 0 || activeTransition !== undefined) {
+      if (selection.length > 0 || activeTransition !== undefined || selectedAudioTrack !== undefined) {
         const focused = document.activeElement;
         if (focused?.matches("[data-clip-id],[data-transition-id]")) {
           focused.closest<HTMLElement>(".nle-timeline-scroll")?.focus({ preventScroll: true });
@@ -1413,6 +1552,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     && target.closest(".nle-timeline-scroll") !== null;
 
   const currentComposition = session.timeline.compositions.find(entry => entry.id === scene.composition)!;
+  const activeAudioTrack = selectedAudioTrack === undefined ? undefined
+    : scene.tracks.find(track => track.id === selectedAudioTrack && track.kind === "audio");
+  const masterBusDecl = scene.audioBuses.find(bus => bus.id === defaultNleAudioBusId);
+  const compositionBusOptions = [
+    { id: defaultNleAudioBusId, name: masterBusDecl?.name ?? t("audio.masterBus") },
+    ...scene.audioBuses.filter(bus => bus.id !== defaultNleAudioBusId).map(bus => ({ id: bus.id, name: bus.name })),
+  ];
   let inspectorTarget = scene.composition;
   let inspectorPages: [InspectorPage, ...InspectorPage[]];
   if (selectedTransition !== undefined) {
@@ -1431,14 +1577,82 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   } else if (selection.length > 1) {
     inspectorPages = [{ id: "selection", label: t("studio.selection"), content:
       <p className="nle-empty">{t("studio.selectedCount", { count: selection.length })}</p> }];
+  } else if (activeAudioTrack !== undefined) {
+    const trackId = activeAudioTrack.id;
+    const attributes = trackInspector?.scene.id === trackId ? trackInspector : undefined;
+    inspectorTarget = trackId;
+    const trackDisabled = editingDisabled || timelineBlocked || attributes?.revision !== session.status.projectRevision;
+    inspectorPages = [{ id: "audio-track", label: t("studio.audioTrack"), content:
+      attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTrack")}</p>
+        : <AudioTrackInspector scene={attributes.scene} buses={compositionBusOptions} disabled={trackDisabled}
+          onUpdate={patch => transact([{ kind: "track.update", id: trackId, ...patch }])}/> }];
+    if (attributes !== undefined && attributes.scene.processes.length > 0) {
+      inspectorPages.push({ id: "process", label: t("studio.processing"), content:
+        <AudioTrackProcessInspector trackId={trackId} processes={attributes.scene.processes} disabled={trackDisabled}
+          onProcessEdit={editTrackProcess}
+          onParameterEdit={(process, section, field, value) => {
+            void command({ kind: "track-inspector.edit", track: trackId, process, section, field, value,
+              expectedProjectRevision: attributes.revision });
+          }}
+          onParameterPreview={(process, section, field, value) => {
+            if (value === undefined) drafts.cancel();
+            else drafts.preview({ kind: "track-inspector.edit", track: trackId, process, section, field, value });
+          }}/> });
+    }
   } else if (selectedProjectItem === undefined || selectedTrack === undefined) {
-    inspectorPages = [{ id: "timeline", label: t("studio.timeline"), content:
-      <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
-        endFrame={playbackEnd}
-        editRate={scene.editRate} disabled={editingDisabled}
-        onName={name => transact([{ kind: "composition.update", id: scene.composition, name }])}
-        onCanvas={canvas => transact([{ kind: "composition.update", id: scene.composition, canvas }])}
-        onEditRate={editRate => transact([{ kind: "project.update", editRate }])}/> }];
+    const mixAttributes = audioMixInspector?.scene.composition === scene.composition ? audioMixInspector : undefined;
+    const mixDisabled = editingDisabled || timelineBlocked || mixAttributes?.revision !== session.status.projectRevision;
+    const createNextBus = () => {
+      const used = new Set(scene.audioBuses.map(bus => bus.name));
+      let index = scene.audioBuses.filter(bus => bus.id !== defaultNleAudioBusId).length + 1;
+      while (used.has(t("audio.bus.defaultName", { index }))) index += 1;
+      const name = t("audio.bus.defaultName", { index });
+      void perform(async () => {
+        const receipt = await operate({ ...operationContext, kind: "audio-bus.create", name });
+        const created = receipt.result?.bus;
+        if (typeof created === "string") {
+          const token = ++focusToken.current;
+          setFocusedBus({ id: created, token });
+        }
+        await acceptReceipt(receipt, undefined, { waitForInspector: true });
+      });
+    };
+    inspectorPages = [
+      { id: "timeline", label: t("studio.timeline"), content:
+        <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
+          endFrame={playbackEnd}
+          editRate={scene.editRate} disabled={editingDisabled}
+          onName={name => transact([{ kind: "composition.update", id: scene.composition, name }])}
+          onCanvas={canvas => transact([{ kind: "composition.update", id: scene.composition, canvas }])}
+          onEditRate={editRate => transact([{ kind: "project.update", editRate }])}/> },
+      { id: "mix", label: t("studio.audioMix"),
+        actions: <button type="button" className="nle-properties-action" disabled={mixDisabled} onClick={createNextBus}>
+          <Plus size={13} strokeWidth={2} aria-hidden="true"/>
+          <span>{t("audio.bus.create")}</span>
+        </button>,
+        content:
+        mixAttributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingMix")}</p>
+          : <AudioMixInspector scene={mixAttributes.scene} disabled={mixDisabled}
+            highlightedBus={catalogDrag?.drop?.busProcess}
+            focusedBus={focusedBus}
+            onFocusBus={busId => setFocusedBus(current => current?.id === busId ? current : { id: busId, token: current?.token ?? 0 })}
+            onUpdateBus={(bus, patch: { readonly name?: string; readonly enabled?: boolean; readonly gain?: number | null; readonly output?: string | null; readonly sends?: readonly NleAudioSend[] | null }) =>
+              void perform(async () => {
+                await acceptReceipt(await operate({ ...operationContext, kind: "audio-bus.update", bus, ...patch }), undefined, { waitForInspector: true });
+              })}
+            onRemoveBus={bus => void perform(async () => {
+              await acceptReceipt(await operate({ ...operationContext, kind: "audio-bus.remove", bus }), undefined, { waitForInspector: true });
+            })}
+            onBusProcessEdit={editBusProcess}
+            onParameterEdit={(bus, process, section, field, value) => {
+              void command({ kind: "audio-mix-inspector.edit", bus, process, section, field, value,
+                expectedProjectRevision: mixAttributes.revision });
+            }}
+            onParameterPreview={(bus, process, section, field, value) => {
+              if (value === undefined) drafts.cancel();
+              else drafts.preview({ kind: "audio-mix-inspector.edit", bus, process, section, field, value });
+            }}/> },
+    ];
   } else {
     inspectorTarget = selectedProjectItem.id;
     const namedParameters = selectedProjectItem.source === "component"
@@ -1512,6 +1726,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     }
     else if (selection[0] !== undefined) drafts.preview({ kind: "inspector.edit", item: selection[0], section, field, value });
   };
+  const mixTabActive = selection.length === 0 && activeTransition === undefined && activeAudioTrack === undefined && activeInspectorTab === "mix";
+  const activeBusOption = focusedBus !== undefined
+    ? compositionBusOptions.find(bus => bus.id === focusedBus.id) ?? compositionBusOptions[0]
+    : compositionBusOptions[0];
   return <ProjectAssetsContext.Provider value={session.media.entries}><InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded="true" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
     if (!event.dataTransfer.types.includes("Files")) return;
     const intoTimeline = !editingDisabled && isTimelineFileTarget(event.target);
@@ -1553,14 +1771,17 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
         <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
-          processSignals={selection.length === 0 ? undefined : {
+          processSignals={{
             audio: selection.length > 0 && processTargets("audio", selection).length === selection.length,
             picture: selection.length > 0 && processTargets("picture", selection).length === selection.length,
+            audioTrack: activeAudioTrack !== undefined && !activeAudioTrack.locked,
+            audioBus: mixTabActive,
+            ...(activeBusOption === undefined ? {} : { audioBusName: activeBusOption.name }),
           }}
           onImportMedia={importProjectMedia} onEditLibrary={changeMediaLibrary} onEditMedia={changeMediaAsset} onPlaceMedia={addProjectMedia}
           onApplyLutAsset={applyLutAsset}
           onActivate={activateCatalogEntry}
-          onEnsureGlobalComponent={ensureAndActivateGlobalComponent}
+          onEnsureGlobalComponent={prepareAndActivateGlobalCard}
           onEnsureGlobalAsset={ensureAndPlaceGlobalAsset}
           onEjectComponent={studioProjectId() !== undefined ? ejectOfficialPackage : undefined}
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
@@ -1586,7 +1807,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               data-active={visibleGeneration !== undefined}
               onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
             {!reviewing && visibleGeneration === undefined
-              && session.canvas.layers.filter(layer => layer.enabled && layer.trackPictureEnabled && activeItems.has(layer.id) && layer.layout !== undefined)
+              && session.canvas.layers.filter(layer => layer.enabled && layer.trackEnabled && activeItems.has(layer.id) && layer.layout !== undefined)
                 .map(layer => {
                   const layout = layer.layout!, canvas = session.canvas.canvas, media = mediaForItem(layer.id);
                   return <button type="button" key={layer.id} className={`studio-canvas-layer${selection.includes(layer.id) ? " selected" : ""}`}
@@ -1624,11 +1845,15 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           {reviewing ? <LiveReviewPanel key={scene.composition} playheadClock={playheadClock} review={review} anchorFor={commentAnchor}
             capture={() => { stopPlayback(); return commentAnchor(frameRef.current); }}
             jump={at => seekProgramme(reviewFrame(at))} hasProgramme={playbackEnd > 0}/>
-            : <InspectorTabs key={JSON.stringify([scene.composition, inspectorPages[0].id, inspectorTarget])} pages={inspectorPages}/>}
+            : <InspectorTabs key={JSON.stringify([scene.composition, inspectorPages[0].id, inspectorTarget])}
+              pages={inspectorPages}
+              requestedTab={inspectorTabRequest?.target === inspectorTarget ? inspectorTabRequest : undefined}
+              onTabChange={setActiveInspectorTab}/>}
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} renderSegments={renderSegments?.composition === scene.composition ? renderSegments : undefined} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+        selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
         fileDrop={filePlacement?.composition === scene.composition ? { frame: studioFramePosition(filePlacement.at, scene.editRate), pending: true }
@@ -1655,8 +1880,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onSplit={split}
         onRemove={removeSelection}
         onItemEnabled={(id, enabled) => transact([{ kind: "item.update", id, enabled }])}
-        onTrackSignal={(track, signal, enabled) => transact([{ kind: "track.update", id: track,
-          ...(signal === "picture" ? { pictureEnabled: enabled } : { audioEnabled: enabled }) }])}
+        onTrackEnabled={(track, enabled) => transact([{ kind: "track.update", id: track, enabled }])}
         onTrackLocked={(track, locked) => place({ ...operationContext, kind: "track-lock.set", track, locked })}
         onTrackLayoutLinked={(track, linked) => place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
         canvasDragging={canvasDragging}
@@ -1715,7 +1939,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onBindMatte={(content, source) => place({ ...operationContext, kind: "matte.bind", content, source })}
         onRemoveMatte={matte => place({ ...operationContext, kind: "matte.remove", matte })}
         onEditGroup={editGroup}
-        onDetachAudio={item => place({ ...operationContext, kind: "audio.detach", item })}
         exportControl={<ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>}
         onUndo={() => replay("undo")}
         onRedo={() => replay("redo")}/></AnimatePresence></div>

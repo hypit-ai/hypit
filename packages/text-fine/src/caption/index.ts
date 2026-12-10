@@ -11,6 +11,7 @@ import type {
 
 type NleInspectorRowDraft = NonNullable<NleInspectorFormDraft["collections"]>[number]["rows"][number];
 import { compileCaptionFine, validateCaptionLineLimit } from "./component.js";
+import { captionStylePresets } from "./presets.js";
 import { editStyle, styleInspector } from "./style-inspector.js";
 import {
   captionPartsForRuns,
@@ -218,40 +219,59 @@ export function renderCaption(item: NleComponentPreparation): NleComponentPictur
   };
 }
 
-export const captionCatalogEntry = {
-  id: "caption",
-  title: "Caption",
-  titleMessage: "caption.title",
-  kind: "hypit.nle-component" as const,
-  value: {
-    component: captionComponent,
-    duration: captionDuration,
-    layout: ({ width, height }: NleCanvas) => {
-      const boxWidth = width * 0.86;
-      const boxHeight = Math.min(width, height) * 0.1;
-      return {
-        x: (width - boxWidth) / 2,
-        y: height * 0.88 - boxHeight,
-        width: boxWidth,
-        height: boxHeight,
-        fit: "contain" as const,
-        contentY: 1,
-      };
-    },
-    parameters: {
-      caption: {
-        cueId: "caption",
-        documentId: "inline",
-        role: "caption",
-        parts: [{ text: "Subtitle", segment: "segment" }],
-        timings: { segment: { start: { ...captionDuration, ticks: "0" }, end: captionDuration } },
+function captionDefaultLayout({ width, height }: NleCanvas) {
+  const boxWidth = width * 0.86;
+  const boxHeight = Math.min(width, height) * 0.1;
+  return {
+    x: (width - boxWidth) / 2,
+    y: height * 0.88 - boxHeight,
+    width: boxWidth,
+    height: boxHeight,
+    fit: "contain" as const,
+    contentX: 0.5,
+    contentY: 1,
+  };
+}
+
+function makeCaptionCatalogEntry(
+  id: string,
+  title: string,
+  titleMessage: string,
+  style: Readonly<Record<string, unknown>>,
+) {
+  return {
+    id,
+    title,
+    titleMessage,
+    kind: "hypit.nle-component" as const,
+    value: {
+      component: captionComponent,
+      duration: captionDuration,
+      layout: captionDefaultLayout,
+      parameters: {
+        caption: {
+          cueId: id,
+          documentId: "inline",
+          role: "caption",
+          parts: [{ text: "Subtitle", segment: "segment" }],
+          timings: { segment: { start: { ...captionDuration, ticks: "0" }, end: captionDuration } },
+        },
+        style: structuredClone(style),
       },
-      style: {
-        motionRate: { numerator: 30, denominator: 1 },
-        typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 58, fontWeight: 800, lineHeight: 1.05, letterSpacingPx: 0 },
-        color: "#ffffff",
-        maxWordsPerLine: 8,
-      },
     },
-  },
-};
+  };
+}
+
+export const captionCatalogEntry = makeCaptionCatalogEntry("caption", "Caption", "caption.title", {
+  motionRate: { numerator: 30, denominator: 1 },
+  typography: { fonts: ["system-ui", "sans-serif"], fontSizePx: 58, fontWeight: 800, lineHeight: 1.05, letterSpacingPx: 0 },
+  color: "#ffffff",
+});
+
+export const captionCatalogEntries = [
+  captionCatalogEntry,
+  makeCaptionCatalogEntry("caption-outline", "Clean Outline", "caption.preset.outline", captionStylePresets.cleanOutline),
+  makeCaptionCatalogEntry("caption-pill", "Dark Pill", "caption.preset.pill", captionStylePresets.pillBar),
+  makeCaptionCatalogEntry("caption-pop", "Word Pop", "caption.preset.pop", captionStylePresets.wordPop),
+  makeCaptionCatalogEntry("caption-wipe", "Karaoke Wipe", "caption.preset.wipe", captionStylePresets.karaokeWipe),
+] as const;

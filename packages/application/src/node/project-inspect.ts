@@ -146,7 +146,9 @@ export type ProjectedComponentOffering = {
   readonly role: string;
   readonly scope: "local" | "official";
   readonly title: string;
-  readonly subcategory?: string;
+  readonly medium?: "picture" | "audio";
+  readonly scopes?: readonly ("item" | "track" | "bus")[];
+  readonly temporal?: boolean;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration?: unknown;
   readonly inspector?: unknown;
@@ -215,8 +217,8 @@ function inferOfferingRole(
   }
   if (kind === "transition") return "transition";
   if (kind === "process") {
-    if (value.category === "style" || value.category === "animation") return value.category;
-    return "style";
+    if (value.medium === "audio") return "audio";
+    return value.temporal === true ? "animation" : "style";
   }
   if (kind === "adjust") {
     if (value.role === "filter" || value.role === "effect") return value.role;
@@ -325,6 +327,11 @@ export async function inspectProjectComponents(
     const title = item.titleMessage !== undefined
       ? host.packages.message(item.package, locale, item.titleMessage, item.title)
       : item.title;
+    const medium = value.medium === "picture" || value.medium === "audio" ? value.medium : undefined;
+    const scopes = Array.isArray(value.scopes) && value.scopes.every(s => s === "item" || s === "track" || s === "bus")
+      ? value.scopes as readonly ("item" | "track" | "bus")[]
+      : undefined;
+    const temporal = typeof value.temporal === "boolean" ? value.temporal : undefined;
     return {
       package: item.package,
       id: item.id,
@@ -334,7 +341,9 @@ export async function inspectProjectComponents(
       role,
       scope,
       title,
-      ...(item.subcategory === undefined ? {} : { subcategory: item.subcategory }),
+      ...(medium === undefined ? {} : { medium }),
+      ...(scopes === undefined ? {} : { scopes }),
+      ...(temporal === undefined ? {} : { temporal }),
       parameters: offeringParameters(kind, value),
       ...(value.duration === undefined ? {} : { duration: value.duration }),
     };

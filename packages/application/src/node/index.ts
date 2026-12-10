@@ -1,27 +1,20 @@
 export { openNodeApplicationByokStore } from "./byok.js";
-export { createNodeApplicationProjectProvider } from "./project-provider.js";
+export {
+  createNodeApplicationProjectProvider,
+  type NodeApplicationProjectMediaRuntime,
+  type NodeApplicationProjectProviderOptions,
+} from "./project-provider.js";
 export { serveApplicationEventStream } from "./event-stream.js";
 export { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 export {
   defaultGlobalLibraryCatalogUrl,
   extractTarGzSafely,
-  openNodeGlobalLibrary,
-  type EjectComponentResult,
-  type EnsureLibraryAssetResult,
-  type EnsureLibraryComponentInput,
-  type EnsureLibraryComponentResult,
-  type NodeGlobalLibrary,
-  type OpenNodeGlobalLibraryOptions,
-} from "./library.js";
-export {
-  extractZipSafely,
-  materializeProjectTemplate,
-  packProjectTemplateZip,
-  type MaterializeProjectTemplateInput,
-  type MaterializeProjectTemplateResult,
-  type PackProjectTemplateInput,
-  type PackProjectTemplateResult,
-} from "./templates.js";
+  openNodeApplicationLibrary,
+  type NodeApplicationLibraryService,
+  type OpenNodeApplicationLibraryOptions,
+} from "./library/index.js";
+export type { NodeApplicationAssetLibrary } from "./library/assets.js";
+export type { NodeApplicationComponentLibrary } from "./library/components.js";
 export {
   openNodeApplicationStateStore,
   type OpenNodeApplicationStateStoreOptions,

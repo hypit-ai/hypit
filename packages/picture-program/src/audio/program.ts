@@ -1,11 +1,166 @@
 import { addExactTemporalValues, assertExactTemporalValue, assertTemporalMap, compareExactTemporalValues, exactTemporalZero,
   isAffineTemporalMapPiece } from "@hypit/temporal/algebra";
-import type { AudioProgram, AudioProgramNode } from "./types.js";
+import type { AudioAutomationEasing, AudioAutomationTrack, AudioProgram, AudioProgramNode } from "./types.js";
+
+const audioEasingPresets: Readonly<Record<"ease" | "ease-in" | "ease-out" | "ease-in-out", readonly [number, number, number, number]>> = {
+  ease: [0.25, 0.1, 0.25, 1],
+  "ease-in": [0.42, 0, 1, 1],
+  "ease-out": [0, 0, 0.58, 1],
+  "ease-in-out": [0.42, 0, 0.58, 1],
+};
+
+function sampleBezier(p1: number, p2: number, u: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * u * p1 + 3 * inv * u * u * p2 + u * u * u;
+}
+
+function sampleBezierDeriv(p1: number, p2: number, u: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * p1 + 6 * inv * u * (p2 - p1) + 3 * u * u * (1 - p2);
+}
+
+function solveBezier(x1: number, y1: number, x2: number, y2: number, t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  if (x1 === y1 && x2 === y2) return t;
+  let u = t;
+  for (let i = 0; i < 6; i += 1) {
+    const err = sampleBezier(x1, x2, u) - t;
+    if (Math.abs(err) < 1e-6) return sampleBezier(y1, y2, u);
+    const d = sampleBezierDeriv(x1, x2, u);
+    if (Math.abs(d) < 1e-6) break;
+    u = Math.max(0, Math.min(1, u - err / d));
+  }
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 18; i += 1) {
+    const mid = (lo + hi) * 0.5;
+    const x = sampleBezier(x1, x2, mid);
+    if (Math.abs(x - t) < 1e-6) return sampleBezier(y1, y2, mid);
+    if (x < t) lo = mid;
+    else hi = mid;
+  }
+  return sampleBezier(y1, y2, (lo + hi) * 0.5);
+}
+
+function evalAudioEasing(easing: AudioAutomationEasing | undefined, t: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  if (easing === undefined || easing === "linear") return t;
+  if (easing === "hold") return 0;
+  const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
+  return solveBezier(x1, y1, x2, y2, t);
+}
+
+function audioEasingEndSlope(easing: AudioAutomationEasing | undefined): number {
+  if (easing === undefined || easing === "linear") return 1;
+  if (easing === "hold") return 0;
+  const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
+  if (1 - x2 > 1e-4) return (1 - y2) / (1 - x2);
+  return (1 - solveBezier(x1, y1, x2, y2, 1 - 1e-4)) / 1e-4;
+}
+
+function evalAudioKeyframes(kfs: AudioAutomationTrack["keyframes"], t: number): number {
+  const first = kfs[0]!;
+  if (t <= first.time) return first.value;
+  const last = kfs[kfs.length - 1]!;
+  if (t >= last.time) return last.value;
+  for (let i = 0; i < kfs.length - 1; i += 1) {
+    const left = kfs[i]!;
+    const right = kfs[i + 1]!;
+    if (t < right.time) {
+      const span = right.time - left.time;
+      if (span <= 0) return right.value;
+      if (left.easing === "hold") return left.value;
+      return left.value + (right.value - left.value) * evalAudioEasing(left.easing, (t - left.time) / span);
+    }
+  }
+  return last.value;
+}
+
+export function evaluateAudioAutomationTrack(track: AudioAutomationTrack, timeSeconds: number): number {
+  const kfs = track.keyframes;
+  const first = kfs[0]!;
+  if (kfs.length === 1 || timeSeconds <= first.time) return first.value;
+  const last = kfs[kfs.length - 1]!;
+  if (timeSeconds < last.time || track.loop === undefined) return evalAudioKeyframes(kfs, timeSeconds);
+  const span = last.time - first.time;
+  if (span <= 0) return last.value;
+  const elapsed = timeSeconds - first.time;
+  if (track.loop === "cycle") {
+    const local = ((elapsed % span) + span) % span;
+    return evalAudioKeyframes(kfs, first.time + local);
+  }
+  if (track.loop === "pingpong") {
+    const cycle = Math.floor(elapsed / span);
+    const rem = elapsed - cycle * span;
+    return evalAudioKeyframes(kfs, cycle % 2 === 1 ? last.time - rem : first.time + rem);
+  }
+  if (track.loop === "offset") {
+    const cycle = Math.floor(elapsed / span);
+    const rem = elapsed - cycle * span;
+    return evalAudioKeyframes(kfs, first.time + rem) + (last.value - first.value) * cycle;
+  }
+  for (let i = kfs.length - 2; i >= 0; i -= 1) {
+    const left = kfs[i]!;
+    const segSpan = last.time - left.time;
+    if (segSpan > 0) {
+      const slope = audioEasingEndSlope(left.easing);
+      if (slope === 0) return last.value;
+      return last.value + (last.value - left.value) * slope * ((timeSeconds - last.time) / segSpan);
+    }
+  }
+  return last.value;
+}
+
+/** Equal-power stereo pan matrix `[m00, m01, m10, m11]` matching WebAudio StereoPannerNode (pan in [-1, 1]). */
+export function stereoPanMatrix(pan: number): readonly [number, number, number, number] {
+  const p = Math.max(-1, Math.min(1, pan));
+  if (p === 0) return [1, 0, 0, 1];
+  if (p < 0) {
+    const x = p + 1;
+    return [1, Math.cos(x * Math.PI * 0.5), 0, Math.sin(x * Math.PI * 0.5)];
+  }
+  return [Math.cos(p * Math.PI * 0.5), 0, Math.sin(p * Math.PI * 0.5), 1];
+}
+
+function assertAutomationTrack(track: AudioAutomationTrack, label: string, min?: number, max?: number): void {
+  if (track === null || typeof track !== "object" || Array.isArray(track)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (track.loop !== undefined && !["cycle", "pingpong", "offset", "continue"].includes(track.loop)) {
+    throw new Error(`${label}.loop is invalid.`);
+  }
+  if (!Array.isArray(track.keyframes) || track.keyframes.length === 0) {
+    throw new Error(`${label}.keyframes must be non-empty.`);
+  }
+  let previous = Number.NEGATIVE_INFINITY;
+  for (const kf of track.keyframes) {
+    if (kf === null || typeof kf !== "object" || typeof kf.time !== "number" || !Number.isFinite(kf.time)
+      || typeof kf.value !== "number" || !Number.isFinite(kf.value)) {
+      throw new Error(`${label} keyframe is invalid.`);
+    }
+    if (kf.time < previous) throw new Error(`${label} keyframes must be ordered in time.`);
+    previous = kf.time;
+    if (min !== undefined && kf.value < min) throw new Error(`${label} keyframe value must be >= ${min}.`);
+    if (max !== undefined && kf.value > max) throw new Error(`${label} keyframe value must be <= ${max}.`);
+    if (kf.easing !== undefined) {
+      if (typeof kf.easing === "string") {
+        if (!["linear", "hold", "ease", "ease-in", "ease-out", "ease-in-out"].includes(kf.easing)) {
+          throw new Error(`${label} keyframe easing is invalid.`);
+        }
+      } else if (!Array.isArray(kf.easing) || kf.easing.length !== 4
+        || !kf.easing.every((v: unknown) => typeof v === "number" && Number.isFinite(v))) {
+        throw new Error(`${label} keyframe cubic-bezier easing is invalid.`);
+      }
+    }
+  }
+}
 
 function nodeInputs(node: AudioProgramNode): readonly string[] {
   switch (node.kind) {
     case "silence": case "media": case "composition": return [];
-    case "restrict": return [node.input];
+    case "restrict": case "automation": return [node.input];
     case "mix": return node.inputs;
     case "process": return Object.values(node.inputs);
   }
@@ -56,6 +211,23 @@ export function assertAudioProgram(value: AudioProgram): void {
       }
       if (node.kind === "mix") {
         if (node.inputs.length === 0) throw new Error(`Audio Program Mix ${id} requires at least one input.`);
+        continue;
+      }
+      if (node.kind === "automation") {
+        if (node.gain !== undefined) {
+          if (typeof node.gain === "number") {
+            if (!Number.isFinite(node.gain) || node.gain < 0) throw new Error(`Audio Program Automation ${id}.gain must be finite and >= 0.`);
+          } else {
+            assertAutomationTrack(node.gain, `Audio Program Automation ${id}.gain`, 0);
+          }
+        }
+        if (node.pan !== undefined) {
+          if (typeof node.pan === "number") {
+            if (!Number.isFinite(node.pan) || node.pan < -1 || node.pan > 1) throw new Error(`Audio Program Automation ${id}.pan must be in [-1, 1].`);
+          } else {
+            assertAutomationTrack(node.pan, `Audio Program Automation ${id}.pan`, -1, 1);
+          }
+        }
         continue;
       }
       if (node.kind === "process") {

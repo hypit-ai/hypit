@@ -3,7 +3,7 @@
 `@hypit/text-fine` is a bundled official baseline package supplying two Picture components:
 
 - **`@hypit/text-fine#fine`** (`role: "text"`): rich typographic text with paragraph/flow/point/path placement, fills, strokes, glows, shadows, backdrops, and optional kinetic sequences.
-- **`@hypit/text-fine#caption`** (`role: "subtitle"`): word-timed highlighted captions sharing the same layout, paint, backdrop, and font stack engine, with a structured segment timing table in Studio's Inspector.
+- **`@hypit/text-fine#caption`** (`role: "subtitle"`): word/segment-timed highlighted captions sharing the same layout, paint, backdrop, and font stack engine, with a structured segment timing table in Studio's Inspector, 4 curated style presets (`caption-outline`, `caption-pill`, `caption-pop`, `caption-wipe`), and a multilingual TSX/Agent planner (`@hypit/text-fine/authoring`).
 
 The default `fine` `placement: { kind: "paragraph", align: "center" }` preserves authored line breaks, aligns each line
 within the width of the longest line and takes its height from the laid-out lines. The renderer measures this
@@ -39,5 +39,20 @@ to replace, append, reorder or remove sources. Imported font files become choice
 Static text is constant across the Item window. Authors can add sequences that animate runs, words or graphemes.
 Sequences and path keyframes use the source frame rate declared by `motionRate`, with the Item’s source-time map
 selecting the position to play. Trimming and splitting preserve the visible source positions.
+
+### Captions: explicit line breaks & multilingual authoring (`@hypit/text-fine/authoring`)
+
+`@hypit/text-fine#caption` renders strictly from authored text and explicit `\n` line breaks inside its intrinsic measured
+bounds, leaving placement, maximum width, and height scaling to NLE `picture.layout` (`fit: "contain"` centered on the
+bottom baseline). Multi-run segments sweep `karaoke.wipe` continuously across run widths, keep intra-segment spaces
+underlined under `activeUnderline`, and share a per-line geometric `transform-origin` under `activeResponse`.
+
+`@hypit/text-fine/authoring` exports:
+- `planCaptionCues(tokens, options)`: converts multilingual timed tokens (seconds or exact rationals) into explicit Cues using
+  East Asian visual column width, pause/punctuation boundaries, CJK opening/closing punctuation kinsoku, and unbreakable
+  clusters for space-delimited words and Korean *eojeols* split into zero-separator sub-tokens.
+- `captionItemsFromCues` / `captionItemsFromTokens`: materializes planned Cues into a shared `NleParameterRecord` (`style`)
+  and linked `NleComponentItem[]` with either `heightMode: "fixed"` (constant max-width/height box) or `"per-line"`.
+- `captionStylePresets`: `cleanOutline`, `pillBar`, `wordPop`, and `karaokeWipe`.
 
 The [parameter types](src/types.ts) define the placement and animation values.

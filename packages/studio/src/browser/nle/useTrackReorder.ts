@@ -61,13 +61,18 @@ export function useTrackReorder(
     const host = viewport?.parentElement;
     const handle = event.currentTarget;
     const source = handle.closest<HTMLElement>(".nle-track");
-    if (!viewport || !host || !source || ordered.length < 2 || event.button !== 0 || !event.isPrimary || track.locked
-      || busy || (event.target as Element).closest("button")) return;
+    const zoneTracks = ordered.filter(row => row.kind === track.kind);
+    if (event.button !== 0 || !event.isPrimary || (event.target as Element).closest("button")) return;
+    if (!viewport || !host || !source || zoneTracks.length < 2 || track.locked || busy) return;
     const rows = new Map(Array.from(viewport.querySelectorAll<HTMLElement>(".nle-track[data-track-id]"),
       row => [row.dataset.trackId, row]));
     const originalIndex = ordered.findIndex(row => row.id === track.id);
-    const remaining = ordered.filter(row => row.id !== track.id).map(row => rows.get(row.id));
+    const remainingTracks = ordered.filter(row => row.id !== track.id);
+    const remaining = remainingTracks.map(row => rows.get(row.id));
     if (originalIndex < 0 || remaining.some(row => row === undefined)) return;
+    const pictureCount = remainingTracks.filter(row => row.kind === "picture").length;
+    const minDestination = track.kind === "picture" ? 0 : pictureCount;
+    const maxDestination = track.kind === "picture" ? pictureCount : remaining.length;
 
     cancel.current();
     event.preventDefault();
@@ -92,11 +97,12 @@ export function useTrackReorder(
         return rect.top + rect.height / 2;
       };
       const deadband = 4;
-      while (destination > 0 && center < centerOf(remaining[destination - 1]!) - deadband) destination--;
-      while (destination < remaining.length && center > centerOf(remaining[destination]!) + deadband) destination++;
+      while (destination > minDestination && center < centerOf(remaining[destination - 1]!) - deadband) destination--;
+      while (destination < maxDestination && center > centerOf(remaining[destination]!) + deadband) destination++;
       const target = remaining[destination];
-      const last = remaining.at(-1)!;
-      const insertion = destination === originalIndex || !insideDrop() ? undefined : target?.offsetTop ?? last.offsetTop + last.offsetHeight;
+      const last = remaining[maxDestination - 1]!;
+      const insertion = destination === originalIndex || !insideDrop() ? undefined
+        : target !== undefined && destination < maxDestination ? target.offsetTop : last.offsetTop + last.offsetHeight;
       setPosition(old => old?.trackId === track.id && old.top === insertion ? old : {
         trackId: track.id, ...(insertion === undefined ? {} : { top: insertion }),
       });
@@ -126,7 +132,8 @@ export function useTrackReorder(
     };
     const finish = (next: globalThis.PointerEvent) => {
       move(next);
-      const moveTrack = ghost !== undefined && destination !== originalIndex && insideDrop();
+      const moved = ghost !== undefined;
+      const moveTrack = moved && destination !== originalIndex && insideDrop();
       const before = remaining[destination]?.dataset.trackId;
       cleanup();
       if (moveTrack) submit(track.id, before);

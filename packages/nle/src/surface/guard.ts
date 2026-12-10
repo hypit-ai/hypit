@@ -35,12 +35,13 @@ function parameterRecordTracks(project: NleProject, id: string): readonly Locate
   const result: LocatedTrack[] = [];
   for (const composition of project.compositions) {
     for (const track of composition.tracks) {
-      if (track.items.some(item => {
-        if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
-        if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
-        return [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
-          .some(process => process.parameterRefs?.includes(id) === true);
-      })) {
+      if ((track.kind === "audio" && (track.processes ?? []).some(process => process.parameterRefs?.includes(id) === true))
+        || track.items.some(item => {
+          if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
+          if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
+          return [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
+            .some(process => process.parameterRefs?.includes(id) === true);
+        })) {
         result.push({ composition, track });
       }
     }
@@ -94,6 +95,12 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "track.update":
     case "track.remove":
       return tracks([command.id]);
+    case "track-process.add":
+    case "track-process.move":
+    case "track-process.replace":
+    case "track-process.retime":
+    case "track-process.remove":
+      return tracks([command.track]);
     case "item.add":
       return tracks([command.track]);
     case "item.update":
@@ -116,8 +123,6 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       const matte = target.composition.mattes.find(relation => relation.content === command.id);
       return matte === undefined ? [target] : [target, ...items([matte.matte])];
     }
-    case "item.detach-audio":
-      return [...items([command.id]), ...tracks([command.track])];
     case "process.add":
     case "process.move":
     case "process.replace":
@@ -189,7 +194,9 @@ export function assertNleProjectEditAllowed(
   };
   const completed = applyNleTransaction(project, transaction);
   for (const command of transaction.commands) {
-    if (command.kind === "item.move") requireCapability(command.ids, "move");
+    if (command.kind === "item.add") {
+      capabilityByItem?.set(command.item.id, { item: command.item.id, move: true, trimStart: true, trimEnd: true, split: true });
+    } else if (command.kind === "item.move") requireCapability(command.ids, "move");
     else if (command.kind === "item.trim" || command.kind === "item.ripple-trim") {
       requireCapability([command.id], command.edge === "start" ? "trimStart" : "trimEnd");
       if (command.kind === "item.ripple-trim") requireCapability(command.scope, "move");

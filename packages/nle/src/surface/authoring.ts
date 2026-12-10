@@ -1,8 +1,10 @@
 import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
-import { planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess } from "../managed-parameters.js";
+import { planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
 import type {
   NleAdjustItem,
+  NleAudioBus,
+  NleAudioBusProcess,
   NleOperatorAdjustItem,
   NleComponentItem,
   NleComposition,
@@ -44,13 +46,16 @@ export function acceptsNleComponentMedia(input: NleComponentMediaInput, interpre
 export type NleProcessAuthoringContext = {
   readonly project: NleProject;
   readonly composition: NleComposition;
-  readonly track: NleTrack;
-  readonly item: NlePresentItem | NleAdjustItem;
+  readonly track?: NleTrack;
+  readonly item?: NlePresentItem | NleAdjustItem;
+  readonly bus?: NleAudioBus;
   readonly process: NleProcess;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly scope:
     | { readonly kind: "adjust" }
-    | { readonly kind: "occurrence"; readonly medium: "picture" | "audio" };
+    | { readonly kind: "occurrence"; readonly medium: "picture" | "audio" }
+    | { readonly kind: "track" }
+    | { readonly kind: "bus" };
 };
 
 export type NleTransitionAuthoringContext = {
@@ -89,6 +94,17 @@ export type NleProcessAddress =
       readonly kind: "occurrence";
       readonly item: string;
       readonly medium: "picture" | "audio";
+      readonly process: string;
+    }
+  | {
+      readonly kind: "track";
+      readonly track: string;
+      readonly process: string;
+    }
+  | {
+      readonly kind: "bus";
+      readonly composition: string;
+      readonly bus: string;
       readonly process: string;
     };
 
@@ -141,12 +157,12 @@ export function planNleComponentMediaEdit(
   if (binding !== undefined && !acceptsNleComponentMedia(input, binding.interpretation)) {
     throw new Error(`NLE Media ${binding.asset.path} does not satisfy Component ${item.id} input ${slot}.`);
   }
-  if (item.media?.[slot]?.path === binding?.asset.path) return { commands: [] };
-  const { media: existing, ...occurrence } = structuredClone(item);
-  const media = { ...existing };
-  if (binding === undefined) delete media[slot];
-  else media[slot] = structuredClone(binding.asset);
-  return { commands: [{ kind: "item.replace", item: { ...occurrence, ...(Object.keys(media).length === 0 ? {} : { media }) } }] };
+  if (item.assets?.[slot]?.path === binding?.asset.path) return { commands: [] };
+  const { assets: existing, ...occurrence } = structuredClone(item);
+  const assets = { ...existing };
+  if (binding === undefined) delete assets[slot];
+  else assets[slot] = structuredClone(binding.asset);
+  return { commands: [{ kind: "item.replace", item: { ...occurrence, ...(Object.keys(assets).length === 0 ? {} : { assets }) } }] };
 }
 
 function assertContribution(value: NleAuthoringContribution): void {
@@ -277,14 +293,19 @@ export function createNleAuthoringHost(
     },
     planTransitionParameterEdit(context, operation) {
       const { transition } = context;
-      const key = packageSymbolKey(transition.operator);
+      const authored = context.composition.transitions.find(candidate => candidate.id === transition.id) ?? transition;
+      const key = packageSymbolKey(authored.operator);
       const contribution = transitions.get(key);
       if (contribution === undefined) throw new Error(`NLE Transition parameter authoring ${key} is not installed.`);
-      assertImplementationBinding({ implementation: transition.operator, parameters: { operation } },
-        `NLE Transition ${transition.id} parameter operation`);
-      const parameters = contribution.editParameters(structuredClone(operation), context);
-      assertImplementationBinding({ implementation: transition.operator, parameters }, `NLE Transition ${transition.id} edited parameters`);
-      return { commands: [{ kind: "transition.replace", transition: { ...transition, parameters: structuredClone(parameters) } }] };
+      assertImplementationBinding({ implementation: authored.operator, parameters: { operation } },
+        `NLE Transition ${authored.id} parameter operation`);
+      const resolved = resolveNleTransition(context.project, authored);
+      const parameters = contribution.editParameters(structuredClone(operation), { ...context, transition: resolved });
+      assertImplementationBinding({ implementation: authored.operator, parameters }, `NLE Transition ${authored.id} edited parameters`);
+      return planNleProcessParameters(context.project, authored, structuredClone(parameters), local => ({
+        kind: "transition.replace",
+        transition: { ...structuredClone(authored), parameters: local },
+      }));
     },
     planComponentParameterEdit(context, operation) {
       const key = packageSymbolKey(context.item.component);
@@ -303,7 +324,7 @@ export function createNleAuthoringHost(
       const candidates = records.size === 0 ? [context] : indexNleProject(context.project).componentUsers(context.item.component)
         .filter(({ item }) => item.kind === "present" && item.source === "component"
           && (item.id === context.item.id || item.parameterRefs?.some(id => records.has(id))));
-      const bound = candidates.filter(({ item }) => item.kind === "present" && item.source === "component" && item.media !== undefined);
+      const bound = candidates.filter(({ item }) => item.kind === "present" && item.source === "component" && item.assets !== undefined);
       if (bound.length === 0) return plan;
       const draft = applyNleTransaction(context.project, plan);
       const replacements = new Map<string, NleCommand>();
@@ -312,11 +333,11 @@ export function createNleAuthoringHost(
         const updated = createNleComponentAuthoringContext(draft, item.id);
         const nextSlots = new Set(host.componentMediaInputs(updated).map(input => input.slot));
         const removed = new Set(host.componentMediaInputs(previous).filter(input => !nextSlots.has(input.slot)).map(input => input.slot));
-        const { media, ...occurrence } = updated.item;
-        const remaining = Object.entries(media ?? {}).filter(([slot]) => !removed.has(slot));
-        if (remaining.length !== Object.keys(media ?? {}).length) {
+        const { assets, ...occurrence } = updated.item;
+        const remaining = Object.entries(assets ?? {}).filter(([slot]) => !removed.has(slot));
+        if (remaining.length !== Object.keys(assets ?? {}).length) {
           replacements.set(item.id, { kind: "item.replace", item: { ...occurrence,
-            ...(remaining.length === 0 ? {} : { media: Object.fromEntries(remaining) }) } });
+            ...(remaining.length === 0 ? {} : { assets: Object.fromEntries(remaining) }) } });
         }
       }
       return { commands: [...plan.commands.filter(command => command.kind !== "item.replace" || !replacements.has(command.item.id)),
@@ -339,7 +360,32 @@ export function createNleAuthoringHost(
           item: { ...structuredClone(adjustItem), parameters: local },
         }));
       }
-      const authoredProcess = (context.item.kind === "present"
+      if (address.kind === "track") {
+        const authoredProcess = (context.track?.kind === "audio" ? context.track.processes : undefined)
+          ?.find(candidate => candidate.id === address.process) ?? context.process;
+        return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({
+          kind: "track-process.replace",
+          track: address.track,
+          process: { ...structuredClone(authoredProcess), parameters: local },
+        }));
+      }
+      if (address.kind === "bus") {
+        const bus = context.bus ?? context.composition.audioBuses?.find(candidate => candidate.id === address.bus);
+        if (bus === undefined) throw new Error(`Unknown NLE Audio Bus ${address.bus}.`);
+        const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? context.process;
+        return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({
+          kind: "audio-bus.replace",
+          composition: address.composition,
+          bus: {
+            ...structuredClone(bus),
+            processes: (bus.processes ?? []).map(candidate =>
+              candidate.id === address.process
+                ? { ...structuredClone(authoredProcess), parameters: local }
+                : structuredClone(candidate)),
+          },
+        }));
+      }
+      const authoredProcess = (context.item?.kind === "present"
         ? (address.medium === "picture" ? context.item.picture?.processes : context.item.audio?.processes)
         : undefined)?.find(candidate => candidate.id === address.process) ?? context.process;
       return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({

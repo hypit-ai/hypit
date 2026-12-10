@@ -145,19 +145,44 @@ function shape(value: unknown): string | undefined {
         const kind = (value as { kind?: string }).kind;
         if (kind === "canvas") return { kind: "canvas", temporal: (value as { temporal?: unknown }).temporal };
         if (kind === "shader" && "shader" in value) {
-          const s = (value as { shader: { evaluate?: string; passes: readonly { id: string; fragment: string }[] } }).shader;
-          return { kind: "shader", evaluate: s.evaluate, passes: s.passes.map(p => [p.id, p.fragment]) };
+          const s = (value as {
+            shader: {
+              evaluate?: string;
+              passes: readonly { id: string; fragment: string }[];
+              animatedParams?: unknown;
+              uniformBindings?: unknown;
+            };
+          }).shader;
+          return {
+            kind: "shader",
+            evaluate: s.evaluate,
+            passes: s.passes.map(p => [p.id, p.fragment]),
+            animatedParams: s.animatedParams,
+            uniformBindings: s.uniformBindings,
+          };
         }
       }
       return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined };
     }
     if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "state" in value)) {
-      const s = value as { evaluate?: string };
-      return { evaluate: s.evaluate };
+      const s = value as { evaluate?: string; animatedParams?: unknown };
+      return { evaluate: s.evaluate, animatedParams: s.animatedParams };
     }
     if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
-      const s = value as { evaluate?: string; passes: readonly { id: string; fragment: string }[]; spatial?: unknown };
-      return { evaluate: s.evaluate, passes: s.passes.map(p => [p.id, p.fragment]), spatial: s.spatial };
+      const s = value as {
+        evaluate?: string;
+        passes: readonly { id: string; fragment: string }[];
+        spatial?: unknown;
+        animatedParams?: unknown;
+        uniformBindings?: unknown;
+      };
+      return {
+        evaluate: s.evaluate,
+        passes: s.passes.map(p => [p.id, p.fragment]),
+        spatial: s.spatial,
+        animatedParams: s.animatedParams,
+        uniformBindings: s.uniformBindings,
+      };
     }
     if (key === "transfer" || key === "child") return undefined;
     if (value !== null && typeof value === "object" && "kind" in value && value.kind === "remap") {
@@ -208,7 +233,10 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
       const content = selected.occurrences[node.occurrence]!.content;
       if (content.kind !== "visual") return undefined;
       if (isHtmlShaderVisual(content.visual)) {
-        replacements.set(id, { ...element, shader: content.visual.shader,
+        const shader = node.animatedParams === undefined
+          ? content.visual.shader
+          : { ...content.visual.shader, animatedParams: { ...node.animatedParams, ...(content.visual.shader.animatedParams ?? {}) } };
+        replacements.set(id, { ...element, shader,
           ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }) } as HtmlPictureElement);
       } else {
         replacements.set(id, { ...element, program: content.visual } as HtmlPictureElement);
@@ -476,6 +504,20 @@ export function compilePicture(
           children: spans.length === 0 ? [] : [sampledClock(node.child, samples, false, elementId, [...path, nodeId])(density)],
         };
       }
+      const sampleControls = (controlMappings?: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {
+        if (controlMappings === undefined) return undefined;
+        const controls = Object.entries(controlMappings).map(([name, mapping]) => ({
+          name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
+        }));
+        if (controls.length > 0) {
+          for (const at of framesInSpans(positions, visible)) {
+            const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
+            if (observed.some(position => position === undefined)) continue;
+            for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
+          }
+        }
+        return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
+      };
       if (node.kind === "use") {
         const occurrence = program.occurrences[node.occurrence]!;
         const { content, picture } = occurrence;
@@ -488,6 +530,7 @@ export function compilePicture(
             picture?.kind === "signal" ? picture.reconstruction : undefined);
         }
         bindings.set(elementId, { path, node: nodeId, occurrence: occurrence.id });
+        const controlPositions = sampleControls(node.controlMappings);
         const buildSourceTimes = () => Object.fromEntries(read.activeFrames.map((at, index) => {
           const source = read.samples?.[index];
           return [at.frame, source === undefined ? exactTemporalZero() : projectNleTime(source.position)];
@@ -500,23 +543,31 @@ export function compilePicture(
             style: domainStyle(domain),
             program: content.visual,
             sourceTimes: buildSourceTimes(),
+            ...(controlPositions === undefined ? {} : { controlPositions }),
+            ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           };
         }
         if (isHtmlShaderVisual(content.visual)) {
+          const shader = node.animatedParams === undefined
+            ? content.visual.shader
+            : { ...content.visual.shader, animatedParams: { ...node.animatedParams, ...(content.visual.shader.animatedParams ?? {}) } };
           return {
             kind: "shader" as const,
             id: elementId,
             spans: read.spans,
             style: domainStyle(domain),
             inputs: [],
-            shader: content.visual.shader,
+            shader,
             sourceTimes: buildSourceTimes(),
+            ...(controlPositions === undefined ? {} : { controlPositions }),
             ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }),
           };
         }
         const element = {
           kind: "program" as const, id: elementId, spans: read.spans, style: domainStyle(domain),
           program: content.visual,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
         };
         if (content.visual.setup === undefined) return element;
         return { ...element, sourceTimes: buildSourceTimes() };
@@ -589,20 +640,6 @@ export function compilePicture(
         ...(node.mode === undefined ? {} : { mode: node.mode }),
         ...(node.invert ? { invert: true } : {}),
       };
-      const sampleControls = (controlMappings?: Readonly<Record<string, import("@hypit/temporal/algebra").TemporalMap>>) => {
-        if (controlMappings === undefined) return undefined;
-        const controls = Object.entries(controlMappings).map(([name, mapping]) => ({
-          name, evaluate: createRationalTemporalMapEvaluator(mapping), positions: Array<ExactTemporalValue | null>(frameCount).fill(null),
-        }));
-        if (controls.length > 0) {
-          for (const at of framesInSpans(positions, visible)) {
-            const observed = controls.map(control => control.evaluate(at.position, at.sourceSide)?.position);
-            if (observed.some(position => position === undefined)) continue;
-            for (const [index, control] of controls.entries()) control.positions[at.frame] = projectNleTime(observed[index]!);
-          }
-        }
-        return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
-      };
       if (node.kind === "rgb-transfer") {
         bindings.set(elementId, { path, node: nodeId });
         const controlPositions = sampleControls(node.controlMappings);
@@ -611,6 +648,7 @@ export function compilePicture(
           ...(node.evaluate === undefined ? {} : { evaluate: node.evaluate }),
           ...(node.data === undefined ? {} : { data: node.data }),
           ...(controlPositions === undefined ? {} : { controlPositions }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
         };
       }
       if (node.kind === "alpha-mix") {
@@ -695,6 +733,7 @@ export function compilePicture(
         program: node.visual,
         inputs: Object.entries(node.inputs).map(([name, input]) => ({ name, element: child(input) })),
         ...(controlPositions === undefined ? {} : { controlPositions }),
+        ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
         ...(sourceTimes === undefined ? {} : { sourceTimes }),
       };
     };

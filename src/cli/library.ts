@@ -10,6 +10,7 @@ export type LibraryOptions = {
   readonly refresh?: boolean;
   readonly version?: string;
   readonly asset?: boolean;
+  readonly card?: boolean;
   readonly global?: boolean;
   readonly project?: string;
 };
@@ -30,6 +31,18 @@ type EnsureAssetResponse = {
   readonly mediaType: string;
   readonly downloaded: boolean;
   readonly adoptedPath?: string;
+  readonly reused?: boolean;
+};
+
+type PrepareCardResponse = {
+  readonly cardId: string;
+  readonly package: string;
+  readonly offering: string;
+  readonly version: string;
+  readonly bundled: boolean;
+  readonly downloaded: boolean;
+  readonly resolvedAssets: Readonly<Record<string, string>>;
+  readonly adoptedAssets: readonly EnsureAssetResponse[];
 };
 
 function splitPackageSpec(raw: string): {
@@ -91,8 +104,8 @@ export async function libraryCommand(
 ): Promise<CliResult> {
   if (action === "list") {
     const kind = options.kind ?? "all";
-    if (!["all", "components", "assets", "templates"].includes(kind)) {
-      throw new CliUsageError("library list --kind must be all, components, assets, or templates.");
+    if (!["all", "components", "assets"].includes(kind)) {
+      throw new CliUsageError("library list --kind must be all, components, or assets.");
     }
     const query = options.refresh === true ? "?refresh=1" : "";
     const catalog = await host.request<GlobalLibraryProjection>(`/api/library/catalog${query}`, { signal });
@@ -113,7 +126,7 @@ export async function libraryCommand(
           const sub = card.subcategories?.length ? `/${card.subcategories.join(",")}` : "";
           const cat = `${card.category}${sub}`;
           const title = resolveGlobalLibraryText(card.title) || card.offering;
-          const presetTag = card.parameters !== undefined ? " [preset]" : "";
+          const presetTag = card.overrides !== undefined ? " [preset]" : "";
           lines.push(`  ${card.id.padEnd(26)} ${state.padEnd(9)} ${cat.padEnd(22)} ${spec.padEnd(40)} ${title}${presetTag}`);
         }
       }
@@ -127,24 +140,8 @@ export async function libraryCommand(
       } else {
         for (const item of catalog.assets) {
           const state = item.resident ? "resident" : "remote";
-          const title = resolveGlobalLibraryText(item.title) || item.filename;
-          lines.push(`  ${item.id.padEnd(30)} ${state.padEnd(9)} ${item.kind.padEnd(10)} ${item.filename.padEnd(24)} ${title}`);
-        }
-      }
-    }
-
-    if (kind === "all" || kind === "templates") {
-      lines.push("");
-      lines.push(`Templates (${catalog.templates.length}):`);
-      if (catalog.templates.length === 0) {
-        lines.push("  (none)");
-      } else {
-        for (const item of catalog.templates) {
-          const cat = item.category ?? "general";
-          const title = resolveGlobalLibraryText(item.title) || item.id;
-          const descText = resolveGlobalLibraryText(item.description);
-          const desc = descText ? ` — ${descText}` : "";
-          lines.push(`  ${item.id.padEnd(26)} ${cat.padEnd(12)} ${title}${desc}`);
+          const title = resolveGlobalLibraryText(item.title) || item.file.name;
+          lines.push(`  ${item.id.padEnd(30)} ${state.padEnd(9)} ${item.kind.padEnd(10)} ${item.file.name.padEnd(24)} ${title}`);
         }
       }
     }
@@ -156,16 +153,35 @@ export async function libraryCommand(
           ...(catalog.updatedAt === undefined ? {} : { updatedAt: catalog.updatedAt }),
           ...(kind === "components" ? { packages: catalog.packages, subcategories: catalog.subcategories, cards: catalog.cards } : {}),
           ...(kind === "assets" ? { assets: catalog.assets } : {}),
-          ...(kind === "templates" ? { templates: catalog.templates } : {}),
         };
     return { value, text: lines.join("\n") };
   }
 
   if (action === "install") {
     if (!subject) {
-      throw new CliUsageError("library install requires a <package[@version]> or --asset <asset-id>.");
+      throw new CliUsageError("library install requires a <package[@version]>, --asset <asset-id>, or --card <card-id>.");
+    }
+    if (options.asset === true && options.card === true) {
+      throw new CliUsageError("Cannot combine --asset with --card.");
     }
     const targetProject = await resolveOptionalProjectId(host, options, signal);
+    if (options.card === true) {
+      const result = await host.request<PrepareCardResponse>("/api/library/prepare-card", {
+        method: "POST",
+        body: {
+          cardId: subject.trim(),
+          ...(targetProject === undefined ? {} : { projectId: targetProject.id }),
+        },
+        signal,
+      });
+      const status = result.bundled ? "Bundled" : result.downloaded ? "Installed" : "Cached";
+      const assetLines = Object.entries(result.resolvedAssets).map(([slot, path]) => `  slot ${slot} -> ${path}`);
+      const lines = [
+        `${status} card ${result.cardId} (${result.package}@${result.version}#${result.offering})`,
+        ...(assetLines.length > 0 ? ["Adopted assets:", ...assetLines] : []),
+      ];
+      return { value: result, text: lines.join("\n") };
+    }
     if (options.asset === true) {
       const result = await host.request<EnsureAssetResponse>("/api/library/ensure", {
         method: "POST",
@@ -179,7 +195,7 @@ export async function libraryCommand(
       const lines = [
         `${status} asset ${result.id} (${result.filename})`,
         `Cache: ${result.cachePath}`,
-        ...(result.adoptedPath === undefined ? [] : [`Project: ${result.adoptedPath}`]),
+        ...(result.adoptedPath === undefined ? [] : [`Project: ${result.adoptedPath}${result.reused === true ? " (reused)" : ""}`]),
       ];
       return { value: result, text: lines.join("\n") };
     }

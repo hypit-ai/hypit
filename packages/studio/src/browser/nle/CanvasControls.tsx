@@ -47,7 +47,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
     readonly initial: CanvasFrame; readonly x: number; readonly y: number; readonly scale: number; readonly rotation?: RotationDrag;
     readonly targets: ReturnType<typeof canvasAlignments>; readonly ratio: number | undefined;
     moved: boolean; guides: readonly Guide[]; ratioSnapped: boolean; side: 1 | -1 } | undefined>(undefined);
-  const layers = scene.layers.filter(layer => active.has(layer.id) && layer.enabled && layer.trackPictureEnabled && layer.layout !== undefined);
+  const layers = scene.layers.filter(layer => active.has(layer.id) && layer.enabled && layer.trackEnabled && layer.layout !== undefined);
   const selected = layers.find(layer => selection.includes(layer.id));
   const clear = () => {
     cancelDrag.current = undefined;

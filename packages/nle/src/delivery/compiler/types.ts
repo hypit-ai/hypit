@@ -1,7 +1,8 @@
-import type { AudioFilterProgram } from "@hypit/picture-program/audio";
+import type { AudioAutomationTrack, AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
   HtmlCanvasVisual,
   HtmlContentVisual,
+  HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
@@ -63,7 +64,12 @@ export type CompositionRead = {
 export type PictureNodeId = string;
 export type PictureNode =
   | { readonly kind: "transparent"; readonly spatialDomain: LocalSpatialDomain }
-  | { readonly kind: "use"; readonly occurrence: string }
+  | {
+      readonly kind: "use";
+      readonly occurrence: string;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
   | ({ readonly kind: "composition" } & CompositionRead)
   | { readonly kind: "restrict"; readonly input: PictureNodeId; readonly range: TemporalRange }
   | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion }
@@ -82,6 +88,7 @@ export type PictureNode =
       readonly evaluate?: string;
       readonly data?: unknown;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
       readonly kind: "spatial";
@@ -108,6 +115,7 @@ export type PictureNode =
       readonly visual: HtmlCanvasVisual;
       readonly inputs: Readonly<Record<string, PictureNodeId>>;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       readonly spatialDomain?: LocalSpatialDomain;
       readonly sourceOccurrence?: string;
     };
@@ -129,14 +137,18 @@ export type AudioNodeId = string;
 export type AudioNode =
   | ({
       readonly kind: "composition";
-      /** The child's Audio Bus stem read by this occurrence. */
-      readonly stem: string;
       readonly boundaries?: readonly ExactTemporalValue[];
     } & CompositionRead)
   | { readonly kind: "silence" }
   | { readonly kind: "use"; readonly occurrence: string }
   | { readonly kind: "restrict"; readonly input: AudioNodeId; readonly range: TemporalRange }
   | { readonly kind: "mix"; readonly inputs: readonly AudioNodeId[] }
+  | {
+      readonly kind: "automation";
+      readonly input: AudioNodeId;
+      readonly gain?: number | AudioAutomationTrack;
+      readonly pan?: number | AudioAutomationTrack;
+    }
   | {
       readonly kind: "apply";
       readonly filter: AudioFilterProgram["filter"];
@@ -146,10 +158,10 @@ export type AudioNode =
 
 export type AudioGraph = {
   readonly nodes: Readonly<Record<AudioNodeId, AudioNode>>;
-  /** The delivered mix: the sum of every stem. */
+  /** The closed delivered mix of this Composition ("master" Bus output). */
   readonly root: AudioNodeId;
-  /** One output stem per Audio Bus leaving this Composition. */
-  readonly stems: Readonly<Record<string, AudioNodeId>>;
+  /** Per-Bus output nodes for this Composition (includes "master" and every declared Bus). */
+  readonly buses?: Readonly<Record<string, AudioNodeId>>;
 };
 
 /** Source motion past one edge, with the cut offsets served by its current affine read. */

@@ -48,6 +48,7 @@ export {
   createNleInspectorPresentationContribution,
   createNleInspectorPresentationHost,
   nleInspectorPresentationContributionKind,
+  type NleInspectorBusInputDeclaration,
   type NleInspectorComponentPresentation,
   type NleInspectorOperatorPresentation,
   type NleInspectorTransitionPresentation,

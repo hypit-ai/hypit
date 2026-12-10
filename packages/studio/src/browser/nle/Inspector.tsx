@@ -405,7 +405,7 @@ type InspectorSectionProps = Pick<InspectorWrites, "disabled" | "onEdit"> & Part
 
 type InspectorFieldProps = Omit<InspectorSectionProps, "sections">;
 
-function InspectorSectionFields({ item, section, disabled, onEdit, onTextEdit, onInvoke, onListEdit, gestures }: InspectorFieldProps & {
+export function InspectorSectionFields({ item, section, disabled, onEdit, onTextEdit, onInvoke, onListEdit, gestures }: InspectorFieldProps & {
   readonly section: NleInspectorSection;
 }) {
   const renderField = (field: NleInspectorField, index: number) => {

@@ -22,7 +22,7 @@
       "import": "./dist/node/index.js"
     }
   },
-  "files": ["dist", "README.md"],
+  "files": ["dist", "catalog", "README.md"],
   "scripts": {
     "build": "tsc -p tsconfig.build.json"
   },

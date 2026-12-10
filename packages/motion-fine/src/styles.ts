@@ -107,63 +107,84 @@ void main() {
 export const roundingStyle = defineProcess({
   id: "rounding",
   title: msg("style.rounding.title", "Rounded Corners"),
-  category: "style",
-  subcategory: "edge",
   processTiming: false,
   props: {
-    radius: p.number({ label: msg("style.rounding.radius", "Radius"), default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true }),
+    radius: p.number({ label: msg("style.rounding.radius", "Radius"), default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props }) => ({
-    shader: {
-      passes: [{ id: "round", fragment: roundingFragment, inputs: { u_signal: "signal" } }],
-      uniforms: { u_radius: props.radius },
-      spatial: { clip: "reference" },
-    },
-  }),
+  render: ({ props, animated }) => {
+    const isAnimated = animated.has("radius");
+    return {
+      ...(isAnimated ? { controls: ["time"] } : {}),
+      shader: {
+        passes: [{ id: "round", fragment: roundingFragment, inputs: { u_signal: "signal" } }],
+        uniforms: { u_radius: props.radius },
+        ...(isAnimated ? {
+          animatedParams: animated.compilePictureParams(["radius"]),
+          uniformBindings: { u_radius: "radius" },
+        } : {}),
+        spatial: { clip: "reference" },
+      },
+    };
+  },
 });
 
 export const borderStyle = defineProcess({
   id: "border",
   title: msg("style.border.title", "Border"),
-  category: "style",
-  subcategory: "edge",
   processTiming: false,
   props: {
-    color: p.color({ label: msg("common.color", "Color"), default: "#ffffff" }),
-    width: p.number({ label: msg("common.width", "Width"), default: 4, min: 0, max: 128, step: 0.5, unit: "px", slider: true }),
+    color: p.color({ label: msg("common.color", "Color"), default: "#ffffff", animatable: true }),
+    width: p.number({ label: msg("common.width", "Width"), default: 4, min: 0, max: 128, step: 0.5, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props }) => ({
-    shader: {
-      passes: [{ id: "border", fragment: borderFragment, inputs: { u_signal: "signal" } }],
-      uniforms: { u_color: hexRgb(props.color), u_width: props.width },
-      spatial: { includeReference: true },
-    },
-  }),
+  render: ({ props, animated }) => {
+    const bindings: Record<string, string | { readonly param: string; readonly colorFormat: "rgb" }> = {};
+    if (animated.has("color")) bindings.u_color = { param: "color", colorFormat: "rgb" };
+    if (animated.has("width")) bindings.u_width = "width";
+    return {
+      ...(animated.any ? { controls: ["time"] } : {}),
+      shader: {
+        passes: [{ id: "border", fragment: borderFragment, inputs: { u_signal: "signal" } }],
+        uniforms: { u_color: hexRgb(props.color), u_width: props.width },
+        ...(animated.any ? {
+          animatedParams: animated.compilePictureParams(),
+          uniformBindings: bindings,
+        } : {}),
+        spatial: { includeReference: true },
+      },
+    };
+  },
 });
 
 export const shadowStyle = defineProcess({
   id: "shadow",
   title: msg("style.shadow.title", "Drop Shadow"),
-  category: "style",
-  subcategory: "appearance",
   processTiming: false,
   props: {
-    color: p.color({ label: msg("common.color", "Color"), default: "#000000" }),
-    opacity: p.number({ label: msg("common.opacity", "Opacity"), default: 75, min: 0, max: 100, step: 1, unit: "%", slider: true }),
-    offset: p.vec2({ label: msg("common.offset", "Offset"), default: [0, 18], prefixes: ["X", "Y"], min: -512, max: 512, step: 1, unit: "px" }),
-    blur: p.number({ label: msg("common.blur", "Blur"), default: 34, min: 0, max: 256, step: 1, unit: "px", slider: true }),
+    color: p.color({ label: msg("common.color", "Color"), default: "#000000", animatable: true }),
+    opacity: p.number({ label: msg("common.opacity", "Opacity"), default: 75, min: 0, max: 100, step: 1, unit: "%", slider: true, animatable: true }),
+    offset: p.vec2({ label: msg("common.offset", "Offset"), default: [0, 18], prefixes: ["X", "Y"], min: -512, max: 512, step: 1, unit: "px", animatable: true }),
+    blur: p.number({ label: msg("common.blur", "Blur"), default: 34, min: 0, max: 256, step: 1, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props }) => {
+  render: ({ props, animated }) => {
     const [x, y] = props.offset;
     const blur = props.blur;
+    const maxBlur = animated.numberBounds("blur", blur).max;
+    const [xBounds, yBounds] = animated.vec2Bounds("offset", props.offset);
     const outset = {
-      left: Math.max(0, 3 * blur - x),
-      right: Math.max(0, 3 * blur + x),
-      top: Math.max(0, 3 * blur - y),
-      bottom: Math.max(0, 3 * blur + y),
+      left: Math.max(0, 3 * maxBlur - xBounds.min),
+      right: Math.max(0, 3 * maxBlur + xBounds.max),
+      top: Math.max(0, 3 * maxBlur - yBounds.min),
+      bottom: Math.max(0, 3 * maxBlur + yBounds.max),
     };
-    const blurScale = blur > 64 ? 0.25 : blur > 16 ? 0.5 : 1;
+    const blurScale = maxBlur > 64 ? 0.25 : maxBlur > 16 ? 0.5 : 1;
+    const bindings: Record<string, string | { readonly param: string; readonly scale?: number; readonly colorFormat?: "rgb" }> = {};
+    if (animated.has("color")) bindings.u_color = { param: "color", colorFormat: "rgb" };
+    if (animated.has("opacity")) bindings.u_opacity = { param: "opacity", scale: 0.01 };
+    if (animated.has("blur")) bindings.u_blur = "blur";
+    if (animated.has("offset")) bindings.u_offset = "offset";
+    const splitOffset = animated.has("offset.0") || animated.has("offset.1");
     return {
+      ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
         passes: [
           { id: "blurX", fragment: shadowBlurXFragment, inputs: { u_signal: "signal" }, outset, ...(blurScale < 1 ? { scale: blurScale } : {}) },
@@ -176,6 +197,19 @@ export const shadowStyle = defineProcess({
           u_offset: [x, y],
           u_blur: blur,
         },
+        ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
+        ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
+        ...(splitOffset ? {
+          evaluate: `return (frame) => ({
+            uniforms: {
+              u_offset: [
+                context.param("offset.0", frame, data.offset[0]),
+                context.param("offset.1", frame, data.offset[1]),
+              ],
+            },
+          });`,
+          data: { offset: [x, y] },
+        } : {}),
       },
     };
   },

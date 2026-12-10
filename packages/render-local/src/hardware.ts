@@ -4,7 +4,7 @@ import { access, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { HtmlRasterRequest } from "@hypit/picture-program";
-import type { HtmlVideoEncoder } from "@hypit/picture-program/video";
+import type { HtmlVideoEncoder, HtmlVideoFormat } from "@hypit/picture-program/video";
 
 const execFileAsync = promisify(execFile);
 
@@ -274,4 +274,67 @@ export function buildLocalH264EncoderArgs(input: {
         ],
       };
   }
+}
+
+export type BuiltVideoFormatEncoderArgs = BuiltH264EncoderArgs & {
+  readonly encoder: Extract<HtmlVideoEncoder, "prores_ks" | "libvpx-vp9">;
+  readonly codec: string;
+  readonly mediaType: "video/quicktime" | "video/webm";
+};
+
+/** Build color-accurate BT.709 encoding arguments for alpha-capable intermediate and web formats. */
+export function buildLocalVideoFormatEncoderArgs(input: {
+  readonly format: Exclude<HtmlVideoFormat, "mp4">;
+  readonly alpha: "opaque" | "straight";
+  readonly quality: HtmlRasterRequest["quality"];
+}): BuiltVideoFormatEncoderArgs {
+  const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709";
+  const colorTags = [
+    "-colorspace", "bt709",
+    "-color_primaries", "bt709",
+    "-color_trc", "bt709",
+    "-color_range", "tv",
+  ];
+  if (input.format === "mov-prores4444") {
+    const qscale = input.quality === "high" ? 4 : input.quality === "draft" ? 13 : 9;
+    const pixFmt = input.alpha === "straight" ? "yuva444p10le" : "yuv444p10le";
+    return {
+      encoder: "prores_ks",
+      codec: "prores_4444",
+      mediaType: "video/quicktime",
+      inputArgs: [],
+      outputArgs: [
+        "-vf", colorFilter,
+        "-pix_fmt", pixFmt,
+        "-c:v", "prores_ks",
+        "-profile:v", "4444",
+        "-vendor", "apl0",
+        ...(input.alpha === "straight" ? ["-alpha_bits", "16"] : []),
+        "-qscale:v", String(qscale),
+        ...colorTags,
+        "-movflags", "+faststart",
+      ],
+    };
+  }
+  const crf = input.quality === "high" ? 18 : input.quality === "draft" ? 36 : 28;
+  const cpuUsed = input.quality === "high" ? 1 : input.quality === "draft" ? 5 : 3;
+  const pixFmt = input.alpha === "straight" ? "yuva420p" : "yuv420p";
+  return {
+    encoder: "libvpx-vp9",
+    codec: "vp9",
+    mediaType: "video/webm",
+    inputArgs: [],
+    outputArgs: [
+      "-vf", colorFilter,
+      "-pix_fmt", pixFmt,
+      "-c:v", "libvpx-vp9",
+      "-b:v", "0",
+      "-crf", String(crf),
+      "-row-mt", "1",
+      "-deadline", "good",
+      "-cpu-used", String(cpuUsed),
+      ...(input.alpha === "straight" ? ["-auto-alt-ref", "0"] : []),
+      ...colorTags,
+    ],
+  };
 }

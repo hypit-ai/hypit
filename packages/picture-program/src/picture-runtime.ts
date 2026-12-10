@@ -74,6 +74,8 @@ const prepareRender=entry=>{
         reference:entry.reference===undefined?undefined:Object.freeze({...entry.reference}),
         frameRate:state.frameRate.numerator/state.frameRate.denominator,
         input:name=>runtime.currentInputs?.get(name)??null,
+        param:(name,frame,fallback)=>evalAnimatedParamOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame,fallback),
+        paramTangent:(name,frame)=>evalAnimatedParamTangentOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame),
         controlPosition:(name,frame)=>{
           const indexInPlans=runtime.controls?.[name];
           const values=indexInPlans===undefined?undefined:controlPlans[indexInPlans];
@@ -118,16 +120,20 @@ const prepareRender=entry=>{
       }
       return runtime;
     }
-    if(entry.sourceTimes===undefined)Object.defineProperties(context,{
-      reference:{value:entry.reference===undefined?undefined:Object.freeze({...entry.reference})},
-      frameRate:{value:state.frameRate.numerator/state.frameRate.denominator},
-      controlPosition:{value:(name,frame)=>{
-        const indexInPlans=runtime.controls?.[name];
-        const values=indexInPlans===undefined?undefined:controlPlans[indexInPlans];
-        if(values===undefined)throw new Error('Undeclared Control '+name);
-        const index=sampleIndices===null?Math.max(0,Math.min(values.length-1,Math.floor(frame))):sampleIndices.get(Math.floor(frame));
-        return index===undefined?undefined:values[index]??undefined;
-      }}
+    Object.defineProperties(context,{
+      param:{value:(name,frame,fallback)=>evalAnimatedParamOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame,fallback)},
+      paramTangent:{value:(name,frame)=>evalAnimatedParamTangentOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame)},
+      ...(entry.sourceTimes===undefined?{
+        reference:{value:entry.reference===undefined?undefined:Object.freeze({...entry.reference})},
+        frameRate:{value:state.frameRate.numerator/state.frameRate.denominator},
+        controlPosition:{value:(name,frame)=>{
+          const indexInPlans=runtime.controls?.[name];
+          const values=indexInPlans===undefined?undefined:controlPlans[indexInPlans];
+          if(values===undefined)throw new Error('Undeclared Control '+name);
+          const index=sampleIndices===null?Math.max(0,Math.min(values.length-1,Math.floor(frame))):sampleIndices.get(Math.floor(frame));
+          return index===undefined?undefined:values[index]??undefined;
+        }}
+      }:{})
     });
     let setup=setupFactories.get(setups[entry.setup]);
     if(setup===undefined){setup=new Function('root','data','context',setups[entry.setup]);setupFactories.set(setups[entry.setup],setup);}
@@ -236,6 +242,7 @@ function showFrame(frame){
 function readTime(value){Object.freeze(value.timeBase);return Object.freeze(value);}
 function renderEntry(entry,frame){
   if(entry.kind==='canvas')return;
+  entry.currentFrame=programmeFrameAt(frame);
   if(entry.sourceTimes===undefined){const value=entry.render(programmeFrameAt(frame));const geometry=pictureGeometry.get(entry.id);if(geometry?.geometry.kind==='effect'&&geometry.geometry.spatial==='render'){applySpatialState(geometry,value);pictureBounds(entry.id);}return;}
   const sourceTime=entry.sourceTimes[frame];
   if(sourceTime!==undefined)entry.render(readTime(sourceTime));

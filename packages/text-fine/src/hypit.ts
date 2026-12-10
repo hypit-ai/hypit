@@ -18,7 +18,7 @@ import { assertTextFineParameters, textFineHasMotion } from "./parameters.js";
 import { renderTextFine } from "./render.js";
 import type { TextFineParameters } from "./types.js";
 import {
-  captionCatalogEntry,
+  captionCatalogEntries,
   captionComponent,
   captionInspector,
   captionSourceTime,
@@ -280,6 +280,6 @@ export const hypitPackage = {
         duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
       },
     },
-    captionCatalogEntry,
+    ...captionCatalogEntries,
   ],
 };

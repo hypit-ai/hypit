@@ -36,7 +36,7 @@ const inspector: NleInspectorPresentationContribution = {
 
 const render: NleRenderContribution = {
   pictureProcesses: [
-    { symbol: "grade", render: (_value, { parameters, controlDuration }) => renderColorFine(parameters, controlDuration) },
+    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations) },
   ],
 };
 

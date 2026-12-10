@@ -11,6 +11,9 @@ import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
 import type {
+  HtmlAudioDeliveryPlan,
+  HtmlAudioStemResult,
+  HtmlAudioStemsDeliveryPlan,
   HtmlVideoCapabilities,
   HtmlVideoExecution,
   HtmlVideoExecutionOptions,
@@ -31,10 +34,22 @@ import {
   inspectLocalMediaToolchain,
   muxLocalVideo,
   renderAudioProgramLocally,
+  resolveLocalAudioFormatSpec,
   resolveLocalMediaToolchain,
   type LocalMediaToolchain,
   type LocalMediaToolchainOptions,
 } from "../media/index.js";
+
+async function publishDeliveryFile(source: string, destination: string): Promise<void> {
+  try {
+    await link(source, destination);
+  } catch (error) {
+    if (!(error instanceof Error) || !("code" in error)
+      || (error.code !== "ENOTSUP" && error.code !== "EOPNOTSUPP" && error.code !== "EPERM")) throw error;
+    // Some portable drives do not support hard links. Still publish without replacing another file.
+    await copyFile(source, destination, constants.COPYFILE_EXCL);
+  }
+}
 export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
   readonly remuxCacheRoot?: string;
@@ -295,6 +310,137 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
 
   validateAudio = assertLocalAudioProgramExecutable;
 
+  async executeAudio(plan: HtmlAudioDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult> {
+    options.signal?.throwIfAborted();
+    this.validateAudio(plan.audio, plan.range);
+    await this.#checkMedia();
+    options.signal?.throwIfAborted();
+    if (await stat(options.destination).then(() => true, () => false)) {
+      throw new Error(`Audio delivery destination already exists: ${options.destination}.`);
+    }
+    await mkdir(dirname(options.destination), { recursive: true });
+    const spec = resolveLocalAudioFormatSpec(plan.format, options.destination, plan.bitrateKbps);
+    const directory = await mkdtemp(join(dirname(options.destination), ".hypit-audio-"));
+    const tempOutput = join(directory, `delivery${spec.extension}`);
+    const startedAt = performance.now();
+    this.#tools.onExportStart?.();
+    try {
+      options.onProgress?.({ phase: "audio" });
+      const rendered = await renderAudioProgramLocally({
+        program: plan.audio,
+        destination: tempOutput,
+        format: plan.format,
+        ...(plan.bitrateKbps === undefined ? {} : { bitrateKbps: plan.bitrateKbps }),
+        ffmpegPath: this.#media.ffmpegPath,
+        ...(plan.range === undefined ? {} : { range: plan.range }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      });
+      options.signal?.throwIfAborted();
+      await publishDeliveryFile(tempOutput, options.destination);
+      const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
+      process.stderr.write(
+        `[hypit:export] audio (${spec.codec}) ${rendered.sampleFrames} samples @ ${rendered.sampleRate}Hz in ${elapsedSec.toFixed(2)}s\n`,
+      );
+      return {
+        resource: { ...rendered.resource, address: options.destination },
+        execution: {
+          renderer: "chromium",
+          capture: "audio-only",
+          encoder: "audio-only",
+          codec: spec.codec,
+          hardwareEncoder: false,
+        },
+      };
+    } finally {
+      this.#tools.onExportEnd?.();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  async executeAudioStems(plan: HtmlAudioStemsDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult> {
+    options.signal?.throwIfAborted();
+    if (plan.stems.length === 0) throw new Error("Audio Bus Stems delivery requires at least one Bus.");
+    for (const stem of plan.stems) this.validateAudio(stem.program, plan.range);
+    await this.#checkMedia();
+    options.signal?.throwIfAborted();
+    const existing = await stat(options.destination).catch(() => undefined);
+    if (existing !== undefined && !existing.isDirectory()) {
+      throw new Error(`Audio Bus Stems destination must be a directory, but a file already exists at: ${options.destination}.`);
+    }
+    const spec = resolveLocalAudioFormatSpec(plan.format, "", plan.bitrateKbps);
+    const targets = plan.stems.map(stem => {
+      if (stem.bus.length === 0 || /[/\\]/u.test(stem.bus) || stem.bus === "." || stem.bus === "..") {
+        throw new Error(`Audio Bus identity "${stem.bus}" cannot be used as a stem filename.`);
+      }
+      return { stem, filePath: join(options.destination, `${stem.bus}${spec.extension}`) };
+    });
+    for (const { filePath } of targets) {
+      if (await stat(filePath).then(() => true, () => false)) {
+        throw new Error(`Audio stem destination already exists: ${filePath}.`);
+      }
+    }
+    await mkdir(options.destination, { recursive: true });
+    const directory = await mkdtemp(join(options.destination, ".hypit-stems-"));
+    const startedAt = performance.now();
+    this.#tools.onExportStart?.();
+    const publishedPaths: string[] = [];
+    try {
+      const totalStems = targets.length;
+      options.onProgress?.({ phase: "audio", completedStems: 0, totalStems });
+      const staged: { readonly bus: string; readonly name: string; readonly tempPath: string; readonly filePath: string; readonly mediaType: string; readonly size: number }[] = [];
+      let completedStems = 0;
+      for (const { stem, filePath } of targets) {
+        options.signal?.throwIfAborted();
+        const tempPath = join(directory, `${stem.bus}${spec.extension}`);
+        const rendered = await renderAudioProgramLocally({
+          program: stem.program,
+          destination: tempPath,
+          format: plan.format,
+          ...(plan.bitrateKbps === undefined ? {} : { bitrateKbps: plan.bitrateKbps }),
+          ffmpegPath: this.#media.ffmpegPath,
+          ...(plan.range === undefined ? {} : { range: plan.range }),
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        });
+        staged.push({ bus: stem.bus, name: stem.name, tempPath, filePath, mediaType: rendered.resource.mediaType, size: rendered.resource.size ?? 0 });
+        completedStems += 1;
+        options.onProgress?.({ phase: "audio", completedStems, totalStems });
+      }
+      options.signal?.throwIfAborted();
+      const stems: HtmlAudioStemResult[] = [];
+      for (const entry of staged) {
+        await publishDeliveryFile(entry.tempPath, entry.filePath);
+        publishedPaths.push(entry.filePath);
+        stems.push({
+          bus: entry.bus,
+          name: entry.name,
+          resource: { address: entry.filePath, mediaType: entry.mediaType, size: entry.size },
+        });
+      }
+      const primary = stems.find(entry => entry.bus === "master") ?? stems[0]!;
+      const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
+      process.stderr.write(
+        `[hypit:export] audio-stems (${spec.codec}) ${stems.length} bus(es) in ${elapsedSec.toFixed(2)}s\n`,
+      );
+      return {
+        resource: primary.resource,
+        stems,
+        execution: {
+          renderer: "chromium",
+          capture: "audio-only",
+          encoder: "audio-only",
+          codec: spec.codec,
+          hardwareEncoder: false,
+        },
+      };
+    } catch (error) {
+      await Promise.allSettled(publishedPaths.map(path => rm(path, { force: true })));
+      throw error;
+    } finally {
+      this.#tools.onExportEnd?.();
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   async #execute(renderer: HtmlVideoRenderer, backend: HtmlCaptureBackend, plan: HtmlVideoDeliveryPlan,
     options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult> {
     options.signal?.throwIfAborted();
@@ -305,10 +451,12 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       throw new Error(`Video delivery destination already exists: ${options.destination}.`);
     }
     await mkdir(dirname(options.destination), { recursive: true });
+    const format = plan.format ?? "mp4";
+    const videoExt = format === "mov-prores4444" ? ".mov" : format === "webm-vp9" ? ".webm" : ".mp4";
     const directory = await mkdtemp(join(dirname(options.destination), ".hypit-html-video-"));
-    const visualPath = join(directory, "visual.mp4");
+    const visualPath = join(directory, `visual${videoExt}`);
     const audioPath = join(directory, "audio.wav");
-    const outputPath = join(directory, "delivery.mp4");
+    const outputPath = join(directory, `delivery${videoExt}`);
     this.#tools.onExportStart?.();
     const exportStartedAt = performance.now();
     const renderVisual = async () => {
@@ -318,6 +466,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       const renderOptions = {
         ffmpegPath: this.#media.ffmpegPath,
         ffprobePath: this.#media.ffprobePath,
+        format,
         ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),
         indexVideoFrames: this.#indexVideoFrames,
@@ -377,6 +526,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
           program: plan.audio,
           destination: audioPath,
+          format: format === "mov-prores4444" ? "wav-24" : "wav-16",
           ffmpegPath: this.#media.ffmpegPath,
           ...(plan.range === undefined ? {} : { range: plan.range }),
           ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -389,20 +539,14 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       options.onProgress?.({ phase: "mux" });
       const result = await muxLocalVideo({
         visual,
+        format,
         ...(audio === undefined ? {} : { audio }),
         destination: outputPath,
         ffmpegPath: this.#media.ffmpegPath,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       });
       options.signal?.throwIfAborted();
-      try {
-        await link(outputPath, options.destination);
-      } catch (error) {
-        if (!(error instanceof Error) || !("code" in error)
-          || (error.code !== "ENOTSUP" && error.code !== "EOPNOTSUPP" && error.code !== "EPERM")) throw error;
-        // Some portable drives do not support hard links. Still publish without replacing another file.
-        await copyFile(outputPath, options.destination, constants.COPYFILE_EXCL);
-      }
+      await publishDeliveryFile(outputPath, options.destination);
       return { resource: { ...result, address: options.destination }, execution };
     } finally {
       this.#tools.onExportEnd?.();

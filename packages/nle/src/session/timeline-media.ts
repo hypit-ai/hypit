@@ -39,7 +39,7 @@ export function timelinePreviewSources(
     const audible = audioOrder.some(id => {
       const { item } = located.get(id)!;
       return item.kind !== "present" || item.source !== "composition" || hasAudio(children.get(item.composition)!)
-        || item.audio.processes?.some(process => process.enabled) === true;
+        || item.audio?.processes?.some(process => process.enabled) === true;
     });
     audioOutputs.set(child.id, audible);
     return audible;

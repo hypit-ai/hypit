@@ -1,6 +1,26 @@
 import type { ResolvedMedia } from "@hypit/media";
 import type { LocalTemporalDomain, TemporalMap, TemporalRange } from "@hypit/temporal";
 
+export type AudioAutomationEasing =
+  | "linear"
+  | "hold"
+  | "ease"
+  | "ease-in"
+  | "ease-out"
+  | "ease-in-out"
+  | readonly [number, number, number, number];
+
+export type AudioAutomationKeyframe = {
+  readonly time: number;
+  readonly value: number;
+  readonly easing?: AudioAutomationEasing;
+};
+
+export type AudioAutomationTrack = {
+  readonly loop?: "cycle" | "pingpong" | "offset" | "continue";
+  readonly keyframes: readonly AudioAutomationKeyframe[];
+};
+
 export type AudioFilterProgram = {
   /** One filter graph fragment using `{{input:name}}`, `{{control:name}}` and `{{output}}`. */
   readonly filter: string;
@@ -28,6 +48,15 @@ export type AudioProgramNode =
     }
   | { readonly kind: "restrict"; readonly id: string; readonly input: string; readonly range: TemporalRange }
   | { readonly kind: "mix"; readonly id: string; readonly inputs: readonly string[] }
+  | {
+      readonly kind: "automation";
+      readonly id: string;
+      readonly input: string;
+      /** Linear gain (>= 0), static or time-varying on the Composition clock. Defaults to 1. */
+      readonly gain?: number | AudioAutomationTrack;
+      /** Stereo pan in [-1, 1] (-1 left, 0 center, +1 right), static or time-varying on the Composition clock. Defaults to 0. */
+      readonly pan?: number | AudioAutomationTrack;
+    }
   | {
       readonly kind: "process";
       readonly id: string;

@@ -19,7 +19,7 @@ import {
   type ProjectHost,
 } from "../index.js";
 import { openNodeProjectComponentService, type NodeProjectComponentService } from "./components.js";
-import { readNodeProjectManifest } from "./manifest.js";
+import { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
 import type { BundledNodeHypitPackage, NodeProjectPackageLocator } from "./packages.js";
 import { createNodeProjectFiles } from "./files.js";
 
@@ -104,6 +104,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     files,
     resources,
     observeCanonicalFiles: () => observeNodeCanonicalFiles(root),
+    persistManifest: next => writeNodeProjectManifest(root, next),
     executionClients: options.executionClients ?? [],
     ...(options.discoverExecutionClients === undefined ? {} : { discoverExecutionClients: options.discoverExecutionClients }),
   }) as NodeProjectHost;

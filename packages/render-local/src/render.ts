@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { diffHtmlProgramState, compileHtmlPictureProgram, type HtmlPictureElement, type HtmlVisual, type HtmlFrameRequest, type HtmlRasterRequest, type RenderedVisual } from "@hypit/picture-program";
-import type { HtmlVideoEncoder } from "@hypit/picture-program/video";
+import type { HtmlVideoEncoder, HtmlVideoFormat } from "@hypit/picture-program/video";
 import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
-import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { buildLocalH264EncoderArgs, buildLocalVideoFormatEncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import { OrderedFrameSink } from "./ordered-frame-sink.js";
 import { PreviewSourceCache } from "./preview-sources.js";
@@ -273,6 +273,7 @@ async function runFrameBufferFallbackAttempt(input: {
   readonly options: LocalHtmlRenderOptions;
   readonly encoder: HtmlVideoEncoder;
   readonly hardwareEncoder: boolean;
+  readonly format?: HtmlVideoFormat;
   readonly fallbackReason?: string;
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
@@ -290,13 +291,19 @@ async function runFrameBufferFallbackAttempt(input: {
 
   const { width, height } = input.request.program.canvas;
   const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-  const encoderArgs = buildLocalH264EncoderArgs({
+  const format = input.format ?? "mp4";
+  const nonMp4Args = format === "mp4"
+    ? undefined
+    : buildLocalVideoFormatEncoderArgs({ format, alpha: input.request.picture.alpha, quality: input.request.quality });
+  const encoderArgs = nonMp4Args ?? buildLocalH264EncoderArgs({
     encoder: input.encoder,
     quality: input.request.quality,
     width,
     height,
     fps,
   });
+  const mediaType = nonMp4Args?.mediaType ?? "video/mp4";
+  const resolvedEncoder = nonMp4Args?.encoder ?? input.encoder;
 
   const ffmpeg = spawn(input.options.ffmpegPath ?? "ffmpeg", [
     "-hide_banner", "-loglevel", "error", "-y",
@@ -411,8 +418,9 @@ async function runFrameBufferFallbackAttempt(input: {
     if (code !== 0) throw new Error(`HTML visual encoding failed (${code ?? "signal"}): ${diagnostic.trim()}`);
     input.options.onExecutionDetail?.({
       capture: "frame-buffer",
-      encoder: input.encoder,
-      hardwareEncoder: input.hardwareEncoder,
+      encoder: resolvedEncoder,
+      ...(nonMp4Args === undefined ? {} : { codec: nonMp4Args.codec }),
+      hardwareEncoder: nonMp4Args === undefined ? input.hardwareEncoder : false,
       ...(gpuInfo === undefined ? {} : {
         gpuRenderer: gpuInfo.renderer,
         hardwareGpu: gpuInfo.hardwareAccelerated,
@@ -421,7 +429,7 @@ async function runFrameBufferFallbackAttempt(input: {
     });
     const information = await stat(input.destination);
     return {
-      resource: { address: input.destination, mediaType: "video/mp4", size: information.size },
+      resource: { address: input.destination, mediaType, size: information.size },
       frameRate: structuredClone(input.request.program.frameRate), frameCount,
       width: input.request.program.canvas.width, height: input.request.program.canvas.height,
     };
@@ -446,7 +454,9 @@ async function renderVisualUnified(input: {
   const worker = await input.backend.createWorker(input.request, input.staged, { ...input.options, signal });
   if (worker.gpuInfo !== undefined) input.options.onGpuObserved?.(worker.gpuInfo);
 
-  const canUseWebCodecs = input.skipWebCodecsReason === undefined
+  const format = input.options.format ?? "mp4";
+  const canUseWebCodecs = format === "mp4"
+    && input.skipWebCodecsReason === undefined
     && input.request.picture.alpha !== "straight"
     && (input.options.videoEncoder === undefined || input.options.videoEncoder === "webcodecs");
 
@@ -470,6 +480,16 @@ async function renderVisualUnified(input: {
       }
       webcodecsFallbackReason = error instanceof Error ? error.message : String(error);
     }
+  }
+
+  if (format !== "mp4") {
+    return await runFrameBufferFallbackAttempt({
+      ...input,
+      firstWorker: worker,
+      encoder: format === "mov-prores4444" ? "prores_ks" : "libvpx-vp9",
+      hardwareEncoder: false,
+      format,
+    });
   }
 
   // Clean fallback: FFmpeg frame-buffer encode (for straight alpha, odd dimensions, or missing WebCodecs).
@@ -508,7 +528,9 @@ export async function renderHtmlVisualLocally(input: {
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const effectiveOptions: LocalHtmlRenderOptions = { ...input.options };
-  const canUseWarmWebCodecs = effectiveOptions.warmWorker !== undefined
+  const format = effectiveOptions.format ?? "mp4";
+  const canUseWarmWebCodecs = format === "mp4"
+    && effectiveOptions.warmWorker !== undefined
     && input.backend.id === effectiveOptions.warmWorker.backend.id
     && input.request.picture.alpha !== "straight"
     && (effectiveOptions.videoEncoder === undefined || effectiveOptions.videoEncoder === "webcodecs");

@@ -227,14 +227,16 @@ function tightenRelationBounds(
 ): { minimum: ExactTemporalValue; maximum: ExactTemporalValue } {
   const index = indexNleComposition(composition);
   if (edge === "start") {
-    const outgoing = composition.transitions.find(t => t.outgoing === item.id);
-    if (outgoing !== undefined) {
-      maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
+    for (const outgoing of composition.transitions) {
+      if (outgoing.outgoing === item.id) {
+        maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
+      }
     }
   } else {
-    const incoming = composition.transitions.find(t => t.incoming === item.id);
-    if (incoming !== undefined) {
-      minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
+    for (const incoming of composition.transitions) {
+      if (incoming.incoming === item.id) {
+        minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
+      }
     }
   }
   for (const matte of composition.mattes) {
@@ -304,8 +306,10 @@ export function projectRollRange(
   if (composition !== undefined) {
     const cutTransition = composition.transitions.find(t => t.outgoing === left.id && t.incoming === right.id);
     const half = cutTransition === undefined ? exactTemporalZero() : halfDuration(cutTransition.duration);
-    minimum = maxTime(minimum, addExactTemporalValues(left.start, half));
-    maximum = minTime(maximum, subtractExactTemporalValues(nleItemEnd(right), half));
+    if (cutTransition !== undefined) {
+      minimum = maxTime(minimum, addExactTemporalValues(left.start, half));
+      maximum = minTime(maximum, subtractExactTemporalValues(nleItemEnd(right), half));
+    }
     const beforeLeft = composition.transitions.find(t => t.incoming === left.id);
     if (beforeLeft !== undefined) {
       minimum = maxTime(minimum, addExactTemporalValues(nleTransitionWindow(left.start, beforeLeft.duration).end, half));

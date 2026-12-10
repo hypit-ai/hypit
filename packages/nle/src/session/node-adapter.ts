@@ -8,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter } from "@hypit/application/node";
 import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource } from "@hypit/media";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
-import { assertNlePictureLayout } from "../index.js";
+import { assertNlePictureCrop, assertNlePictureLayout, nlePictureBlendModes } from "../index.js";
 import { NleDocumentConflict } from "../node/index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
 import { maximumProjectFontBytes } from "@hypit/project/node";
@@ -18,10 +18,14 @@ import { nleSessionMessage } from "./messages.js";
 import { isNleStudioPreviewTier } from "./programme-transport.js";
 import type {
   NleStudioActionRequest,
+  NleStudioApplyRequest,
+  NleStudioBatchStep,
   NleStudioErrorResponse,
+  NleStudioInspectRequest,
   NleStudioObservationRequest,
   NleStudioOperation,
   NleStudioOperationReceipt,
+  NleStudioUndoRequest,
 } from "./protocol.js";
 
 async function requestBytes(request: IncomingMessage, maximum: number, diagnostic: string): Promise<Buffer> {
@@ -115,6 +119,18 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     }
     return { kind: request.kind, transition: request.transition };
   }
+  if (request.kind === "track-inspector") {
+    if (keys.length !== 2 || !identity(request.track)) {
+      throw new Error("NLE Studio Track Inspector requires one Track id.");
+    }
+    return { kind: request.kind, track: request.track };
+  }
+  if (request.kind === "audio-mix-inspector") {
+    if (keys.length !== 1) {
+      throw new Error("NLE Studio Audio Mix Inspector takes no extra fields.");
+    }
+    return { kind: request.kind };
+  }
   if (request.kind === "preview") {
     const { tier } = request;
     if (keys.some(key => key !== "kind" && key !== "tier")
@@ -129,7 +145,7 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
   }
   return { kind: request.kind as Exclude<NleStudioObservationRequest["kind"],
     "inspector" | "component-inputs" | "relation-sources" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
-    | "timeline-speed" | "composition-actions" | "transition-inspector"> };
+    | "timeline-speed" | "composition-actions" | "transition-inspector" | "track-inspector" | "audio-mix-inspector"> };
 }
 
 function record(value: unknown, subject: string): Readonly<Record<string, unknown>> {
@@ -153,6 +169,8 @@ const commandFields = {
   "inspector.curve": ["item", "section", "curve", "edit"],
   "inspector.wheel": ["item", "section", "edit"],
   "transition-inspector.edit": ["transition", "section", "field", "value"],
+  "track-inspector.edit": ["track", "process", "section", "field", "value"],
+  "audio-mix-inspector.edit": ["bus", "process", "section", "field", "value"],
   "spatial.edit": ["item", "edit"],
 } satisfies Record<NleEditingSurfaceCommand["kind"], readonly string[]>;
 
@@ -226,6 +244,61 @@ function operationRequest(value: unknown): NleStudioOperation {
       return !nonnegative || BigInt((entry as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) >= 0n;
     } catch { return false; }
   };
+  const positiveExact = (entry: unknown) =>
+    exact(entry, true) && BigInt((entry as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) > 0n;
+  const validAssets = (entry: unknown) => {
+    if (entry === undefined) return true;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    return Object.entries(entry).every(([slot, path]) => identity(slot) && identity(path));
+  };
+  const validAssetPatch = (entry: unknown) => {
+    if (entry === undefined) return true;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    return Object.entries(entry).every(([slot, path]) => identity(slot) && (path === null || identity(path)));
+  };
+  const validBusInputPatch = (entry: unknown) => {
+    if (entry === undefined) return true;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    return Object.entries(entry).every(([port, source]) => identity(port) && (source === null || identity(source)));
+  };
+  const validParamObject = (entry: unknown) =>
+    entry === undefined || (typeof entry === "object" && entry !== null && !Array.isArray(entry));
+  const validSendsField = (entry: unknown) => entry === undefined || entry === null || (Array.isArray(entry) && entry.every(item => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
+    const send = item as Readonly<Record<string, unknown>>;
+    return Object.keys(send).every(key => key === "to" || key === "gain")
+      && identity(send.to)
+      && (send.gain === undefined || (typeof send.gain === "number" && Number.isFinite(send.gain) && send.gain >= 0));
+  }));
+  const validCrop = (entry: unknown) => {
+    if (entry === undefined || entry === null) return true;
+    try { assertNlePictureCrop(entry); return true; } catch { return false; }
+  };
+  const optionalId = request.id === undefined || identity(request.id);
+  const validOfferingOverride = () =>
+    validParamObject(request.parameters)
+    && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+    && validAssets(request.assets);
+  const validControlTime = (entry: unknown) => {
+    if (entry === undefined) return true;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const candidate = entry as Readonly<Record<string, unknown>>;
+    if ("edge" in candidate) {
+      return Object.keys(candidate).length === 3
+        && (candidate.edge === "start" || candidate.edge === "end")
+        && positiveExact(candidate.duration) && positiveExact(candidate.controlDuration);
+    }
+    return Object.keys(candidate).every(key => key === "pieces" || key === "controlDuration")
+      && Array.isArray(candidate.pieces) && candidate.pieces.length > 0
+      && (candidate.controlDuration === undefined || positiveExact(candidate.controlDuration));
+  };
+  const validActiveRange = (entry: unknown) => {
+    if (entry === undefined) return true;
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const candidate = entry as Readonly<Record<string, unknown>>;
+    return Object.keys(candidate).length === 2 && exact(candidate.start, true) && exact(candidate.end, true);
+  };
+  const exactDuration = request.duration === undefined || positiveExact(request.duration);
   const currentFields = (...fields: readonly string[]) => Object.keys(request).every(key =>
     ["kind", "expectedProjectRevision", "composition", ...fields].includes(key));
   const items = Array.isArray(request.items) && request.items.every(identity) ? request.items : undefined;
@@ -235,12 +308,11 @@ function operationRequest(value: unknown): NleStudioOperation {
   const hasInsertTracks = Array.isArray(request.insertTracks) && request.insertTracks.length > 0 && request.insertTracks.every(identity);
   const insertion = request.insertTracks === undefined || (identity(request.track) && hasInsertTracks);
   const duration = request.durationFrames === undefined || integer(request.durationFrames, 1);
+  const durationPair = duration && exactDuration && !(request.durationFrames !== undefined && request.duration !== undefined);
   const offering = identity(request.package) && identity(request.offering);
   const before = request.before === undefined || identity(request.before);
   const process = identity(request.item) && identity(request.process) && (request.medium === "picture" || request.medium === "audio");
   const timedFields = ["at", "durationFrames", "track"];
-  const offeringPlacement = exact(request.at, true) && duration && offering
-    && (request.target === undefined || validDropDestination(request.target));
   let valid: boolean;
   switch (request.kind) {
     case "timeline.drop": {
@@ -324,40 +396,155 @@ function operationRequest(value: unknown): NleStudioOperation {
         && Array.isArray(request.media) && request.media.length > 0 && request.media.every(identity);
       break;
     case "media.materialize":
-      valid = currentFields("media", "layout", "insertTracks", ...timedFields) && placement && duration && insertion
+      valid = currentFields("id", "media", "layout", "insertTracks", ...timedFields) && optionalId && placement && duration && insertion
         && identity(request.media)
         && (request.layout === undefined || validPictureLayout(request.layout));
+      break;
+    case "media.replace":
+      valid = currentFields("item", "media", "fit", "sourceStart", "includeGroup")
+        && identity(request.item) && identity(request.media)
+        && (request.fit === undefined || ["trim", "stretch", "error"].includes(String(request.fit)))
+        && (request.sourceStart === undefined || ["zero", "preserve"].includes(String(request.sourceStart)))
+        && (request.includeGroup === undefined || typeof request.includeGroup === "boolean");
+      break;
+    case "attributes.paste": {
+      const allowedFields = ["layout", "crop", "opacity", "blendMode", "pictureProcesses", "audioProcesses", "retime"];
+      valid = currentFields("source", "targets", "fields", "processMode")
+        && identity(request.source)
+        && Array.isArray(request.targets) && request.targets.length > 0 && request.targets.every(identity)
+        && Array.isArray(request.fields) && request.fields.length > 0 && request.fields.every(f => allowedFields.includes(String(f)))
+        && (request.processMode === undefined || request.processMode === "replace" || request.processMode === "append");
+      break;
+    }
+    case "item.patch":
+      valid = currentFields("item", "name", "enabled", "layout", "crop", "opacity", "blendMode", "parameters", "assets")
+        && identity(request.item)
+        && (request.name === undefined || request.name === null || typeof request.name === "string")
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && (request.layout === undefined || validPictureLayout(request.layout))
+        && validCrop(request.crop)
+        && (request.opacity === undefined || request.opacity === null || (typeof request.opacity === "number" && Number.isFinite(request.opacity) && request.opacity >= 0 && request.opacity <= 1))
+        && (request.blendMode === undefined || request.blendMode === null || (nlePictureBlendModes as readonly string[]).includes(String(request.blendMode)))
+        && validParamObject(request.parameters)
+        && validAssetPatch(request.assets);
+      break;
+    case "timeline.rate-stretch":
+      valid = currentFields("item", "edge", "at", "includeGroup")
+        && identity(request.item)
+        && (request.edge === "start" || request.edge === "end")
+        && exact(request.at, true)
+        && (request.includeGroup === undefined || typeof request.includeGroup === "boolean");
+      break;
+    case "timeline.slide":
+      valid = currentFields("item", "delta") && identity(request.item) && exact(request.delta);
+      break;
+    case "track.create": {
+      const roles = ["picture", "audio", "text", "subtitle", "sticker", "shape", "component", "filter", "effect"];
+      valid = currentFields("id", "trackKind", "role", "name", "before", "audioBus", "gain")
+        && optionalId && before
+        && (request.trackKind === "picture" || request.trackKind === "audio")
+        && roles.includes(String(request.role))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+        && (request.audioBus === undefined || identity(request.audioBus))
+        && (request.gain === undefined || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0));
+      break;
+    }
+    case "track.update":
+      valid = currentFields("track", "name", "enabled", "gain", "audioBus", "sends")
+        && identity(request.track)
+        && (request.name === undefined || request.name === null || typeof request.name === "string")
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && (request.gain === undefined || request.gain === null || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+        && (request.audioBus === undefined || request.audioBus === null || identity(request.audioBus))
+        && validSendsField(request.sends);
+      break;
+    case "track.remove":
+      valid = currentFields("track") && identity(request.track);
+      break;
+    case "composition.create":
+      valid = currentFields("id", "name", "width", "height", "before")
+        && optionalId && before
+        && typeof request.name === "string" && request.name.trim().length > 0
+        && (request.width === undefined || integer(request.width, 2))
+        && (request.height === undefined || integer(request.height, 2));
+      break;
+    case "group.link":
+      valid = currentFields("id", "items") && optionalId && items !== undefined && items.length >= 2;
+      break;
+    case "group.unlink":
+      valid = currentFields("group", "items") && identity(request.group)
+        && (request.items === undefined || (items !== undefined && items.length > 0));
+      break;
+    case "parameter-record.create": {
+      const comp = request.component !== null && typeof request.component === "object" && !Array.isArray(request.component)
+        ? request.component as Record<string, unknown> : undefined;
+      valid = currentFields("id", "name", "target", "component", "group", "parameters")
+        && optionalId
+        && typeof request.name === "string" && request.name.trim().length > 0
+        && (request.target === undefined || request.target === "component" || request.target === "operator")
+        && comp !== undefined && Object.keys(comp).length === 2
+        && typeof comp.package === "string" && comp.package.length > 0
+        && typeof comp.symbol === "string" && comp.symbol.length > 0
+        && identity(request.group)
+        && request.parameters !== null && typeof request.parameters === "object" && !Array.isArray(request.parameters)
+        && Object.keys(request.parameters).length > 0;
+      break;
+    }
+    case "parameter-record.update":
+      valid = currentFields("record", "parameters", "merge")
+        && identity(request.record)
+        && request.parameters !== null && typeof request.parameters === "object" && !Array.isArray(request.parameters)
+        && Object.keys(request.parameters).length > 0
+        && (request.merge === undefined || typeof request.merge === "boolean");
+      break;
+    case "parameter-record.rename":
+      valid = currentFields("record", "name")
+        && identity(request.record)
+        && typeof request.name === "string" && request.name.trim().length > 0;
+      break;
+    case "parameter-record.remove":
+      valid = currentFields("record") && identity(request.record);
       break;
     case "media.freeze":
       valid = currentFields("item", "at", "durationFrames") && identity(request.item)
         && exact(request.at, true) && duration;
       break;
     case "component.materialize": {
-      const media = request.media === undefined ? {} : record(request.media, "Component Media seeds");
-      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
-      valid = currentFields("package", "offering", "media", "insertTracks", "at", "durationFrames", "target", "parameters", "name")
-        && offeringPlacement && overrideOk && Object.values(media).every(identity)
+      valid = currentFields("id", "package", "offering", "assets", "insertTracks", "at", "durationFrames", "duration", "layout", "target", "parameters", "parameterRefs", "replaceParameters", "name")
+        && optionalId && exact(request.at, true) && durationPair && offering
+        && (request.target === undefined || validDropDestination(request.target))
+        && validOfferingOverride()
+        && (request.layout === undefined || validPictureLayout(request.layout))
+        && (request.replaceParameters === undefined || typeof request.replaceParameters === "boolean")
+        && (request.parameterRefs === undefined || (Array.isArray(request.parameterRefs)
+          && request.parameterRefs.every(identity)
+          && new Set(request.parameterRefs).size === request.parameterRefs.length))
         && (request.insertTracks === undefined || (hasInsertTracks && request.target !== undefined
           && identity(record(request.target, "NLE Studio Component target").track)));
       break;
     }
     case "adjust.materialize": {
-      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
-      valid = currentFields("package", "offering", "at", "durationFrames", "target", "parameters", "name") && offeringPlacement && overrideOk;
+      valid = currentFields("id", "package", "offering", "at", "durationFrames", "duration", "controlTime", "target", "parameters", "name", "assets")
+        && optionalId && exact(request.at, true) && durationPair && offering
+        && (request.target === undefined || validDropDestination(request.target))
+        && validOfferingOverride() && validControlTime(request.controlTime);
       break;
     }
     case "process.materialize": {
-      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
-      valid = currentFields("package", "offering", "items", "before", "parameters", "name") && offering && overrideOk && before
+      valid = currentFields("id", "package", "offering", "items", "before", "parameters", "name", "assets", "controlTime", "activeRange")
+        && optionalId && offering && validOfferingOverride() && before
+        && validControlTime(request.controlTime) && validActiveRange(request.activeRange)
         && items !== undefined && items.length > 0 && new Set(items).size === items.length
         && (request.before === undefined || items.length === 1);
       break;
     }
     case "process.enable":
       valid = currentFields("item", "medium", "process", "enabled") && process && typeof request.enabled === "boolean";
+      break;
+    case "process.update":
+      valid = currentFields("item", "medium", "process", "enabled", "parameters", "assets") && process
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && validParamObject(request.parameters) && validAssetPatch(request.assets);
       break;
     case "process.move":
       valid = currentFields("item", "medium", "process", "before") && process && before;
@@ -371,24 +558,83 @@ function operationRequest(value: unknown): NleStudioOperation {
         : (request.edge === "start" || request.edge === "end")
           && currentFields("item", "medium", "process", "edge", "durationFrames") && duration);
       break;
+    case "track-process.materialize":
+      valid = currentFields("id", "package", "offering", "track", "before", "parameters", "name", "assets")
+        && optionalId && offering && validOfferingOverride() && identity(request.track) && before;
+      break;
+    case "track-process.enable":
+      valid = currentFields("track", "process", "enabled") && identity(request.track) && identity(request.process)
+        && typeof request.enabled === "boolean";
+      break;
+    case "track-process.update":
+      valid = currentFields("track", "process", "enabled", "parameters", "assets")
+        && identity(request.track) && identity(request.process)
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && validParamObject(request.parameters) && validAssetPatch(request.assets);
+      break;
+    case "track-process.move":
+      valid = currentFields("track", "process", "before") && identity(request.track) && identity(request.process) && before;
+      break;
+    case "track-process.remove":
+      valid = currentFields("track", "process") && identity(request.track) && identity(request.process);
+      break;
+    case "bus-process.materialize":
+      valid = currentFields("id", "package", "offering", "bus", "before", "parameters", "name", "assets")
+        && optionalId && offering && validOfferingOverride() && identity(request.bus) && before;
+      break;
+    case "bus-process.enable":
+      valid = currentFields("bus", "process", "enabled") && identity(request.bus) && identity(request.process)
+        && typeof request.enabled === "boolean";
+      break;
+    case "bus-process.update":
+      valid = currentFields("bus", "process", "enabled", "parameters", "assets", "busInputs")
+        && identity(request.bus) && identity(request.process)
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && validParamObject(request.parameters) && validAssetPatch(request.assets) && validBusInputPatch(request.busInputs);
+      break;
+    case "bus-process.move":
+      valid = currentFields("bus", "process", "before") && identity(request.bus) && identity(request.process) && before;
+      break;
+    case "bus-process.remove":
+      valid = currentFields("bus", "process") && identity(request.bus) && identity(request.process);
+      break;
+    case "bus-process.input":
+      valid = currentFields("bus", "process", "port", "source") && identity(request.bus) && identity(request.process)
+        && identity(request.port) && (request.source === null || identity(request.source));
+      break;
+    case "audio-bus.create":
+      valid = currentFields("id", "name", "output") && optionalId && typeof request.name === "string" && request.name.trim().length > 0
+        && (request.output === undefined || identity(request.output));
+      break;
+    case "audio-bus.update": {
+      valid = currentFields("bus", "name", "enabled", "gain", "output", "sends") && identity(request.bus)
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+        && (request.enabled === undefined || typeof request.enabled === "boolean")
+        && (request.gain === undefined || request.gain === null || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+        && (request.output === undefined || request.output === null || identity(request.output))
+        && validSendsField(request.sends);
+      break;
+    }
+    case "audio-bus.remove":
+      valid = currentFields("bus") && identity(request.bus);
+      break;
     case "transition.materialize": {
-      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
-      valid = duration && offering && overrideOk && (
-        currentFields("package", "offering", "items", "durationFrames", "parameters", "name") && items?.length === 2 && items[0] !== items[1]
-        || currentFields("package", "offering", "track", "at", "durationFrames", "parameters", "name") && identity(request.track) && placement
+      valid = durationPair && offering && validOfferingOverride() && (
+        currentFields("package", "offering", "items", "durationFrames", "duration", "parameters", "name", "assets") && items?.length === 2 && items[0] !== items[1]
+        || currentFields("package", "offering", "track", "at", "durationFrames", "duration", "parameters", "name", "assets") && identity(request.track) && placement
       );
       break;
     }
     case "transition.replace": {
-      const overrideOk = (request.parameters === undefined || (typeof request.parameters === "object" && request.parameters !== null && !Array.isArray(request.parameters)))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
-      valid = currentFields("package", "offering", "transition", "durationFrames", "parameters", "name") && offering && overrideOk && duration && identity(request.transition);
+      valid = currentFields("package", "offering", "transition", "durationFrames", "duration", "parameters", "name", "assets")
+        && offering && validOfferingOverride() && durationPair && identity(request.transition);
       break;
     }
+    case "transition.enable":
+      valid = currentFields("transition", "enabled") && identity(request.transition) && typeof request.enabled === "boolean";
+      break;
     case "transition.resize":
-      valid = currentFields("transition", "duration") && identity(request.transition) && exact(request.duration, true)
-        && BigInt((request.duration as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) > 0n;
+      valid = currentFields("transition", "duration") && identity(request.transition) && positiveExact(request.duration);
       break;
     case "transition.remove":
       valid = currentFields("transition") && identity(request.transition);
@@ -422,9 +668,6 @@ function operationRequest(value: unknown): NleStudioOperation {
     case "composition.return":
       valid = currentFields();
       break;
-    case "audio.detach":
-      valid = currentFields("item", "track") && track && identity(request.item);
-      break;
     case "component-media.bind":
       valid = currentFields("item", "slot", "media") && identity(request.item) && identity(request.slot) && identity(request.media);
       break;
@@ -436,6 +679,89 @@ function operationRequest(value: unknown): NleStudioOperation {
   }
   if (!valid) throw new Error(`NLE Studio ${request.kind} fields are invalid.`);
   return request as NleStudioOperation;
+}
+
+function applyRequest(value: unknown): NleStudioApplyRequest {
+  const body = record(value, "NLE apply request");
+  const allowed = ["composition", "expectedProjectRevision", "dryRun", "save", "operations"];
+  if (!Object.keys(body).every(key => allowed.includes(key))
+    || (body.composition !== undefined && !identity(body.composition))
+    || (body.expectedProjectRevision !== undefined && (typeof body.expectedProjectRevision !== "number"
+      || !Number.isSafeInteger(body.expectedProjectRevision) || body.expectedProjectRevision < 0))
+    || (body.dryRun !== undefined && typeof body.dryRun !== "boolean")
+    || (body.save !== undefined && typeof body.save !== "boolean")
+    || !Array.isArray(body.operations) || body.operations.length === 0) {
+    throw new Error("NLE apply request requires a non-empty operations array.");
+  }
+  const validated: NleStudioBatchStep[] = body.operations.map((entry, idx) => {
+    const step = record(entry, `NLE apply step ${idx}`);
+    if (step.kind === "project.transact") {
+      if (!Object.keys(step).every(key => key === "kind" || key === "commands") || !Array.isArray(step.commands)) {
+        throw new Error(`NLE apply step ${idx} (project.transact) requires a commands array.`);
+      }
+      return step as NleStudioBatchStep;
+    }
+    const comp = step.composition === undefined ? (body.composition ?? "__batch__") : step.composition;
+    operationRequest({ ...step, composition: comp, expectedProjectRevision: 0 });
+    return step as NleStudioBatchStep;
+  });
+  return {
+    ...(body.composition === undefined ? {} : { composition: body.composition as string }),
+    ...(body.expectedProjectRevision === undefined ? {} : { expectedProjectRevision: body.expectedProjectRevision as number }),
+    ...(body.dryRun === undefined ? {} : { dryRun: body.dryRun as boolean }),
+    ...(body.save === undefined ? {} : { save: body.save as boolean }),
+    operations: validated,
+  };
+}
+
+function undoRequest(value: unknown): NleStudioUndoRequest {
+  const body = record(value, "NLE undo/redo request");
+  if (!Object.keys(body).every(key => key === "steps" || key === "save")
+    || (body.steps !== undefined && (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1))
+    || (body.save !== undefined && typeof body.save !== "boolean")) {
+    throw new Error("NLE undo/redo request fields are invalid.");
+  }
+  return {
+    ...(body.steps === undefined ? {} : { steps: body.steps as number }),
+    ...(body.save === undefined ? {} : { save: body.save as boolean }),
+  };
+}
+
+function inspectRequest(value: unknown): NleStudioInspectRequest {
+  const body = record(value, "NLE inspect request");
+  const mode = body.mode ?? "overview";
+  const comp = body.composition;
+  if (comp !== undefined && !identity(comp)) throw new Error("NLE inspect composition is invalid.");
+  const compField = comp === undefined ? {} : { composition: comp as string };
+  if (mode === "overview" || mode === "mix" || mode === "catalog") {
+    if (!Object.keys(body).every(key => key === "mode" || key === "composition")) {
+      throw new Error(`NLE inspect mode "${mode}" has unexpected fields.`);
+    }
+    return { mode, ...compField };
+  }
+  if (mode === "item") {
+    if (!Object.keys(body).every(key => key === "mode" || key === "composition" || key === "item") || !identity(body.item)) {
+      throw new Error("NLE inspect item mode requires an item id.");
+    }
+    return { mode: "item", item: body.item as string, ...compField };
+  }
+  if (mode === "track") {
+    if (!Object.keys(body).every(key => key === "mode" || key === "composition" || key === "track") || !identity(body.track)) {
+      throw new Error("NLE inspect track mode requires a track id.");
+    }
+    return { mode: "track", track: body.track as string, ...compField };
+  }
+  if (mode === "at") {
+    if (!Object.keys(body).every(key => key === "mode" || key === "composition" || key === "at")) {
+      throw new Error("NLE inspect at mode requires a temporal position.");
+    }
+    assertExactTemporalValue(body.at as import("@hypit/temporal/algebra").ExactTemporalValue, "NLE inspect at");
+    if (BigInt((body.at as import("@hypit/temporal/algebra").ExactTemporalValue).ticks) < 0n) {
+      throw new Error("NLE inspect at position cannot be negative.");
+    }
+    return { mode: "at", at: body.at as import("@hypit/temporal/algebra").ExactTemporalValue, ...compField };
+  }
+  throw new Error(`Unknown NLE inspect mode "${String(mode)}".`);
 }
 
 function actionRequest(value: unknown): NleStudioActionRequest {
@@ -528,20 +854,48 @@ function actionRequest(value: unknown): NleStudioActionRequest {
   }
   if (!integer(request.expectedProjectRevision)) throw new Error("NLE Studio Action requires a Project revision.");
   if (request.kind !== "delivery") throw new Error("NLE Studio Action kind is invalid.");
-  const profile = record(request.profile, "NLE Studio delivery profile");
-  const picture = record(profile.picture, "NLE Studio delivery Picture profile");
-  const rate = record(picture.frameRate, "NLE Studio delivery frame rate");
-  const audio = profile.audio === undefined ? undefined : record(profile.audio, "NLE Studio delivery Audio profile");
-  if (!fields(request, "kind", "expectedProjectRevision", "destination", "profile", "renderer")
+  if (!fields(request, "kind", "expectedProjectRevision", "destination", "profile", "composition", "range", "renderer")
     || !identity(request.destination) || !renderer(request.renderer)
-    || !fields(profile, "picture", "audio") || !fields(picture, "width", "height", "frameRate", "background", "quality")
-    || !integer(picture.width, 2) || !integer(picture.height, 2)
-    || typeof picture.background !== "string" || !/^#[a-f0-9]{6}$/iu.test(picture.background)
-    || !["draft", "standard", "high"].includes(String(picture.quality))
-    || !fields(rate, "numerator", "denominator") || !integer(rate.numerator, 1) || !integer(rate.denominator, 1)
-    || (audio !== undefined && (!fields(audio, "sampleRate", "channels") || !integer(audio.sampleRate, 1)
-      || (audio.channels !== 1 && audio.channels !== 2)))) {
+    || (request.composition !== undefined && !identity(request.composition))) {
     throw new Error("NLE Studio delivery Action fields are invalid.");
+  }
+  if (request.range !== undefined) {
+    const range = record(request.range, "NLE Studio delivery range");
+    if (!fields(range, "start", "end")) throw new Error("NLE Studio delivery range fields are invalid.");
+    exact(range.start);
+    exact(range.end);
+  }
+  const profile = record(request.profile, "NLE Studio delivery profile");
+  const validAudioFormats = ["wav-16", "wav-24", "mp3", "aac", "flac"];
+  const validVideoFormats = ["mp4", "mov-prores4444", "webm-vp9"];
+  if ("picture" in profile) {
+    const picture = record(profile.picture, "NLE Studio delivery Picture profile");
+    const rate = record(picture.frameRate, "NLE Studio delivery frame rate");
+    const audio = profile.audio === undefined ? undefined : record(profile.audio, "NLE Studio delivery Audio profile");
+    if (!fields(profile, "picture", "audio")
+      || !fields(picture, "width", "height", "frameRate", "background", "quality", "alpha", "format")
+      || !integer(picture.width, 2) || !integer(picture.height, 2)
+      || typeof picture.background !== "string" || !/^#[a-f0-9]{6}$/iu.test(picture.background)
+      || !["draft", "standard", "high"].includes(String(picture.quality))
+      || (picture.alpha !== undefined && picture.alpha !== "opaque" && picture.alpha !== "straight")
+      || (picture.format !== undefined && !validVideoFormats.includes(String(picture.format)))
+      || !fields(rate, "numerator", "denominator") || !integer(rate.numerator, 1) || !integer(rate.denominator, 1)
+      || (audio !== undefined && (!fields(audio, "sampleRate", "channels") || !integer(audio.sampleRate, 1)
+        || (audio.channels !== 1 && audio.channels !== 2)))) {
+      throw new Error("NLE Studio delivery Action fields are invalid.");
+    }
+    return request as NleStudioActionRequest;
+  }
+  const audio = record(profile.audio, "NLE Studio delivery Audio profile");
+  const isStems = profile.stems === true;
+  if ((isStems ? !fields(profile, "stems", "audio", "buses") : !fields(profile, "audio"))
+    || !fields(audio, "sampleRate", "channels", "format", "bitrateKbps")
+    || !integer(audio.sampleRate, 1)
+    || (audio.channels !== 1 && audio.channels !== 2)
+    || !validAudioFormats.includes(String(audio.format))
+    || (audio.bitrateKbps !== undefined && (!integer(audio.bitrateKbps, 32) || (audio.bitrateKbps as number) > 512))
+    || (isStems && profile.buses !== undefined && (!Array.isArray(profile.buses) || !profile.buses.every(identity)))) {
+    throw new Error("NLE Studio audio delivery Action fields are invalid.");
   }
   return request as NleStudioActionRequest;
 }
@@ -824,6 +1178,27 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
       }
       if (request.method === "POST" && pathname === "/api/operate") {
         sendJson(response, 200, await studio.operate(operationRequest(await jsonBody(request))));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/apply") {
+        sendJson(response, 200, await studio.applyBatch(applyRequest(await jsonBody(request))));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/undo") {
+        const raw = await jsonBody(request).catch(() => ({}));
+        sendJson(response, 200, await studio.undoRedo("undo", undoRequest(raw)));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/redo") {
+        const raw = await jsonBody(request).catch(() => ({}));
+        sendJson(response, 200, await studio.undoRedo("redo", undoRequest(raw)));
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/inspect") {
+        const requestedLocale = url.searchParams.get("locale");
+        const locale = requestedLocale === null ? undefined : new Intl.Locale(requestedLocale).baseName;
+        const raw = await jsonBody(request).catch(() => ({}));
+        sendJson(response, 200, await studio.inspectDetailed(inspectRequest(raw), locale));
         return true;
       }
       if (pathname === "/api/feedback" && (request.method === "GET" || request.method === "POST")) {

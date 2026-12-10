@@ -3,6 +3,7 @@ import type { NleCompilationCache } from "../compilation-cache.js";
 import {
   assertHtmlCanvasVisual,
   assertHtmlContentVisual,
+  assertHtmlPictureAnimatedParams,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
@@ -16,6 +17,8 @@ import {
 } from "@hypit/picture-program";
 import {
   assertPackageSymbol,
+  compileNleAnimatedTrack,
+  type CompiledNleAnimatedTrack,
   type NleComponentItem, type NleProcess, type NlePictureReconstruction,
   type NleTransition, type PackageSymbol,
 } from "../../index.js";
@@ -24,7 +27,7 @@ import {
   type NleComponentPicture, type NleComponentPreparation, type NleComponentScene,
   type NlePictureMediaInput, type NlePictureProcessEffect, type NlePictureReconstructionContext,
   type NleProcessRenderContext, type NleRenderContribution, type NleTransitionRenderContext,
-  type ResolveNleMedia, type SelectedNleRenderContribution,
+  type ResolveNleAsset, type ResolveNleMedia, type SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
@@ -70,6 +73,7 @@ export function createNleRenderResolver(
   contributions: readonly SelectedNleRenderContribution[],
   componentDefinitions: NleComponentDefinitions,
   resolveMedia: ResolveNleMedia,
+  resolveAsset: ResolveNleAsset,
   resolveTextFont: ResolveNleTextFont,
   resolveLut: (path: string, ownerPackage?: string) => HtmlLut3d,
   files: ProjectFileReads,
@@ -104,11 +108,15 @@ export function createNleRenderResolver(
     if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
       throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
     }
+    if (effect.animatedParams !== undefined) {
+      assertHtmlPictureAnimatedParams(effect.animatedParams, "Picture RGB transfer animatedParams");
+    }
     return {
       rgbTransfer,
       ...(effect.controls === undefined ? {} : { controls: effect.controls }),
       ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
       ...(effect.data === undefined ? {} : { data: effect.data }),
+      ...(effect.animatedParams === undefined ? {} : { animatedParams: effect.animatedParams }),
     };
   };
   const assertMediaInputs = (inputs: Readonly<Record<string, NlePictureMediaInput>> | undefined, label: string): void => {
@@ -143,6 +151,7 @@ export function createNleRenderResolver(
     if ("canvas" in effect) {
       assertHtmlCanvasVisual(effect.canvas);
       assertMediaInputs(effect.mediaInputs, label);
+      if (effect.animatedParams !== undefined) assertHtmlPictureAnimatedParams(effect.animatedParams, `${label} animatedParams`);
       return effect;
     }
     if ("temporal" in effect) {
@@ -183,17 +192,32 @@ export function createNleRenderResolver(
   return {
     componentDefinitions,
     resolveMedia,
+    resolveAsset,
     resolveComponent(item: NleComponentItem, context: {
       readonly media: NleComponentPreparation["resources"]["media"];
+      readonly assets?: NleComponentPreparation["resources"]["assets"];
     }) {
       const cached = rendered.get(item.id);
       if (cached !== undefined) return cached;
       const implementation = component(item.component, `Item ${item.id}`);
+      const compiledAnimations = item.animations === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(item.animations)
+              .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => entry[1] !== undefined)
+              .map(([path, track]) => [path, compileNleAnimatedTrack(track, item.duration)]),
+          ) as Readonly<Record<string, CompiledNleAnimatedTrack>>;
       const inputs = {
         id: item.id, parameters: structuredClone(item.parameters),
+        ...(compiledAnimations === undefined || Object.keys(compiledAnimations).length === 0 ? {} : {
+          compiledAnimations,
+        }),
         ...(item.sourceSize === undefined ? {} : { sourceSize: structuredClone(item.sourceSize) }),
         ...(item.sourceDuration === undefined ? {} : { sourceDuration: structuredClone(item.sourceDuration) }),
-        resources: { media: structuredClone(context.media) },
+        resources: {
+          media: structuredClone(context.media),
+          ...(context.assets === undefined ? {} : { assets: structuredClone(context.assets) }),
+        },
       };
       const picture = evaluate(`component:${item.id}`, implementation.prepare, [item.component, inputs], () => implementation.prepare({
         ...inputs,
@@ -211,8 +235,11 @@ export function createNleRenderResolver(
           }),
         },
       }));
-      if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs")) {
+      if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs" && key !== "animatedParams")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
+      }
+      if (picture.animatedParams !== undefined) {
+        assertHtmlPictureAnimatedParams(picture.animatedParams, `NLE Item ${item.id} animatedParams`);
       }
       assertMediaInputs(picture.mediaInputs, `NLE Item ${item.id}`);
       if (isNleComponentScene(picture.visual)) {
@@ -241,14 +268,23 @@ export function createNleRenderResolver(
     resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
-        const effect = evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => {
+        const effect = evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [
+          process.operator,
+          process.parameters,
+          context.controlDuration,
+          context.resources,
+          ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
+        ], () => {
           const rendered = implementation.render(
             { id: process.id, parameters: structuredClone(process.parameters) },
             {
               parameters: structuredClone(context.parameters),
               controlDuration: structuredClone(context.controlDuration),
+              ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
+              ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
               resources: {
                 media: structuredClone(context.resources?.media ?? {}),
+                ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
                 ...(resolvePackageResource === undefined ? {} : {
                   resolvePackageResource: (path: string, mediaType?: string) =>
                     resolvePackageResource(process.operator.package, path, mediaType),
@@ -268,6 +304,9 @@ export function createNleRenderResolver(
           if ("canvas" in rendered) {
             assertHtmlCanvasVisual(rendered.canvas);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
+            if (rendered.animatedParams !== undefined) {
+              assertHtmlPictureAnimatedParams(rendered.animatedParams, `Process ${process.id} animatedParams`);
+            }
             return rendered;
           }
           if ("temporal" in rendered) {
@@ -286,12 +325,29 @@ export function createNleRenderResolver(
     },
     resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = audioProcess(process.operator, `Process ${process.id}`);
-      const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [process.operator, process.parameters, context.controlDuration, context.resources], () => implementation.render(
+      const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [
+        process.operator,
+        process.parameters,
+        context.controlDuration,
+        context.resources,
+        ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
+      ], () => implementation.render(
         { id: process.id, parameters: structuredClone(process.parameters) },
         {
           parameters: structuredClone(context.parameters),
           controlDuration: structuredClone(context.controlDuration),
-          ...(context.resources === undefined ? {} : { resources: structuredClone(context.resources) }),
+          ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
+          ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
+            resources: {
+              media: structuredClone(context.resources?.media ?? {}),
+              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
+              ...(resolvePackageResource === undefined ? {} : {
+                resolvePackageResource: (path: string, mediaType?: string) =>
+                  resolvePackageResource(process.operator.package, path, mediaType),
+              }),
+            },
+          }),
         },
       ));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
@@ -302,7 +358,20 @@ export function createNleRenderResolver(
     resolveTransition(value: NleTransition, context: NleTransitionRenderContext) {
       const implementation = transition(value.operator, `Transition ${value.id}`);
       return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
-        const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context));
+        const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
+          domain: structuredClone(context.domain),
+          ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
+            resources: {
+              media: structuredClone(context.resources?.media ?? {}),
+              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
+              ...(resolvePackageResource === undefined ? {} : {
+                resolvePackageResource: (path: string, mediaType?: string) =>
+                  resolvePackageResource(value.operator.package, path, mediaType),
+              }),
+            },
+          }),
+        });
         if ("shader" in effect) {
           assertHtmlPictureShaderProgram(effect.shader);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
@@ -311,6 +380,9 @@ export function createNleRenderResolver(
         if ("canvas" in effect) {
           assertHtmlCanvasVisual(effect.canvas);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
+          if (effect.animatedParams !== undefined) {
+            assertHtmlPictureAnimatedParams(effect.animatedParams, `Transition ${value.id} animatedParams`);
+          }
           return effect;
         }
         throw new Error(`Transition ${value.id} must return a GPU shader or canvas effect.`);
@@ -319,7 +391,20 @@ export function createNleRenderResolver(
     resolveAudioTransition(value: NleTransition, context: NleTransitionRenderContext) {
       const implementation = audioTransition(value.operator, `Audio Transition ${value.id}`);
       const effect = evaluate(`audio-transition:${value.id}`, implementation.render, [value.operator, value.parameters, context],
-        () => implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, structuredClone(context)));
+        () => implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
+          domain: structuredClone(context.domain),
+          ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
+            resources: {
+              media: structuredClone(context.resources?.media ?? {}),
+              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
+              ...(resolvePackageResource === undefined ? {} : {
+                resolvePackageResource: (path: string, mediaType?: string) =>
+                  resolvePackageResource(value.operator.package, path, mediaType),
+              }),
+            },
+          }),
+        }));
       if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
         throw new Error(`NLE Audio Transition ${value.id} requires a filter expression.`);
       }

@@ -1,17 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import {
   createProject,
-  fetchLibraryTemplates,
   initializeProject,
-  materializeTemplate,
   patchProjectMeta,
   registerProject,
   removeProjectFromRegistry,
   shouldInterceptLinkClick,
   type ApplicationProjection,
   type ApplicationTheme,
-  type HomeLibraryTemplate,
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
@@ -19,7 +16,6 @@ import { curationItems } from "./curation.js";
 import { useI18n, type I18nContextValue, type SupportedLocale } from "./shared/i18n.js";
 import { Notice } from "./shared/Notice.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
-import { resolveLibraryText } from "./nle/api.js";
 import { Topbar } from "./Topbar.js";
 
 export type HomePageProps = {
@@ -31,14 +27,12 @@ export type HomePageProps = {
 
 type DisplayCurationItem = {
   readonly id: string;
-  readonly libraryTemplateId?: string;
   readonly source: "official" | "community";
   readonly title: string;
   readonly description: string;
   readonly spec: string;
   readonly aspectRatio: string;
   readonly imageUrl: string;
-  readonly posterUrl?: string;
   readonly defaultMode: WorkspaceMode;
 };
 
@@ -180,40 +174,14 @@ export function HomePage(props: HomePageProps) {
 
   const [previewItemId, setPreviewItemId] = useState<string>();
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [libraryTemplates, setLibraryTemplates] = useState<readonly HomeLibraryTemplate[]>([]);
   const [cloneName, setCloneName] = useState("");
   const [cloneBusy, setCloneBusy] = useState(false);
   const [cloneError, setCloneError] = useState("");
 
   const [projectError, setProjectError] = useState<string>();
 
-  useEffect(() => {
-    let active = true;
-    void fetchLibraryTemplates().then((templates) => {
-      if (active) setLibraryTemplates(templates);
-    });
-    return () => { active = false; };
-  }, []);
-
   const allCuration = useMemo<readonly DisplayCurationItem[]>(() => {
-    const fallbackImage = curationItems[0]!.imageUrl;
-    const officialTemplates: DisplayCurationItem[] = libraryTemplates.map((tpl) => {
-      const resolvedTitle = resolveLibraryText(tpl.title, locale) || tpl.id;
-      const resolvedDesc = resolveLibraryText(tpl.description, locale) || t("home.curation.officialTemplateFallbackDesc");
-      return {
-        id: `library-template:${tpl.id}`,
-        libraryTemplateId: tpl.id,
-        source: "official",
-        title: resolvedTitle,
-        description: resolvedDesc,
-        spec: tpl.category ?? t("home.curation.templateSpecFallback"),
-        aspectRatio: "16 / 9",
-        imageUrl: tpl.posterUrl ?? fallbackImage,
-        ...(tpl.posterUrl === undefined ? {} : { posterUrl: tpl.posterUrl }),
-        defaultMode: "timeline",
-      };
-    });
-    const curated: DisplayCurationItem[] = curationItems.map((item) => ({
+    return curationItems.map((item) => ({
       id: item.id,
       source: item.source,
       title: t(item.titleKey),
@@ -223,8 +191,7 @@ export function HomePage(props: HomePageProps) {
       imageUrl: item.imageUrl,
       defaultMode: item.defaultMode,
     }));
-    return [...officialTemplates, ...curated];
-  }, [libraryTemplates, locale, t]);
+  }, [t]);
 
   const previewItem = useMemo(
     () => (previewItemId ? allCuration.find((item) => item.id === previewItemId) : undefined),
@@ -296,9 +263,7 @@ export function HomePage(props: HomePageProps) {
     setCloneError("");
     try {
       const targetMode = previewItem.defaultMode;
-      const projectId = previewItem.libraryTemplateId !== undefined
-        ? (await materializeTemplate({ templateId: previewItem.libraryTemplateId, name })).id
-        : (await createProject({ name })).id;
+      const projectId = (await createProject({ name })).id;
       setPreviewOpen(false);
       props.onRefresh();
       openProjectWorkspace(projectId, targetMode);

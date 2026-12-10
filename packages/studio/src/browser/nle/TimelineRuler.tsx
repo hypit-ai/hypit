@@ -1,5 +1,4 @@
 import { useMemo, type CSSProperties, type PointerEvent } from "react";
-import type { NleStudioRenderSegmentsProjection } from "@hypit/nle/session/protocol";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { timecode } from "./timecode.js";
 
@@ -14,7 +13,7 @@ function TimelineRulerFrame({ playheadClock, pixels }: {
   return <i className={`nle-ruler-frame${pixels >= 8 ? " visible" : ""}`} style={{ left: frame * pixels, width: pixels }}/>;
 }
 
-export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pixels, fps, playheadClock, renderSegments, onSeek }: {
+export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pixels, fps, playheadClock, onSeek }: {
   readonly viewportLeft: number;
   readonly width: number;
   readonly viewportWidth: number;
@@ -22,7 +21,6 @@ export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pi
   readonly pixels: number;
   readonly fps: number;
   readonly playheadClock: PlayheadClock;
-  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly onSeek: (event: PointerEvent<HTMLDivElement>) => void;
 }) {
   const { frameStep, ticks } = useMemo(() => {
@@ -47,25 +45,9 @@ export function TimelineRuler({ width, viewportLeft, viewportWidth, endFrame, pi
     return { frameStep: stepFrame, ticks: items };
   }, [viewportLeft, viewportWidth, endFrame, pixels, fps]);
 
-  const segmentBars = useMemo(() => {
-    if (renderSegments === undefined || renderSegments.segments.length === 0) return null;
-    const minLeft = viewportLeft - viewportWidth;
-    const maxRight = viewportLeft + 2 * viewportWidth;
-    const bars: React.ReactNode[] = [];
-    for (const seg of renderSegments.segments) {
-      if (seg.status === "light") continue;
-      const left = seg.startFrame * pixels;
-      const barWidth = Math.max(2, (seg.endFrameExclusive - seg.startFrame) * pixels);
-      if (left + barWidth < minLeft || left > maxRight) continue;
-      bars.push(<b key={seg.index} className="nle-ruler-segment" data-segment-status={seg.status} style={{ left, width: barWidth }}/>);
-    }
-    return bars.length > 0 ? <div className="nle-ruler-segments" aria-hidden="true">{bars}</div> : null;
-  }, [renderSegments, pixels, viewportLeft, viewportWidth]);
-
   return <div className="nle-ruler">
     <div className="nle-ruler-label"/>
     <div className={`nle-ruler-scale${frameStep === 1 ? " single-frame" : ""}`} style={{ width }} onPointerDown={onSeek}>
-      {segmentBars}
       {ticks}
       <TimelineRulerFrame playheadClock={playheadClock} pixels={pixels}/>
     </div>

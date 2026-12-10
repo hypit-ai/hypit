@@ -1,6 +1,7 @@
+import type { NleAnimationMap } from "./animated.js";
 import { assertIdentity, assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import type { NleCommand, NleTransaction } from "./transaction.js";
-import type { NleComponentItem, NleOperatorAdjustItem, NleParameterGroup, NleParameterRecord, NleProcess, NleProject } from "./types.js";
+import type { NleComponentItem, NleOperatorAdjustItem, NleParameterGroup, NleParameterRecord, NleProcess, NleProject, NleTransition } from "./types.js";
 
 export type NleParameterSourceEdit =
   | { readonly kind: "select"; readonly record: string | null }
@@ -28,15 +29,21 @@ export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<strin
     for (const id of refs ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
   };
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) for (const item of track.items) {
-      if (item.kind === "adjust") { add(item.parameterRefs); continue; }
-      if (item.source === "component") add(item.parameterRefs);
-      for (const process of item.picture?.processes ?? []) add(process.parameterRefs);
-      for (const process of item.audio?.processes ?? []) add(process.parameterRefs);
+    for (const track of composition.tracks) {
+      if (track.kind === "audio") {
+        for (const process of track.processes ?? []) add(process.parameterRefs);
+      }
+      for (const item of track.items) {
+        if (item.kind === "adjust") { add(item.parameterRefs); continue; }
+        if (item.source === "component") add(item.parameterRefs);
+        for (const process of item.picture?.processes ?? []) add(process.parameterRefs);
+        for (const process of item.audio?.processes ?? []) add(process.parameterRefs);
+      }
     }
     for (const bus of composition.audioBuses ?? []) {
       for (const process of bus.processes ?? []) add(process.parameterRefs);
     }
+    for (const transition of composition.transitions) add(transition.parameterRefs);
   }
   return counts;
 }
@@ -88,8 +95,14 @@ export function assertNleParameterReferences(project: NleProject): void {
     index.set(record.id, record);
     names.add(name);
   }
-  const assertNoConflicts = (label: string, parameters: Readonly<Record<string, unknown>>, records: readonly NleParameterRecord[]) => {
+  const assertNoConflicts = (
+    label: string,
+    parameters: Readonly<Record<string, unknown>>,
+    records: readonly NleParameterRecord[],
+    animations?: NleAnimationMap,
+  ) => {
     const occupied = new Set(Object.keys(parameters));
+    const sharedKeys = new Set<string>();
     const groups = new Set<string>();
     for (const record of records) {
       assert(!groups.has(record.group), `${label} has multiple parameter sources for ${record.group}.`);
@@ -97,29 +110,52 @@ export function assertNleParameterReferences(project: NleProject): void {
       for (const key of Object.keys(record.parameters)) {
         assert(!occupied.has(key), `${label} has multiple parameter sources for ${key}.`);
         occupied.add(key);
+        sharedKeys.add(key);
+      }
+    }
+    if (animations !== undefined) {
+      for (const path of Object.keys(animations)) {
+        if (animations[path] === undefined) continue;
+        const topKey = path.split(".")[0]!;
+        assert(!sharedKeys.has(topKey),
+          `${label} cannot animate "${path}" because "${topKey}" is owned by a referenced parameter record.`);
       }
     }
   };
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) for (const item of track.items) {
-      if (item.kind === "adjust") {
-        if (item.parameterRefs !== undefined) assertNoConflicts(`NLE Adjust ${item.id}`, item.parameters, operatorRecords(index, item));
-        continue;
+    for (const track of composition.tracks) {
+      if (track.kind === "audio") {
+        for (const process of track.processes ?? []) {
+          if (process.parameterRefs !== undefined) {
+            assertNoConflicts(`NLE Track ${track.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+          }
+        }
       }
-      if (item.source === "component" && item.parameterRefs !== undefined) {
-        assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item));
-      }
-      for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
-        if (process.parameterRefs !== undefined) {
-          assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process));
+      for (const item of track.items) {
+        if (item.kind === "adjust") {
+          if (item.parameterRefs !== undefined) assertNoConflicts(`NLE Adjust ${item.id}`, item.parameters, operatorRecords(index, item), item.animations);
+          continue;
+        }
+        if (item.source === "component" && item.parameterRefs !== undefined) {
+          assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item), item.animations);
+        }
+        for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
+          if (process.parameterRefs !== undefined) {
+            assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+          }
         }
       }
     }
     for (const bus of composition.audioBuses ?? []) {
       for (const process of bus.processes ?? []) {
         if (process.parameterRefs !== undefined) {
-          assertNoConflicts(`NLE Audio Bus ${bus.id} Process ${process.id}`, process.parameters, operatorRecords(index, process));
+          assertNoConflicts(`NLE Audio Bus ${bus.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
         }
+      }
+    }
+    for (const transition of composition.transitions) {
+      if (transition.parameterRefs !== undefined) {
+        assertNoConflicts(`NLE Transition ${transition.id}`, transition.parameters, operatorRecords(index, transition), transition.animations);
       }
     }
   }
@@ -133,12 +169,17 @@ export function resolveNleComponentItem(project: NleProject, item: NleComponentI
   return { ...occurrence, parameters: { ...item.parameters, ...Object.fromEntries(shared) } };
 }
 
-/** Resolve shared operator parameter records for a Process or Adjust. */
-export function resolveNleProcess<T extends NleProcess | NleOperatorAdjustItem>(project: NleProject, process: T): T {
+/** Resolve shared operator parameter records for a Process, Adjust, or Transition. */
+export function resolveNleProcess<T extends NleProcess | NleOperatorAdjustItem | NleTransition>(project: NleProject, process: T): T {
   if (process.parameterRefs === undefined) return process;
   const { parameterRefs: _refs, ...occurrence } = process;
   const shared = operatorRecords(recordIndex(project), process).flatMap(record => Object.entries(record.parameters));
   return { ...occurrence, parameters: { ...process.parameters, ...Object.fromEntries(shared) } } as T;
+}
+
+/** Resolve shared operator parameter records for a Transition. */
+export function resolveNleTransition(project: NleProject, transition: NleTransition): NleTransition {
+  return resolveNleProcess(project, transition);
 }
 
 function selectKeys(parameters: NleComponentItem["parameters"], keys: readonly string[]) {
@@ -158,7 +199,7 @@ function sameValue(left: unknown, right: unknown): boolean {
     && leftEntries.every(([key, value]) => Object.hasOwn(values, key) && sameValue(value, values[key]));
 }
 
-export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjustItem>(
+export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjustItem | NleTransition>(
   project: NleProject,
   process: T,
   parameters: T["parameters"],

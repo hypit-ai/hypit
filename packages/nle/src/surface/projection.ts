@@ -81,9 +81,11 @@ export function mergeNleTimelineItemObservations(
   return [...merged.values()];
 }
 
-/** Project tracks are ordered from bottom to top. The editor lists them from top to bottom. */
+/** Picture tracks are ordered bottom-to-top in the Project (top-to-bottom in the editor); Audio tracks sit below in authored order. */
 export function orderNleTimelineTracks(tracks: readonly NleTrack[]): readonly NleTrack[] {
-  return [...tracks].reverse();
+  const picture = tracks.filter(track => track.kind === "picture").reverse();
+  const audio = tracks.filter(track => track.kind === "audio");
+  return [...picture, ...audio];
 }
 
 /** Join the active Composition, session state and finite invocation-local observations. */
@@ -179,22 +181,31 @@ export function projectNleTimeline(
       layoutLinked: editing.layoutLinkedTracks?.has(track.id) === true,
       kind: track.kind,
       role: track.role,
-      pictureEnabled: track.pictureEnabled,
-      audioEnabled: track.audioEnabled,
+      enabled: track.enabled,
+      ...(track.kind === "audio" ? {
+        ...(track.audioBus === undefined ? {} : { audioBus: track.audioBus }),
+        ...(track.gain === undefined ? {} : { audioGain: track.gain }),
+        ...(track.sends?.length ? { audioSendCount: track.sends.length } : {}),
+        ...(track.processes?.length ? { audioProcessCount: track.processes.length } : {}),
+      } : {}),
       locked,
       items,
     };
   });
+  const trackByItem = new Map(composition.tracks.flatMap(track => track.items.map(item => [item.id, track] as const)));
   const itemById = new Map(composition.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
   return {
     composition: composition.id,
     editRate: structuredClone(project.editRate),
     groups: structuredClone(composition.groups),
+    audioBuses: structuredClone(composition.audioBuses ?? []),
     transitions: composition.transitions.map(value => {
       const cut = nleItemEnd(itemById.get(value.outgoing)!);
       const window = nleTransitionWindow(cut, value.duration);
       return {
         id: value.id,
+        medium: trackByItem.get(value.outgoing)!.kind,
+        enabled: value.enabled !== false,
         outgoing: value.outgoing,
         incoming: value.incoming,
         operator: structuredClone(value.operator),
@@ -205,8 +216,8 @@ export function projectNleTimeline(
       };
     }),
     transitionCuts: timelineTracks.flatMap(track => editing.lockedTracks.has(track.id) ? []
-      : nleDirectTransitionCuts(composition, track).map(({ at, outgoing, incoming }) => ({
-        frame: frames(at, project.editRate), track: track.id, outgoing, incoming,
+      : nleDirectTransitionCuts(composition, track).map(({ at, medium, outgoing, incoming }) => ({
+        medium, frame: frames(at, project.editRate), track: track.id, outgoing, incoming,
       }))),
     mattes: composition.mattes.map((value) => ({
       id: value.id,

@@ -139,9 +139,7 @@ export function editColorFine(operation: unknown, current: Readonly<Record<strin
     const { lut, ...rest } = grade;
     const path = edit.value.trim();
     if (path === "") {
-      const { lutAmount: _animated, ...animations } = rest.animations ?? {};
-      const { animations: _previous, ...base } = rest;
-      return checked(Object.keys(animations).length === 0 ? base : { ...base, animations });
+      return checked(rest);
     }
     return checked({ ...rest, lut: { path, amount: lut?.amount ?? 1 } });
   }

@@ -1,5 +1,12 @@
 import { resolveLocalizedLabel, type LocalizedLabel } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  nleAnimatedTrackType,
+  type CompiledNleAnimatedTrack,
+  type NleAnimatedTrack,
+  type NleAnimatedValue,
+  type NleAnimationMap,
+} from "../animated.js";
 import type {
   NleComponentMediaInput,
   NleInspectorAssetKind,
@@ -35,12 +42,14 @@ export type SdkNumberField = {
   readonly step?: number;
   readonly unit?: string;
   readonly slider?: boolean | NleInspectorSlider;
+  readonly animatable?: true;
 };
 
 export type SdkBooleanField = {
   readonly kind: "boolean";
   readonly label: LocalizedLabel;
   readonly default: boolean;
+  readonly animatable?: true;
 };
 
 export type SdkSelectOption<T extends string = string> = {
@@ -55,12 +64,14 @@ export type SdkSelectField<T extends string = string> = {
   readonly default: T;
   readonly options: readonly SdkSelectOption<T>[];
   readonly display?: "segments";
+  readonly animatable?: true;
 };
 
 export type SdkColorField = {
   readonly kind: "color";
   readonly label: LocalizedLabel;
   readonly default: string;
+  readonly animatable?: true;
 };
 
 export type SdkFontField = {
@@ -103,6 +114,7 @@ export type SdkVec2Field = {
   readonly max?: number;
   readonly step?: number;
   readonly unit?: string;
+  readonly animatable?: true;
 };
 
 export type SdkLeafField =
@@ -215,6 +227,7 @@ export const p = {
     readonly step?: number;
     readonly unit?: string;
     readonly slider?: boolean | NleInspectorSlider;
+    readonly animatable?: true;
   }): SdkNumberField {
     return {
       kind: "number",
@@ -225,16 +238,18 @@ export const p = {
       ...(options.step === undefined ? {} : { step: options.step }),
       ...(options.unit === undefined ? {} : { unit: options.unit }),
       ...(options.slider === undefined ? {} : { slider: options.slider }),
+      ...(options.animatable === true ? { animatable: true } : {}),
     };
   },
-  boolean(options: { readonly label: LocalizedLabel; readonly default: boolean }): SdkBooleanField {
-    return { kind: "boolean", label: options.label, default: options.default };
+  boolean(options: { readonly label: LocalizedLabel; readonly default: boolean; readonly animatable?: true }): SdkBooleanField {
+    return { kind: "boolean", label: options.label, default: options.default, ...(options.animatable === true ? { animatable: true } : {}) };
   },
   select<const T extends string>(options: {
     readonly label: LocalizedLabel;
     readonly default: T;
     readonly options: readonly SdkSelectOption<T>[];
     readonly display?: "segments";
+    readonly animatable?: true;
   }): SdkSelectField<T> {
     return {
       kind: "select",
@@ -242,10 +257,11 @@ export const p = {
       default: options.default,
       options: options.options,
       ...(options.display === undefined ? {} : { display: options.display }),
+      ...(options.animatable === true ? { animatable: true } : {}),
     };
   },
-  color(options: { readonly label: LocalizedLabel; readonly default: string }): SdkColorField {
-    return { kind: "color", label: options.label, default: options.default };
+  color(options: { readonly label: LocalizedLabel; readonly default: string; readonly animatable?: true }): SdkColorField {
+    return { kind: "color", label: options.label, default: options.default, ...(options.animatable === true ? { animatable: true } : {}) };
   },
   font(options: { readonly label: LocalizedLabel; readonly default?: readonly string[] }): SdkFontField {
     return { kind: "font", label: options.label, default: options.default ?? ["sans-serif"] };
@@ -295,6 +311,7 @@ export const p = {
     readonly max?: number;
     readonly step?: number;
     readonly unit?: string;
+    readonly animatable?: true;
   }): SdkVec2Field {
     return {
       kind: "vec2",
@@ -305,6 +322,7 @@ export const p = {
       ...(options.max === undefined ? {} : { max: options.max }),
       ...(options.step === undefined ? {} : { step: options.step }),
       ...(options.unit === undefined ? {} : { unit: options.unit }),
+      ...(options.animatable === true ? { animatable: true } : {}),
     };
   },
   group<Fields extends SdkSchemaShape>(options: {
@@ -482,6 +500,147 @@ export function readSchemaValues<S extends SdkSchemaShape>(
     }
   }
   return result as InferSchema<S>;
+}
+
+type ResolvedSchemaAnimTarget = {
+  readonly field: SdkNumberField | SdkVec2Field | SdkColorField | SdkBooleanField | SdkSelectField<string>;
+  readonly component?: 0 | 1;
+};
+
+function resolveSchemaAnimatableField(
+  schema: SdkSchemaShape,
+  values: Readonly<Record<string, unknown>>,
+  segments: readonly string[],
+): ResolvedSchemaAnimTarget | undefined {
+  if (segments.length === 0) return undefined;
+  const [head, ...rest] = segments;
+  const field = schema[head!];
+  if (field === undefined) return undefined;
+  if (field.kind === "group") {
+    const nested = values[head!];
+    return resolveSchemaAnimatableField(
+      field.fields,
+      nested !== null && typeof nested === "object" && !Array.isArray(nested) ? nested as Record<string, unknown> : {},
+      rest,
+    );
+  }
+  if (field.kind === "list") {
+    if (rest.length < 2) return undefined;
+    const [rowId, rowFieldKey, ...tail] = rest;
+    const rows = Array.isArray(values[head!]) ? values[head!] as readonly Record<string, unknown>[] : [];
+    const row = rows.find(entry => entry.id === rowId);
+    if (row === undefined) return undefined;
+    const itemField = field.item[rowFieldKey!];
+    if (itemField === undefined) return undefined;
+    if (itemField.kind === "variant") {
+      const rowVal = row[rowFieldKey!];
+      const activeKind = rowVal !== null && typeof rowVal === "object" && typeof (rowVal as { kind?: unknown }).kind === "string"
+        ? (rowVal as { kind: string }).kind
+        : itemField.default;
+      const branch = itemField.options[activeKind];
+      if (branch?.fields === undefined || tail.length === 0) return undefined;
+      return resolveSchemaAnimatableField(branch.fields, (rowVal as Record<string, unknown>) ?? {}, tail);
+    }
+    return resolveLeafTarget(itemField, tail);
+  }
+  if (field.kind === "variant") {
+    if (rest.length === 0) return undefined;
+    const val = values[head!];
+    const activeKind = val !== null && typeof val === "object" && typeof (val as { kind?: unknown }).kind === "string"
+      ? (val as { kind: string }).kind
+      : field.default;
+    const branch = field.options[activeKind];
+    if (branch?.fields === undefined) return undefined;
+    return resolveSchemaAnimatableField(branch.fields, (val as Record<string, unknown>) ?? {}, rest);
+  }
+  return resolveLeafTarget(field, rest);
+}
+
+function resolveLeafTarget(field: SdkLeafField, rest: readonly string[]): ResolvedSchemaAnimTarget | undefined {
+  if (field.kind === "vec2") {
+    if (rest.length === 0) return { field };
+    if (rest.length === 1 && (rest[0] === "0" || rest[0] === "1")) {
+      return { field, component: rest[0] === "0" ? 0 : 1 };
+    }
+    return undefined;
+  }
+  if (rest.length !== 0) return undefined;
+  if (field.kind === "number" || field.kind === "color" || field.kind === "boolean" || field.kind === "select") {
+    return { field };
+  }
+  return undefined;
+}
+
+/** Validate authored or pre-compiled SVML `<animate>` tracks against a package's declared SDK schema (Stage 2 validation). */
+export function validateSchemaAnimations<S extends SdkSchemaShape>(
+  schema: S,
+  resolvedProps: Readonly<Record<string, unknown>>,
+  animations: NleAnimationMap | Readonly<Record<string, CompiledNleAnimatedTrack>> | undefined,
+  label: string,
+): void {
+  if (animations === undefined) return;
+  for (const [path, track] of Object.entries(animations)) {
+    if (track === undefined) continue;
+    const target = resolveSchemaAnimatableField(schema, resolvedProps, path.split("."));
+    if (target === undefined) {
+      throw new Error(`${label} cannot animate unknown parameter "${path}".`);
+    }
+    const { field, component } = target;
+    if (field.animatable !== true) {
+      throw new Error(`${label} parameter "${path}" is not declared animatable.`);
+    }
+    const isCompiled = track.keyframes.length > 0 && "v" in track.keyframes[0]!;
+    const trackType = isCompiled
+      ? (track as CompiledNleAnimatedTrack).type
+      : nleAnimatedTrackType(track as NleAnimatedTrack);
+    const values: readonly NleAnimatedValue[] = isCompiled
+      ? (track as CompiledNleAnimatedTrack).keyframes.map(kf => kf.v)
+      : (track as NleAnimatedTrack).keyframes.map(kf => kf.value);
+    if (field.kind === "number" || (field.kind === "vec2" && component !== undefined)) {
+      if (trackType !== "number") {
+        throw new Error(`${label} animation "${path}" requires type="number".`);
+      }
+      for (const value of values as readonly number[]) {
+        if (field.min !== undefined && value < field.min) {
+          throw new Error(`${label} animation "${path}" value ${value} is below minimum ${field.min}.`);
+        }
+        if (field.max !== undefined && value > field.max) {
+          throw new Error(`${label} animation "${path}" value ${value} exceeds maximum ${field.max}.`);
+        }
+      }
+    } else if (field.kind === "vec2") {
+      if (trackType !== "vec2") {
+        throw new Error(`${label} animation "${path}" requires type="vec2".`);
+      }
+      for (const vec of values as readonly (readonly [number, number])[]) {
+        for (const coord of vec) {
+          if (field.min !== undefined && coord < field.min) {
+            throw new Error(`${label} animation "${path}" coordinate ${coord} is below minimum ${field.min}.`);
+          }
+          if (field.max !== undefined && coord > field.max) {
+            throw new Error(`${label} animation "${path}" coordinate ${coord} exceeds maximum ${field.max}.`);
+          }
+        }
+      }
+    } else if (field.kind === "color") {
+      if (trackType !== "color") {
+        throw new Error(`${label} animation "${path}" requires type="color".`);
+      }
+    } else if (field.kind === "boolean") {
+      if (trackType !== "boolean") {
+        throw new Error(`${label} animation "${path}" requires type="boolean".`);
+      }
+    } else if (field.kind === "select") {
+      if (trackType !== "string") {
+        throw new Error(`${label} animation "${path}" requires type="string".`);
+      }
+      for (const value of values as readonly string[]) {
+        if (!field.options.some(option => option.value === value)) {
+          throw new Error(`${label} animation "${path}" has unsupported option "${value}".`);
+        }
+      }
+    }
+  }
 }
 
 function applyTextReplacements(text: string, edit: NleInspectorTextEdit): string {

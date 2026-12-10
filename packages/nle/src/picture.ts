@@ -15,10 +15,12 @@ export function normalizeNleRotation(degrees: number): number {
   return angle === 0 ? 0 : angle < 0 ? (angle + 360) % 360 : angle;
 }
 
-export function normalizeNlePictureLayout({ rotationDegrees, mirrored, anchorX, anchorY, ...layout }: NlePictureLayout): NlePictureLayout {
+export function normalizeNlePictureLayout({ scaleX, scaleY, rotationDegrees, mirrored, anchorX, anchorY, ...layout }: NlePictureLayout): NlePictureLayout {
   const angle = normalizeNleRotation(rotationDegrees ?? 0);
   return {
     ...layout,
+    ...(scaleX === undefined || scaleX === 1 ? {} : { scaleX }),
+    ...(scaleY === undefined || scaleY === 1 ? {} : { scaleY }),
     ...(angle === 0 ? {} : { rotationDegrees: angle }),
     ...(mirrored === true ? { mirrored } : {}),
     ...(anchorX === undefined || anchorX === 0.5 ? {} : { anchorX }),
@@ -27,14 +29,16 @@ export function normalizeNlePictureLayout({ rotationDegrees, mirrored, anchorX, 
 }
 
 /** Item-local to parent Composition coordinates, in CSS and SVG matrix order. */
-export function nlePicturePlacement({ x, y, width, height, rotationDegrees = 0, mirrored = false, anchorX = 0.5, anchorY = 0.5 }:
-  NlePictureRect & Pick<NlePictureLayout, "rotationDegrees" | "mirrored" | "anchorX" | "anchorY">): readonly [number, number, number, number, number, number] {
+export function nlePicturePlacement({ x, y, width, height, scaleX = 1, scaleY = 1, rotationDegrees = 0, mirrored = false, anchorX = 0.5, anchorY = 0.5 }:
+  NlePictureRect & Pick<NlePictureLayout, "scaleX" | "scaleY" | "rotationDegrees" | "mirrored" | "anchorX" | "anchorY">): readonly [number, number, number, number, number, number] {
   const angle = normalizeNleRotation(rotationDegrees) * Math.PI / 180;
   const cos = Math.cos(angle), sin = Math.sin(angle);
-  const a = mirrored ? -cos : cos, b = mirrored ? -sin : sin;
+  const a = (mirrored ? -cos : cos) * scaleX;
+  const b = (mirrored ? -sin : sin) * scaleX;
+  const c = -sin * scaleY;
+  const d = cos * scaleY;
   const px = width * anchorX, py = height * anchorY;
-  return [a, b, -sin, cos, x + px * (1 - a) + py * sin,
-    y + py * (1 - cos) - px * b];
+  return [a, b, c, d, x + px - a * px - c * py, y + py - b * px - d * py];
 }
 
 function assertExtent(value: NlePictureExtent, label: string): void {

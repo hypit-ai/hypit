@@ -1,4 +1,6 @@
-import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { HardwareGate } from "./hardware-gate.js";
 import {
@@ -15,22 +17,32 @@ import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle, type L
 import { LocalWarmRenderWorker } from "./warm-worker.js";
 
 export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
+  /** Base host cache directory (`<cacheRoot>`) deriving render-segments, render-remux, and media-proxies roots. */
+  readonly cacheRoot?: string;
   /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
   readonly segmentCacheRoot?: string;
   readonly maxSegmentCacheBytes?: number;
   /** ApplicationHost-owned LRU cache directory for lossless container remuxes (e.g. `<cacheRoot>/render-remux`). */
   readonly remuxCacheRoot?: string;
+  /** ApplicationHost-owned cache directory for derived media preview proxies (e.g. `<cacheRoot>/media-proxies`). */
+  readonly mediaProxyCacheRoot?: string;
 };
 
 /**
  * Host-scoped audiovisual runtime coordinating hardware capability probing,
- * the single HardwareGate (Export > ForegroundBusy > Idle background), and shared media/render executors.
+ * the single HardwareGate (Export > ForegroundBusy > Idle background),
+ * host-level audiovisual caches, and shared media/render executors.
  */
 export class LocalRenderRuntime {
   readonly tools: LocalHtmlVideoTools;
   readonly gate = new HardwareGate();
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
+  readonly mediaProxyCacheRoot: string | undefined;
+  readonly mediaProxyExecutor: {
+    generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
+    close(): Promise<void>;
+  };
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #exportReleases: Array<() => void> = [];
@@ -38,23 +50,34 @@ export class LocalRenderRuntime {
 
   constructor(tools: LocalRenderRuntimeOptions = {}) {
     this.tools = { ...tools };
+    const baseCacheRoot = tools.cacheRoot?.trim() ? tools.cacheRoot.trim() : undefined;
+    const segmentCacheRoot = tools.segmentCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-segments"));
+    const remuxCacheRoot = tools.remuxCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-remux"));
+    this.mediaProxyCacheRoot = tools.mediaProxyCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
+    this.mediaProxyExecutor = {
+      generate: (generation) => this.generateMediaProxy(generation),
+      close: async () => {},
+    };
     const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
     this.#warmWorker = new LocalWarmRenderWorker({
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
-      ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
+      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       indexVideoFrames: sharedVideoIndexReader,
       onGpuObserved: info => { this.#observedGpu = info; },
     });
-    if (tools.segmentCacheRoot !== undefined && tools.segmentCacheRoot.trim().length > 0) {
+    if (segmentCacheRoot !== undefined) {
       this.#segmentStoreImpl = new LocalRenderSegmentStore({
-        directory: tools.segmentCacheRoot,
+        directory: segmentCacheRoot,
         gate: this.gate,
         warmWorker: this.#warmWorker,
         indexVideoFrames: sharedVideoIndexReader,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
-        ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
+        ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
         ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
         ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
         ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
@@ -65,7 +88,7 @@ export class LocalRenderRuntime {
     this.video = createLocalHtmlVideoExecutor({
       ...this.tools,
       warmWorker: this.#warmWorker,
-      ...(tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: tools.remuxCacheRoot }),
+      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       onExportStart: () => {
         this.#exportReleases.push(this.gate.beginExport());
       },
@@ -135,6 +158,19 @@ export class LocalRenderRuntime {
       ) => source.read(media, request, signal),
       close: () => source.close(),
     };
+  }
+
+  mediaProxyDirectory(projectId: string): string | undefined {
+    return this.mediaProxyCacheRoot === undefined ? undefined : join(this.mediaProxyCacheRoot, projectId);
+  }
+
+  async clearProjectCache(projectId: string): Promise<void> {
+    await Promise.all([
+      this.segmentStore?.clearScope(projectId).catch(() => undefined),
+      this.mediaProxyCacheRoot === undefined
+        ? Promise.resolve()
+        : rm(join(this.mediaProxyCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+    ]);
   }
 
   async close(): Promise<void> {

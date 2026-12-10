@@ -1,0 +1,902 @@
+{
+  "format": "hypit.global-library.v1",
+  "updatedAt": "2026-12-09T00:00:00Z",
+  "packages": {
+    "@hypit/text-fine": {
+      "version": "0.1.0",
+      "bundled": true
+    },
+    "@hypit/picture-elements": {
+      "version": "0.1.0",
+      "bundled": true
+    },
+    "@hypit/color-fine": {
+      "version": "0.1.0",
+      "bundled": true
+    },
+    "@hypit/motion-fine": {
+      "version": "0.1.0",
+      "bundled": true
+    },
+    "@hypit/audio-fine": {
+      "version": "0.1.0",
+      "bundled": true
+    }
+  },
+  "subcategories": {
+    "audio": [
+      {
+        "id": "tone",
+        "label": {
+          "en": "Level & EQ",
+          "zh-CN": "音量与均衡",
+          "zh-TW": "音量與等化",
+          "ja": "音量・EQ",
+          "ko": "볼륨 및 EQ"
+        }
+      },
+      {
+        "id": "dynamics",
+        "label": {
+          "en": "Dynamics & Mix",
+          "zh-CN": "动态与混音",
+          "zh-TW": "動態與混音",
+          "ja": "ダイナミクス・ミックス",
+          "ko": "다이내믹스 및 믹스"
+        }
+      },
+      {
+        "id": "space",
+        "label": {
+          "en": "Space & Clean",
+          "zh-CN": "空间与降噪",
+          "zh-TW": "空間與降噪",
+          "ja": "空間・ノイズ除去",
+          "ko": "공간 및 노이즈 제거"
+        }
+      }
+    ],
+    "text": [
+      {
+        "id": "basic",
+        "label": {
+          "en": "Basic",
+          "zh-CN": "基础",
+          "zh-TW": "基礎",
+          "ja": "基本",
+          "ko": "기본"
+        }
+      }
+    ],
+    "subtitle": [
+      {
+        "id": "basic",
+        "label": {
+          "en": "Basic",
+          "zh-CN": "基础",
+          "zh-TW": "基礎",
+          "ja": "基本",
+          "ko": "기본"
+        }
+      },
+      {
+        "id": "highlight",
+        "label": {
+          "en": "Highlight & Kinetic",
+          "zh-CN": "高亮与动效",
+          "zh-TW": "高亮與動效",
+          "ja": "ハイライト・動き",
+          "ko": "강조 및 모션"
+        }
+      }
+    ],
+    "sticker": [
+      {
+        "id": "brand",
+        "label": {
+          "en": "Brand",
+          "zh-CN": "品牌",
+          "zh-TW": "品牌",
+          "ja": "ブランド",
+          "ko": "브랜드"
+        }
+      }
+    ],
+    "shape": [
+      {
+        "id": "basic",
+        "label": {
+          "en": "Basic",
+          "zh-CN": "基础形状",
+          "zh-TW": "基礎形狀",
+          "ja": "基本図形",
+          "ko": "기본 도형"
+        }
+      }
+    ],
+    "component": [
+      {
+        "id": "infographic",
+        "label": {
+          "en": "Infographic",
+          "zh-CN": "信息图表",
+          "zh-TW": "資訊圖表",
+          "ja": "インフォグラフィック",
+          "ko": "인포그래픽"
+        }
+      }
+    ],
+    "filter": [
+      {
+        "id": "grading",
+        "label": {
+          "en": "Color Grading",
+          "zh-CN": "调色",
+          "zh-TW": "調色",
+          "ja": "カラー",
+          "ko": "색보정"
+        }
+      }
+    ],
+    "effect": [
+      {
+        "id": "blur",
+        "label": {
+          "en": "Blur",
+          "zh-CN": "模糊",
+          "zh-TW": "模糊",
+          "ja": "ぼかし",
+          "ko": "블러"
+        }
+      },
+      {
+        "id": "stylize",
+        "label": {
+          "en": "Stylize",
+          "zh-CN": "风格化",
+          "zh-TW": "風格化",
+          "ja": "スタイライズ",
+          "ko": "스타일화"
+        }
+      }
+    ],
+    "style": [
+      {
+        "id": "edge",
+        "label": {
+          "en": "Edges",
+          "zh-CN": "边缘",
+          "zh-TW": "邊緣",
+          "ja": "エッジ",
+          "ko": "테두리"
+        }
+      },
+      {
+        "id": "appearance",
+        "label": {
+          "en": "Appearance",
+          "zh-CN": "外观",
+          "zh-TW": "外觀",
+          "ja": "外観",
+          "ko": "외관"
+        }
+      }
+    ],
+    "animation": [
+      {
+        "id": "entrance",
+        "label": {
+          "en": "Entrance",
+          "zh-CN": "入场",
+          "zh-TW": "進場",
+          "ja": "イン",
+          "ko": "등장"
+        }
+      },
+      {
+        "id": "exit",
+        "label": {
+          "en": "Exit",
+          "zh-CN": "出场",
+          "zh-TW": "退場",
+          "ja": "アウト",
+          "ko": "퇴장"
+        }
+      }
+    ],
+    "transition": [
+      {
+        "id": "dissolve",
+        "label": {
+          "en": "Dissolve",
+          "zh-CN": "叠化",
+          "zh-TW": "溶變",
+          "ja": "ディゾルブ",
+          "ko": "디졸브"
+        }
+      },
+      {
+        "id": "wipe",
+        "label": {
+          "en": "Wipe",
+          "zh-CN": "擦除",
+          "zh-TW": "擦除",
+          "ja": "ワイプ",
+          "ko": "와이프"
+        }
+      },
+      {
+        "id": "crossfade",
+        "label": {
+          "en": "Audio Crossfade",
+          "zh-CN": "音频叠化",
+          "zh-TW": "音訊淡入淡出",
+          "ja": "クロスフェード",
+          "ko": "크로스페이드"
+        }
+      }
+    ]
+  },
+  "cards": [
+    {
+      "id": "text-basic",
+      "package": "@hypit/text-fine",
+      "offering": "text",
+      "kind": "component",
+      "category": "text",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Text",
+        "zh-CN": "默认文本",
+        "zh-TW": "預設文字",
+        "ja": "テキスト",
+        "ko": "텍스트"
+      },
+      "tags": ["text", "title", "typography", "文字", "标题"]
+    },
+    {
+      "id": "caption-basic",
+      "package": "@hypit/text-fine",
+      "offering": "caption",
+      "kind": "component",
+      "category": "subtitle",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Caption",
+        "zh-CN": "字幕",
+        "zh-TW": "字幕",
+        "ja": "字幕",
+        "ko": "자막"
+      },
+      "tags": ["caption", "subtitle", "lyrics", "字幕"]
+    },
+    {
+      "id": "caption-outline",
+      "package": "@hypit/text-fine",
+      "offering": "caption-outline",
+      "kind": "component",
+      "category": "subtitle",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Clean Outline",
+        "zh-CN": "干净描边字幕",
+        "zh-TW": "乾淨描邊字幕",
+        "ja": "アウトライン字幕",
+        "ko": "깔끔한 외곽선 자막"
+      },
+      "tags": ["caption", "subtitle", "outline", "stroke", "字幕", "描边"]
+    },
+    {
+      "id": "caption-pill",
+      "package": "@hypit/text-fine",
+      "offering": "caption-pill",
+      "kind": "component",
+      "category": "subtitle",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Dark Pill",
+        "zh-CN": "暗底胶囊字幕",
+        "zh-TW": "暗底膠囊字幕",
+        "ja": "ダークピル字幕",
+        "ko": "다크 필 자막"
+      },
+      "tags": ["caption", "subtitle", "pill", "backdrop", "字幕", "底条", "胶囊"]
+    },
+    {
+      "id": "caption-pop",
+      "package": "@hypit/text-fine",
+      "offering": "caption-pop",
+      "kind": "component",
+      "category": "subtitle",
+      "subcategories": ["highlight"],
+      "title": {
+        "en": "Word Pop",
+        "zh-CN": "逐词弹跳高亮",
+        "zh-TW": "逐詞彈跳高亮",
+        "ja": "ワードポップ字幕",
+        "ko": "단어 팝 자막"
+      },
+      "tags": ["caption", "subtitle", "pop", "highlight", "shorts", "字幕", "高亮", "弹跳"]
+    },
+    {
+      "id": "caption-wipe",
+      "package": "@hypit/text-fine",
+      "offering": "caption-wipe",
+      "kind": "component",
+      "category": "subtitle",
+      "subcategories": ["highlight"],
+      "title": {
+        "en": "Karaoke Wipe",
+        "zh-CN": "卡拉OK扫色字幕",
+        "zh-TW": "卡拉OK掃色字幕",
+        "ja": "カラオケワイプ字幕",
+        "ko": "노래방 와이프 자막"
+      },
+      "tags": ["caption", "subtitle", "karaoke", "wipe", "lyrics", "字幕", "扫色", "卡拉OK"]
+    },
+    {
+      "id": "hypit-mark",
+      "package": "@hypit/picture-elements",
+      "offering": "hypit-mark",
+      "kind": "component",
+      "category": "sticker",
+      "subcategories": ["brand"],
+      "title": {
+        "en": "Hypit Mark",
+        "zh-CN": "Hypit 图形标",
+        "zh-TW": "Hypit 圖形標"
+      },
+      "tags": ["logo", "brand", "mark", "标志", "贴纸"]
+    },
+    {
+      "id": "hypit-lockup",
+      "package": "@hypit/picture-elements",
+      "offering": "hypit-lockup",
+      "kind": "component",
+      "category": "sticker",
+      "subcategories": ["brand"],
+      "title": {
+        "en": "Hypit Logo",
+        "zh-CN": "Hypit 完整标志",
+        "zh-TW": "Hypit 完整標誌"
+      },
+      "tags": ["logo", "brand", "lockup", "标志", "贴纸"]
+    },
+    {
+      "id": "shape-rectangle",
+      "package": "@hypit/picture-elements",
+      "offering": "rectangle",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Rectangle",
+        "zh-CN": "矩形",
+        "zh-TW": "矩形",
+        "ja": "長方形",
+        "ko": "사각형"
+      },
+      "tags": ["shape", "rect", "box", "矩形", "方框"]
+    },
+    {
+      "id": "shape-circle",
+      "package": "@hypit/picture-elements",
+      "offering": "circle",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Circle",
+        "zh-CN": "圆形",
+        "zh-TW": "圓形",
+        "ja": "円",
+        "ko": "원"
+      },
+      "tags": ["shape", "circle", "ellipse", "圆形"]
+    },
+    {
+      "id": "shape-triangle",
+      "package": "@hypit/picture-elements",
+      "offering": "triangle",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Triangle",
+        "zh-CN": "三角形",
+        "zh-TW": "三角形",
+        "ja": "三角形",
+        "ko": "삼각형"
+      },
+      "tags": ["shape", "triangle", "polygon", "三角形"]
+    },
+    {
+      "id": "shape-star",
+      "package": "@hypit/picture-elements",
+      "offering": "star",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Star",
+        "zh-CN": "星形",
+        "zh-TW": "星形",
+        "ja": "星",
+        "ko": "별"
+      },
+      "tags": ["shape", "star", "星形", "五角星"]
+    },
+    {
+      "id": "shape-capsule",
+      "package": "@hypit/picture-elements",
+      "offering": "capsule",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Capsule",
+        "zh-CN": "胶囊",
+        "zh-TW": "膠囊",
+        "ja": "カプセル",
+        "ko": "캡슐"
+      },
+      "tags": ["shape", "pill", "capsule", "badge", "胶囊"]
+    },
+    {
+      "id": "color-grade",
+      "package": "@hypit/color-fine",
+      "offering": "grade",
+      "kind": "adjust",
+      "category": "filter",
+      "subcategories": ["grading"],
+      "title": {
+        "en": "Color Grading",
+        "zh-CN": "专业调色",
+        "zh-TW": "專業調色",
+        "ja": "カラーグレーディング",
+        "ko": "색상 그레이딩"
+      },
+      "tags": ["color", "grade", "lut", "hsl", "curves", "wheels", "调色", "滤镜"]
+    },
+    {
+      "id": "style-rounding",
+      "package": "@hypit/motion-fine",
+      "offering": "rounding",
+      "kind": "process",
+      "medium": "picture",
+      "category": "style",
+      "subcategories": ["edge"],
+      "title": {
+        "en": "Rounded Corners",
+        "zh-CN": "圆角",
+        "zh-TW": "圓角",
+        "ja": "角丸",
+        "ko": "둥근 모서리"
+      },
+      "tags": ["corner", "radius", "round", "圆角"]
+    },
+    {
+      "id": "style-border",
+      "package": "@hypit/motion-fine",
+      "offering": "border",
+      "kind": "process",
+      "medium": "picture",
+      "category": "style",
+      "subcategories": ["edge"],
+      "title": {
+        "en": "Border",
+        "zh-CN": "描边边框",
+        "zh-TW": "邊框",
+        "ja": "ボーダー",
+        "ko": "테두리"
+      },
+      "tags": ["border", "stroke", "outline", "描边", "边框"]
+    },
+    {
+      "id": "style-shadow",
+      "package": "@hypit/motion-fine",
+      "offering": "shadow",
+      "kind": "process",
+      "medium": "picture",
+      "category": "style",
+      "subcategories": ["appearance"],
+      "title": {
+        "en": "Drop Shadow",
+        "zh-CN": "投影",
+        "zh-TW": "陰影",
+        "ja": "ドロップシャドウ",
+        "ko": "그림자"
+      },
+      "tags": ["shadow", "drop-shadow", "投影", "阴影"]
+    },
+    {
+      "id": "anim-wipe-in",
+      "package": "@hypit/motion-fine",
+      "offering": "wipe-in",
+      "kind": "process",
+      "medium": "picture",
+      "category": "animation",
+      "subcategories": ["entrance"],
+      "title": {
+        "en": "Wipe in",
+        "zh-CN": "擦除进入",
+        "zh-TW": "擦除進入",
+        "ja": "ワイプイン",
+        "ko": "와이프 인"
+      },
+      "tags": ["wipe", "reveal", "mask", "in", "擦除"]
+    },
+    {
+      "id": "anim-perspective-flight",
+      "package": "@hypit/motion-fine",
+      "offering": "perspective-flight",
+      "kind": "process",
+      "medium": "picture",
+      "category": "animation",
+      "subcategories": ["entrance"],
+      "title": {
+        "en": "Perspective Fly-In",
+        "zh-CN": "透视飞入",
+        "zh-TW": "透視飛入",
+        "ja": "パースフライイン",
+        "ko": "원근 플라이인"
+      },
+      "tags": ["3d", "perspective", "fly", "透视", "飞入"]
+    },
+    {
+      "id": "anim-wipe-out",
+      "package": "@hypit/motion-fine",
+      "offering": "wipe-out",
+      "kind": "process",
+      "medium": "picture",
+      "category": "animation",
+      "subcategories": ["exit"],
+      "title": {
+        "en": "Wipe out",
+        "zh-CN": "擦除退出",
+        "zh-TW": "擦除退出",
+        "ja": "ワイプアウト",
+        "ko": "와이프 아웃"
+      },
+      "tags": ["wipe", "mask", "out", "擦除"]
+    },
+    {
+      "id": "fx-blur",
+      "package": "@hypit/motion-fine",
+      "offering": "blur",
+      "kind": "adjust",
+      "category": "effect",
+      "subcategories": ["blur"],
+      "title": {
+        "en": "Gaussian Blur",
+        "zh-CN": "高斯模糊",
+        "zh-TW": "高斯模糊",
+        "ja": "ガウスぼかし",
+        "ko": "가우시안 블러"
+      },
+      "tags": ["blur", "gaussian", "defocus", "模糊"]
+    },
+    {
+      "id": "fx-chromatic",
+      "package": "@hypit/motion-fine",
+      "offering": "chromatic",
+      "kind": "adjust",
+      "category": "effect",
+      "subcategories": ["stylize"],
+      "title": {
+        "en": "Chromatic Aberration",
+        "zh-CN": "色差故障",
+        "zh-TW": "色差故障",
+        "ja": "色収差",
+        "ko": "색수차"
+      },
+      "tags": ["rgb", "glitch", "chromatic", "色差", "故障"]
+    },
+    {
+      "id": "fx-pixelate",
+      "package": "@hypit/motion-fine",
+      "offering": "pixelate",
+      "kind": "adjust",
+      "category": "effect",
+      "subcategories": ["stylize"],
+      "title": {
+        "en": "Pixelate",
+        "zh-CN": "像素马赛克",
+        "zh-TW": "像素馬賽克",
+        "ja": "モザイク",
+        "ko": "픽셀화"
+      },
+      "tags": ["mosaic", "pixel", "censor", "马赛克", "像素"]
+    },
+    {
+      "id": "tr-dissolve",
+      "package": "@hypit/motion-fine",
+      "offering": "dissolve",
+      "kind": "transition",
+      "medium": "picture",
+      "category": "transition",
+      "subcategories": ["dissolve"],
+      "title": {
+        "en": "Cross Dissolve",
+        "zh-CN": "交叉叠化",
+        "zh-TW": "交叉溶變",
+        "ja": "クロスディゾルブ",
+        "ko": "크로스 디졸브"
+      },
+      "tags": ["dissolve", "fade", "crossfade", "叠化", "转场"]
+    },
+    {
+      "id": "tr-wipe",
+      "package": "@hypit/motion-fine",
+      "offering": "wipe",
+      "kind": "transition",
+      "medium": "picture",
+      "category": "transition",
+      "subcategories": ["wipe"],
+      "title": {
+        "en": "Wipe",
+        "zh-CN": "划像擦除",
+        "zh-TW": "劃像擦除",
+        "ja": "ワイプ",
+        "ko": "와이프"
+      },
+      "tags": ["wipe", "slide", "擦除", "划像", "转场"]
+    },
+    {
+      "id": "tr-audio-crossfade",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-crossfade",
+      "kind": "transition",
+      "medium": "audio",
+      "category": "transition",
+      "subcategories": ["crossfade"],
+      "title": {
+        "en": "Audio Crossfade",
+        "zh-CN": "音频交叉淡化",
+        "zh-TW": "音訊交叉淡化"
+      },
+      "tags": ["audio", "crossfade", "fade", "音频转场", "交叉淡化"]
+    },
+    {
+      "id": "audio-gain",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-gain",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Gain",
+        "zh-CN": "增益",
+        "zh-TW": "增益"
+      },
+      "tags": ["audio", "volume", "gain", "db", "音量", "增益"]
+    },
+    {
+      "id": "audio-highpass",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-highpass",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Low Cut",
+        "zh-CN": "低切滤噪",
+        "zh-TW": "低切濾噪"
+      },
+      "tags": ["audio", "eq", "highpass", "low-cut", "低切", "降噪"]
+    },
+    {
+      "id": "audio-lowpass",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-lowpass",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Muffled",
+        "zh-CN": "闷声低通",
+        "zh-TW": "悶聲低通"
+      },
+      "tags": ["audio", "eq", "lowpass", "muffled", "低通", "闷声"]
+    },
+    {
+      "id": "audio-telephone",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-telephone",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Telephone",
+        "zh-CN": "电话音",
+        "zh-TW": "電話音"
+      },
+      "tags": ["audio", "eq", "bandpass", "radio", "telephone", "电话音", "对讲机"]
+    },
+    {
+      "id": "audio-eq-vocal",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-eq-vocal",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Vocal Clarity EQ",
+        "zh-CN": "人声清晰均衡",
+        "zh-TW": "人聲清晰等化"
+      },
+      "tags": ["audio", "eq", "vocal", "clarity", "voice", "均衡", "人声", "清晰"]
+    },
+    {
+      "id": "audio-eq-bgm-pocket",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-eq-bgm-pocket",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "BGM Vocal Pocket",
+        "zh-CN": "音乐人声让位",
+        "zh-TW": "音樂避讓人聲"
+      },
+      "tags": ["audio", "eq", "bgm", "music", "pocket", "均衡", "背景音乐", "让位"]
+    },
+    {
+      "id": "audio-eq-warm",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-eq-warm",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["tone"],
+      "title": {
+        "en": "Warm Podcast EQ",
+        "zh-CN": "温暖播客均衡",
+        "zh-TW": "溫暖播客等化"
+      },
+      "tags": ["audio", "eq", "podcast", "warm", "voice", "播客", "温暖", "均衡"]
+    },
+    {
+      "id": "audio-duck",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-duck",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Sidechain Duck",
+        "zh-CN": "侧链闪避",
+        "zh-TW": "側鏈閃避"
+      },
+      "tags": ["audio", "duck", "sidechain", "bus", "mix", "闪避", "旁链", "总线"]
+    },
+    {
+      "id": "audio-compressor-vocal",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-compressor-vocal",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Vocal Compressor",
+        "zh-CN": "口播动态压缩",
+        "zh-TW": "口播動態壓縮"
+      },
+      "tags": ["audio", "compressor", "dynamics", "vocal", "level", "压缩", "动态", "口播"]
+    },
+    {
+      "id": "audio-compressor-glue",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-compressor-glue",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Bus Glue Compressor",
+        "zh-CN": "总线粘合压缩",
+        "zh-TW": "匯流排黏合壓縮"
+      },
+      "tags": ["audio", "compressor", "glue", "bus", "mix", "压缩", "总线", "粘合"]
+    },
+    {
+      "id": "audio-limiter-master",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-limiter-master",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Master Limiter (-1 dB)",
+        "zh-CN": "母带防爆音限制",
+        "zh-TW": "母帶防爆音限制"
+      },
+      "tags": ["audio", "limiter", "master", "ceiling", "peak", "限制器", "母带", "防爆音"]
+    },
+    {
+      "id": "audio-loudness-web",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-loudness-web",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Web Loudness (-14 LUFS)",
+        "zh-CN": "网络成片响度 (-14 LUFS)",
+        "zh-TW": "網路成片響度 (-14 LUFS)"
+      },
+      "tags": ["audio", "loudness", "lufs", "normalize", "youtube", "响度", "标准化"]
+    },
+    {
+      "id": "audio-reverb-room",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-reverb-room",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["space"],
+      "title": {
+        "en": "Room Reverb",
+        "zh-CN": "房间混响",
+        "zh-TW": "房間殘響"
+      },
+      "tags": ["audio", "reverb", "room", "space", "echo", "混响", "空间", "房间"]
+    },
+    {
+      "id": "audio-reverb-aux",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-reverb-aux",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["space"],
+      "title": {
+        "en": "Aux Reverb (100% Wet)",
+        "zh-CN": "辅助混响 (100% 湿声)",
+        "zh-TW": "輔助殘響 (100% 濕聲)"
+      },
+      "tags": ["audio", "reverb", "aux", "send", "bus", "wet", "混响", "辅助", "总线"]
+    },
+    {
+      "id": "audio-denoise-voice",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-denoise-voice",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["space"],
+      "title": {
+        "en": "Voice Denoise",
+        "zh-CN": "人声降噪",
+        "zh-TW": "人聲降噪"
+      },
+      "tags": ["audio", "denoise", "clean", "noise", "voice", "降噪", "底噪", "人声"]
+    },
+    {
+      "id": "audio-denoise-gate",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-denoise-gate",
+      "kind": "process",
+      "medium": "audio",
+      "category": "audio",
+      "subcategories": ["space"],
+      "title": {
+        "en": "Noise Gate",
+        "zh-CN": "底噪门限",
+        "zh-TW": "底噪門限"
+      },
+      "tags": ["audio", "gate", "denoise", "noise", "clean", "噪声门", "底噪", "降噪"]
+    }
+  ],
+  "assets": []
+}

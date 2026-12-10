@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { existsSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   workspaceRoute,
@@ -9,7 +8,6 @@ import {
   type ApplicationProjection,
   type SurfaceContextObservation,
 } from "@hypit/application";
-import { packProjectTemplateZip } from "@hypit/application/node";
 import { ExecutionHostError, NodeExecutionHostClient } from "@hypit/execution/node";
 import { defaultProjectWorkspaceMode, exitStatus, hypitError, type ProjectWorkspaceMode } from "@hypit/project";
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
@@ -22,6 +20,7 @@ import { authCommand, executionCommand } from "./cli/execution.js";
 import { CliUsageError, type CliResult } from "./cli/io.js";
 import { libraryCommand } from "./cli/library.js";
 import { nleCommand, projectRoot } from "./cli/nle.js";
+import { formatNleApplySchema } from "./cli/nle-schema.js";
 import { openBrowser } from "./cli/terminal.js";
 
 const usage = `Usage: hypit <command> [options]
@@ -31,12 +30,11 @@ const usage = `Usage: hypit <command> [options]
   inbox [list|claim|dismiss] [<handoff-id>] [--project <directory>] [--all]
   host start|status|stop [--port <port>] [--force]
   project list
-  project create <name> [--dir <parent>] [--root <directory>] [--template <id|url|file.zip>]
+  project create <name> [--dir <parent>] [--root <directory>]
   project init [directory] [--name <name>]
   project inspect [directory]
-  project pack [directory] --to <template.zip>
-  library list [--kind all|components|assets|templates] [--refresh]
-  library install <package[@version]> [--version <ver>] [--asset] [--global] [--project <directory>]
+  library list [--kind all|components|assets] [--refresh]
+  library install <package[@version]> [--version <ver>] [--asset|--card] [--global] [--project <directory>]
   asset list [--project <directory>] [--kind <kind>]
   asset inspect <asset-path> [--project <directory>]
   asset import <source-file> [--to <assets-path>] [--name <label>] [--link] [--project <directory>]
@@ -55,9 +53,13 @@ const usage = `Usage: hypit <command> [options]
   execution submit|run accept --invocation-id <uuid>; run also accepts --to <path> [--adopt] [--output <name>] [--resource <name>] [--name <label>] [--project <directory>]
   execution inspect|wait|cancel|publication <invocation>
   execution resource <invocation> --output <name> --resource <name> --to <file>
-  nle open|inspect|validate [file.svml] [--project <directory>] [--composition <id>]
-  nle frame [file.svml] --at <seconds|f:frame,...> --to <file.png|dir> [--width <px>] [--height <px>] [--background <#rrggbb>]
-  nle export [file.svml] --to <project-relative.mp4> [--profile <file>] [--renderer chromium]
+  nle open|validate [file.svml] [--project <directory>] [--composition <id>]
+  nle inspect [file.svml] [--composition <id>] [--item <id>|--track <id>|--mix|--at <sec|f:frame>|--catalog]
+  nle apply [file.svml] --input <ops.json|-> [--composition <id>] [--if-revision <rev>] [--dry-run] [--no-save]
+  nle apply --schema [filter]
+  nle undo|redo [file.svml] [--steps <n>] [--no-save]
+  nle frame [file.svml] --at <seconds|f:frame,...> --to <file.png|dir> [--width <px>] [--height <px>] [--background <#rrggbb>] [--alpha opaque|straight]
+  nle export [file.svml] --to <project-relative-path> [--composition <id>] [--in <sec|f:frame>] [--out <sec|f:frame>] [--format mp4|mov-prores4444|webm-vp9|wav-16|wav-24|mp3|aac|flac] [--alpha opaque|straight] [--quality draft|standard|high] [--stems] [--buses <id1,id2>] [--sample-rate <hz>] [--channels 1|2] [--bitrate <kbps>] [--profile <file>] [--renderer chromium]
   canvas create <file.canvas.json> --name <name>
   canvas open|inspect|catalog [file.canvas.json] [--project <directory>]
   canvas node|history [file.canvas.json] <node>
@@ -82,12 +84,11 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "open" ? { "no-open": { type: "boolean" }, mode: { type: "string" } } as const : {}),
     ...(group === "context" ? { project: { type: "string" }, surface: { type: "string" } } as const : {}),
     ...(group === "inbox" ? { project: { type: "string" }, all: { type: "boolean" }, "claimed-by": { type: "string" } } as const : {}),
-    ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" }, template: { type: "string" } } as const : {}),
+    ...(group === "project" && action === "create" ? { dir: { type: "string" }, root: { type: "string" } } as const : {}),
     ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
-    ...(group === "project" && action === "pack" ? { to: { type: "string" } } as const : {}),
     ...(group === "library" && action === "list" ? { kind: { type: "string" }, refresh: { type: "boolean" } } as const : {}),
     ...(group === "library" && action === "install" ? {
-      version: { type: "string" }, asset: { type: "boolean" }, global: { type: "boolean" }, project: { type: "string" },
+      version: { type: "string" }, asset: { type: "boolean" }, card: { type: "boolean" }, global: { type: "boolean" }, project: { type: "string" },
     } as const : {}),
     ...(action === "start" ? { port: { type: "string" } } as const : {}),
     ...(group === "host" && action === "stop" ? { force: { type: "boolean" } } as const : {}),
@@ -131,11 +132,29 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
-    ...(group === "nle" && ["validate", "frame"].includes(action) ? { composition: { type: "string" } } as const : {}),
-    ...(group === "nle" && action === "frame" ? {
-      at: { type: "string" }, to: { type: "string" }, width: { type: "string" }, height: { type: "string" }, background: { type: "string" },
+    ...(group === "nle" && ["inspect", "validate", "apply", "frame", "export"].includes(action) ? { composition: { type: "string" } } as const : {}),
+    ...(group === "nle" && action === "inspect" ? {
+      item: { type: "string" }, track: { type: "string" }, mix: { type: "boolean" },
+      at: { type: "string" }, catalog: { type: "boolean" },
     } as const : {}),
-    ...(group === "nle" && action === "export" ? { to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" } } as const : {}),
+    ...(group === "nle" && action === "apply" ? {
+      input: { type: "string" }, "if-revision": { type: "string" },
+      "dry-run": { type: "boolean" }, "no-save": { type: "boolean" }, schema: { type: "boolean" },
+    } as const : {}),
+    ...(group === "nle" && ["undo", "redo"].includes(action) ? {
+      steps: { type: "string" }, "no-save": { type: "boolean" },
+    } as const : {}),
+    ...(group === "nle" && action === "frame" ? {
+      at: { type: "string" }, to: { type: "string" }, width: { type: "string" }, height: { type: "string" },
+      background: { type: "string" }, alpha: { type: "string" },
+    } as const : {}),
+    ...(group === "nle" && action === "export" ? {
+      to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" },
+      in: { type: "string" }, out: { type: "string" }, format: { type: "string" }, alpha: { type: "string" },
+      quality: { type: "string" }, stems: { type: "boolean" }, buses: { type: "string" },
+      "sample-rate": { type: "string" }, channels: { type: "string" }, bitrate: { type: "string" },
+      width: { type: "string" }, height: { type: "string" }, background: { type: "string" },
+    } as const : {}),
   };
   return parseArgs({ args: raw, options, allowPositionals: true, strict: true });
 }
@@ -166,14 +185,14 @@ async function command(args: string[]): Promise<void> {
     context: ["context"],
     inbox: ["list", "claim", "dismiss"],
     host: ["start", "status", "stop"],
-    project: ["list", "create", "init", "inspect", "pack"],
+    project: ["list", "create", "init", "inspect"],
     library: ["list", "install"],
     asset: ["list", "inspect", "import"],
     component: ["list", "inspect", "check", "eject"],
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
-    nle: ["open", "inspect", "validate", "frame", "export"],
+    nle: ["open", "inspect", "validate", "apply", "undo", "redo", "frame", "export"],
     canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
@@ -212,20 +231,8 @@ async function command(args: string[]): Promise<void> {
     if (result.failed) process.exitCode = 1;
   }
 
-  if (group === "project" && action === "pack") {
-    const to = text("to");
-    if (to === undefined || to.trim().length === 0) {
-      throw new CliUsageError("project pack requires --to <template.zip>.");
-    }
-    const targetDir = subject === undefined ? await projectRoot(process.cwd()) : await projectRoot(resolve(subject));
-    const packed = await packProjectTemplateZip({
-      projectRoot: targetDir,
-      outputPath: resolve(to),
-    });
-    output({
-      value: packed,
-      text: `Packed ${packed.files} files (${packed.bytes} bytes)\n${packed.output}\nsha256: ${packed.sha256}`,
-    });
+  if (group === "nle" && action === "apply" && values.schema === true) {
+    output(formatNleApplySchema(subject));
     return;
   }
 
@@ -509,6 +516,20 @@ async function command(args: string[]): Promise<void> {
       const renderer = text("renderer");
       const composition = text("composition");
       const at = text("at");
+      const item = text("item");
+      const track = text("track");
+      const input = text("input");
+      const ifRevision = text("if-revision");
+      const steps = text("steps");
+      const inTime = text("in");
+      const outTime = text("out");
+      const format = text("format");
+      const alpha = text("alpha");
+      const quality = text("quality");
+      const buses = text("buses");
+      const sampleRate = text("sample-rate");
+      const channels = text("channels");
+      const bitrate = text("bitrate");
       const width = text("width");
       const height = text("height");
       const background = text("background");
@@ -519,6 +540,25 @@ async function command(args: string[]): Promise<void> {
         ...(renderer === undefined ? {} : { renderer }),
         ...(composition === undefined ? {} : { composition }),
         ...(at === undefined ? {} : { at }),
+        ...(item === undefined ? {} : { item }),
+        ...(track === undefined ? {} : { track }),
+        ...(values.mix === true ? { mix: true } : {}),
+        ...(values.catalog === true ? { catalog: true } : {}),
+        ...(input === undefined ? {} : { input }),
+        ...(ifRevision === undefined ? {} : { ifRevision }),
+        ...(values["dry-run"] === true ? { dryRun: true } : {}),
+        ...(values["no-save"] === true ? { noSave: true } : {}),
+        ...(steps === undefined ? {} : { steps }),
+        ...(inTime === undefined ? {} : { inTime }),
+        ...(outTime === undefined ? {} : { outTime }),
+        ...(format === undefined ? {} : { format }),
+        ...(alpha === undefined ? {} : { alpha }),
+        ...(quality === undefined ? {} : { quality }),
+        ...(values.stems === true ? { stems: true } : {}),
+        ...(buses === undefined ? {} : { buses }),
+        ...(sampleRate === undefined ? {} : { sampleRate }),
+        ...(channels === undefined ? {} : { channels }),
+        ...(bitrate === undefined ? {} : { bitrate }),
         ...(width === undefined ? {} : { width }),
         ...(height === undefined ? {} : { height }),
         ...(background === undefined ? {} : { background }),
@@ -570,6 +610,7 @@ async function command(args: string[]): Promise<void> {
         ...(version === undefined ? {} : { version }),
         refresh: values.refresh === true,
         asset: values.asset === true,
+        card: values.card === true,
         global: values.global === true,
       }, signal));
     } else if (group === "project") {
@@ -585,49 +626,6 @@ async function command(args: string[]): Promise<void> {
       if (action === "create") {
         const dir = text("dir");
         const explicitRoot = text("root");
-        const template = text("template");
-        if (template !== undefined && template.trim().length > 0) {
-          const trimmed = template.trim();
-          const isRemoteUrl = trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("file://");
-          const isLocalZip = !isRemoteUrl && (
-            trimmed.endsWith(".zip")
-            || trimmed.includes("/")
-            || trimmed.includes("\\")
-            || existsSync(resolve(trimmed))
-          );
-          const materialized = await host.request<{
-            readonly id: string;
-            readonly project: { readonly id: string; readonly name: string; readonly root: string };
-            readonly ensuredPackages: readonly string[];
-          }>("/api/application/templates/materialize", {
-            method: "POST",
-            body: {
-              name: subject!,
-              ...(dir === undefined ? {} : { parentDir: resolve(dir) }),
-              ...(explicitRoot === undefined ? {} : { root: resolve(explicitRoot) }),
-              ...(isRemoteUrl ? { archiveUrl: trimmed }
-                : isLocalZip ? { archiveUrl: resolve(trimmed) }
-                : { templateId: trimmed }),
-            },
-            signal,
-          });
-          const guidePath = join(materialized.project.root, "TEMPLATE.md");
-          const hasGuide = existsSync(guidePath);
-          const lines = [
-            `${materialized.project.id}  ${materialized.project.name}`,
-            materialized.project.root,
-            ...(materialized.ensuredPackages.length > 0 ? [`Installed: ${materialized.ensuredPackages.join(", ")}`] : []),
-            ...(hasGuide ? [`Guide: ${guidePath}`] : []),
-          ];
-          output({
-            value: {
-              ...materialized,
-              ...(hasGuide ? { templateGuide: guidePath } : {}),
-            },
-            text: lines.join("\n"),
-          });
-          return;
-        }
         const created = await host.request<{ readonly id: string; readonly name: string; readonly root: string }>(
           "/api/application/projects/create",
           {

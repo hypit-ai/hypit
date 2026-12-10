@@ -1,5 +1,5 @@
 import { assertProjectRelativePath } from "@hypit/project";
-import { assertNleAnimatedTrack, type NleAnimatedTrack } from "@hypit/nle";
+import { assertNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 
 const signed = { minimum: -1, maximum: 1 } as const;
 const unit = { minimum: 0, maximum: 1 } as const;
@@ -13,7 +13,7 @@ export const colorFineNumbers = {
 export type ColorFineNumber = keyof typeof colorFineNumbers;
 
 export const colorFineAnimatedProperties = [
-  "exposure", "contrast", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lutAmount",
+  "exposure", "contrast", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lut.amount",
 ] as const;
 export type ColorFineAnimatedProperty = typeof colorFineAnimatedProperties[number];
 
@@ -60,7 +60,6 @@ export type ColorFineParameters = Readonly<Partial<Record<ColorFineNumber, numbe
   readonly wheels?: Readonly<Partial<Record<ColorFineWheelName, ColorFineWheel>>> & { readonly amount?: number };
   readonly hsl?: readonly ColorFineHslRange[];
   readonly curves?: Readonly<Partial<Record<ColorFineCurveName, readonly ColorFineCurvePoint[]>>>;
-  readonly animations?: Readonly<Partial<Record<ColorFineAnimatedProperty, NleAnimatedTrack>>>;
 };
 
 const initialHslColors = ["#F04343", "#F58F34", "#EBC623", "#4ABE52", "#39C6C8", "#428CF1", "#905AE4", "#E044B2"] as const;
@@ -114,7 +113,7 @@ function assertCurve(value: unknown, name: ColorFineCurveName, label: string): v
 
 export function assertColorFineParameters(value: unknown, label = "Color Fine"): asserts value is ColorFineParameters {
   const numbers = Object.keys(colorFineNumbers);
-  record(value, [...numbers, "lut", "wheels", "hsl", "curves", "animations"], label);
+  record(value, [...numbers, "lut", "wheels", "hsl", "curves"], label);
   for (const field of numbers) {
     if (value[field] !== undefined) inRange(value[field], colorFineNumbers[field as ColorFineNumber], `${label}.${field}`);
   }
@@ -161,13 +160,26 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
       if (points !== undefined) assertCurve(points, name as ColorFineCurveName, `${label}.curves.${name}`);
     }
   }
-  if (value.animations !== undefined) {
-    record(value.animations, colorFineAnimatedProperties, `${label}.animations`);
-    for (const [property, track] of Object.entries(value.animations)) {
-      if (track === undefined) continue;
-      if (property === "lutAmount" && value.lut === undefined) fail(`${label}.animations.lutAmount requires a LUT.`);
-      const bounds = property === "lutAmount" ? unit : colorFineNumbers[property as ColorFineNumber];
-      assertNleAnimatedTrack(track, `${label}.animations.${property}`, { min: bounds.minimum, max: bounds.maximum });
+}
+
+export function assertColorFineAnimations(
+  animations: NleAnimationMap | undefined,
+  parameters: ColorFineParameters,
+  label = "Color Fine",
+): void {
+  if (animations === undefined) return;
+  for (const [property, track] of Object.entries(animations)) {
+    if (track === undefined) continue;
+    if (!(colorFineAnimatedProperties as readonly string[]).includes(property)) {
+      fail(`${label} cannot animate unknown parameter "${property}".`);
     }
+    if (property === "lut.amount" && parameters.lut === undefined) {
+      fail(`${label} animation "lut.amount" requires a LUT.`);
+    }
+    const bounds = property === "lut.amount" ? unit : colorFineNumbers[property as ColorFineNumber];
+    assertNleAnimatedTrack(track, `${label} animation "${property}"`, {
+      expectedType: "number",
+      bounds: { min: bounds.minimum, max: bounds.maximum },
+    });
   }
 }

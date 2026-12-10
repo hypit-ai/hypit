@@ -2,6 +2,7 @@ import type { NleSpatialEdit } from "../spatial-authoring.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
 import type { NleServiceSnapshot } from "../service.js";
 import type {
+  NleAudioMixInspectorScene,
   NleCanvasScene,
   NleInspectorColorWheelEdit,
   NleInspectorCurveEdit,
@@ -13,6 +14,7 @@ import type {
   NleTimelineItemCapabilities,
   NleTimelineItemObservation,
   NleTimelineScene,
+  NleTrackInspectorScene,
   NleTransitionInspectorScene,
 } from "./projection-types.js";
 
@@ -44,6 +46,8 @@ export type NleEditingSurfaceObservationRequest =
   | { readonly kind: "timeline"; readonly observations?: readonly NleTimelineItemObservation[] }
   | { readonly kind: "canvas"; readonly observations?: readonly NleTimelineItemObservation[] }
   | { readonly kind: "transition-inspector"; readonly transition: string }
+  | { readonly kind: "track-inspector"; readonly track: string }
+  | { readonly kind: "audio-mix-inspector" }
   | {
       readonly kind: "inspector";
       readonly item: string;
@@ -56,6 +60,8 @@ export type NleEditingSurfaceObservation =
   | { readonly kind: "timeline"; readonly value: NleTimelineScene }
   | { readonly kind: "canvas"; readonly value: NleCanvasScene }
   | { readonly kind: "transition-inspector"; readonly value: NleTransitionInspectorScene }
+  | { readonly kind: "track-inspector"; readonly value: NleTrackInspectorScene }
+  | { readonly kind: "audio-mix-inspector"; readonly value: NleAudioMixInspectorScene }
   | { readonly kind: "inspector"; readonly value: NleInspectorScene };
 
 type ProjectRevision = {
@@ -108,6 +114,22 @@ export type NleEditingSurfaceCommand =
       readonly section: string;
       readonly field: string;
       readonly value: NleInspectorValue;
+    })
+  | (ProjectRevision & {
+      readonly kind: "track-inspector.edit";
+      readonly track: string;
+      readonly process: string;
+      readonly section: string;
+      readonly field: string;
+      readonly value: NleInspectorEditValue;
+    })
+  | (ProjectRevision & {
+      readonly kind: "audio-mix-inspector.edit";
+      readonly bus: string;
+      readonly process: string;
+      readonly section: string;
+      readonly field: string;
+      readonly value: NleInspectorEditValue;
     })
   | (ProjectRevision & {
       readonly kind: "spatial.edit";

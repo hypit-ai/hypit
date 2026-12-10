@@ -1,4 +1,5 @@
 import type { ProjectPackageEnvironment } from "./package-environment.js";
+import type { ProjectManifest } from "./types.js";
 
 export type ProjectComponentSourceKind = "file" | "directory" | "declarative";
 
@@ -36,6 +37,7 @@ export interface ProjectComponentService {
   diagnostics(): readonly ProjectComponentDiagnostic[];
   localComponents(): readonly ProjectLocalComponentRecord[];
   packageDirectory(packageName: string): string | undefined;
+  updateManifest?(manifest: ProjectManifest): Promise<void>;
   refresh(): Promise<void>;
   subscribe(listener: ProjectComponentListener): () => void;
   close(): void;

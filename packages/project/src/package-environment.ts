@@ -72,7 +72,7 @@ function assertPackageModule(value: unknown): asserts value is HypitPackageModul
     assert(entry !== null && typeof entry === "object" && !Array.isArray(entry),
       `Hypit package ${module.package} catalog entry ${index} must be an object.`);
     const offering = entry as Readonly<Record<string, unknown>>;
-    assert(Object.keys(offering).every(field => ["id", "kind", "title", "titleMessage", "subcategory", "preview", "value"].includes(field))
+    assert(Object.keys(offering).every(field => ["id", "kind", "title", "titleMessage", "preview", "value"].includes(field))
       && ["id", "kind", "title", "value"].every((field) =>
       Object.hasOwn(offering, field)), `Hypit package ${module.package} catalog entry ${index} fields are invalid.`);
     assertProjectIdentity(offering.id, `Hypit package ${module.package} catalog entry ${index} id`);
@@ -80,7 +80,6 @@ function assertPackageModule(value: unknown): asserts value is HypitPackageModul
     assert(typeof offering.title === "string" && offering.title.trim().length > 0,
       `Hypit package ${module.package} catalog entry ${index} title must be non-empty text.`);
     if (offering.titleMessage !== undefined) assertProjectIdentity(offering.titleMessage, `Hypit package ${module.package} title message`);
-    if (offering.subcategory !== undefined) kind(offering.subcategory, `Hypit package ${module.package} subcategory`);
     if (offering.preview !== undefined) assertCatalogPreview(offering.preview, `Hypit package ${module.package}#${offering.id} preview`);
     assert(!offeringIds.has(offering.id), `Hypit package ${module.package} repeats catalog id ${offering.id}.`);
     offeringIds.add(offering.id);

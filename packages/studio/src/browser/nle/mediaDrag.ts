@@ -4,6 +4,7 @@ import { exactTemporalZero, identityTemporalMap } from "@hypit/temporal/algebra"
 import type { NleStudioDropDestination, NleStudioMediaEntry, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 
 export type TransitionCut = {
+  readonly medium: "picture" | "audio";
   readonly frame: number;
   readonly track: string;
   readonly outgoing: string;
@@ -20,6 +21,8 @@ export type MediaDrop = {
   readonly target?: NleStudioDropDestination;
   readonly position?: TimelinePlacementPosition;
   readonly item?: string;
+  readonly trackProcess?: string;
+  readonly busProcess?: string;
   readonly transitionCut?: TransitionCut;
 };
 
@@ -65,16 +68,19 @@ export function trackHasRoom(track: NleTimelineSceneTrack, start: number, durati
   return track.items.every(clip => start + duration <= clip.startFrame || start >= clip.startFrame + clip.durationFrames);
 }
 
-export function transitionCuts(scene: NleTimelineScene): TransitionCut[] {
+export function transitionCuts(scene: NleTimelineScene, medium?: "picture" | "audio"): TransitionCut[] {
   const editable = new Map(scene.tracks.filter(track => !track.locked)
     .flatMap(track => track.items.map(item => [item.id, item] as const)));
-  return [...scene.transitionCuts, ...scene.transitions.flatMap(transition => {
+  const openCuts = scene.transitionCuts.filter(cut => medium === undefined || cut.medium === medium);
+  const existing = scene.transitions.flatMap(transition => {
+    if (medium !== undefined && transition.medium !== medium) return [];
     const outgoing = editable.get(transition.outgoing);
     const incoming = editable.get(transition.incoming);
-    return !outgoing || !incoming ? [] : [{ frame: transition.startFrame, track: incoming.track,
+    return !outgoing || !incoming ? [] : [{ medium: transition.medium, frame: transition.startFrame, track: incoming.track,
       endFrame: transition.endFrame,
       outgoing: outgoing.id, incoming: incoming.id, transition: transition.id }];
-  })];
+  });
+  return [...openCuts, ...existing];
 }
 
 export function transitionCutAt(cuts: readonly TransitionCut[], at: number, track: string, radius: number) {

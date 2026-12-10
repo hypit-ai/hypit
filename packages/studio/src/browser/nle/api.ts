@@ -76,10 +76,11 @@ export function resolveLibraryText(
 
 export type StudioGlobalLibraryPackage = {
   readonly version: string;
+  readonly bundled?: boolean;
   readonly tarballUrl?: string;
   readonly sha256?: string;
+  readonly bytes?: number;
   readonly minEngineVersion?: string;
-  readonly bundled?: boolean;
   readonly resident: boolean;
 };
 
@@ -88,35 +89,49 @@ export type StudioGlobalLibrarySubcategory = {
   readonly label: StudioGlobalLibraryLocalizedText;
 };
 
+export type StudioGlobalLibraryCardOverrides = {
+  readonly name?: StudioGlobalLibraryLocalizedText;
+  readonly parameters?: Readonly<Record<string, unknown>>;
+  readonly duration?: import("@hypit/temporal/algebra").ExactTemporalValue;
+  readonly layout?: import("@hypit/nle").NlePictureLayout;
+  readonly controlTime?: import("@hypit/nle").NleProcessControlTime;
+  readonly activeRange?: import("@hypit/temporal/algebra").TemporalRange;
+  readonly assets?: Readonly<Record<string, string>>;
+};
+
 export type StudioGlobalLibraryCard = {
   readonly id: string;
   readonly package: string;
   readonly offering: string;
   readonly version: string;
   readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly medium?: "picture" | "audio";
   readonly category: string;
   readonly subcategories?: readonly string[];
-  readonly role?: string;
-  readonly medium?: "picture" | "audio";
-  readonly title?: StudioGlobalLibraryLocalizedText;
+  readonly title: StudioGlobalLibraryLocalizedText;
   readonly description?: StudioGlobalLibraryLocalizedText;
-  readonly posterUrl?: string;
-  readonly motionUrl?: string;
-  readonly parameters?: Readonly<Record<string, unknown>>;
-  readonly timing?: Readonly<Record<string, unknown>>;
+  readonly tags?: readonly string[];
+  readonly preview?: { readonly poster?: string; readonly motion?: string };
+  readonly overrides?: StudioGlobalLibraryCardOverrides;
   readonly bundled?: boolean;
   readonly resident: boolean;
 };
 
 export type StudioGlobalLibraryAsset = {
   readonly id: string;
-  readonly title: StudioGlobalLibraryLocalizedText;
   readonly kind: "video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
-  readonly category: "audio" | "media" | "lut" | "font" | "lottie" | "model-3d" | "data";
-  readonly filename: string;
-  readonly mediaType?: string;
   readonly subcategories?: readonly string[];
-  readonly posterUrl?: string;
+  readonly title: StudioGlobalLibraryLocalizedText;
+  readonly description?: StudioGlobalLibraryLocalizedText;
+  readonly tags?: readonly string[];
+  readonly preview?: { readonly poster?: string; readonly motion?: string; readonly audio?: string };
+  readonly file: {
+    readonly name: string;
+    readonly url: string;
+    readonly mediaType?: string;
+    readonly bytes?: number;
+    readonly sha256?: string;
+  };
   readonly durationSeconds?: number;
   readonly resident: boolean;
 };
@@ -140,32 +155,47 @@ export async function readGlobalLibrary(refresh = false): Promise<StudioGlobalLi
   }
 }
 
-export async function ensureGlobalLibraryComponent(input: {
-  readonly projectId?: string;
+export type StudioPreparedLibraryCard = {
+  readonly cardId: string;
   readonly package: string;
-  readonly version?: string;
-  readonly offering?: string;
-}): Promise<{ readonly package: string; readonly version: string; readonly downloaded: boolean }> {
-  const response = await fetch("/api/library/ensure", {
+  readonly offering: string;
+  readonly version: string;
+  readonly bundled: boolean;
+  readonly downloaded: boolean;
+  readonly resolvedAssets: Readonly<Record<string, string>>;
+  readonly adoptedAssets: readonly {
+    readonly id: string;
+    readonly filename: string;
+    readonly adoptedPath: string;
+    readonly downloaded: boolean;
+    readonly reused: boolean;
+  }[];
+};
+
+export async function prepareGlobalLibraryCard(input: {
+  readonly cardId: string;
+  readonly projectId?: string;
+}): Promise<StudioPreparedLibraryCard> {
+  const response = await fetch("/api/library/prepare-card", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   });
-  const data = await response.json() as { readonly package: string; readonly version: string; readonly downloaded: boolean; readonly error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Global Library ensure failed (${response.status}).`);
+  const data = await response.json() as StudioPreparedLibraryCard & { readonly error?: string };
+  if (!response.ok) throw new Error(data.error ?? `Global Library prepare-card failed (${response.status}).`);
   return data;
 }
 
 export async function ensureGlobalLibraryAsset(input: {
   readonly projectId?: string;
   readonly assetId: string;
-}): Promise<{ readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean }> {
+}): Promise<{ readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean }> {
   const response = await fetch("/api/library/ensure", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   });
-  const data = await response.json() as { readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly error?: string };
+  const data = await response.json() as { readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean; readonly error?: string };
   if (!response.ok) throw new Error(data.error ?? `Global Library asset ensure failed (${response.status}).`);
   return data;
 }
@@ -341,6 +371,18 @@ export async function readTransitionInspector(transition: string) {
   return result.value;
 }
 
+export async function readTrackInspector(track: string) {
+  const result = await observe({ kind: "track-inspector", track });
+  if (result.kind !== "track-inspector") throw new Error("NLE Studio returned an unexpected Track Inspector observation.");
+  return result.value;
+}
+
+export async function readAudioMixInspector() {
+  const result = await observe({ kind: "audio-mix-inspector" });
+  if (result.kind !== "audio-mix-inspector") throw new Error("NLE Studio returned an unexpected Audio Mix Inspector observation.");
+  return result.value;
+}
+
 export async function readRelationSources(selection: import("@hypit/nle/session/protocol").NleStudioRelationSourceSelection) {
   const result = await observe({ kind: "relation-sources", ...selection });
   if (result.kind !== "relation-sources") throw new Error("NLE Studio returned an invalid source selection observation.");
@@ -384,6 +426,8 @@ export async function refreshOpen(
       case "timeline-cuts":
       case "composition-actions":
       case "transition-inspector":
+      case "track-inspector":
+      case "audio-mix-inspector":
       case "action":
       case "inspector": throw new Error(`NLE Studio returned unexpected ${observation.kind} observation.`);
     }

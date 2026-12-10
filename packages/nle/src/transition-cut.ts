@@ -2,10 +2,10 @@ import {
   addExactTemporalValues, compareExactTemporalValues, exactTemporalZero, scaleExactTemporalValue, subtractExactTemporalValues,
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
-import { isNlePicturePresent, nleItemEnd } from "./project.js";
+import { isNleAudioPresent, isNlePicturePresent, nleItemEnd } from "./project.js";
 import type { NleComposition, NleItem, NleTrack } from "./types.js";
 
-/** A Transition owns a centered Picture window on the cut between its Items. */
+/** A Transition owns a centered window on the cut between its Items. */
 export function nleTransitionWindow(cut: ExactTemporalValue, duration: ExactTemporalValue) {
   const half = scaleExactTemporalValue(duration, { numerator: 1, denominator: 2 });
   return { start: subtractExactTemporalValues(cut, half), end: addExactTemporalValues(cut, half) };
@@ -25,7 +25,11 @@ export function nleSplitTransitionBlocker(composition: NleComposition, item: Nle
 }
 
 /** Available centered window after reserving each endpoint's other Transition. */
-export function nleTransitionMaximumDuration(composition: NleComposition, outgoing: NleItem, incoming: NleItem) {
+export function nleTransitionMaximumDuration(
+  composition: NleComposition,
+  outgoing: NleItem,
+  incoming: NleItem,
+) {
   const twice = { numerator: 2, denominator: 1 };
   const before = composition.transitions.find(value => value.incoming === outgoing.id);
   const after = composition.transitions.find(value => value.outgoing === incoming.id);
@@ -36,23 +40,33 @@ export function nleTransitionMaximumDuration(composition: NleComposition, outgoi
   return compareExactTemporalValues(availableLeft, availableRight) <= 0 ? availableLeft : availableRight;
 }
 
-/** Cuts available for creating a Transition on the current Track. */
-export function nleDirectTransitionCuts(composition: NleComposition, track: NleTrack): readonly {
+/** Cuts available for creating a Transition on the given Track. */
+export function nleDirectTransitionCuts(
+  composition: NleComposition,
+  track: NleTrack,
+): readonly {
   readonly at: ExactTemporalValue;
+  readonly medium: "picture" | "audio";
   readonly outgoing: string;
   readonly incoming: string;
 }[] {
-  if (track.kind !== "picture") return [];
-  const matteSources = new Set(composition.mattes.map(relation => relation.matte));
+  const medium = track.kind;
+  const matteSources = medium === "picture"
+    ? new Set(composition.mattes.map(relation => relation.matte))
+    : undefined;
   const outgoingUsed = new Set(composition.transitions.map(relation => relation.outgoing));
   const incomingUsed = new Set(composition.transitions.map(relation => relation.incoming));
   const items = track.items.toSorted((left, right) => compareExactTemporalValues(left.start, right.start));
-  const eligible = (item: NleItem) => isNlePicturePresent(item) && item.enabled && !matteSources.has(item.id);
+  const eligible = (item: NleItem) => medium === "picture"
+    ? isNlePicturePresent(item) && item.enabled && !matteSources!.has(item.id)
+    : isNleAudioPresent(item) && item.enabled;
   return items.slice(1).flatMap((incoming, index) => {
     const outgoing = items[index]!;
-    return eligible(outgoing) && eligible(incoming) && !outgoingUsed.has(outgoing.id) && !incomingUsed.has(incoming.id)
-      && compareExactTemporalValues(nleItemEnd(outgoing), incoming.start) === 0
+    if (!eligible(outgoing) || !eligible(incoming) || outgoingUsed.has(outgoing.id) || incomingUsed.has(incoming.id)) {
+      return [];
+    }
+    return compareExactTemporalValues(nleItemEnd(outgoing), incoming.start) === 0
       && compareExactTemporalValues(nleTransitionMaximumDuration(composition, outgoing, incoming), exactTemporalZero()) > 0
-      ? [{ at: incoming.start, outgoing: outgoing.id, incoming: incoming.id }] : [];
+      ? [{ at: incoming.start, medium, outgoing: outgoing.id, incoming: incoming.id }] : [];
   });
 }

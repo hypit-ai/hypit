@@ -17,7 +17,6 @@ import {
   type ApplicationProductSessionHandle,
 } from "../index.js";
 import {
-  createProjectManifest,
   defaultProjectWorkspaceMode,
   httpStatus,
   hypitError,
@@ -26,12 +25,10 @@ import {
   type ProjectHost,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
-import { readNodeProjectManifest, writeNodeProjectManifest, type NodeProjectHost } from "@hypit/project/node";
+import type { NodeProjectHost } from "@hypit/project/node";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { serveApplicationEventStream } from "./event-stream.js";
-import type { NodeGlobalLibrary } from "./library.js";
 import { importProjectAssetFile, inspectProjectAsset, inspectProjectComponents } from "./project-inspect.js";
-import { materializeProjectTemplate } from "./templates.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
 export const applicationProtocolVersion = 1;
@@ -99,8 +96,6 @@ export type OpenNodeApplicationServerOptions = {
   readonly projectAdapters?: readonly NodeApplicationProjectAdapter[];
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
-  /** Optional Global Library Virtual Page Table service (`<data-root>/library/`). */
-  readonly library?: NodeGlobalLibrary;
   readonly home?: NodeApplicationHomeAdapter;
   readonly hostname?: string;
   readonly port?: number;
@@ -261,7 +256,6 @@ export class NodeApplicationServer {
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
-  readonly #library: NodeGlobalLibrary | undefined;
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
@@ -295,7 +289,6 @@ export class NodeApplicationServer {
     this.token = options.token ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
     this.#executionAdapter = options.executionAdapter;
-    this.#library = options.library;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
       if (this.#products.has(product.product)) {
@@ -395,7 +388,7 @@ export class NodeApplicationServer {
   #isIdle(): boolean {
     if (this.#inFlightRequests > 0 || this.#wsConnections > 0) return false;
     const active = this.application.activeWorkSummary();
-    return active.projectLeases === 0 && active.sessions === 0;
+    return active.projectLeases === 0 && active.sessions === 0 && active.jobs === 0;
   }
 
   #scheduleIdleCheck(): void {
@@ -528,6 +521,30 @@ export class NodeApplicationServer {
         this.application.refreshExecution(AbortSignal.timeout(1_200)).catch(() => undefined),
       ]);
       sendJson(response, 200, this.application.observe());
+      return true;
+    }
+    if (request.method === "GET" && url.pathname === "/api/application/hardware") {
+      const hardware = await this.application.hardwareProfile();
+      if (hardware === undefined) {
+        fail(response, "unavailable", "runtime-unavailable", "Local media runtime is unavailable on this Host.");
+        return true;
+      }
+      sendJson(response, 200, hardware);
+      return true;
+    }
+    if (request.method === "GET" && url.pathname === "/api/application/jobs") {
+      sendJson(response, 200, { jobs: this.application.jobs.observe() });
+      return true;
+    }
+    const cancelJobMatch = /^\/api\/application\/jobs\/([^/]+)\/cancel$/u.exec(url.pathname);
+    if (request.method === "POST" && cancelJobMatch !== null) {
+      const jobId = pathPart(cancelJobMatch[1]!, "Application job id");
+      const cancelled = await this.application.jobs.cancel(jobId);
+      if (!cancelled) {
+        fail(response, "not-found", "job-not-cancellable", `Active cancellable job ${jobId} was not found.`);
+        return true;
+      }
+      sendJson(response, 200, { id: jobId, cancelled: true });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application/account") {
@@ -861,31 +878,6 @@ export class NodeApplicationServer {
       sendJson(response, 200, { contexts });
       return true;
     }
-    if (request.method === "POST" && url.pathname === "/api/application/templates/materialize") {
-      const body = record(await jsonBody(request), "Template materialize request");
-      const templateId = typeof body.templateId === "string" && body.templateId.trim().length > 0 ? body.templateId.trim() : undefined;
-      const archiveUrl = typeof body.archiveUrl === "string" && body.archiveUrl.trim().length > 0 ? body.archiveUrl.trim() : undefined;
-      const name = typeof body.name === "string" && body.name.trim().length > 0 ? body.name.trim() : undefined;
-      const parentDir = typeof body.parentDir === "string" && body.parentDir.trim().length > 0 ? body.parentDir.trim() : undefined;
-      const root = typeof body.root === "string" && body.root.trim().length > 0 ? body.root.trim() : undefined;
-      const sha256 = typeof body.sha256 === "string" && body.sha256.trim().length > 0 ? body.sha256.trim() : undefined;
-      const result = await materializeProjectTemplate({
-        application: this.application,
-        ...(this.#library === undefined ? {} : { library: this.#library }),
-        ...(templateId === undefined ? {} : { templateId }),
-        ...(archiveUrl === undefined ? {} : { archiveUrl }),
-        ...(name === undefined ? {} : { name }),
-        ...(parentDir === undefined ? {} : { parentDir }),
-        ...(root === undefined ? {} : { root }),
-        ...(sha256 === undefined ? {} : { sha256 }),
-      });
-      sendJson(response, 201, {
-        id: result.project.id,
-        project: result.project,
-        ensuredPackages: result.ensuredPackages,
-      });
-      return true;
-    }
     if (request.method === "GET" && url.pathname === "/api/application/handoffs") {
       const rawStatus = url.searchParams.get("status")?.trim();
       const status: AgentHandoffStatus | "all" = rawStatus === "claimed" || rawStatus === "dismissed" || rawStatus === "all"
@@ -1072,14 +1064,7 @@ export class NodeApplicationServer {
         fail(response, "not-found", "project-not-found", `Project ${projectId} was not found.`);
         return true;
       }
-      const current = await readNodeProjectManifest(entry.root);
-      const updated = createProjectManifest({
-        name: body.name.trim(),
-        ...(current.standardLibrary === undefined ? {} : { standardLibrary: current.standardLibrary }),
-        packages: current.packages,
-      });
-      await writeNodeProjectManifest(entry.root, updated);
-      this.application.notifyProjectsChanged(projectId);
+      const updated = await this.application.renameProject(projectId, body.name.trim());
       sendJson(response, 200, { id: projectId, name: updated.name, manifest: updated });
       return true;
     }
@@ -1229,7 +1214,8 @@ export class NodeApplicationServer {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
       }
-      if (this.#library === undefined) {
+      const library = this.application.library;
+      if (library === undefined) {
         fail(response, "unavailable", "library-unavailable", "Global Library is unavailable on this Host.");
         return true;
       }
@@ -1240,13 +1226,11 @@ export class NodeApplicationServer {
       const slug = typeof body.slug === "string" && body.slug.trim().length > 0 ? body.slug.trim() : undefined;
       const lease = await this.application.openProject({ id: projectId });
       try {
-        const result = await this.#library.ejectComponentToProject({
-          projectRoot: lease.host.boundary.root,
+        const result = await library.components.ejectToProject({
+          project: lease.host,
           package: body.package.trim(),
           ...(slug === undefined ? {} : { slug }),
         });
-        const nodeHost = lease.host as unknown as Partial<NodeProjectHost>;
-        await nodeHost.components?.refresh();
         sendJson(response, 200, result);
       } finally {
         await lease.close().catch(() => undefined);
@@ -1315,46 +1299,68 @@ export class NodeApplicationServer {
     url: URL,
     trustedSocket: boolean,
   ): Promise<boolean> {
-    if (url.pathname !== "/api/library/catalog" && url.pathname !== "/api/library/ensure") return false;
+    if (
+      url.pathname !== "/api/library/catalog"
+      && url.pathname !== "/api/library/ensure"
+      && url.pathname !== "/api/library/prepare-card"
+    ) {
+      return false;
+    }
     if (!this.#authorized(request, trustedSocket)) {
       fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
       return true;
     }
-    if (this.#library === undefined) {
+    const library = this.application.library;
+    if (library === undefined) {
       fail(response, "unavailable", "library-unavailable", "Global Library is unavailable on this Host.");
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/library/catalog") {
       const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-      const projection = await this.#library.observe({ refresh });
+      const projection = await library.observe({ refresh });
       sendJson(response, 200, projection);
+      return true;
+    }
+    if (request.method === "POST" && url.pathname === "/api/library/prepare-card") {
+      const body = record(await jsonBody(request), "Global Library prepare-card request");
+      if (typeof body.cardId !== "string" || body.cardId.trim().length === 0) {
+        throw new Error("Global Library prepare-card requires a non-empty cardId.");
+      }
+      const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
+      if (projectId !== undefined) {
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const prepared = await library.prepareCard({
+            cardId: body.cardId.trim(),
+            project: lease.host,
+          });
+          sendJson(response, 200, prepared);
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+        return true;
+      }
+      const prepared = await library.prepareCard({ cardId: body.cardId.trim() });
+      sendJson(response, 200, prepared);
       return true;
     }
     if (request.method === "POST" && url.pathname === "/api/library/ensure") {
       const body = record(await jsonBody(request), "Global Library ensure request");
       const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
       if (typeof body.assetId === "string" && body.assetId.trim().length > 0) {
-        const ensured = await this.#library.ensureAsset(body.assetId.trim());
-        let adoptedPath: string | undefined;
+        const assetId = body.assetId.trim();
         if (projectId !== undefined) {
           const lease = await this.application.openProject({ id: projectId });
           try {
-            const nodeHost = lease.host as unknown as NodeProjectHost;
-            if (nodeHost.assets === undefined) {
-              throw new Error("Project asset adoption is unavailable on this Host.");
-            }
-            const adopted = await importProjectAssetFile(nodeHost, {
-              sourcePath: ensured.cachePath,
-            });
-            adoptedPath = adopted.reference.path;
+            const adopted = await library.assets.adoptToProject(assetId, lease.host);
+            sendJson(response, 200, adopted);
           } finally {
             await lease.close().catch(() => undefined);
           }
+          return true;
         }
-        sendJson(response, 200, {
-          ...ensured,
-          ...(adoptedPath === undefined ? {} : { adoptedPath }),
-        });
+        const ensured = await library.assets.ensure(assetId);
+        sendJson(response, 200, ensured);
         return true;
       }
       if (typeof body.package !== "string" || body.package.trim().length === 0) {
@@ -1365,23 +1371,19 @@ export class NodeApplicationServer {
       if (projectId !== undefined) {
         const lease = await this.application.openProject({ id: projectId });
         try {
-          const result = await this.#library.ensureComponentPackage({
+          const result = await library.components.ensurePackage({
             package: body.package.trim(),
             ...(version === undefined ? {} : { version }),
             ...(offering === undefined ? {} : { offering }),
-            projectRoot: lease.host.boundary.root,
+            project: lease.host,
           });
-          if (result.manifest !== undefined) {
-            const nodeHost = lease.host as unknown as Partial<NodeProjectHost>;
-            await nodeHost.components?.updateManifest(result.manifest);
-          }
           sendJson(response, 200, result);
         } finally {
           await lease.close().catch(() => undefined);
         }
         return true;
       }
-      const result = await this.#library.ensureComponentPackage({
+      const result = await library.components.ensurePackage({
         package: body.package.trim(),
         ...(version === undefined ? {} : { version }),
         ...(offering === undefined ? {} : { offering }),

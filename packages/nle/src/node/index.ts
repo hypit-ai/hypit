@@ -5,6 +5,7 @@ import {
   openNleProjectService,
   readNleProject,
   serializeNleProject,
+  type NleProject,
   type NleServiceSnapshot,
   NleProjectService,
 } from "../index.js";
@@ -25,9 +26,29 @@ async function projectFile(context: ProjectHostContext, path: string): Promise<s
   return file.address;
 }
 
-type SavedFile = { readonly contents: string; readonly modifiedAt: number };
+type SavedFile = { readonly address: string; readonly contents: string; readonly modifiedAt: number };
+type RetainedHistory = {
+  readonly contents: string;
+  readonly undo: readonly NleProject[];
+  readonly redo: readonly NleProject[];
+};
 const savedFiles = new WeakMap<NleProjectService, SavedFile>();
 const fileOperations = new WeakMap<NleProjectService, Promise<unknown>>();
+const retainedHistories = new Map<string, RetainedHistory>();
+const maxRetainedHistoryDocs = 16;
+
+function retainServiceHistory(address: string, contents: string, service: NleProjectService): void {
+  const { undo, redo } = service.exportHistory(30);
+  if (undo.length === 0 && redo.length === 0) {
+    retainedHistories.delete(address);
+    return;
+  }
+  retainedHistories.delete(address);
+  retainedHistories.set(address, { contents, undo, redo });
+  while (retainedHistories.size > maxRetainedHistoryDocs) {
+    retainedHistories.delete(retainedHistories.keys().next().value!);
+  }
+}
 
 function savedFile(service: NleProjectService): SavedFile {
   const file = savedFiles.get(service);
@@ -40,10 +61,11 @@ export function nodeNleProjectSavedAt(service: NleProjectService): number {
 }
 
 async function readDocumentFile(context: ProjectHostContext, path: string): Promise<SavedFile> {
-  const file = await open(await projectFile(context, path), "r");
+  const address = await projectFile(context, path);
+  const file = await open(address, "r");
   try {
     const contents = await file.readFile("utf8");
-    return { contents, modifiedAt: (await file.stat()).mtimeMs };
+    return { address, contents, modifiedAt: (await file.stat()).mtimeMs };
   } finally {
     await file.close();
   }
@@ -92,8 +114,9 @@ async function saveDocument(
       throw new NleDocumentConflict(file);
     }
     await rename(temporary, path);
-    savedFiles.set(service, { contents, modifiedAt: mtimeMs });
+    savedFiles.set(service, { address: path, contents, modifiedAt: mtimeMs });
     service.markSaved(snapshot);
+    retainServiceHistory(path, contents, service);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -110,10 +133,23 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
     const file = await readDocumentFile(context, path);
     const definitions = resolveNleComponentDefinitions(context.packages);
     const service = openNleProjectService(readNleProject(file.contents), definitions.assertProject);
+    const retained = retainedHistories.get(file.address);
+    if (retained !== undefined) {
+      if (retained.contents === file.contents) {
+        service.restoreHistory({ undo: retained.undo, redo: retained.redo });
+      } else {
+        retainedHistories.delete(file.address);
+      }
+    }
     savedFiles.set(service, file);
     return service;
   },
-  close() {},
+  close(service) {
+    const file = savedFiles.get(service);
+    if (file !== undefined && !service.snapshot().dirty) {
+      retainServiceHistory(file.address, file.contents, service);
+    }
+  },
   save(context, path, service) {
     return serializeFileOperation(service, async () => {
       const snapshot = service.captureSave();

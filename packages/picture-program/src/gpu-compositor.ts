@@ -30,6 +30,51 @@ export type HtmlPictureUniformValue =
   | readonly [number, number, number, number]
   | readonly number[];
 
+export type HtmlPictureAnimatedEasing =
+  | "linear"
+  | "hold"
+  | "ease"
+  | "ease-in"
+  | "ease-out"
+  | "ease-in-out"
+  | { readonly cubicBezier: readonly [number, number, number, number] };
+
+export type HtmlPictureAnimatedValue =
+  | number
+  | readonly [number, number]
+  | readonly [number, number, number]
+  | string
+  | boolean;
+
+export type HtmlPictureAnimatedKeyframe = {
+  readonly t: number;
+  readonly v: HtmlPictureAnimatedValue;
+  readonly e?: HtmlPictureAnimatedEasing;
+  /** Optional incoming spatial cubic Bezier handle offset relative to `v` (for vec2/vec3). */
+  readonly it?: readonly [number, number] | readonly [number, number, number];
+  /** Optional outgoing spatial cubic Bezier handle offset relative to `v` (for vec2/vec3). */
+  readonly ot?: readonly [number, number] | readonly [number, number, number];
+  /** True when this interior vec2/vec3 keyframe roves in time by arc length between surrounding anchors. */
+  readonly rv?: true;
+};
+
+export type HtmlPictureAnimatedTrack = {
+  readonly type: "number" | "vec2" | "vec3" | "color" | "boolean" | "string";
+  readonly loop?: "cycle" | "pingpong" | "offset" | "continue";
+  /** Control clock name in `controlPositions` used to sample `t` (defaults to "time"). */
+  readonly control?: string;
+  readonly keyframes: readonly HtmlPictureAnimatedKeyframe[];
+};
+
+export type HtmlPictureUniformBinding =
+  | string
+  | {
+      readonly param: string;
+      readonly scale?: number;
+      readonly offset?: number;
+      readonly colorFormat?: "rgb" | "rgba";
+    };
+
 export type HtmlPictureOutset = {
   readonly top: number;
   readonly right: number;
@@ -47,6 +92,8 @@ export type HtmlPictureSpatialProgram = {
   /** Synchronous JS function body `(data, context) => (frame) => HtmlPictureSpatialEvaluation`. */
   readonly evaluate?: string;
   readonly data?: unknown;
+  /** Built-in compiled parameter tracks accessible via `context.param(name, frame)`. */
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
 export type HtmlPictureShaderPass = {
@@ -64,6 +111,10 @@ export type HtmlPictureShaderPass = {
 export type HtmlPictureShaderProgram = {
   readonly passes: readonly HtmlPictureShaderPass[];
   readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>>;
+  /** Declarative uniform bindings driven directly by `animatedParams` without custom JS evaluator strings. */
+  readonly uniformBindings?: Readonly<Record<string, HtmlPictureUniformBinding>>;
+  /** Built-in compiled parameter tracks accessible via `uniformBindings` and `context.param(name, frame)`. */
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
   /** Synchronous JS function body `(data, context) => (frame) => { uniforms?, spatial? }`. */
   readonly evaluate?: string;
   readonly data?: unknown;
@@ -107,11 +158,13 @@ export type PictureCompositorNode =
       readonly hasSetup: boolean;
       readonly outset?: HtmlPictureOutset;
       readonly temporal?: PictureTemporalSemantics;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
       readonly kind: "canvas-leaf";
       readonly inputs?: Readonly<Record<string, string>>;
       readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       readonly reference: HtmlPictureRect;
       readonly temporal?: PictureTemporalSemantics;
     }
@@ -122,6 +175,7 @@ export type PictureCompositorNode =
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       readonly reference: HtmlPictureRect;
     }
   | {
@@ -149,6 +203,7 @@ export type PictureCompositorNode =
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       readonly reference: HtmlPictureRect;
     }
   | {
@@ -162,6 +217,8 @@ export type PictureCompositorNode =
         readonly outset?: HtmlPictureOutset;
       }[];
       readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>>;
+      readonly uniformBindings?: Readonly<Record<string, HtmlPictureUniformBinding>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
@@ -222,6 +279,106 @@ export function assertHtmlPictureSpatialEvaluation(value: HtmlPictureSpatialEval
   }
 }
 
+export function assertHtmlPictureAnimatedParams(
+  params: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  label = "Picture animatedParams",
+): void {
+  if (params === undefined) return;
+  if (params === null || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const validTypes = new Set(["number", "vec2", "vec3", "color", "boolean", "string"]);
+  const validLoops = new Set(["cycle", "pingpong", "offset", "continue"]);
+  const validEasings = new Set(["linear", "hold", "ease", "ease-in", "ease-out", "ease-in-out"]);
+  for (const [name, track] of Object.entries(params)) {
+    if (name.length === 0 || track === null || typeof track !== "object" || Array.isArray(track)) {
+      throw new Error(`${label}.${name} is invalid.`);
+    }
+    if (!validTypes.has(track.type)) throw new Error(`${label}.${name}.type is invalid.`);
+    if (track.loop !== undefined && !validLoops.has(track.loop)) throw new Error(`${label}.${name}.loop is invalid.`);
+    if (track.control !== undefined && (typeof track.control !== "string" || track.control.length === 0)) {
+      throw new Error(`${label}.${name}.control must be a non-empty string.`);
+    }
+    if (!Array.isArray(track.keyframes) || track.keyframes.length === 0) {
+      throw new Error(`${label}.${name}.keyframes must be non-empty.`);
+    }
+    for (const kf of track.keyframes) {
+      if (kf === null || typeof kf !== "object" || typeof kf.t !== "number" || !Number.isFinite(kf.t)) {
+        throw new Error(`${label}.${name} keyframe time must be finite.`);
+      }
+      if (track.type === "number") {
+        if (typeof kf.v !== "number" || !Number.isFinite(kf.v)) throw new Error(`${label}.${name} keyframe value must be finite.`);
+      } else if (track.type === "vec2" || track.type === "vec3") {
+        const len = track.type === "vec2" ? 2 : 3;
+        if (!Array.isArray(kf.v) || kf.v.length !== len || !kf.v.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
+          throw new Error(`${label}.${name} keyframe value must be a finite ${track.type}.`);
+        }
+      } else if (track.type === "color") {
+        if (typeof kf.v !== "string" || !/^#(?:[\da-f]{6}|[\da-f]{8})$/iu.test(kf.v)) {
+          throw new Error(`${label}.${name} keyframe value must be a hex color.`);
+        }
+      } else if (track.type === "boolean") {
+        if (typeof kf.v !== "boolean") throw new Error(`${label}.${name} keyframe value must be boolean.`);
+      } else if (typeof kf.v !== "string") {
+        throw new Error(`${label}.${name} keyframe value must be string.`);
+      }
+      if (kf.e !== undefined) {
+        if (typeof kf.e === "string") {
+          if (!validEasings.has(kf.e)) throw new Error(`${label}.${name} keyframe easing is invalid.`);
+        } else if (kf.e === null || typeof kf.e !== "object" || !Array.isArray(kf.e.cubicBezier)
+          || kf.e.cubicBezier.length !== 4 || !kf.e.cubicBezier.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
+          throw new Error(`${label}.${name} keyframe cubicBezier easing is invalid.`);
+        }
+      }
+      const isSpatial = track.type === "vec2" || track.type === "vec3";
+      if (kf.rv !== undefined && (!isSpatial || kf.rv !== true)) {
+        throw new Error(`${label}.${name} keyframe roving flag is only supported on vec2/vec3 tracks.`);
+      }
+      for (const tangentKey of ["it", "ot"] as const) {
+        const tan = kf[tangentKey];
+        if (tan === undefined) continue;
+        if (!isSpatial) throw new Error(`${label}.${name} keyframe spatial tangent is only supported on vec2/vec3 tracks.`);
+        const expectedLen = track.type === "vec2" ? 2 : 3;
+        if (!Array.isArray(tan) || tan.length !== expectedLen || !tan.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
+          throw new Error(`${label}.${name} keyframe ${tangentKey} must be a finite ${track.type}.`);
+        }
+      }
+    }
+  }
+}
+
+export function assertHtmlPictureUniformBindings(
+  bindings: Readonly<Record<string, HtmlPictureUniformBinding>> | undefined,
+  animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  label = "Picture shader uniformBindings",
+): void {
+  if (bindings === undefined) return;
+  if (bindings === null || typeof bindings !== "object" || Array.isArray(bindings)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  for (const [uniformName, entry] of Object.entries(bindings)) {
+    if (uniformName.length === 0) throw new Error(`${label} uniform name cannot be empty.`);
+    const paramName = typeof entry === "string" ? entry : entry?.param;
+    if (typeof paramName !== "string" || paramName.length === 0) {
+      throw new Error(`${label}.${uniformName} requires a param name.`);
+    }
+    if (animatedParams?.[paramName] === undefined) {
+      throw new Error(`${label}.${uniformName} references undeclared animated param ${paramName}.`);
+    }
+    if (typeof entry === "object") {
+      if (entry.scale !== undefined && (typeof entry.scale !== "number" || !Number.isFinite(entry.scale))) {
+        throw new Error(`${label}.${uniformName}.scale must be finite.`);
+      }
+      if (entry.offset !== undefined && (typeof entry.offset !== "number" || !Number.isFinite(entry.offset))) {
+        throw new Error(`${label}.${uniformName}.offset must be finite.`);
+      }
+      if (entry.colorFormat !== undefined && entry.colorFormat !== "rgb" && entry.colorFormat !== "rgba") {
+        throw new Error(`${label}.${uniformName}.colorFormat must be rgb or rgba.`);
+      }
+    }
+  }
+}
+
 export function assertHtmlPictureSpatialProgram(value: HtmlPictureSpatialProgram): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Picture spatial program must be an object.");
@@ -230,6 +387,7 @@ export function assertHtmlPictureSpatialProgram(value: HtmlPictureSpatialProgram
   if (value.evaluate !== undefined && (typeof value.evaluate !== "string" || value.evaluate.trim().length === 0)) {
     throw new Error("Picture spatial evaluator must be a non-empty string.");
   }
+  assertHtmlPictureAnimatedParams(value.animatedParams, "Picture spatial animatedParams");
   if (value.state === undefined && value.evaluate === undefined) {
     throw new Error("Picture spatial program requires state or evaluate.");
   }
@@ -264,6 +422,8 @@ export function assertHtmlPictureShaderProgram(value: HtmlPictureShaderProgram):
     }
     for (const [key, entry] of Object.entries(value.uniforms)) assertHtmlPictureUniformValue(entry, key);
   }
+  assertHtmlPictureAnimatedParams(value.animatedParams, "Picture shader animatedParams");
+  assertHtmlPictureUniformBindings(value.uniformBindings, value.animatedParams, "Picture shader uniformBindings");
   if (value.evaluate !== undefined && (typeof value.evaluate !== "string" || value.evaluate.trim().length === 0)) {
     throw new Error("Picture shader evaluator must be a non-empty string.");
   }

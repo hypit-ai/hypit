@@ -79,22 +79,28 @@ export const blurEffect = defineAdjust({
   id: "blur",
   title: msg("effect.blur.title", "Gaussian Blur"),
   role: "effect",
-  subcategory: "blur",
   onItem: false,
   processTiming: false,
   duration: 3,
   props: {
-    radius: p.number({ label: msg("effect.blur.radius", "Blur radius"), default: 16, min: 0, max: 120, step: 0.5, unit: "px", slider: true }),
+    radius: p.number({ label: msg("effect.blur.radius", "Blur radius"), default: 16, min: 0, max: 120, step: 0.5, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props }) => {
-    const blurScale = props.radius > 48 ? 0.25 : props.radius > 16 ? 0.5 : 1;
+  render: ({ props, animated }) => {
+    const maxRadius = animated.numberBounds("radius", props.radius).max;
+    const blurScale = maxRadius > 48 ? 0.25 : maxRadius > 16 ? 0.5 : 1;
+    const isAnimated = animated.has("radius");
     return {
+      ...(isAnimated ? { controls: ["time"] } : {}),
       shader: {
         passes: [
           { id: "blurX", fragment: blurXFragment, inputs: { u_signal: "signal" }, ...(blurScale < 1 ? { scale: blurScale } : {}) },
           { id: "blurY", fragment: blurYFragment, inputs: { u_blurX: "blurX" }, ...(blurScale < 1 ? { scale: blurScale } : {}) },
         ],
         uniforms: { u_blur: props.radius },
+        ...(isAnimated ? {
+          animatedParams: animated.compilePictureParams(["radius"]),
+          uniformBindings: { u_blur: "radius" },
+        } : {}),
       },
     };
   },
@@ -105,24 +111,36 @@ export const chromaticEffect = defineAdjust({
   id: "chromatic",
   title: msg("effect.chromatic.title", "Chromatic Aberration"),
   role: "effect",
-  subcategory: "stylize",
   onItem: false,
   processTiming: false,
   duration: 3,
   props: {
-    offset: p.number({ label: msg("effect.chromatic.offset", "Split distance"), default: 8, min: 0, max: 80, step: 0.5, unit: "px", slider: true }),
-    angle: p.number({ label: msg("effect.chromatic.angle", "Angle"), default: 0, min: -180, max: 180, step: 1, unit: "°", slider: true }),
-    intensity: p.number({ label: msg("effect.chromatic.intensity", "Intensity"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    offset: p.number({ label: msg("effect.chromatic.offset", "Split distance"), default: 8, min: 0, max: 80, step: 0.5, unit: "px", slider: true, animatable: true }),
+    angle: p.number({ label: msg("effect.chromatic.angle", "Angle"), default: 0, min: -180, max: 180, step: 1, unit: "°", slider: true, animatable: true }),
+    intensity: p.number({ label: msg("effect.chromatic.intensity", "Intensity"), default: 100, min: 0, max: 100, step: 1, unit: "%", slider: true, animatable: true }),
   },
-  render: ({ props }) => {
+  render: ({ props, animated }) => {
     const rad = (props.angle * Math.PI) / 180;
+    const animShift = animated.has("offset") || animated.has("angle");
+    const animIntensity = animated.has("intensity");
     return {
+      ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
         passes: [{ id: "chromatic", fragment: chromaticFragment, inputs: { u_signal: "signal" } }],
         uniforms: {
           u_shift: [Math.cos(rad) * props.offset, Math.sin(rad) * props.offset],
           u_intensity: props.intensity / 100,
         },
+        ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
+        ...(animIntensity ? { uniformBindings: { u_intensity: { param: "intensity", scale: 0.01 } } } : {}),
+        ...(animShift ? {
+          evaluate: `return (frame) => {
+            const off = Math.max(0, Math.min(80, context.param("offset", frame, data.offset)));
+            const rad = (context.param("angle", frame, data.angle) * Math.PI) / 180;
+            return { uniforms: { u_shift: [Math.cos(rad) * off, Math.sin(rad) * off] } };
+          };`,
+          data: { offset: props.offset, angle: props.angle },
+        } : {}),
       },
     };
   },
@@ -133,19 +151,26 @@ export const pixelateEffect = defineAdjust({
   id: "pixelate",
   title: msg("effect.pixelate.title", "Pixelate"),
   role: "effect",
-  subcategory: "stylize",
   onItem: false,
   processTiming: false,
   duration: 3,
   props: {
-    cellSize: p.number({ label: msg("effect.pixelate.cellSize", "Block size"), default: 16, min: 1, max: 128, step: 1, unit: "px", slider: true }),
+    cellSize: p.number({ label: msg("effect.pixelate.cellSize", "Block size"), default: 16, min: 1, max: 128, step: 1, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props }) => ({
-    shader: {
-      passes: [{ id: "pixelate", fragment: pixelateFragment, inputs: { u_signal: "signal" } }],
-      uniforms: { u_cellSize: props.cellSize },
-    },
-  }),
+  render: ({ props, animated }) => {
+    const isAnimated = animated.has("cellSize");
+    return {
+      ...(isAnimated ? { controls: ["time"] } : {}),
+      shader: {
+        passes: [{ id: "pixelate", fragment: pixelateFragment, inputs: { u_signal: "signal" } }],
+        uniforms: { u_cellSize: props.cellSize },
+        ...(isAnimated ? {
+          animatedParams: animated.compilePictureParams(["cellSize"]),
+          uniformBindings: { u_cellSize: "cellSize" },
+        } : {}),
+      },
+    };
+  },
 });
 
 export const effectEntries = [blurEffect, chromaticEffect, pixelateEffect] as const;

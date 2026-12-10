@@ -131,6 +131,21 @@ export class NleProjectService {
     return this.#emit("redo");
   }
 
+  /** Export bounded snapshot history so a Host process can preserve Undo/Redo across document reopens. */
+  exportHistory(maxEntries = 30): { readonly undo: readonly NleProject[]; readonly redo: readonly NleProject[] } {
+    return {
+      undo: this.#undo.slice(-maxEntries).map(entry => snapshotNleProject(entry.project)),
+      redo: this.#redo.slice(-maxEntries).map(entry => snapshotNleProject(entry.project)),
+    };
+  }
+
+  /** Hydrate Undo/Redo history on a freshly opened Service before any edits occur. */
+  restoreHistory(history: { readonly undo: readonly NleProject[]; readonly redo: readonly NleProject[] }): void {
+    if (this.#revision !== 0 || this.#undo.length > 0 || this.#redo.length > 0) return;
+    this.#undo = history.undo.map(project => ({ project: sealNleProject(project), stateId: this.#nextStateId++ }));
+    this.#redo = history.redo.map(project => ({ project: sealNleProject(project), stateId: this.#nextStateId++ }));
+  }
+
   /** Capture the exact history state which the adapter will write. */
   captureSave(): NleServiceSnapshot {
     const snapshot = this.snapshot();

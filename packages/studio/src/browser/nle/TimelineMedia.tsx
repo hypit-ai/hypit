@@ -146,9 +146,8 @@ function TimelineAudio({ source, clock, generation, pixelsPerSecond, from, until
 
 const stampSize = 24;
 
-export function TimelineSourcePreview({ source, pictureItem, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true }: {
+export function TimelineSourcePreview({ source, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true }: {
   readonly source: NleStudioTimelinePreview;
-  readonly pictureItem: boolean;
   readonly stamp?: boolean;
   readonly generation: number;
   readonly authored: { readonly startFrame: number; readonly durationFrames: number };
@@ -250,10 +249,11 @@ export function TimelineSourcePreview({ source, pictureItem, stamp = false, gene
   }
   return <span ref={strip} className="nle-clip-media" aria-hidden="true"
     style={{ left: (origin - window.start) * frameWidth + drawFrom, width: stripWidth }}>
-    {drawFrom < drawUntil && picture !== undefined && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} firstPicture={visible ? "visible" : "nearby"}
-      source={"target" in picture ? picture : { media: picture.media, generation, version: picture.version }}
-      sourceAt={sourceAt} tileRatio={tileRatio} layout={pictureLayout}
-      timed={range !== undefined || sourceTime !== undefined} onPictureAspect={onPictureAspect}/>}
-    {pictureItem && waveform !== undefined ? <span className="nle-clip-audio-band">{waveform}</span> : waveform}
+    {picture !== undefined
+      ? (drawFrom < drawUntil && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} firstPicture={visible ? "visible" : "nearby"}
+          source={"target" in picture ? picture : { media: picture.media, generation, version: picture.version }}
+          sourceAt={sourceAt} tileRatio={tileRatio} layout={pictureLayout}
+          timed={range !== undefined || sourceTime !== undefined} onPictureAspect={onPictureAspect}/>)
+      : waveform}
   </span>;
 }

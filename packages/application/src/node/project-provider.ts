@@ -82,14 +82,23 @@ async function initializeNodeApplicationDirectory(
   };
 }
 
+export type NodeApplicationProjectMediaRuntime = {
+  inspectMedia: NonNullable<OpenNodeProjectHostOptions["mediaInspector"]>;
+  mediaProxyDirectory(projectId: string): string | undefined;
+  readonly mediaProxyExecutor: NonNullable<OpenNodeProjectHostOptions["mediaProxyExecutor"]>;
+  openMediaViewExecutor(cacheDirectory: string): ReturnType<NonNullable<OpenNodeProjectHostOptions["mediaViewExecutor"]>>;
+};
+
 export type NodeApplicationProjectProviderOptions =
   Pick<
     OpenNodeProjectHostOptions,
-    "mediaViewExecutor" | "mediaProxyExecutor" | "mediaInspector" | "bundledPackages" | "packageLocator" | "componentModuleBridge" | "watchComponents"
+    "bundledPackages" | "packageLocator" | "componentModuleBridge" | "watchComponents"
   >
   & {
-    /** One cache directory per canonical project root, outside the Project Boundary. Unregistered projects skip the cache. */
-    readonly mediaProxyDirectory?: (projectRoot: string) => string | undefined;
+    /** Shared host audiovisual runtime providing media probing, preview views, and proxy generation/caching. */
+    readonly mediaRuntime?: NodeApplicationProjectMediaRuntime;
+    /** Maps a canonical project root to its registered ApplicationProjectId for host-scoped proxy caching. */
+    readonly projectIdForRoot?: (projectRoot: string) => string | undefined;
   };
 
 export function createNodeApplicationProjectProvider(
@@ -99,11 +108,17 @@ export function createNodeApplicationProjectProvider(
     identify: identifyNodeApplicationProject,
     open: async (value, executionClients, discoverExecutionClients) => {
       const selected = input(value);
-      const { mediaProxyDirectory: proxyDirFor, ...shared } = options;
-      const proxyDirectory = proxyDirFor?.(selected.root);
+      const { mediaRuntime, projectIdForRoot, ...shared } = options;
+      const projectId = projectIdForRoot?.(selected.root);
+      const proxyDirectory = projectId === undefined ? undefined : mediaRuntime?.mediaProxyDirectory(projectId);
       return await openNodeProjectHost({
         ...shared,
         root: selected.root,
+        ...(mediaRuntime === undefined ? {} : {
+          mediaInspector: (path, mediaType, signal) => mediaRuntime.inspectMedia(path, mediaType, signal),
+          mediaProxyExecutor: mediaRuntime.mediaProxyExecutor,
+          mediaViewExecutor: directory => mediaRuntime.openMediaViewExecutor(directory),
+        }),
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),
         executionClients,
         ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
