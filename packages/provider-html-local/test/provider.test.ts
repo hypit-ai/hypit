@@ -17,6 +17,7 @@ import { canonicalize } from "@hypit/protocol";
 import type { CanonicalValue, Need } from "@hypit/protocol";
 
 import { createLocalHtmlProvider, rasterizeHtmlProgram } from "../src/index.js";
+import { resolveExecutionOptions } from "../src/render.js";
 import { localHtmlBrowserProgram } from "../src/program.js";
 import { browserExecutablePath } from "../src/browser.js";
 
@@ -50,6 +51,25 @@ test("an explicit browser renders without installing a managed replacement", { s
   });
   assert.equal(visual.frameCount, 12);
   assert.ok(diagnostics.some(message => message.includes(`browser ${chromePath}`)));
+});
+
+test("JPEG capture renders a frame-exact MP4 and says which format it captured", { skip: !liveEnabled || !hasFfprobe }, async () => {
+  const chromePath = process.env.HYPIT_TEST_CHROME_PATH ?? browserExecutablePath({});
+  const diagnostics: string[] = [];
+  const visual = await rasterizeHtmlProgram({ program: documentFixture() }, {
+    chromePath, resources: new MemoryResourceStore(), workers: 2, captureFormat: "jpeg",
+    onDiagnostic: async event => { diagnostics.push(event.message); },
+  });
+  assert.equal(visual.frameCount, 12);
+  assert.deepEqual(visual.canvas, { width: 160, height: 96 });
+  assert.ok(diagnostics.some(message => message.includes("opaque fast JPEG")));
+});
+
+test("capture format defaults to lossless PNG and rejects unknown formats", () => {
+  assert.equal(resolveExecutionOptions({ chromePath: "/bin/chrome" }).captureFormat, "png");
+  assert.equal(resolveExecutionOptions({ chromePath: "/bin/chrome", captureFormat: "jpeg" }).captureFormat, "jpeg");
+  assert.throws(() => resolveExecutionOptions({ chromePath: "/bin/chrome", captureFormat: "webp" as "png" }),
+    /captureFormat is invalid/);
 });
 
 function documentFixture(surface?: CompositableSurfaceRef) {

@@ -1,6 +1,8 @@
 export type HtmlWorkers = number | "auto";
 export type HtmlQuality = "draft" | "standard" | "high";
 export type HtmlBrowserGpu = "auto" | "software" | "hardware";
+/** Image format Chrome encodes each opaque frame in before FFmpeg reads it. */
+export type HtmlCaptureFormat = "png" | "jpeg";
 
 export type HtmlExecutionOptions = import("./browser.js").BrowserOptions & {
   readonly ffprobePath?: string;
@@ -13,6 +15,11 @@ export type HtmlExecutionOptions = import("./browser.js").BrowserOptions & {
   readonly quality?: HtmlQuality;
   /** Chrome's rasterizer, default hardware. Use software without a usable GPU. */
   readonly browserGpu?: HtmlBrowserGpu;
+  /**
+   * Frame screenshot format, default png (lossless). jpeg (quality 95) encodes about 2.5x faster in
+   * Chrome at a small, usually invisible cost before the lossy H.264 encode.
+   */
+  readonly captureFormat?: HtmlCaptureFormat;
   readonly processTimeoutMs?: number;
   readonly initializationTimeoutMs?: number;
   readonly frameTimeoutMs?: number;
