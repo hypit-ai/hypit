@@ -1267,6 +1267,66 @@ function ensureWebGpuDevice(signal) {
       const format = typeof navigator.gpu.getPreferredCanvasFormat === 'function'
         ? navigator.gpu.getPreferredCanvasFormat()
         : 'bgra8unorm';
+      let brokenCanvasSwapchain = false;
+      let brokenCopyExternalImage = false;
+      if (isSoftware && typeof document !== 'undefined') {
+        try {
+          const probeCanvas = document.createElement('canvas');
+          probeCanvas.width = 4; probeCanvas.height = 4;
+          const probeCtx = probeCanvas.getContext('webgpu');
+          if (probeCtx) {
+            probeCtx.configure({ device, format, alphaMode: 'premultiplied', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+            const enc = device.createCommandEncoder();
+            const pass = enc.beginRenderPass({ colorAttachments: [{ view: probeCtx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 0, b: 0, a: 1 } }] });
+            pass.end();
+            device.queue.submit([enc.finish()]);
+            await device.queue.onSubmittedWorkDone();
+            const chk2d = document.createElement('canvas');
+            chk2d.width = 4; chk2d.height = 4;
+            const c2 = chk2d.getContext('2d', { willReadFrequently: true });
+            c2.drawImage(probeCanvas, 0, 0);
+            const p2d = c2.getImageData(2, 2, 1, 1).data;
+            if (Math.max(p2d[0], p2d[1], p2d[2]) < 200) brokenCanvasSwapchain = true;
+            if (!brokenCanvasSwapchain && typeof VideoFrame === 'function') {
+              const pvf = new VideoFrame(probeCanvas, { timestamp: 0, alpha: 'discard' });
+              try {
+                const pbuf = new Uint8Array(pvf.allocationSize());
+                await pvf.copyTo(pbuf);
+                if (Math.max(pbuf[0], pbuf[1], pbuf[2]) < 200) brokenCanvasSwapchain = true;
+              } finally {
+                pvf.close();
+              }
+            }
+            try { probeCtx.unconfigure(); } catch {}
+          }
+        } catch {
+          brokenCanvasSwapchain = true;
+        }
+        try {
+          const src2d = document.createElement('canvas');
+          src2d.width = 4; src2d.height = 4;
+          const s2 = src2d.getContext('2d');
+          s2.fillStyle = 'rgb(0, 255, 0)';
+          s2.fillRect(0, 0, 4, 4);
+          const ptex = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
+          const pbuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+          try {
+            device.queue.copyExternalImageToTexture({ source: src2d, flipY: false }, { texture: ptex, premultipliedAlpha: true }, [4, 4]);
+            const enc = device.createCommandEncoder();
+            enc.copyTextureToBuffer({ texture: ptex }, { buffer: pbuf, bytesPerRow: 256 }, [1, 1]);
+            device.queue.submit([enc.finish()]);
+            await pbuf.mapAsync(GPUMapMode.READ);
+            const px = new Uint8Array(pbuf.getMappedRange()).slice(0, 4);
+            pbuf.unmap();
+            if (px[1] < 200) brokenCopyExternalImage = true;
+          } finally {
+            try { ptex.destroy(); } catch {}
+            try { pbuf.destroy(); } catch {}
+          }
+        } catch {
+          brokenCopyExternalImage = true;
+        }
+      }
       sharedWebGpuState = {
         status: 'ready',
         device,
@@ -1278,6 +1338,8 @@ function ensureWebGpuDevice(signal) {
           hardwareAccelerated: !isSoftware,
           backend: 'webgpu',
           fallbackAdapter: isFallback,
+          brokenCanvasSwapchain,
+          brokenCopyExternalImage,
         },
       };
       device.lost.then((lostInfo) => {
@@ -1629,7 +1691,10 @@ function createPictureCompositor(canvas, epoch = 0) {
   let svgRasterCtx = null;
   let externalUploadTex = null;
   let statHtmlLeafRasterizations = 0;
-  const canUseHtmlInCanvas = typeof supportsHtmlInCanvas !== 'undefined'
+  const brokenCanvasSwapchain = Boolean(gpuInfoObj?.brokenCanvasSwapchain);
+  const brokenCopyExternalImage = Boolean(gpuInfoObj?.brokenCopyExternalImage);
+  const canUseHtmlInCanvas = !brokenCopyExternalImage
+    && typeof supportsHtmlInCanvas !== 'undefined'
     && supportsHtmlInCanvas
     && typeof device.queue.drawElementImageToTexture === 'function';
   const canvasCheckpoints = new Map();
@@ -1688,6 +1753,25 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   let videoUploadCanvas = null;
   let videoUploadCtx = null;
+  function uploadCanvasViaWriteTexture(entry, srcCanvas) {
+    const w = entry.width, h = entry.height;
+    let ctx2d = null;
+    if (srcCanvas === videoUploadCanvas && videoUploadCtx) {
+      ctx2d = videoUploadCtx;
+    } else {
+      if (!videoUploadCanvas) {
+        videoUploadCanvas = document.createElement('canvas');
+        videoUploadCtx = videoUploadCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      if (videoUploadCanvas.width !== w) videoUploadCanvas.width = w;
+      if (videoUploadCanvas.height !== h) videoUploadCanvas.height = h;
+      videoUploadCtx.globalCompositeOperation = 'copy';
+      videoUploadCtx.drawImage(srcCanvas, 0, 0, w, h);
+      ctx2d = videoUploadCtx;
+    }
+    const imgData = ctx2d.getImageData(0, 0, w, h);
+    uploadRgbaToTexture(entry, { width: w, height: h, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) });
+  }
   function uploadDomTexture(entry, source, opaque = false) {
     if (source && source.kind === 'rgba' && source.pixels instanceof Uint8Array) {
       uploadRgbaToTexture(entry, source);
@@ -1698,17 +1782,25 @@ function createPictureCompositor(canvas, epoch = 0) {
     if (isVideoSrc) {
       if (!videoUploadCanvas) {
         videoUploadCanvas = document.createElement('canvas');
-        videoUploadCtx = videoUploadCanvas.getContext('2d');
+        videoUploadCtx = videoUploadCanvas.getContext('2d', { willReadFrequently: brokenCopyExternalImage });
       }
       if (videoUploadCanvas.width !== entry.width) videoUploadCanvas.width = entry.width;
       if (videoUploadCanvas.height !== entry.height) videoUploadCanvas.height = entry.height;
       videoUploadCtx.globalCompositeOperation = 'copy';
       videoUploadCtx.drawImage(source, 0, 0, entry.width, entry.height);
+      if (brokenCopyExternalImage) {
+        uploadCanvasViaWriteTexture(entry, videoUploadCanvas);
+        return;
+      }
       device.queue.copyExternalImageToTexture(
         { source: videoUploadCanvas, flipY: false },
         { texture: entry.tex, premultipliedAlpha: true },
         [entry.width, entry.height],
       );
+      return;
+    }
+    if (brokenCopyExternalImage) {
+      uploadCanvasViaWriteTexture(entry, source);
       return;
     }
     device.queue.copyExternalImageToTexture(
@@ -1903,6 +1995,12 @@ function createPictureCompositor(canvas, epoch = 0) {
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
     const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
     const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
+    if (brokenCanvasSwapchain) {
+      ensureReadbackCanvas(pixelW, pixelH);
+      readbackCtx.globalCompositeOperation = 'copy';
+      readbackCtx.drawImage(source, 0, 0, pixelW, pixelH);
+      return true;
+    }
     if (canvas.width !== pixelW) canvas.width = pixelW;
     if (canvas.height !== pixelH) canvas.height = pixelH;
     const screenView = ctx.getCurrentTexture().createView();
@@ -2112,11 +2210,15 @@ function createPictureCompositor(canvas, epoch = 0) {
         handle.width = w;
         handle.height = h;
       }
-      device.queue.copyExternalImageToTexture(
-        { source: c, flipY: false },
-        { texture: handle.gpuTex, premultipliedAlpha: true },
-        [w, h],
-      );
+      if (brokenCopyExternalImage) {
+        uploadCanvasViaWriteTexture({ tex: handle.gpuTex, width: w, height: h }, c);
+      } else {
+        device.queue.copyExternalImageToTexture(
+          { source: c, flipY: false },
+          { texture: handle.gpuTex, premultipliedAlpha: true },
+          [w, h],
+        );
+      }
     },
     uploadHtmlElement: (handle, targetEl, width, height, _needsAlloc, useExplicitSize, probeExplicit) => {
       flushEncoder();
@@ -4467,7 +4569,7 @@ struct HypitBuiltins {
         assertAlive('renderFrame-override-commit');
         return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
       }
-      if (presentToScreen && comp.canRenderDirectToScreen === true) {
+      if (presentToScreen && !brokenCanvasSwapchain && comp.canRenderDirectToScreen === true) {
         if (canvas.width !== pixelW) canvas.width = pixelW;
         if (canvas.height !== pixelH) canvas.height = pixelH;
         const screenView = ctx.getCurrentTexture().createView();
@@ -4485,13 +4587,27 @@ struct HypitBuiltins {
           signal?.throwIfAborted();
           assertAlive('renderFrame-post-render');
           if (presentToScreen) {
-            if (canvas.width !== pixelW) canvas.width = pixelW;
-            if (canvas.height !== pixelH) canvas.height = pixelH;
-            const screenView = ctx.getCurrentTexture().createView();
-            clearTarget(screenView, pixelW, pixelH, bgRgba);
-            drawQuad(screenView, fmt, canvasRegion, pixelW, pixelH, rootSurf.view, canvasRegion, mat4Identity(), 1, null, 'over');
+            if (brokenCanvasSwapchain) {
+              const presentSurf = acquireSurface(pixelW, pixelH, canvasRegion);
+              try {
+                clearTarget(presentSurf.view, pixelW, pixelH, bgRgba);
+                drawQuad(presentSurf.view, offscreenFmt, canvasRegion, pixelW, pixelH, rootSurf.view, canvasRegion, mat4Identity(), 1, null, 'over');
+                endActivePass();
+                await presentTextureViaReadback(presentSurf.tex, pixelW, pixelH, alpha === 'straight');
+              } finally {
+                releaseSurface(presentSurf);
+              }
+            } else {
+              if (canvas.width !== pixelW) canvas.width = pixelW;
+              if (canvas.height !== pixelH) canvas.height = pixelH;
+              const screenView = ctx.getCurrentTexture().createView();
+              clearTarget(screenView, pixelW, pixelH, bgRgba);
+              drawQuad(screenView, fmt, canvasRegion, pixelW, pixelH, rootSurf.view, canvasRegion, mat4Identity(), 1, null, 'over');
+              flushEncoder();
+            }
+          } else {
+            flushEncoder();
           }
-          flushEncoder();
         } finally {
           releaseSurface(rootSurf);
         }
@@ -4545,10 +4661,95 @@ struct HypitBuiltins {
     for (const id of evaluatorCache.keys()) if (!liveNodeIds.has(id)) evaluatorCache.delete(id);
   }
 
+  let readbackCanvas = null;
+  let readbackCtx = null;
+  let readbackImageData = null;
+  let readbackBuffer = null;
+  let readbackBufferSize = 0;
+
+  function ensureReadbackCanvas(w, h) {
+    if (!readbackCanvas) {
+      readbackCanvas = document.getElementById('hypit-readback-2d');
+      if (!readbackCanvas) {
+        readbackCanvas = document.createElement('canvas');
+        readbackCanvas.id = 'hypit-readback-2d';
+        readbackCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:1;';
+        const host = canvas.parentElement || document.getElementById('hypit-program');
+        if (host) host.appendChild(readbackCanvas);
+      }
+      readbackCtx = readbackCanvas.getContext('2d');
+    }
+    if (readbackCanvas.width !== w || readbackCanvas.height !== h) {
+      readbackCanvas.width = w;
+      readbackCanvas.height = h;
+      readbackImageData = null;
+    }
+    if (!readbackImageData) {
+      readbackImageData = readbackCtx.createImageData(w, h);
+    }
+    return readbackCanvas;
+  }
+
+  async function presentTextureViaReadback(tex, w, h, unpremultiply) {
+    const bytesPerRow = (w * 4 + 255) & ~255;
+    const needed = bytesPerRow * h;
+    if (!readbackBuffer || readbackBufferSize < needed) {
+      if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} }
+      readbackBuffer = device.createBuffer({
+        size: needed,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      });
+      readbackBufferSize = needed;
+    }
+    const enc = ensureEncoder();
+    enc.copyTextureToBuffer({ texture: tex }, { buffer: readbackBuffer, bytesPerRow, rowsPerImage: h }, [w, h]);
+    flushEncoder();
+    await readbackBuffer.mapAsync(GPUMapMode.READ);
+    try {
+      const mapped = new Uint8Array(readbackBuffer.getMappedRange(), 0, needed);
+      ensureReadbackCanvas(w, h);
+      const out = readbackImageData.data;
+      const rowBytes = w * 4;
+      if (!unpremultiply) {
+        for (let y = 0; y < h; y++) {
+          out.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + rowBytes), y * rowBytes);
+        }
+      } else {
+        for (let y = 0; y < h; y++) {
+          let sOff = y * bytesPerRow;
+          let dOff = y * rowBytes;
+          for (let x = 0; x < w; x++, sOff += 4, dOff += 4) {
+            const a = mapped[sOff + 3];
+            if (a === 255) {
+              out[dOff] = mapped[sOff]; out[dOff + 1] = mapped[sOff + 1]; out[dOff + 2] = mapped[sOff + 2]; out[dOff + 3] = 255;
+            } else if (a === 0) {
+              out[dOff] = 0; out[dOff + 1] = 0; out[dOff + 2] = 0; out[dOff + 3] = 0;
+            } else {
+              const inv = 255 / a;
+              out[dOff] = Math.min(255, Math.round(mapped[sOff] * inv));
+              out[dOff + 1] = Math.min(255, Math.round(mapped[sOff + 1] * inv));
+              out[dOff + 2] = Math.min(255, Math.round(mapped[sOff + 2] * inv));
+              out[dOff + 3] = a;
+            }
+          }
+        }
+      }
+      readbackCtx.putImageData(readbackImageData, 0, 0);
+    } finally {
+      try { readbackBuffer.unmap(); } catch {}
+    }
+  }
+
+  function getOutputCanvas() {
+    return brokenCanvasSwapchain && readbackCanvas ? readbackCanvas : canvas;
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
     flushEncoder();
+    if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} readbackBuffer = null; readbackBufferSize = 0; }
+    readbackImageData = null;
     try { ctx.unconfigure(); } catch {}
     htmlLeafRasterizer.dispose(true);
     if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
@@ -4605,7 +4806,7 @@ struct HypitBuiltins {
   return {
     epoch, backend: 'webgpu', isAlive, dispose,
     renderFrame, getGpuInfo, staticSignatureAt,
-    presentExternalSource, precompileShaders, waitSubmittedWorkDone,
+    presentExternalSource, precompileShaders, waitSubmittedWorkDone, getOutputCanvas,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
     resetRenderStats, getRenderStats,
   };
