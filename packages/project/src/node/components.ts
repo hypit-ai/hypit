@@ -1,6 +1,7 @@
 import { build as esbuild } from "esbuild";
-import { watch, type FSWatcher, existsSync, realpathSync, statSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { watch, type FSWatcher, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -8,6 +9,9 @@ import {
   createProjectPackageEnvironment,
   defineHypitPackage,
   isLocalComponentPackage,
+  ProjectLibraryPackageConflictError,
+  type AdoptLibraryPackageRequest,
+  type AdoptLibraryPackageResult,
   type HypitPackageModule,
   type ProjectComponentChange,
   type ProjectComponentDiagnostic,
@@ -82,6 +86,75 @@ function extractHypitModule(packageName: string, imported: Readonly<Record<strin
   );
 }
 
+const libraryProvenanceFile = ".hypit-library.json";
+
+export function safeLibraryPackageDirName(packageName: string): string {
+  return packageName.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
+}
+
+function shouldCopyLibraryPackagePath(sourceRoot: string, sourcePath: string): boolean {
+  if (sourcePath === sourceRoot) return true;
+  const name = basename(sourcePath);
+  if (
+    name === "node_modules"
+    || name === ".git"
+    || name === ".DS_Store"
+    || name === ".turbo"
+    || name === libraryProvenanceFile
+    || name === "test"
+    || name === "tests"
+    || name === "tsconfig.json"
+    || (name.startsWith("tsconfig.") && name.endsWith(".json"))
+    || name.endsWith(".tsbuildinfo")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+async function listTrackedFiles(rootDir: string, currentDir = rootDir, out: string[] = []): Promise<string[]> {
+  const entries = (await readdir(currentDir, { withFileTypes: true }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const full = join(currentDir, entry.name);
+    if (!shouldCopyLibraryPackagePath(rootDir, full)) continue;
+    if (entry.isDirectory()) {
+      await listTrackedFiles(rootDir, full, out);
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+async function computeDirectoryFingerprint(rootDir: string): Promise<string> {
+  const files = await listTrackedFiles(rootDir);
+  const hash = createHash("sha256");
+  for (const file of files) {
+    const rel = relative(rootDir, file).split(sep).join("/");
+    hash.update(rel);
+    hash.update("\0");
+    hash.update(await readFile(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+async function computeSourceSignature(targetPath: string, isSingleFile: boolean, extra: string): Promise<string> {
+  if (isSingleFile) {
+    const info = await stat(targetPath);
+    return `file:${info.size}:${info.mtimeMs}:${extra}`;
+  }
+  const files = await listTrackedFiles(targetPath);
+  const parts: string[] = [extra];
+  for (const file of files) {
+    const info = await stat(file);
+    const rel = relative(targetPath, file).split(sep).join("/");
+    parts.push(`${rel}:${info.size}:${info.mtimeMs}`);
+  }
+  return parts.join("\n");
+}
+
 function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
   const candidate = resolve(dirReal, relPath);
   if (!existsSync(candidate)) return undefined;
@@ -91,8 +164,24 @@ function resolveInsideDirectory(dirReal: string, relPath: string): string | unde
   return real;
 }
 
-function resolveLibraryPackageEntry(dirReal: string, pkgJson: Readonly<Record<string, unknown>>): string | undefined {
-  const exportsField = pkgJson.exports;
+export function resolveLibraryPackageEntry(dirPath: string, pkgJson?: Readonly<Record<string, unknown>>): string | undefined {
+  if (!existsSync(dirPath)) return undefined;
+  const dirReal = realpathSync(dirPath);
+  let parsedPkg = pkgJson;
+  if (parsedPkg === undefined) {
+    const pkgJsonPath = join(dirReal, "package.json");
+    if (existsSync(pkgJsonPath)) {
+      try {
+        const raw = JSON.parse(statSync(pkgJsonPath).isFile() ? readFileSync(pkgJsonPath, "utf8") : "{}") as unknown;
+        if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+          parsedPkg = raw as Readonly<Record<string, unknown>>;
+        }
+      } catch {
+        // Fall through to conventional filenames.
+      }
+    }
+  }
+  const exportsField = parsedPkg?.exports;
   if (exportsField !== null && typeof exportsField === "object" && !Array.isArray(exportsField)) {
     const hypitExport = (exportsField as Readonly<Record<string, unknown>>)["./hypit"];
     if (typeof hypitExport === "string") {
@@ -100,7 +189,7 @@ function resolveLibraryPackageEntry(dirReal: string, pkgJson: Readonly<Record<st
       if (found !== undefined) return found;
     } else if (hypitExport !== null && typeof hypitExport === "object" && !Array.isArray(hypitExport)) {
       const record = hypitExport as Readonly<Record<string, unknown>>;
-      for (const key of ["hypit-source", "default"]) {
+      for (const key of ["hypit-source", "default", "import"]) {
         const value = record[key];
         if (typeof value === "string") {
           const found = resolveInsideDirectory(dirReal, value);
@@ -116,6 +205,12 @@ function resolveLibraryPackageEntry(dirReal: string, pkgJson: Readonly<Record<st
   return undefined;
 }
 
+type CachedCompiledComponent = {
+  readonly signature: string;
+  readonly module: HypitPackageModule;
+  readonly clientBundlePath?: string;
+};
+
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
   readonly #root: string;
   #manifest: ProjectManifest;
@@ -125,6 +220,8 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #diagnostics: readonly ProjectComponentDiagnostic[] = [];
   #localRecords: readonly ProjectLocalComponentRecord[] = [];
   #packageDirectories = new Map<string, string>();
+  readonly #compileCache: Map<string, CachedCompiledComponent>;
+  readonly #adoptions = new Map<string, Promise<AdoptLibraryPackageResult>>();
   readonly #listeners = new Set<ProjectComponentListener>();
   #componentsWatcher: FSWatcher | undefined;
   #rootWatcher: FSWatcher | undefined;
@@ -140,6 +237,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     initialDiagnostics: readonly ProjectComponentDiagnostic[];
     initialLocalRecords: readonly ProjectLocalComponentRecord[];
     initialPackageDirectories: Map<string, string>;
+    initialCompileCache: Map<string, CachedCompiledComponent>;
     watchEnabled: boolean;
   }) {
     this.#root = options.root;
@@ -149,6 +247,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     this.#diagnostics = options.initialDiagnostics;
     this.#localRecords = options.initialLocalRecords;
     this.#packageDirectories = options.initialPackageDirectories;
+    this.#compileCache = options.initialCompileCache;
     if (options.watchEnabled) this.#startWatchers();
   }
 
@@ -178,6 +277,115 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     return () => this.#listeners.delete(listener);
   }
 
+  async adoptLibraryPackage(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult> {
+    if (this.#closed) throw new Error("ProjectComponentService is closed.");
+    assertNpmPackageName(request.packageName, "Library component package");
+    const existingFlight = this.#adoptions.get(request.packageName);
+    if (existingFlight !== undefined) return await existingFlight;
+
+    const run = (async (): Promise<AdoptLibraryPackageResult> => {
+      const safeDir = safeLibraryPackageDirName(request.packageName);
+      const adoptedPath = `components/library/${safeDir}`;
+      const libraryParent = join(this.#root, "components", "library");
+      const targetDir = join(libraryParent, safeDir);
+
+      const hasRequiredOffering = (): boolean => {
+        if (request.requiredOffering === undefined) return true;
+        const mod = this.#environment.module(request.packageName);
+        return mod?.catalog.some(entry => entry.id === request.requiredOffering) === true;
+      };
+
+      const readVersion = async (dir: string): Promise<string | undefined> => {
+        try {
+          const parsed = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as { version?: unknown };
+          return typeof parsed.version === "string" && parsed.version.trim().length > 0 ? parsed.version.trim() : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+
+      let upgraded = false;
+      if (existsSync(join(targetDir, "package.json")) && resolveLibraryPackageEntry(targetDir) !== undefined) {
+        if (this.#environment.module(request.packageName) === undefined) {
+          await this.refresh();
+        }
+        if (hasRequiredOffering()) {
+          return {
+            adoptedPath,
+            version: (await readVersion(targetDir)) ?? request.version,
+            reused: true,
+            upgraded: false,
+          };
+        }
+        // Existing local copy lacks the required offering: check provenance fingerprint before upgrading.
+        let unmodified = false;
+        const provenancePath = join(targetDir, libraryProvenanceFile);
+        if (existsSync(provenancePath)) {
+          try {
+            const meta = JSON.parse(await readFile(provenancePath, "utf8")) as { fingerprint?: unknown };
+            if (typeof meta.fingerprint === "string" && meta.fingerprint.length > 0) {
+              const currentFingerprint = await computeDirectoryFingerprint(targetDir);
+              unmodified = currentFingerprint === meta.fingerprint;
+            }
+          } catch {
+            unmodified = false;
+          }
+        }
+        if (!unmodified && request.forceUpgrade !== true) {
+          throw new ProjectLibraryPackageConflictError(request.packageName, adoptedPath, request.requiredOffering);
+        }
+        upgraded = true;
+      }
+
+      await mkdir(libraryParent, { recursive: true });
+      const tmpDir = join(libraryParent, `.${safeDir}.${randomUUID()}.tmp`);
+      try {
+        await cp(request.sourceDir, tmpDir, {
+          recursive: true,
+          filter: src => shouldCopyLibraryPackagePath(request.sourceDir, src),
+        });
+        if (!existsSync(join(tmpDir, "package.json")) || resolveLibraryPackageEntry(tmpDir) === undefined) {
+          throw new Error(`Adopted library package ${request.packageName} is missing package.json or ./hypit entry.`);
+        }
+        const fingerprint = await computeDirectoryFingerprint(tmpDir);
+        await writeFile(
+          join(tmpDir, libraryProvenanceFile),
+          `${JSON.stringify({
+            format: "hypit.library-package",
+            package: request.packageName,
+            version: request.version,
+            fingerprint,
+            adoptedAt: new Date().toISOString(),
+          }, null, 2)}\n`,
+          "utf8",
+        );
+        await rm(targetDir, { recursive: true, force: true });
+        await rename(tmpDir, targetDir);
+      } catch (error) {
+        await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+
+      await this.refresh();
+      if (!hasRequiredOffering()) {
+        throw new Error(
+          `Adopted package ${request.packageName}@${request.version} does not publish offering "${request.requiredOffering}".`,
+        );
+      }
+      return {
+        adoptedPath,
+        version: (await readVersion(targetDir)) ?? request.version,
+        reused: false,
+        upgraded,
+      };
+    })().finally(() => {
+      this.#adoptions.delete(request.packageName);
+    });
+
+    this.#adoptions.set(request.packageName, run);
+    return await run;
+  }
+
   async updateManifest(manifest: ProjectManifest): Promise<void> {
     this.#manifest = structuredClone(manifest);
     await this.refresh();
@@ -196,6 +404,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
         manifest: this.#manifest,
         bridge: this.#bridge,
         generation: nextGeneration,
+        compileCache: this.#compileCache,
       });
       if (this.#closed) return;
       this.#generation = nextGeneration;
@@ -346,6 +555,7 @@ async function scanAndLoadComponents(options: {
   readonly manifest: ProjectManifest;
   readonly bridge: Readonly<Record<string, string>>;
   readonly generation: number;
+  readonly compileCache: Map<string, CachedCompiledComponent>;
 }): Promise<{
   readonly environment: ProjectPackageEnvironment;
   readonly diagnostics: readonly ProjectComponentDiagnostic[];
@@ -357,6 +567,46 @@ async function scanAndLoadComponents(options: {
   const diagnostics: ProjectComponentDiagnostic[] = [];
   const localRecords: ProjectLocalComponentRecord[] = [];
   const packageDirectories = new Map<string, string>();
+  const activeCacheKeys = new Set<string>();
+
+  const loadCachedOrCompile = async (input: {
+    readonly cacheSubpath: string;
+    readonly packageName: string;
+    readonly sourcePath: string;
+    readonly isSingleFile: boolean;
+    readonly entryFile: string;
+    readonly browserEntryFile?: string;
+  }): Promise<{ readonly module: HypitPackageModule; readonly clientBundlePath?: string }> => {
+    const key = `${input.cacheSubpath}::${input.packageName}`;
+    activeCacheKeys.add(key);
+    const signature = await computeSourceSignature(
+      input.sourcePath,
+      input.isSingleFile,
+      `${input.entryFile}|${input.browserEntryFile ?? ""}`,
+    );
+    const cached = options.compileCache.get(key);
+    if (cached !== undefined && cached.signature === signature) {
+      return {
+        module: cached.module,
+        ...(cached.clientBundlePath === undefined ? {} : { clientBundlePath: cached.clientBundlePath }),
+      };
+    }
+    const compiled = await compileCodeComponent({
+      root: options.root,
+      cacheSubpath: input.cacheSubpath,
+      packageName: input.packageName,
+      entryFile: input.entryFile,
+      ...(input.browserEntryFile === undefined ? {} : { browserEntryFile: input.browserEntryFile }),
+      bridge: options.bridge,
+      generation: options.generation,
+    });
+    options.compileCache.set(key, {
+      signature,
+      module: compiled.module,
+      ...(compiled.clientBundlePath === undefined ? {} : { clientBundlePath: compiled.clientBundlePath }),
+    });
+    return compiled;
+  };
 
   const componentsRoot = join(options.root, "components");
   const rootInfo = await stat(componentsRoot).catch(() => undefined);
@@ -413,14 +663,13 @@ async function scanAndLoadComponents(options: {
         const browserEntry = libraryBrowserEntryCandidates
           .map(rel => resolveInsideDirectory(dirReal, rel))
           .find((found): found is string => found !== undefined);
-        const { module, clientBundlePath } = await compileCodeComponent({
-          root: options.root,
+        const { module, clientBundlePath } = await loadCachedOrCompile({
           cacheSubpath: join("library", entry.name),
           packageName,
+          sourcePath: dirReal,
+          isSingleFile: false,
           entryFile: codeEntry,
           ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
-          bridge: options.bridge,
-          generation: options.generation,
         });
         loadedModules.push(module);
         loadedPackageNames.add(packageName);
@@ -490,13 +739,13 @@ async function scanAndLoadComponents(options: {
         }
         seenIds.add(id);
         try {
-          const { module } = await compileCodeComponent({
-            root: options.root,
+          const entryFile = join(componentsRoot, entry.name);
+          const { module } = await loadCachedOrCompile({
             cacheSubpath: id,
             packageName,
-            entryFile: join(componentsRoot, entry.name),
-            bridge: options.bridge,
-            generation: options.generation,
+            sourcePath: entryFile,
+            isSingleFile: true,
+            entryFile,
           });
           loadedModules.push(module);
           loadedPackageNames.add(packageName);
@@ -533,18 +782,17 @@ async function scanAndLoadComponents(options: {
         try {
           if (codeEntry !== undefined) {
             const browserEntry = browserEntryBasenames.map(name => join(dirPath, name)).find(candidate => existsSync(candidate));
-            const { module, clientBundlePath } = await compileCodeComponent({
-              root: options.root,
+            const dir = realpathSync(dirPath);
+            const { module, clientBundlePath } = await loadCachedOrCompile({
               cacheSubpath: id,
               packageName,
+              sourcePath: dir,
+              isSingleFile: false,
               entryFile: codeEntry,
               ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
-              bridge: options.bridge,
-              generation: options.generation,
             });
             loadedModules.push(module);
             loadedPackageNames.add(packageName);
-            const dir = realpathSync(dirPath);
             packageDirectories.set(packageName, dir);
             localRecords.push({
               id,
@@ -574,12 +822,16 @@ async function scanAndLoadComponents(options: {
     }
   }
 
+  for (const key of [...options.compileCache.keys()]) {
+    if (!activeCacheKeys.has(key)) options.compileCache.delete(key);
+  }
   const environment = createProjectPackageEnvironment(options.manifest, loadedModules);
   return { environment, diagnostics, localRecords, packageDirectories };
 }
 
 export type NodeProjectComponentService = ProjectComponentService & {
   updateManifest(manifest: ProjectManifest): Promise<void>;
+  adoptLibraryPackage(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult>;
 };
 
 export async function openNodeProjectComponentService(
@@ -590,11 +842,13 @@ export async function openNodeProjectComponentService(
     ...discoverDefaultHypitModuleBridge(),
     ...(options.moduleBridge ?? {}),
   };
+  const compileCache = new Map<string, CachedCompiledComponent>();
   const initial = await scanAndLoadComponents({
     root,
     manifest: options.manifest,
     bridge,
     generation: 0,
+    compileCache,
   });
   return new NodeProjectComponentServiceImpl({
     root,
@@ -604,6 +858,7 @@ export async function openNodeProjectComponentService(
     initialDiagnostics: initial.diagnostics,
     initialLocalRecords: initial.localRecords,
     initialPackageDirectories: initial.packageDirectories,
+    initialCompileCache: compileCache,
     watchEnabled: options.watch !== false,
   });
 }

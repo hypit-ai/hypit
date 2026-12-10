@@ -1,27 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { cp, mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { ProjectHost } from "@hypit/project";
+import { resolveLibraryPackageEntry, safeLibraryPackageDirName } from "@hypit/project/node";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import type {
+  AdoptLibraryComponentOptions,
   AdoptLibraryComponentResult,
   ApplicationComponentLibraryService,
   EnsureLibraryComponentResult,
 } from "../../library.js";
 import type { GlobalLibraryProjectedPackage } from "../../types.js";
-import { fetchBytes, sha256Hex, type NodeCatalogSource } from "./catalog-source.js";
+import {
+  fetchBytes,
+  isEngineVersionSatisfied,
+  sha256Hex,
+  type NodeCatalogSource,
+} from "./catalog-source.js";
+
+export { safeLibraryPackageDirName };
 
 export type BundledLibraryPackage = {
   readonly package: string;
   readonly directory: string;
   readonly version?: string;
 };
-
-export function safeLibraryPackageDirName(packageName: string): string {
-  return packageName.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
-}
 
 function encodeCachedPackageDir(packageName: string, version: string): string {
   const safePkg = safeLibraryPackageDirName(packageName);
@@ -93,38 +98,6 @@ export async function extractTarGzSafely(archiveBytes: Buffer, targetDir: string
   }
 }
 
-function resolvePackageEntry(packageDir: string): string | undefined {
-  const pkgJsonPath = join(packageDir, "package.json");
-  if (existsSync(pkgJsonPath)) {
-    try {
-      const raw = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as {
-        exports?: Record<string, string | { default?: string; import?: string; "hypit-source"?: string }>;
-      };
-      const hypitExport = raw.exports?.["./hypit"];
-      const candidates = typeof hypitExport === "string"
-        ? [hypitExport]
-        : [hypitExport?.["hypit-source"], hypitExport?.default, hypitExport?.import];
-      for (const candidate of candidates) {
-        if (typeof candidate === "string") {
-          const resolved = resolve(packageDir, candidate);
-          if (existsSync(resolved)) return resolved;
-        }
-      }
-    } catch {
-      // Fall through to conventional filenames.
-    }
-  }
-  for (const rel of [
-    "src/hypit.tsx", "src/hypit.ts", "dist/hypit.js", "dist/hypit.mjs",
-    "hypit.tsx", "hypit.ts", "hypit.js", "hypit.mjs",
-    "index.tsx", "index.ts", "index.mjs", "index.js",
-  ]) {
-    const candidate = resolve(packageDir, rel);
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
 function readPackageVersion(directory: string, fallback?: string): string {
   if (fallback !== undefined && fallback.trim().length > 0) return fallback.trim();
   const pkgJson = join(directory, "package.json");
@@ -141,25 +114,6 @@ function readPackageVersion(directory: string, fallback?: string): string {
   return "0.1.0";
 }
 
-function shouldCopyPackagePath(sourceRoot: string, sourcePath: string): boolean {
-  if (sourcePath === sourceRoot) return true;
-  const name = basename(sourcePath);
-  if (
-    name === "node_modules"
-    || name === ".git"
-    || name === ".DS_Store"
-    || name === ".turbo"
-    || name === "test"
-    || name === "tests"
-    || name === "tsconfig.json"
-    || (name.startsWith("tsconfig.") && name.endsWith(".json"))
-    || name.endsWith(".tsbuildinfo")
-  ) {
-    return false;
-  }
-  return true;
-}
-
 export type NodeApplicationComponentLibrary = ApplicationComponentLibraryService & {
   readonly directory: string;
   isResident(packageName: string, version: string): boolean;
@@ -169,10 +123,11 @@ export function createNodeApplicationComponentLibrary(options: {
   readonly componentsDir: string;
   readonly catalog: NodeCatalogSource;
   readonly bundledPackages?: readonly BundledLibraryPackage[];
+  readonly engineVersion?: string;
   readonly jobs?: ApplicationJobTracker;
   readonly onChanged?: () => void;
 }): NodeApplicationComponentLibrary {
-  const { componentsDir, catalog } = options;
+  const { componentsDir, catalog, engineVersion } = options;
   const bundled = options.bundledPackages ?? [];
   const bundledByPackage = new Map(
     bundled.map(entry => [
@@ -187,7 +142,7 @@ export function createNodeApplicationComponentLibrary(options: {
     const preinstalled = bundledByPackage.get(packageName);
     if (preinstalled !== undefined && preinstalled.version === version) return true;
     const dir = join(componentsDir, encodeCachedPackageDir(packageName, version));
-    return existsSync(dir) && resolvePackageEntry(dir) !== undefined;
+    return existsSync(dir) && resolveLibraryPackageEntry(dir) !== undefined;
   }
 
   async function ensure(
@@ -206,6 +161,12 @@ export function createNodeApplicationComponentLibrary(options: {
     if (version === undefined) {
       throw new Error(`Global Library package ${packageName} was not found in the catalog.`);
     }
+    if (pkgEntry?.minEngineVersion !== undefined && !isEngineVersionSatisfied(engineVersion, pkgEntry.minEngineVersion)) {
+      throw new Error(
+        `Global Library package ${packageName}@${version} requires Hypit >= ${pkgEntry.minEngineVersion}`
+        + (engineVersion === undefined ? "." : ` (current: ${engineVersion}).`),
+      );
+    }
 
     if (preinstalled !== undefined && preinstalled.version === version) {
       return {
@@ -218,7 +179,7 @@ export function createNodeApplicationComponentLibrary(options: {
     }
 
     const targetDir = join(componentsDir, encodeCachedPackageDir(packageName, version));
-    if (existsSync(targetDir) && resolvePackageEntry(targetDir) !== undefined) {
+    if (existsSync(targetDir) && resolveLibraryPackageEntry(targetDir) !== undefined) {
       return {
         package: packageName,
         version,
@@ -249,7 +210,7 @@ export function createNodeApplicationComponentLibrary(options: {
         const tmpDir = join(componentsDir, `.${encodeCachedPackageDir(packageName, version)}.${randomUUID()}.tmp`);
         try {
           await extractTarGzSafely(archiveBytes, tmpDir);
-          if (resolvePackageEntry(tmpDir) === undefined) {
+          if (resolveLibraryPackageEntry(tmpDir) === undefined) {
             throw new Error(`Global Library archive ${downloadKey} does not contain a valid Hypit entry.`);
           }
           await rm(targetDir, { recursive: true, force: true });
@@ -287,52 +248,30 @@ export function createNodeApplicationComponentLibrary(options: {
   async function adoptToProject(
     packageName: string,
     project: ProjectHost,
-    requestedVersion?: string,
+    adoptOptions?: AdoptLibraryComponentOptions,
   ): Promise<AdoptLibraryComponentResult> {
-    const key = `${project.boundary.root}::${packageName}`;
+    const key = `${project.boundary.root}::${packageName}::${adoptOptions?.requiredOffering ?? ""}`;
     const existingAdoption = inFlightAdoptions.get(key);
     if (existingAdoption !== undefined) return await existingAdoption;
 
     const run = (async (): Promise<AdoptLibraryComponentResult> => {
-      const ensured = await ensure(packageName, requestedVersion);
-      const safeDir = safeLibraryPackageDirName(packageName);
-      const adoptedPath = `components/library/${safeDir}`;
-      const libraryParent = join(project.boundary.root, "components", "library");
-      const targetDir = join(libraryParent, safeDir);
-
-      if (existsSync(join(targetDir, "package.json")) && resolvePackageEntry(targetDir) !== undefined) {
-        if (project.packages.module(packageName) === undefined) {
-          await project.components?.refresh();
-        }
-        return {
-          ...ensured,
-          adoptedPath,
-          reused: true,
-        };
+      const ensured = await ensure(packageName, adoptOptions?.version);
+      if (typeof project.components?.adoptLibraryPackage !== "function") {
+        throw new Error("Project Component Service does not support Global Library adoption on this Host.");
       }
-
-      await mkdir(libraryParent, { recursive: true });
-      const tmpDir = join(libraryParent, `.${safeDir}.${randomUUID()}.tmp`);
-      try {
-        await cp(ensured.directory, tmpDir, {
-          recursive: true,
-          filter: src => shouldCopyPackagePath(ensured.directory, src),
-        });
-        if (!existsSync(join(tmpDir, "package.json")) || resolvePackageEntry(tmpDir) === undefined) {
-          throw new Error(`Adopted library package ${packageName} is missing package.json or ./hypit entry.`);
-        }
-        await rm(targetDir, { recursive: true, force: true });
-        await rename(tmpDir, targetDir);
-      } catch (error) {
-        await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
-      }
-
-      await project.components?.refresh();
+      const adopted = await project.components.adoptLibraryPackage({
+        packageName,
+        version: ensured.version,
+        sourceDir: ensured.directory,
+        ...(adoptOptions?.requiredOffering === undefined ? {} : { requiredOffering: adoptOptions.requiredOffering }),
+        ...(adoptOptions?.forceUpgrade === true ? { forceUpgrade: true } : {}),
+      });
       return {
         ...ensured,
-        adoptedPath,
-        reused: false,
+        version: adopted.version,
+        adoptedPath: adopted.adoptedPath,
+        reused: adopted.reused,
+        ...(adopted.upgraded ? { upgraded: true } : {}),
       };
     })().finally(() => {
       inFlightAdoptions.delete(key);
@@ -351,10 +290,13 @@ export function createNodeApplicationComponentLibrary(options: {
       const projectedPackages: Record<string, GlobalLibraryProjectedPackage> = {};
       for (const [name, entry] of Object.entries(index.packages)) {
         const preinstalled = bundledByPackage.get(name);
+        const isBundledMatch = preinstalled !== undefined && preinstalled.version === entry.version;
+        const incompatible = !isEngineVersionSatisfied(engineVersion, entry.minEngineVersion);
         const resident = isResident(name, entry.version);
         projectedPackages[name] = {
           ...entry,
-          ...(preinstalled !== undefined ? { bundled: true } : {}),
+          ...(isBundledMatch ? { bundled: true } : {}),
+          ...(incompatible ? { incompatible: true } : {}),
           resident,
         };
       }

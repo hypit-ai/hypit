@@ -82,6 +82,7 @@ export type StudioGlobalLibraryPackage = {
   readonly bytes?: number;
   readonly minEngineVersion?: string;
   readonly resident: boolean;
+  readonly incompatible?: boolean;
 };
 
 export type StudioGlobalLibrarySubcategory = {
@@ -106,15 +107,18 @@ export type StudioGlobalLibraryPackageCard = {
   readonly offering: string;
   readonly version: string;
   readonly medium?: "picture" | "audio";
+  readonly scopes?: readonly ("item" | "track" | "bus")[];
+  readonly onItem?: "picture" | "audio";
   readonly category: string;
   readonly subcategories?: readonly string[];
   readonly title: StudioGlobalLibraryLocalizedText;
   readonly description?: StudioGlobalLibraryLocalizedText;
   readonly tags?: readonly string[];
-  readonly preview?: { readonly poster?: string; readonly motion?: string };
+  readonly preview?: { readonly poster?: string; readonly motion?: string; readonly audio?: string };
   readonly overrides?: StudioGlobalLibraryCardOverrides;
   readonly bundled?: boolean;
   readonly resident: boolean;
+  readonly incompatible?: boolean;
 };
 
 export type StudioGlobalLibraryAssetObject = {
@@ -431,12 +435,6 @@ export async function readTrackInspector(track: string) {
 export async function readAudioMixInspector() {
   const result = await observe({ kind: "audio-mix-inspector" });
   if (result.kind !== "audio-mix-inspector") throw new Error("NLE Studio returned an unexpected Audio Mix Inspector observation.");
-  return result.value;
-}
-
-export async function readRelationSources(selection: import("@hypit/nle/session/protocol").NleStudioRelationSourceSelection) {
-  const result = await observe({ kind: "relation-sources", ...selection });
-  if (result.kind !== "relation-sources") throw new Error("NLE Studio returned an invalid source selection observation.");
   return result.value;
 }
 

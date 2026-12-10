@@ -50,8 +50,12 @@ function index(project: NleProject): Addresses {
   const existing = revision === undefined ? undefined : addresses.get(revision);
   if (existing !== undefined) return existing;
   const items = new Map<string, NleProjectPath>();
-  project.compositions.forEach((composition, c) => composition.tracks.forEach((track, t) =>
-    track.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "tracks", String(t), "items", String(i)]))));
+  project.compositions.forEach((composition, c) => {
+    composition.picture.tracks.forEach((track, t) =>
+      track.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "picture", "tracks", String(t), "items", String(i)])));
+    composition.audio.tracks.forEach((track, t) =>
+      track.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "audio", "tracks", String(t), "items", String(i)])));
+  });
   const records = new Map((project.parameterRecords ?? []).map((record, i) => [record.id, ["parameterRecords", String(i)]]));
   const result = { items, records };
   if (revision !== undefined) addresses.set(revision, result);
@@ -69,9 +73,13 @@ export function recordNleProjectTransaction(before: NleProject, after: NleProjec
     else paths.push(path);
   };
   for (const command of commands) switch (command.kind) {
-    case "item.replace": changedItem(command.item.id); break;
-    case "item.update": case "item.trim": case "item.slip": case "item.retime": changedItem(command.id); break;
-    case "process.add": case "process.move": case "process.replace": case "process.retime": case "process.remove":
+    case "picture-item.replace":
+    case "audio-item.replace":
+      changedItem(command.item.id); break;
+    case "item.update": case "item.trim": case "item.slip": case "item.retime":
+      changedItem(command.id); break;
+    case "picture-process.add": case "picture-process.move": case "picture-process.replace": case "picture-process.retime": case "picture-process.remove":
+    case "audio-item-process.add": case "audio-item-process.move": case "audio-item-process.replace": case "audio-item-process.retime": case "audio-item-process.remove":
       changedItem(command.item); break;
     case "parameter-record.update": case "parameter-record.rename": {
       const path = index(before).records.get(command.id);

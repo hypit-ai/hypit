@@ -59,11 +59,51 @@ export type HtmlPictureBlendMode =
   | "add"
   | "difference"
   | "soft-light"
-  | "hard-light";
+  | "hard-light"
+  | "hue"
+  | "saturation"
+  | "color"
+  | "luminosity"
+  | "source-atop"
+  | "stencil-alpha"
+  | "silhouette-alpha"
+  | "stencil-luma"
+  | "silhouette-luma";
 
 export const htmlPictureBlendModes: readonly HtmlPictureBlendMode[] = [
   "normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light",
+  "hue", "saturation", "color", "luminosity",
+  "source-atop", "stencil-alpha", "silhouette-alpha", "stencil-luma", "silhouette-luma",
 ];
+
+/** Shared deterministic separable Gaussian blur policy across compositor and GPU operators. */
+export const PICTURE_GAUSSIAN_BLUR = {
+  /** Radius-to-sigma ratio (`sigma = radius * sigmaRatio`). */
+  sigmaRatio: 0.5,
+  /** Floor Gaussian sigma in local pixels when blur is active. */
+  minSigma: 0.25,
+  /** Kernel truncation radius in multiples of sigma (`3σ` ≈ 99.73% energy). */
+  supportSigmaMultiplier: 3,
+  /** Maximum 1D separable taps per side. */
+  maxTaps: 48,
+  /** Floor density factor for tap count calculation. */
+  minDensity: 0.125,
+  /** Blur radii at or below this epsilon skip blur passes. */
+  zeroEpsilon: 0.01,
+  /** Radius thresholds for deterministic downsampling (`1 -> 0.5 -> 0.25`). */
+  halfScaleThresholdPx: 16,
+  quarterScaleThresholdPx: 64,
+} as const;
+
+export function gaussianBlurSupportRadius(radius: number): number {
+  return Math.max(0, radius) * PICTURE_GAUSSIAN_BLUR.sigmaRatio * PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier;
+}
+
+export function gaussianBlurDownsampleScale(radius: number): 1 | 0.5 | 0.25 {
+  if (radius > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx) return 0.25;
+  if (radius > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx) return 0.5;
+  return 1;
+}
 
 export type HtmlPictureUniformValue =
   | number
@@ -81,12 +121,58 @@ export type HtmlPictureAnimatedEasing =
   | "ease-in-out"
   | { readonly cubicBezier: readonly [number, number, number, number] };
 
+export type HtmlPicturePathPoint = {
+  /** Vertex position [x, y] (normalized [0..1] relative to reference box for masks & shapes). */
+  readonly p: readonly [number, number];
+  /** Optional incoming cubic Bezier handle offset relative to `p` (default [0, 0]). */
+  readonly in?: readonly [number, number];
+  /** Optional outgoing cubic Bezier handle offset relative to `p` (default [0, 0]). */
+  readonly out?: readonly [number, number];
+};
+
+export type HtmlPicturePath = {
+  readonly closed: boolean;
+  readonly points: readonly HtmlPicturePathPoint[];
+};
+
+export type HtmlPicturePathMaskMode = "add" | "subtract" | "intersect";
+
+export type HtmlPicturePathMaskShape = {
+  readonly path: HtmlPicturePath;
+  readonly mode?: HtmlPicturePathMaskMode;
+  /** Optional key in `animatedParams` supplying an animated `HtmlPicturePath` overriding `path`. */
+  readonly pathParam?: string;
+  readonly opacity?: number;
+  readonly opacityParam?: string;
+  readonly opacityScale?: number;
+  readonly invert?: boolean;
+};
+
+export type HtmlPicturePathMaskProgram = {
+  readonly shapes: readonly HtmlPicturePathMaskShape[];
+  /** Morphological circular expansion/contraction in local pixels (+ expands, - contracts). */
+  readonly expansion?: number;
+  readonly expansionParam?: string;
+  /** Separable Gaussian feather radius in local pixels (>= 0). */
+  readonly feather?: number;
+  readonly featherParam?: string;
+  /** Overall mask opacity in [0, 1]. */
+  readonly opacity?: number;
+  readonly opacityParam?: string;
+  readonly opacityScale?: number;
+  /** When true, the enclosing alpha-mask/alpha-mix inverts the composed mask (preserving unbounded exterior). */
+  readonly invert?: boolean;
+  readonly outset?: HtmlPictureOutset;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
 export type HtmlPictureAnimatedValue =
   | number
   | readonly [number, number]
   | readonly [number, number, number]
   | string
-  | boolean;
+  | boolean
+  | HtmlPicturePath;
 
 export type HtmlPictureAnimatedKeyframe = {
   readonly t: number;
@@ -101,7 +187,7 @@ export type HtmlPictureAnimatedKeyframe = {
 };
 
 export type HtmlPictureAnimatedTrack = {
-  readonly type: "number" | "vec2" | "vec3" | "color" | "boolean" | "string";
+  readonly type: "number" | "vec2" | "vec3" | "color" | "boolean" | "string" | "path";
   readonly loop?: "cycle" | "pingpong" | "offset" | "continue";
   /** Control clock name in `controlPositions` used to sample `t` (defaults to "time"). */
   readonly control?: string;
@@ -193,6 +279,8 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly matrix?: readonly number[];
       readonly blendMode?: HtmlPictureBlendMode;
       readonly opacity?: number;
+      /** True when this box defines an isolated compositing group (e.g. nested composition or component scene). */
+      readonly isolate?: boolean;
     }
   | { readonly kind: "crop"; readonly input: string; readonly rect: HtmlPictureRect }
   | { readonly kind: "remap"; readonly input: string; readonly matrix: readonly number[] }
@@ -235,6 +323,20 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+    }
+  | {
+      readonly kind: "path-mask";
+      readonly shapes: readonly HtmlPicturePathMaskShape[];
+      readonly expansion?: number;
+      readonly expansionParam?: string;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly outset?: HtmlPictureOutset;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
       readonly kind: "spatial";
@@ -325,6 +427,108 @@ export function assertHtmlPictureSpatialEvaluation(value: HtmlPictureSpatialEval
   }
 }
 
+export function assertHtmlPicturePath(value: unknown, label = "Picture path"): asserts value is HtmlPicturePath {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  const candidate = value as Record<string, unknown>;
+  for (const key of Object.keys(candidate)) {
+    if (key !== "closed" && key !== "points") {
+      throw new Error(`${label} contains unknown property ${key}.`);
+    }
+  }
+  if (typeof candidate.closed !== "boolean") {
+    throw new Error(`${label}.closed must be a boolean.`);
+  }
+  if (!Array.isArray(candidate.points) || candidate.points.length < 2) {
+    throw new Error(`${label}.points must contain at least 2 vertices.`);
+  }
+  for (let i = 0; i < candidate.points.length; i += 1) {
+    const pt = candidate.points[i];
+    if (pt === null || typeof pt !== "object" || Array.isArray(pt)) {
+      throw new Error(`${label}.points[${i}] must be an object.`);
+    }
+    const rec = pt as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      if (key !== "p" && key !== "in" && key !== "out") {
+        throw new Error(`${label}.points[${i}] contains unknown property ${key}.`);
+      }
+    }
+    const assertPair = (v: unknown, field: string) => {
+      if (!Array.isArray(v) || v.length !== 2 || !v.every(n => typeof n === "number" && Number.isFinite(n))) {
+        throw new Error(`${label}.points[${i}].${field} must be a finite [x, y] pair.`);
+      }
+    };
+    assertPair(rec.p, "p");
+    if (rec.in !== undefined) assertPair(rec.in, "in");
+    if (rec.out !== undefined) assertPair(rec.out, "out");
+  }
+}
+
+export function assertHtmlPicturePathMaskProgram(value: HtmlPicturePathMaskProgram, label = "Picture path-mask"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (!Array.isArray(value.shapes)) {
+    throw new Error(`${label}.shapes must be an array.`);
+  }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
+  const validModes = new Set(["add", "subtract", "intersect"]);
+  for (let i = 0; i < value.shapes.length; i += 1) {
+    const shape = value.shapes[i];
+    if (shape === null || typeof shape !== "object" || Array.isArray(shape)) {
+      throw new Error(`${label}.shapes[${i}] must be an object.`);
+    }
+    assertHtmlPicturePath(shape.path, `${label}.shapes[${i}].path`);
+    if (shape.mode !== undefined && !validModes.has(shape.mode)) {
+      throw new Error(`${label}.shapes[${i}].mode is invalid.`);
+    }
+    if (shape.pathParam !== undefined) {
+      const track = value.animatedParams?.[shape.pathParam];
+      if (track === undefined || track.type !== "path") {
+        throw new Error(`${label}.shapes[${i}].pathParam references undeclared or non-path param ${shape.pathParam}.`);
+      }
+    }
+    if (shape.opacity !== undefined && (typeof shape.opacity !== "number" || !Number.isFinite(shape.opacity) || shape.opacity < 0 || shape.opacity > 1)) {
+      throw new Error(`${label}.shapes[${i}].opacity must lie in [0, 1].`);
+    }
+    if (shape.opacityParam !== undefined && value.animatedParams?.[shape.opacityParam] === undefined) {
+      throw new Error(`${label}.shapes[${i}].opacityParam references undeclared param ${shape.opacityParam}.`);
+    }
+    if (shape.opacityScale !== undefined && (typeof shape.opacityScale !== "number" || !Number.isFinite(shape.opacityScale))) {
+      throw new Error(`${label}.shapes[${i}].opacityScale must be finite.`);
+    }
+    if (shape.invert !== undefined && typeof shape.invert !== "boolean") {
+      throw new Error(`${label}.shapes[${i}].invert must be boolean.`);
+    }
+  }
+  if (value.expansion !== undefined && (typeof value.expansion !== "number" || !Number.isFinite(value.expansion))) {
+    throw new Error(`${label}.expansion must be finite.`);
+  }
+  if (value.expansionParam !== undefined && value.animatedParams?.[value.expansionParam] === undefined) {
+    throw new Error(`${label}.expansionParam references undeclared param ${value.expansionParam}.`);
+  }
+  if (value.feather !== undefined && (typeof value.feather !== "number" || !Number.isFinite(value.feather) || value.feather < 0)) {
+    throw new Error(`${label}.feather must be finite and non-negative.`);
+  }
+  if (value.featherParam !== undefined && value.animatedParams?.[value.featherParam] === undefined) {
+    throw new Error(`${label}.featherParam references undeclared param ${value.featherParam}.`);
+  }
+  if (value.opacity !== undefined && (typeof value.opacity !== "number" || !Number.isFinite(value.opacity) || value.opacity < 0 || value.opacity > 1)) {
+    throw new Error(`${label}.opacity must lie in [0, 1].`);
+  }
+  if (value.opacityParam !== undefined && value.animatedParams?.[value.opacityParam] === undefined) {
+    throw new Error(`${label}.opacityParam references undeclared param ${value.opacityParam}.`);
+  }
+  if (value.opacityScale !== undefined && (typeof value.opacityScale !== "number" || !Number.isFinite(value.opacityScale))) {
+    throw new Error(`${label}.opacityScale must be finite.`);
+  }
+  if (value.invert !== undefined && typeof value.invert !== "boolean") {
+    throw new Error(`${label}.invert must be boolean.`);
+  }
+  if (value.outset !== undefined) assertHtmlPictureOutset(value.outset, `${label} outset`);
+}
+
 export function assertHtmlPictureAnimatedParams(
   params: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
   label = "Picture animatedParams",
@@ -333,7 +537,7 @@ export function assertHtmlPictureAnimatedParams(
   if (params === null || typeof params !== "object" || Array.isArray(params)) {
     throw new Error(`${label} must be an object.`);
   }
-  const validTypes = new Set(["number", "vec2", "vec3", "color", "boolean", "string"]);
+  const validTypes = new Set(["number", "vec2", "vec3", "color", "boolean", "string", "path"]);
   const validLoops = new Set(["cycle", "pingpong", "offset", "continue"]);
   const validEasings = new Set(["linear", "hold", "ease", "ease-in", "ease-out", "ease-in-out"]);
   for (const [name, track] of Object.entries(params)) {
@@ -365,6 +569,8 @@ export function assertHtmlPictureAnimatedParams(
         }
       } else if (track.type === "boolean") {
         if (typeof kf.v !== "boolean") throw new Error(`${label}.${name} keyframe value must be boolean.`);
+      } else if (track.type === "path") {
+        assertHtmlPicturePath(kf.v, `${label}.${name} keyframe value`);
       } else if (typeof kf.v !== "string") {
         throw new Error(`${label}.${name} keyframe value must be string.`);
       }

@@ -1,6 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import { useNleT } from "./i18n.js";
+import { CanvasSizeFields } from "./TimelineSettings.js";
 
 type CanvasSize = { readonly width: number; readonly height: number };
 
@@ -20,7 +21,7 @@ export function EditorDialog({ trigger, onClose, ...editor }: EditorDialogProps)
     {trigger && <Dialog.Trigger render={trigger}/>}
     <Dialog.Portal>
       <Dialog.Backdrop className="studio-dialog-backdrop"/>
-      <Dialog.Popup className="studio-dialog nle-editor-dialog">
+      <Dialog.Popup className={`studio-dialog nle-editor-dialog${editor.canvas ? " nle-canvas-dialog" : ""}`}>
         <Dialog.Title>{editor.title}</Dialog.Title>
         <EditorForm {...editor} onSubmit={(name, size) => {
           editor.onSubmit(name, size);
@@ -34,16 +35,19 @@ export function EditorDialog({ trigger, onClose, ...editor }: EditorDialogProps)
 function EditorForm({ initialName, canvas, onSubmit }: Pick<EditorDialogProps, "initialName" | "canvas" | "onSubmit">) {
   const t = useNleT();
   const [name, setName] = useState(initialName);
-  const [width, setWidth] = useState(canvas?.width ?? 1920);
-  const [height, setHeight] = useState(canvas?.height ?? 1080);
+  const [size, setSize] = useState<CanvasSize>(() => canvas ?? { width: 1920, height: 1080 });
+  const sizeRef = useRef(size);
+  const updateSize = (next: CanvasSize) => {
+    sizeRef.current = next;
+    setSize(next);
+  };
   return <form onSubmit={event => {
     event.preventDefault();
-    if (name.trim()) onSubmit(name.trim(), canvas ? { width, height } : undefined);
+    if (name.trim()) onSubmit(name.trim(), canvas ? sizeRef.current : undefined);
   }}>
     <label>{t("settings.name")}<input autoFocus required value={name} onChange={event => setName(event.target.value)} onFocus={event => event.target.select()}/></label>
-    {canvas && <div className="studio-dialog-size">
-      <label>{t("settings.canvasWidth")}<input type="number" min={1} required value={width} onChange={event => setWidth(Number(event.target.value))}/></label>
-      <label>{t("settings.canvasHeight")}<input type="number" min={1} required value={height} onChange={event => setHeight(Number(event.target.value))}/></label>
+    {canvas && <div className="nle-editor-canvas-fields">
+      <CanvasSizeFields canvas={size} disabled={false} onCommit={updateSize}/>
     </div>}
     <footer>
       <Dialog.Close className="button">{t("common.cancel")}</Dialog.Close>

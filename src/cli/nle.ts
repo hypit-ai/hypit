@@ -191,6 +191,11 @@ function normalizeApplyStep(raw: unknown, editRate: EditRate, index: number): Nl
     if (ct.controlDuration !== undefined) ct.controlDuration = normalizeTimeValue(ct.controlDuration, editRate, `step[${index}].controlTime.controlDuration`, false);
     step.controlTime = ct;
   }
+  if ("audioCrossfade" in step && step.audioCrossfade !== undefined && typeof step.audioCrossfade === "object" && step.audioCrossfade !== null) {
+    const cf = { ...(step.audioCrossfade as Record<string, unknown>) };
+    if (cf.duration !== undefined) cf.duration = normalizeTimeValue(cf.duration, editRate, `step[${index}].audioCrossfade.duration`, false);
+    step.audioCrossfade = cf;
+  }
   if (kind === "timeline.speed-curve" && Array.isArray(step.points)) {
     step.points = step.points.map((point, pIdx) => {
       if (point === null || typeof point !== "object" || Array.isArray(point)) {
@@ -220,7 +225,7 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
 
   if (data.mode === "overview") {
     const tracks = data.tracks as readonly {
-      readonly id: string; readonly kind: string; readonly role: string; readonly name?: string;
+      readonly id: string; readonly kind: string; readonly role?: string; readonly name?: string;
       readonly enabled: boolean; readonly audioBus?: string; readonly gain?: number;
       readonly sends?: readonly { readonly to: string; readonly gain?: number }[];
       readonly items: readonly {
@@ -233,12 +238,14 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
     }[];
     const buses = data.audioBuses as readonly { readonly id: string; readonly name: string; readonly output?: string; readonly gain?: number }[];
     const transitions = data.transitions as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly durationSeconds: number }[];
+    const crossfades = (data.crossfades as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly curve: string; readonly durationSeconds: number }[] | undefined) ?? [];
     const lines = [head];
     for (const track of tracks) {
       const audioMeta = track.kind === "audio"
         ? ` bus=${track.audioBus ?? "master"} gain=${track.gain ?? 1}${track.sends?.length ? ` sends=[${track.sends.map(s => `${s.to}:${s.gain ?? 1}`).join(",")}]` : ""}`
         : "";
-      lines.push(`  track [${track.id}] (${track.kind}/${track.role}${track.name ? ` "${track.name}"` : ""}${track.enabled ? "" : " MUTED"})${audioMeta}`);
+      const roleLabel = track.role !== undefined ? `${track.kind}/${track.role}` : track.kind;
+      lines.push(`  track [${track.id}] (${roleLabel}${track.name ? ` "${track.name}"` : ""}${track.enabled ? "" : " MUTED"})${audioMeta}`);
       for (const item of track.items) {
         const src = item.asset ?? item.composition
           ?? (item.component ? `${item.component.package}#${item.component.symbol}` : undefined)
@@ -250,6 +257,9 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
     }
     if (transitions.length > 0) {
       lines.push(`  transitions (${transitions.length}): ` + transitions.map(t => `${t.id}(${t.outgoing}->${t.incoming} ${t.durationSeconds.toFixed(2)}s)`).join(", "));
+    }
+    if (crossfades.length > 0) {
+      lines.push(`  crossfades (${crossfades.length}): ` + crossfades.map(c => `${c.id}(${c.outgoing}->${c.incoming} ${c.curve} ${c.durationSeconds.toFixed(2)}s)`).join(", "));
     }
     const parameterRecords = (data.parameterRecords as readonly { readonly id: string; readonly name: string; readonly group: string; readonly component: { readonly package: string; readonly symbol: string } }[] | undefined) ?? [];
     if (buses.length > 0) {
@@ -375,6 +385,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
         readonly tracks: number;
         readonly items: number;
         readonly transitions: number;
+        readonly crossfades: number;
         readonly durationSeconds: number;
         readonly totalFrames: number;
         readonly diagnostics: readonly { readonly owner: string; readonly message: string; readonly path?: string }[];
@@ -386,7 +397,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       const fps = Number((result.editRate.numerator / result.editRate.denominator).toFixed(3));
       const summary = `${result.ok ? "VALID" : "INVALID"} ${result.document} (${result.composition})`
         + ` · ${result.canvas.width}x${result.canvas.height} @ ${fps}fps`
-        + ` · ${result.tracks} tracks · ${result.items} items · ${result.transitions} transitions`
+        + ` · ${result.tracks} tracks · ${result.items} items · ${result.transitions} transitions · ${result.crossfades} crossfades`
         + ` · ${result.durationSeconds.toFixed(2)}s (${result.totalFrames} frames)`;
       const diagLines = result.diagnostics.map(d => `ERROR [${d.owner}]${d.path ? ` (${d.path})` : ""}: ${d.message}`);
       return {

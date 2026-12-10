@@ -1,8 +1,7 @@
 import { indexNleProject } from "./indexing.js";
-import { assertNlePictureCrop, assertNlePictureLayout, assertNleProject, isNlePicturePresent,
-  resolveNlePictureLayout } from "./project.js";
+import { assertNlePictureCrop, assertNlePictureLayout, assertNleProject, isNlePicturePresent, resolveNlePictureLayout } from "./project.js";
 import type { NleTransaction } from "./transaction.js";
-import type { NleItem, NlePictureCrop, NlePictureLayout, NlePresentItem, NleProject } from "./types.js";
+import type { NlePictureCrop, NlePictureLayout, NlePicturePresentItem, NleProject } from "./types.js";
 import { nlePicturePlacement, normalizeNlePictureLayout, normalizeNleRotation } from "./picture.js";
 
 export type NlePictureFrame = Pick<NlePictureLayout, "x" | "y" | "width" | "height">;
@@ -80,12 +79,9 @@ export function transformNlePictureFrame(
   return { ...next, x: original.x + (after.x - before.x) - moved.x, y: original.y + (after.y - before.y) - moved.y };
 }
 
-function replaceLayout(
-  item: NlePresentItem & { readonly picture: NonNullable<NlePresentItem["picture"]> },
-  layout: NlePictureLayout,
-) {
+function replaceLayout(item: NlePicturePresentItem, layout: NlePictureLayout) {
   return {
-    kind: "item.replace",
+    kind: "picture-item.replace",
     item: {
       ...structuredClone(item),
       picture: { ...structuredClone(item.picture), layout: normalizeNlePictureLayout(layout) },
@@ -103,17 +99,24 @@ export function planNleSpatialEdit(
   assertNleProject(project);
   const located = indexNleProject(project).item(itemId);
   if (located === undefined) throw new Error(`Unknown NLE Item: ${itemId}.`);
+  if (located.medium !== "picture" || !isNlePicturePresent(located.item)) {
+    throw new Error(`NLE Item ${itemId} has no Picture layout.`);
+  }
   const { item, track } = located;
-  if (!isNlePicturePresent(item)) throw new Error(`NLE Item ${itemId} has no Picture layout.`);
   const binding = item.picture.layout;
   if (edit.kind === "crop.set") {
     if (edit.crop !== null) assertNlePictureCrop(edit.crop);
     const copy = structuredClone(item);
     const { crop: _previous, ...picture } = copy.picture;
-    return { commands: [{ kind: "item.replace", item: {
-      ...copy,
-      picture: { ...picture, ...(edit.crop === null ? {} : { crop: structuredClone(edit.crop) }) },
-    } }] };
+    return {
+      commands: [{
+        kind: "picture-item.replace",
+        item: {
+          ...copy,
+          picture: { ...picture, ...(edit.crop === null ? {} : { crop: structuredClone(edit.crop) }) },
+        },
+      }],
+    };
   }
   const current = resolveNlePictureLayout(binding);
   const update = (change: (layout: NlePictureLayout) => NlePictureLayout): NleTransaction => {

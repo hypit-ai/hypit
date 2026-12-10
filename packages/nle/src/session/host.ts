@@ -36,7 +36,6 @@ import {
   indexNleComposition,
   indexNleProject,
   nleCompositionDuration,
-  nleItemCovers,
   nleItemEnd,
   nleLinearTimeMapping,
   nleProcessControlDuration,
@@ -49,11 +48,16 @@ import {
   type NleAssetReference,
   type NleAudioBus,
   type NleAudioBusProcess,
+  type NleAudioCrossfade,
+  type NleAudioItemProcess,
   type NleAudioTrack,
   type NleCommand,
   type NleComposition,
+  type NleEffectMask,
   type NleItem,
+  type NlePictureProcess,
   type NlePictureTrack,
+  type NlePictureTrackRole,
   type NleProcess,
   type NleProject,
   type NleProjectService,
@@ -105,9 +109,9 @@ import {
   type NleStudioPackageBridge,
 } from "./packages.js";
 import {
-  allocateTimelinePlacement, defaultMediaPlacementDuration, nleRetimeWindow, planMediaOnNewTracks, planTimelineDrop, planTimelineEdit,
+  allocateTimelinePlacement, defaultMediaPlacementDuration, findLinkedAudioCrossfadeCut, nleRetimeWindow, planMediaOnNewTracks, planTimelineCrossfadeMaterialization, planTimelineDrop, planTimelineEdit,
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
-  resolveTransitionCut, timelineCutItems,
+  resolveAudioCrossfadeCut, resolvePictureTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
 import { isNleStudioPreviewTier, programmeAudioSampleRate, type NleStudioPreviewTier } from "./programme-transport.js";
 import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
@@ -115,7 +119,6 @@ import { projectSpeedCurve } from "./speed-curve.js";
 import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media.js";
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
-import { planMatteBinding, projectRelationSources } from "./relation-sources.js";
 import { planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
 import { NleStudioProgramme } from "./programme.js";
 import type {
@@ -486,7 +489,7 @@ export class NleStudioProductSession {
         compilation.compilePicture({
           frameRate: rate,
           frames: [0],
-          canvas: { width: composition.canvas.width, height: composition.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+          canvas: { width: composition.picture.canvas.width, height: composition.picture.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
         });
       }
     } catch (error) {
@@ -495,18 +498,20 @@ export class NleStudioProductSession {
         message: error instanceof Error ? error.message : String(error),
       });
     }
-    const itemCount = composition.tracks.reduce((sum, track) => sum + track.items.length, 0);
+    const allTracks = [...composition.picture.tracks, ...composition.audio.tracks];
+    const itemCount = allTracks.reduce((sum, track) => sum + track.items.length, 0);
     return {
       ok: diagnostics.length === 0,
       document: this.#projectDocument,
       revision: snapshot.revision,
       dirty: snapshot.dirty,
       composition: composition.id,
-      canvas: composition.canvas,
+      canvas: composition.picture.canvas,
       editRate: rate,
-      tracks: composition.tracks.length,
+      tracks: allTracks.length,
       items: itemCount,
-      transitions: composition.transitions.length,
+      transitions: composition.picture.transitions.length,
+      crossfades: composition.audio.crossfades.length,
       durationSeconds,
       totalFrames,
       diagnostics,
@@ -543,8 +548,8 @@ export class NleStudioProductSession {
     const compositionId = options.composition ?? this.#editing.activeComposition;
     const composition = findNleComposition(snapshot.project, compositionId);
     const rate = snapshot.project.editRate;
-    const width = options.width ?? composition.canvas.width;
-    const height = options.height ?? composition.canvas.height;
+    const width = options.width ?? composition.picture.canvas.width;
+    const height = options.height ?? composition.picture.canvas.height;
     const background = options.background ?? DEFAULT_PICTURE_OUTPUT_BACKGROUND;
     const alpha = options.alpha ?? "opaque";
     const signal = options.signal ?? AbortSignal.timeout(120_000);
@@ -809,7 +814,6 @@ export class NleStudioProductSession {
         package: entry.package,
         offering: entry.id,
         title: entry.title,
-        medium: entry.value.medium,
       })),
     ];
     const diagnostics: NleStudioCatalogProjection["diagnostics"][number][] = [];
@@ -844,7 +848,7 @@ export class NleStudioProductSession {
     const active = composition ?? this.#projectLease.service.snapshot().project.compositions
       .find(entry => entry.id === this.#editing.activeComposition)!;
     const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
-    return active.tracks.flatMap(track => track.items.flatMap(item => {
+    return [...active.picture.tracks, ...active.audio.tracks].flatMap(track => track.items.flatMap(item => {
       if (!("asset" in item)) return [];
       const entry = entries.get(item.asset.path);
       if (entry === undefined || entry.state === "invalid") return [];
@@ -859,14 +863,15 @@ export class NleStudioProductSession {
     const { project, revision } = this.#projectLease.service.snapshot();
     const composition = project.compositions.find((value) => value.id === this.#editing.activeComposition)!;
     const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
-    const itemMedia = composition.tracks.flatMap(track => track.items.flatMap(item =>
+    const allTracks: readonly NleTrack[] = [...composition.picture.tracks, ...composition.audio.tracks];
+    const itemMedia = allTracks.flatMap(track => track.items.flatMap(item =>
       "asset" in item
         ? [{ item: item.id, media: item.asset.path }]
         : []));
     const observations = this.#mediaTitles(catalog, composition);
     const observation = this.#surface.observe({ kind: "timeline", observations }, locale);
     if (observation.kind !== "timeline") throw new Error("NLE Studio received an invalid Timeline projection.");
-    const tracksById = new Map(composition.tracks.map(track => [track.id, track]));
+    const tracksById = new Map(allTracks.map(track => [track.id, track]));
     const sourceForItem = (item: NleItem) => this.#trimSource(project, item, entries);
     const visit = this.#navigation.at(-1);
     const ranges: [string, NleStudioTimelineProjection["trimRanges"][string]][] = [];
@@ -888,36 +893,48 @@ export class NleStudioProductSession {
     }
     const rollRanges: [string, NleStudioTimelineProjection["rollRanges"][string]][] = [];
     const transitionDurationRanges: [string, NleStudioTimelineProjection["transitionDurationRanges"][string]][] = [];
+    const crossfadeDurationRanges: [string, NleStudioTimelineProjection["crossfadeDurationRanges"][string]][] = [];
     const timelineItems = indexNleComposition(composition);
-    for (const transition of composition.transitions) {
+    const minimumCutDuration = { ticks: "1", timeBase: { numerator: 1, denominator: studioPointerTimeBase } };
+    for (const transition of composition.picture.transitions) {
       const { item: left, track } = timelineItems.item(transition.outgoing)!;
       if (this.#editing.lockedTracks.has(track.id)) continue;
       const right = timelineItems.item(transition.incoming)!.item;
       const maximum = nleTransitionMaximumDuration(composition, left, right);
-      const minimum = { ticks: "1", timeBase: { numerator: 1, denominator: studioPointerTimeBase } };
-      if (compareExactTemporalValues(maximum, minimum) >= 0) transitionDurationRanges.push([transition.id, { minimum, maximum }]);
+      if (compareExactTemporalValues(maximum, minimumCutDuration) >= 0) transitionDurationRanges.push([transition.id, { minimum: minimumCutDuration, maximum }]);
       const sources = new Map([[left.id, sourceForItem(left)], [right.id, sourceForItem(right)]]);
       const roll = projectRollRange(project, left, right, item => sources.get(item.id));
       if (roll !== undefined) rollRanges.push([transition.id, roll]);
+    }
+    for (const crossfade of composition.audio.crossfades) {
+      const { item: left, track } = timelineItems.item(crossfade.outgoing)!;
+      if (this.#editing.lockedTracks.has(track.id)) continue;
+      const right = timelineItems.item(crossfade.incoming)!.item;
+      const maximum = nleTransitionMaximumDuration(composition, left, right);
+      if (compareExactTemporalValues(maximum, minimumCutDuration) >= 0) crossfadeDurationRanges.push([crossfade.id, { minimum: minimumCutDuration, maximum }]);
+      const sources = new Map([[left.id, sourceForItem(left)], [right.id, sourceForItem(right)]]);
+      const roll = projectRollRange(project, left, right, item => sources.get(item.id));
+      if (roll !== undefined) rollRanges.push([crossfade.id, roll]);
     }
     return {
       scene: observation.value,
       previewSources: timelinePreviewSources(project, composition, catalog,
         { media: this.#mediaViews !== undefined, renderedPicture: this.#renderedPreviews !== undefined,
           renderedAudio: this.#renderedAudio !== undefined, revision, fileGeneration: this.#fileGeneration }),
-      transitionTitles: Object.fromEntries(composition.transitions.map(transition =>
+      transitionTitles: Object.fromEntries(composition.picture.transitions.map(transition =>
         [transition.id, this.#surface.transitionTitle(transition, locale)])),
       trimRanges: Object.fromEntries(ranges),
       rollRanges: Object.fromEntries(rollRanges),
       transitionDurationRanges: Object.fromEntries(transitionDurationRanges),
+      crossfadeDurationRanges: Object.fromEntries(crossfadeDurationRanges),
       canReturn: visit?.child === composition.id && project.compositions.some(entry => entry.id === visit.parent),
       compositions: projectCompositionTabs(project, composition.id),
-      retimeRates: Object.fromEntries(composition.tracks.flatMap(track => this.#editing.lockedTracks.has(track.id) ? []
+      retimeRates: Object.fromEntries(allTracks.flatMap(track => this.#editing.lockedTracks.has(track.id) ? []
         : track.items.flatMap(item => {
           const rate = nleRetimeWindow(item)?.rate;
           return rate === undefined || sourceForItem(item)?.kind !== "timed" ? [] : [[item.id, rate]];
         }))),
-      speedCurves: Object.fromEntries(composition.tracks.flatMap(track => this.#editing.lockedTracks.has(track.id) ? []
+      speedCurves: Object.fromEntries(allTracks.flatMap(track => this.#editing.lockedTracks.has(track.id) ? []
         : track.items.flatMap(item => {
           if (item.kind !== "present" || sourceForItem(item)?.kind !== "timed") return [];
           if (item.source === "media") {
@@ -971,7 +988,7 @@ export class NleStudioProductSession {
       }
       const target = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
       assertTemporalMapPieces(item.sourceTime.pieces, target, interpretation.domain);
-      if (this.#localAudio && located.track.enabled && item.enabled && item.audio !== undefined && interpretation.audio !== undefined) {
+      if (this.#localAudio && located.medium === "audio" && located.track.enabled && item.enabled && interpretation.audio !== undefined) {
         assertLocalAudioMediaReadExecutable({
           mapping: { stages: [{ target, source: interpretation.domain, pieces: item.sourceTime.pieces }] },
           memberMap: interpretation.audio.map,
@@ -991,10 +1008,8 @@ export class NleStudioProductSession {
     const { numerator, denominator } = project.editRate;
     const duration = defaultMediaPlacementDuration(project, interpretation);
     const targetTrackId = "track" in drop.target ? drop.target.track : undefined;
-    const targetTrack = targetTrackId === undefined
-      ? undefined
-      : composition.tracks.find(entry => entry.id === targetTrackId);
-    const role: "picture" | "audio" = targetTrack !== undefined && targetTrack.kind === "audio" && interpretation.audio !== undefined
+    const isAudioTarget = targetTrackId !== undefined && composition.audio.tracks.some(entry => entry.id === targetTrackId);
+    const role: "picture" | "audio" = isAudioTarget && interpretation.audio !== undefined
       ? "audio"
       : interpretation.picture === undefined ? "audio" : "picture";
     const placement = planMediaDropPlacement({ project, composition, lockedTracks: this.#editing.lockedTracks },
@@ -1009,7 +1024,7 @@ export class NleStudioProductSession {
       const nextComposition = afterPicture.compositions.find(entry => entry.id === composition.id)!;
       const audioPlacement = allocateTimelinePlacement(
         { project: afterPicture, composition: nextComposition, lockedTracks: this.#editing.lockedTracks },
-        { medium: "audio", role: "audio", target: undefined, start: at, duration },
+        { medium: "audio", target: undefined, start: at, duration },
       );
       const audioItem = `media-${randomUUID()}`;
       const audioMaterialization = createMediaAssetMaterialization(audioPlacement.project, {
@@ -1021,10 +1036,26 @@ export class NleStudioProductSession {
         { kind: "group.add", composition: composition.id, group: { id: `group-${randomUUID()}`, items: [item, audioItem] } },
       );
     }
-    const placed = primary.commands.find(command => command.kind === "item.add")!;
-    const track = placement.project.compositions.find(entry => entry.id === composition.id)!
-      .tracks.find(entry => entry.id === placement.track)!;
-    const preview = timelinePreviewSources(placement.project, { ...composition, tracks: [{ ...track, items: [placed.item] }] },
+    const placedComp = placement.project.compositions.find(entry => entry.id === composition.id)!;
+    const placedCmd = primary.commands.find(command => command.kind === "picture-item.add" || command.kind === "audio-item.add")!;
+    const previewComp: NleComposition = placedCmd.kind === "picture-item.add"
+      ? {
+          ...composition,
+          picture: {
+            ...composition.picture,
+            tracks: [{ ...placedComp.picture.tracks.find(entry => entry.id === placement.track)!, items: [placedCmd.item] }],
+          },
+          audio: { ...composition.audio, tracks: [] },
+        }
+      : {
+          ...composition,
+          picture: { ...composition.picture, tracks: [] },
+          audio: {
+            ...composition.audio,
+            tracks: [{ ...placedComp.audio.tracks.find(entry => entry.id === placement.track)!, items: [placedCmd.item] }],
+          },
+        };
+    const preview = timelinePreviewSources(placement.project, previewComp,
       catalog,
       { media: this.#mediaViews !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration, revision: drop.expectedProjectRevision })[item];
     const { numerator: ticks, denominator: unit } = exactTemporalRational(duration);
@@ -1040,18 +1071,14 @@ export class NleStudioProductSession {
     location: Pick<Extract<NleStudioOperation, { kind: "media.freeze" }>, "item" | "at" | "durationFrames">,
   ) {
     const source = indexNleComposition(composition).item(location.item);
-    const item = source?.item;
-    if (source === undefined || !acceptsNleMediaTrackRole(source.track.role) || item?.kind !== "present" || !item.enabled
-        || item.source !== "media" || item.picture === undefined) {
+    if (source === undefined || source.medium !== "picture" || !acceptsNleMediaTrackRole(source.track.role)
+        || source.item.kind !== "present" || !source.item.enabled || source.item.source !== "media") {
       throw new Error("NLE Studio Freeze requires an enabled Media Picture on a picture Track.");
     }
+    const item = source.item;
     const group = composition.groups.find(group => group.items.includes(item.id));
     if (group !== undefined) {
       throw new Error(`NLE Item ${item.name ?? item.id} belongs to Group ${group.id}. Remove it from the Group before inserting a Freeze.`);
-    }
-    const matte = composition.mattes.find(relation => relation.matte === item.id);
-    if (matte !== undefined) {
-      throw new Error(`NLE Item ${item.name ?? item.id} supplies Matte ${matte.id} and cannot be frozen in place.`);
     }
     if (item.picture.processes?.some(process => process.enabled)) {
       throw new Error(`NLE Item ${item.name ?? item.id} has an active Picture Process.`);
@@ -1080,10 +1107,10 @@ export class NleStudioProductSession {
     const id = `freeze-${randomUUID()}`;
     const commands = planFreezeInsertion({ project, composition, lockedTracks: this.#editing.lockedTracks }, source, {
       id, kind: "present", source: "media-frame", asset: item.asset, start: at, duration, enabled: true,
+      ...(item.reconstruction === undefined ? {} : { reconstruction: item.reconstruction }),
       picture: {
         layout: item.picture.layout,
         ...(item.picture.crop === undefined ? {} : { crop: item.picture.crop }),
-        ...(item.picture.reconstruction === undefined ? {} : { reconstruction: item.picture.reconstruction }),
       },
       sourceTime: nleLinearTimeMapping(duration, projectNleTime(sample.position), { numerator: 0, denominator: 1 }),
     });
@@ -1094,7 +1121,7 @@ export class NleStudioProductSession {
     const { project } = this.#projectLease.service.snapshot();
     const located = indexNleProject(project).item(id);
     if (located === undefined || located.composition.id !== this.#editing.activeComposition
-      || located.item.kind !== "present" || located.item.source !== "component") {
+      || located.medium !== "picture" || located.item.kind !== "present" || located.item.source !== "component") {
       return { item: id, editable: false, inputs: [] };
     }
     const { item, track, composition } = located;
@@ -1129,7 +1156,10 @@ export class NleStudioProductSession {
       this.#navigation = [];
     }
     if (this.#editing.lockedTracks.size === 0 && this.#editing.layoutLinkedTracks.size === 0) return;
-    const tracks = new Set(project.compositions.flatMap(composition => composition.tracks.map(track => track.id)));
+    const tracks = new Set(project.compositions.flatMap(composition => [
+      ...composition.picture.tracks.map(track => track.id),
+      ...composition.audio.tracks.map(track => track.id),
+    ]));
     for (const locked of this.#editing.lockedTracks) if (!tracks.has(locked)) this.#editing.lockedTracks.delete(locked);
     for (const linked of this.#editing.layoutLinkedTracks) if (!tracks.has(linked)) this.#editing.layoutLinkedTracks.delete(linked);
   }
@@ -1175,7 +1205,7 @@ export class NleStudioProductSession {
     const capabilities = await this.#delivery.observeCapabilities();
     const project = this.#projectLease.service.snapshot().project;
     const root = project.compositions.find(composition => composition.id === project.rootComposition)!;
-    return { ...capabilities, state: "available", width: root.canvas.width, height: root.canvas.height,
+    return { ...capabilities, state: "available", width: root.picture.canvas.width, height: root.picture.canvas.height,
       hasProgramme: nleCompositionDuration(project, root).ticks !== "0" };
   }
 
@@ -1288,8 +1318,8 @@ export class NleStudioProductSession {
           trimEnd: canApply({ ...target, kind: "timeline.trim", edge: "end" }),
         };
         const selected = cut.items.length === 1 ? indexNleComposition(composition).item(cut.items[0]!) : undefined;
-        if (selected === undefined || !acceptsNleMediaTrackRole(selected.track.role) || selected.item.kind !== "present"
-            || selected.item.source !== "media" || selected.item.picture === undefined) {
+        if (selected === undefined || selected.medium !== "picture" || !acceptsNleMediaTrackRole(selected.track.role)
+            || selected.item.kind !== "present" || selected.item.source !== "media") {
           return { kind: request.kind, value };
         }
         let freeze: NonNullable<NleStudioTimelineCutsProjection["freeze"]>;
@@ -1368,18 +1398,6 @@ export class NleStudioProductSession {
         const observation = this.#surface.observe(request, locale);
         if (observation.kind !== request.kind) throw new Error("NLE Studio received an invalid Audio Mix Inspector projection.");
         return observation;
-      }
-      case "relation-sources": {
-        const { project, revision } = this.#projectLease.service.snapshot();
-        if (revision !== request.expectedProjectRevision) {
-          throw new NleEditingSurfaceRevisionConflict(request.expectedProjectRevision, revision);
-        }
-        if (request.composition !== this.#editing.activeComposition) {
-          throw new Error(`NLE Studio source selection targets inactive Composition ${request.composition}.`);
-        }
-        const composition = project.compositions.find(value => value.id === this.#editing.activeComposition)!;
-        return { kind: request.kind, value: projectRelationSources({ project, composition, lockedTracks: this.#editing.lockedTracks },
-          request) };
       }
       case "component-inputs": return { kind: "component-inputs", value: this.#componentInputs(request.item) };
       case "clipboard": return { kind: "clipboard", value: this.#clipboardProjection() };
@@ -1593,11 +1611,13 @@ export class NleStudioProductSession {
     const rat = exactTemporalRational(duration);
     const durationSeconds = Number(rat.numerator) / Number(rat.denominator);
     const totalFrames = Math.round(durationSeconds * workingProject.editRate.numerator / workingProject.editRate.denominator);
+    const finalAllTracks = [...finalComp.picture.tracks, ...finalComp.audio.tracks];
     const summary = {
-      tracks: finalComp.tracks.length,
-      items: finalComp.tracks.reduce((sum, track) => sum + track.items.length, 0),
-      transitions: finalComp.transitions.length,
-      audioBuses: finalComp.audioBuses?.length ?? 0,
+      tracks: finalAllTracks.length,
+      items: finalAllTracks.reduce((sum, track) => sum + track.items.length, 0),
+      transitions: finalComp.picture.transitions.length,
+      crossfades: finalComp.audio.crossfades.length,
+      audioBuses: finalComp.audio.buses.length,
       durationSeconds: Number(durationSeconds.toFixed(4)),
       totalFrames,
     };
@@ -1705,10 +1725,10 @@ export class NleStudioProductSession {
         ...(item.parameterRefs === undefined ? {} : { parameterRefs: item.parameterRefs }),
       } : {}),
       ...(item.kind === "adjust" ? { operator: item.operator } : {}),
-      ...(item.kind === "present" && item.picture?.processes !== undefined
+      ...(item.kind === "present" && "picture" in item && item.picture.processes !== undefined
         ? { pictureProcesses: item.picture.processes.map(p => ({ id: p.id, operator: p.operator, enabled: p.enabled })) } : {}),
-      ...(item.kind === "present" && item.audio?.processes !== undefined
-        ? { audioProcesses: item.audio.processes.map(p => ({ id: p.id, operator: p.operator, enabled: p.enabled })) } : {}),
+      ...(item.kind === "present" && !("picture" in item) && item.processes !== undefined
+        ? { audioProcesses: item.processes.map(p => ({ id: p.id, operator: p.operator, enabled: p.enabled })) } : {}),
       ...(groupByItem.has(item.id) ? { group: groupByItem.get(item.id) } : {}),
     });
 
@@ -1724,7 +1744,7 @@ export class NleStudioProductSession {
         composition: {
           id: composition.id,
           name: composition.name,
-          canvas: composition.canvas,
+          canvas: composition.picture.canvas,
           editRate,
           duration: nleCompositionDuration(project, composition),
           durationSeconds: toSeconds(nleCompositionDuration(project, composition)),
@@ -1738,33 +1758,42 @@ export class NleStudioProductSession {
           mode: "overview",
           compositions: project.compositions.map(comp => {
             const dur = nleCompositionDuration(project, comp);
+            const allTracks = [...comp.picture.tracks, ...comp.audio.tracks];
             return {
               id: comp.id,
               name: comp.name,
-              canvas: comp.canvas,
-              tracks: comp.tracks.length,
-              items: comp.tracks.reduce((sum, track) => sum + track.items.length, 0),
+              canvas: comp.picture.canvas,
+              tracks: allTracks.length,
+              items: allTracks.reduce((sum, track) => sum + track.items.length, 0),
               durationSeconds: toSeconds(dur),
               totalFrames: toFrame(dur),
             };
           }),
-          tracks: composition.tracks.map(track => ({
-            id: track.id,
-            kind: track.kind,
-            role: track.role,
-            ...(track.name === undefined ? {} : { name: track.name }),
-            enabled: track.enabled,
-            ...(track.kind === "audio" ? {
+          tracks: [
+            ...composition.picture.tracks.map(track => ({
+              id: track.id,
+              kind: "picture" as const,
+              role: track.role,
+              ...(track.name === undefined ? {} : { name: track.name }),
+              enabled: track.enabled,
+              items: track.items.map(summarizeItem),
+            })),
+            ...composition.audio.tracks.map(track => ({
+              id: track.id,
+              kind: "audio" as const,
+              ...(track.name === undefined ? {} : { name: track.name }),
+              enabled: track.enabled,
               audioBus: track.audioBus ?? defaultNleAudioBusId,
               gain: track.gain ?? 1,
+              ...(track.pan === undefined ? {} : { pan: track.pan }),
               ...(track.sends === undefined ? {} : { sends: track.sends }),
               ...(track.processes === undefined ? {} : {
                 processes: track.processes.map(p => ({ id: p.id, operator: p.operator, enabled: p.enabled })),
               }),
-            } : {}),
-            items: track.items.map(summarizeItem),
-          })),
-          transitions: composition.transitions.map(tr => ({
+              items: track.items.map(summarizeItem),
+            })),
+          ],
+          transitions: composition.picture.transitions.map(tr => ({
             id: tr.id,
             outgoing: tr.outgoing,
             incoming: tr.incoming,
@@ -1773,9 +1802,17 @@ export class NleStudioProductSession {
             duration: tr.duration,
             durationSeconds: toSeconds(tr.duration),
           })),
-          mattes: composition.mattes,
+          crossfades: composition.audio.crossfades.map(cf => ({
+            id: cf.id,
+            outgoing: cf.outgoing,
+            incoming: cf.incoming,
+            curve: cf.curve ?? "equal-power",
+            enabled: cf.enabled !== false,
+            duration: cf.duration,
+            durationSeconds: toSeconds(cf.duration),
+          })),
           groups: composition.groups,
-          audioBuses: composition.audioBuses ?? [],
+          audioBuses: composition.audio.buses,
           parameterRecords: (project.parameterRecords ?? []).map(rec => ({
             id: rec.id,
             name: rec.name,
@@ -1831,7 +1868,6 @@ export class NleStudioProductSession {
             package: entry.package,
             offering: entry.id,
             symbol: entry.value.operator.symbol,
-            medium: entry.value.medium,
             title: this.#context.packages.offering(entry.package, entry.id)?.titleMessage !== undefined
               ? this.#context.packages.message(entry.package, locale, this.#context.packages.offering(entry.package, entry.id)!.titleMessage!, entry.title)
               : entry.title,
@@ -1847,36 +1883,49 @@ export class NleStudioProductSession {
         return {
           ...base,
           mode: "mix",
-          audioBuses: composition.audioBuses ?? [],
-          audioTracks: composition.tracks
-            .filter((track): track is NleAudioTrack => track.kind === "audio")
-            .map(track => ({
-              id: track.id,
-              name: track.name,
-              enabled: track.enabled,
-              gain: track.gain ?? 1,
-              audioBus: track.audioBus ?? defaultNleAudioBusId,
-              sends: track.sends ?? [],
-              processes: track.processes ?? [],
-            })),
+          audioBuses: composition.audio.buses,
+          audioTracks: composition.audio.tracks.map(track => ({
+            id: track.id,
+            name: track.name,
+            enabled: track.enabled,
+            gain: track.gain ?? 1,
+            pan: track.pan ?? 0,
+            audioBus: track.audioBus ?? defaultNleAudioBusId,
+            sends: track.sends ?? [],
+            processes: track.processes ?? [],
+          })),
+          crossfades: composition.audio.crossfades,
           inspector: mixObs.kind === "audio-mix-inspector" ? mixObs.value : undefined,
         };
       }
 
       if (request.mode === "track") {
-        const track = composition.tracks.find(entry => entry.id === request.track);
-        if (track === undefined) throw new Error(`Unknown NLE Track ${request.track} in Composition ${composition.id}.`);
-        const trackObs = track.kind === "audio"
-          ? this.#surface.observe({ kind: "track-inspector", track: track.id }, locale)
-          : undefined;
+        const pictureTrack = composition.picture.tracks.find(entry => entry.id === request.track);
+        const audioTrack = pictureTrack === undefined ? composition.audio.tracks.find(entry => entry.id === request.track) : undefined;
+        if (pictureTrack === undefined && audioTrack === undefined) {
+          throw new Error(`Unknown NLE Track ${request.track} in Composition ${composition.id}.`);
+        }
+        if (audioTrack !== undefined) {
+          const trackObs = this.#surface.observe({ kind: "track-inspector", track: audioTrack.id }, locale);
+          return {
+            ...base,
+            mode: "track",
+            track: {
+              ...audioTrack,
+              kind: "audio" as const,
+              items: audioTrack.items.map(summarizeItem),
+            },
+            ...(trackObs.kind === "track-inspector" ? { inspector: trackObs.value } : {}),
+          };
+        }
         return {
           ...base,
           mode: "track",
           track: {
-            ...track,
-            items: track.items.map(summarizeItem),
+            ...pictureTrack!,
+            kind: "picture" as const,
+            items: pictureTrack!.items.map(summarizeItem),
           },
-          ...(trackObs?.kind === "track-inspector" ? { inspector: trackObs.value } : {}),
         };
       }
 
@@ -1891,13 +1940,19 @@ export class NleStudioProductSession {
         const trimStart = projectTrimRange(project, composition, located.item, "start", editRate, source, limit?.start);
         const trimEnd = projectTrimRange(project, composition, located.item, "end", editRate, source, limit?.end);
         const piece = nleRetimeWindow(located.item);
-        const transitions = composition.transitions.filter(t => t.outgoing === located.item.id || t.incoming === located.item.id);
-        const mattes = composition.mattes.filter(m => m.content === located.item.id || m.matte === located.item.id);
+        const transitions = located.medium === "picture"
+          ? composition.picture.transitions.filter(t => t.outgoing === located.item.id || t.incoming === located.item.id)
+          : [];
+        const crossfades = located.medium === "audio"
+          ? composition.audio.crossfades.filter(c => c.outgoing === located.item.id || c.incoming === located.item.id)
+          : [];
         const group = composition.groups.find(g => g.items.includes(located.item.id));
         return {
           ...base,
           mode: "item",
-          track: { id: located.track.id, kind: located.track.kind, role: located.track.role, name: located.track.name },
+          track: located.medium === "picture"
+            ? { id: located.track.id, kind: "picture" as const, role: located.track.role, name: located.track.name }
+            : { id: located.track.id, kind: "audio" as const, name: located.track.name },
           item: located.item,
           startSeconds: toSeconds(located.item.start),
           durationSeconds: toSeconds(located.item.duration),
@@ -1907,7 +1962,7 @@ export class NleStudioProductSession {
             ...(trimEnd === undefined ? {} : { end: trimEnd }),
           },
           transitions,
-          mattes,
+          crossfades,
           ...(group === undefined ? {} : { group }),
           ...(obs.kind === "inspector" ? { inspector: obs.value } : {}),
         };
@@ -1918,7 +1973,7 @@ export class NleStudioProductSession {
       const picture: Record<string, unknown>[] = [];
       const adjust: Record<string, unknown>[] = [];
       const audio: Record<string, unknown>[] = [];
-      composition.tracks.forEach((track, trackIndex) => {
+      composition.picture.tracks.forEach((track, trackIndex) => {
         if (!track.enabled) return;
         for (const item of track.items) {
           if (!item.enabled || compareExactTemporalValues(at, item.start) < 0
@@ -1946,30 +2001,52 @@ export class NleStudioProductSession {
           };
           if (item.kind === "adjust") {
             adjust.push({ ...common, operator: item.operator });
-          } else if (track.kind === "picture") {
+          } else {
             picture.push({
               ...common,
               ...(item.source === "media" || item.source === "media-frame" ? { asset: item.asset.path } : {}),
               ...(item.source === "component" ? { component: item.component } : {}),
               ...(item.source === "composition" ? { composition: item.composition } : {}),
-              layout: item.picture?.layout,
-              opacity: item.picture?.opacity ?? 1,
-              blendMode: item.picture?.blendMode ?? "normal",
-            });
-          } else {
-            const audioTrack = track as NleAudioTrack;
-            audio.push({
-              ...common,
-              audioBus: audioTrack.audioBus ?? defaultNleAudioBusId,
-              trackGain: audioTrack.gain ?? 1,
-              ...(item.source === "media" ? { asset: item.asset.path } : {}),
-              ...(item.source === "composition" ? { composition: item.composition } : {}),
+              layout: item.picture.layout,
+              opacity: item.picture.opacity ?? 1,
+              blendMode: item.picture.blendMode ?? "normal",
             });
           }
         }
       });
+      composition.audio.tracks.forEach((track, trackIndex) => {
+        if (!track.enabled) return;
+        for (const item of track.items) {
+          if (!item.enabled || compareExactTemporalValues(at, item.start) < 0
+            || compareExactTemporalValues(at, nleItemEnd(item)) >= 0) continue;
+          const local = subtractExactTemporalValues(at, item.start);
+          let sourceSeconds: number | undefined;
+          const piece = item.sourceTime.pieces.find(candidate =>
+            compareExactTemporalValues(local, candidate.target.start) >= 0
+            && compareExactTemporalValues(local, candidate.target.end) < 0);
+          if (piece !== undefined && isAffineTemporalMapPiece(piece)) {
+            sourceSeconds = toSeconds(extrapolateTemporalAffineMapPiece(piece, local));
+          }
+          audio.push({
+            trackIndex,
+            trackId: track.id,
+            itemId: item.id,
+            kind: item.kind,
+            source: item.source,
+            ...(item.name === undefined ? {} : { name: item.name }),
+            localSeconds: toSeconds(local),
+            ...(sourceSeconds === undefined ? {} : { sourceSeconds }),
+            audioBus: track.audioBus ?? defaultNleAudioBusId,
+            trackGain: track.gain ?? 1,
+            ...(item.gain === undefined ? {} : { gain: item.gain }),
+            ...(item.pan === undefined ? {} : { pan: item.pan }),
+            ...(item.source === "media" ? { asset: item.asset.path } : {}),
+            ...(item.source === "composition" ? { composition: item.composition } : {}),
+          });
+        }
+      });
       const compIndex = indexNleComposition(composition);
-      const activeTransitions = composition.transitions
+      const activeTransitions = composition.picture.transitions
         .filter(tr => tr.enabled !== false)
         .flatMap(tr => {
           const outgoing = compIndex.item(tr.outgoing)?.item;
@@ -1985,6 +2062,22 @@ export class NleStudioProductSession {
             endSeconds: toSeconds(window.end),
           }];
         });
+      const activeCrossfades = composition.audio.crossfades
+        .filter(cf => cf.enabled !== false)
+        .flatMap(cf => {
+          const outgoing = compIndex.item(cf.outgoing)?.item;
+          if (outgoing === undefined) return [];
+          const window = nleTransitionWindow(nleItemEnd(outgoing), cf.duration);
+          if (compareExactTemporalValues(at, window.start) < 0 || compareExactTemporalValues(at, window.end) >= 0) return [];
+          return [{
+            id: cf.id,
+            outgoing: cf.outgoing,
+            incoming: cf.incoming,
+            curve: cf.curve ?? "equal-power",
+            startSeconds: toSeconds(window.start),
+            endSeconds: toSeconds(window.end),
+          }];
+        });
       return {
         ...base,
         mode: "at",
@@ -1995,6 +2088,7 @@ export class NleStudioProductSession {
         adjust,
         audio,
         transitions: activeTransitions,
+        crossfades: activeCrossfades,
       };
     } finally {
       if (switched) this.#editing.activeComposition = previousComp;
@@ -2042,19 +2136,21 @@ export class NleStudioProductSession {
     };
     const lockedTracks = this.#editing.lockedTracks;
     const context = { project, composition, lockedTracks };
-    const currentItems = () => composition.tracks.flatMap(track => track.items);
+    const allTracks = (): readonly NleTrack[] => [...composition.picture.tracks, ...composition.audio.tracks];
     const identity = (role: string) => `${role}-${randomUUID()}`;
     const placePresent = (
       input: { readonly track?: string; readonly target?: NleStudioDropDestination; readonly insertTracks?: readonly string[] },
-      medium: NleTrack["kind"],
+      medium: "picture" | "audio",
       start: ExactTemporalValue,
       length: ExactTemporalValue,
-      role?: NleTrack["role"],
+      role?: NlePictureTrackRole,
     ) => {
       const target = input.target ?? (input.track === undefined ? undefined : { track: input.track });
       // Without a Component role this places Media or a Composition on a picture Track.
-      const placement = allocateTimelinePlacement(context, { medium, role: role ?? medium, target, start, duration: length,
-        media: role === undefined && medium === "picture" });
+      const placement = medium === "audio"
+        ? allocateTimelinePlacement(context, { medium: "audio", target, start, duration: length })
+        : allocateTimelinePlacement(context, { medium: "picture", role: role ?? "picture", target, start, duration: length,
+            media: role === undefined });
       if (input.insertTracks === undefined) return placement;
       if (target === undefined || !("track" in target)) throw new Error("NLE Studio insertion requires a destination Track.");
       const commands = planTimelineInsertion(context, target.track, input.insertTracks, start, length);
@@ -2089,11 +2185,12 @@ export class NleStudioProductSession {
         readonly enabled?: boolean;
         readonly parameters?: Readonly<Record<string, unknown>>;
         readonly assets?: Readonly<Record<string, string | null>>;
+        readonly mask?: NleEffectMask | null;
       },
     ): Promise<P> => {
       const resolvedAssets = await resolveAssetPatch(patch.assets);
       const next: Record<string, unknown> = {
-        ...structuredClone(current),
+        ...(structuredClone(current) as Record<string, unknown>),
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
         ...(patch.parameters === undefined ? {} : { parameters: mergeParameterPatch(current.parameters, patch.parameters) }),
       };
@@ -2106,13 +2203,17 @@ export class NleStudioProductSession {
         if (Object.keys(merged).length > 0) next.assets = merged;
         else delete next.assets;
       }
+      if (patch.mask !== undefined) {
+        if (patch.mask === null) delete next.mask;
+        else next.mask = structuredClone(patch.mask);
+      }
       return next as P;
     };
 
     switch (operation.kind) {
       case "track-lock.set": {
         if (!allowSessionOnly) throw new Error("track-lock.set is session-only and cannot run inside apply.");
-        if (!composition.tracks.some(track => track.id === operation.track)) {
+        if (!allTracks().some(track => track.id === operation.track)) {
           throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
         }
         if (lockedTracks.has(operation.track) === operation.locked) return this.#observationReceipt(operation.kind, []);
@@ -2122,8 +2223,13 @@ export class NleStudioProductSession {
       }
       case "track-layout-link.set": {
         if (!allowSessionOnly) throw new Error("track-layout-link.set is session-only and cannot run inside apply.");
-        const track = composition.tracks.find(track => track.id === operation.track);
-        if (track === undefined) throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
+        const track = composition.picture.tracks.find(entry => entry.id === operation.track);
+        if (track === undefined) {
+          if (composition.audio.tracks.some(entry => entry.id === operation.track)) {
+            throw new Error(`NLE Track ${operation.track} has no editable Picture layout.`);
+          }
+          throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
+        }
         if (lockedTracks.has(track.id)) throw new Error(`NLE Track ${track.id} is locked.`);
         const linked = this.#editing.layoutLinkedTracks;
         if (linked.has(track.id) === operation.linked) return this.#observationReceipt(operation.kind, []);
@@ -2138,10 +2244,10 @@ export class NleStudioProductSession {
         if (plan.commands.length > 0 && this.#localAudio) {
           const planned = applyNleTransaction(project, { commands: plan.commands });
           for (const cmd of plan.commands) {
-            const targetId = cmd.kind === "item.retime" ? cmd.id : cmd.kind === "item.replace" ? cmd.item.id : undefined;
+            const targetId = cmd.kind === "item.retime" ? cmd.id : (cmd.kind === "audio-item.replace" || cmd.kind === "picture-item.replace") ? cmd.item.id : undefined;
             if (targetId === undefined) continue;
             const loc = indexNleProject(planned).item(targetId);
-            if (loc?.item.kind === "present" && loc.item.source === "media" && loc.item.audio !== undefined && loc.track.enabled && loc.item.enabled) {
+            if (loc?.medium === "audio" && loc.item.source === "media" && loc.track.enabled && loc.item.enabled) {
               const { interpretation } = await this.#resolveMediaBinding(loc.item.asset.path);
               if (interpretation.domain !== undefined && interpretation.audio !== undefined) {
                 const target = sealLocalTemporalDomain({ id: `${loc.item.id}:time`, duration: loc.item.duration });
@@ -2195,45 +2301,63 @@ export class NleStudioProductSession {
           ...(operation.crop === undefined ? {} : { crop: operation.crop }),
           ...(operation.opacity === undefined ? {} : { opacity: operation.opacity }),
           ...(operation.blendMode === undefined ? {} : { blendMode: operation.blendMode }),
+          ...(operation.gain === undefined ? {} : { gain: operation.gain }),
+          ...(operation.pan === undefined ? {} : { pan: operation.pan }),
           ...(operation.parameters === undefined ? {} : { parameters: operation.parameters }),
           ...(resolvedAssets === undefined ? {} : { resolvedAssets }),
+          ...(operation.mask === undefined ? {} : { mask: operation.mask }),
         });
         return commit(plan.commands, { item: operation.item });
       }
       case "track.create": {
         const id = operation.id ?? identity(operation.trackKind === "audio" ? "audio" : "track");
-        let track: NleTrack;
         if (operation.trackKind === "audio") {
-          if (operation.role !== "audio") throw new Error('Audio Track requires role "audio".');
           const audioTrack: NleAudioTrack = {
-            id, kind: "audio", role: "audio", enabled: true, items: [],
+            id, enabled: true, items: [],
             ...(operation.name === undefined ? {} : { name: operation.name }),
             ...(operation.audioBus === undefined ? {} : { audioBus: operation.audioBus }),
             ...(operation.gain === undefined ? {} : { gain: operation.gain }),
+            ...(operation.pan === undefined ? {} : { pan: operation.pan }),
           };
-          track = audioTrack;
-        } else {
-          if (operation.role === "audio") throw new Error('Picture Track cannot use role "audio".');
-          const pictureTrack: NlePictureTrack = {
-            id, kind: "picture", role: operation.role, enabled: true, items: [],
-            ...(operation.name === undefined ? {} : { name: operation.name }),
-          };
-          track = pictureTrack;
+          return commit([{
+            kind: "audio-track.add",
+            composition: composition.id,
+            track: audioTrack,
+            ...(operation.before === undefined ? {} : { before: operation.before }),
+          }], { track: id });
         }
+        const pictureTrack: NlePictureTrack = {
+          id, role: operation.role, enabled: true, items: [],
+          ...(operation.name === undefined ? {} : { name: operation.name }),
+        };
         return commit([{
-          kind: "track.add",
+          kind: "picture-track.add",
           composition: composition.id,
-          track,
+          track: pictureTrack,
           ...(operation.before === undefined ? {} : { before: operation.before }),
         }], { track: id });
       }
       case "track.update": {
-        const track = composition.tracks.find(entry => entry.id === operation.track);
-        if (track === undefined) throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
-        if (lockedTracks.has(track.id)) throw new Error(`NLE Track ${track.name ?? track.id} is locked.`);
+        const pictureTrack = composition.picture.tracks.find(entry => entry.id === operation.track);
+        if (pictureTrack !== undefined) {
+          if (lockedTracks.has(pictureTrack.id)) throw new Error(`NLE Track ${pictureTrack.name ?? pictureTrack.id} is locked.`);
+          if (operation.gain !== undefined || operation.pan !== undefined || operation.animations !== undefined
+            || operation.audioBus !== undefined || operation.sends !== undefined) {
+            throw new Error(`NLE Picture Track ${pictureTrack.id} does not support Audio routing or gain.`);
+          }
+          return commit([{
+            kind: "picture-track.update",
+            id: pictureTrack.id,
+            ...(operation.name === undefined ? {} : { name: operation.name }),
+            ...(operation.enabled === undefined ? {} : { enabled: operation.enabled }),
+          }], { track: pictureTrack.id });
+        }
+        const audioTrack = composition.audio.tracks.find(entry => entry.id === operation.track);
+        if (audioTrack === undefined) throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
+        if (lockedTracks.has(audioTrack.id)) throw new Error(`NLE Track ${audioTrack.name ?? audioTrack.id} is locked.`);
         return commit([{
-          kind: "track.update",
-          id: track.id,
+          kind: "audio-track.update",
+          id: audioTrack.id,
           ...(operation.name === undefined ? {} : { name: operation.name }),
           ...(operation.enabled === undefined ? {} : { enabled: operation.enabled }),
           ...(operation.gain === undefined ? {} : { gain: operation.gain }),
@@ -2241,13 +2365,18 @@ export class NleStudioProductSession {
           ...(operation.animations === undefined ? {} : { animations: operation.animations }),
           ...(operation.audioBus === undefined ? {} : { audioBus: operation.audioBus }),
           ...(operation.sends === undefined ? {} : { sends: operation.sends }),
-        }], { track: track.id });
+        }], { track: audioTrack.id });
       }
       case "track.remove": {
-        const track = composition.tracks.find(entry => entry.id === operation.track);
-        if (track === undefined) throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
-        if (lockedTracks.has(track.id)) throw new Error(`NLE Track ${track.name ?? track.id} is locked.`);
-        return commit([{ kind: "track.remove", id: track.id }], { track: track.id });
+        const pictureTrack = composition.picture.tracks.find(entry => entry.id === operation.track);
+        if (pictureTrack !== undefined) {
+          if (lockedTracks.has(pictureTrack.id)) throw new Error(`NLE Track ${pictureTrack.name ?? pictureTrack.id} is locked.`);
+          return commit([{ kind: "picture-track.remove", id: pictureTrack.id }], { track: pictureTrack.id });
+        }
+        const audioTrack = composition.audio.tracks.find(entry => entry.id === operation.track);
+        if (audioTrack === undefined) throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
+        if (lockedTracks.has(audioTrack.id)) throw new Error(`NLE Track ${audioTrack.name ?? audioTrack.id} is locked.`);
+        return commit([{ kind: "audio-track.remove", id: audioTrack.id }], { track: audioTrack.id });
       }
       case "composition.create": {
         const name = operation.name.trim();
@@ -2256,13 +2385,19 @@ export class NleStudioProductSession {
         const nextComp: NleComposition = {
           id,
           name,
-          canvas: {
-            width: operation.width ?? composition.canvas.width,
-            height: operation.height ?? composition.canvas.height,
+          picture: {
+            canvas: {
+              width: operation.width ?? composition.picture.canvas.width,
+              height: operation.height ?? composition.picture.canvas.height,
+            },
+            tracks: [],
+            transitions: [],
           },
-          tracks: [],
-          transitions: [],
-          mattes: [],
+          audio: {
+            tracks: [],
+            buses: [],
+            crossfades: [],
+          },
           groups: [],
         };
         return commit([{
@@ -2396,10 +2531,15 @@ export class NleStudioProductSession {
           throw new Error(`NLE Studio placement duration exceeds Project Media ${operation.media}.`);
         }
         const explicitTrackId = operation.track ?? ("target" in operation && operation.target && typeof operation.target === "object" && "track" in operation.target && typeof operation.target.track === "string" ? operation.target.track : undefined);
-        const explicitTrack = explicitTrackId === undefined ? undefined : composition.tracks.find(entry => entry.id === explicitTrackId);
-        const medium: "picture" | "audio" = explicitTrack !== undefined
-          ? explicitTrack.kind
-          : interpretation.picture === undefined ? "audio" : "picture";
+        const explicitMedium: "picture" | "audio" | undefined = explicitTrackId === undefined
+          ? undefined
+          : composition.picture.tracks.some(entry => entry.id === explicitTrackId)
+            ? "picture"
+            : composition.audio.tracks.some(entry => entry.id === explicitTrackId)
+              ? "audio"
+              : undefined;
+        const medium: "picture" | "audio" = explicitMedium
+          ?? (interpretation.picture === undefined ? "audio" : "picture");
         const placement = placePresent(operation, medium, at, length);
         const item = operation.id ?? identity("media");
         const materialization = createMediaAssetMaterialization(placement.project, {
@@ -2407,12 +2547,12 @@ export class NleStudioProductSession {
           ...(operation.layout === undefined ? {} : { picture: { layout: operation.layout } }),
         });
         const commands: NleCommand[] = [...placement.commands, ...materialization.commands];
-        if (medium === "picture" && interpretation.audio !== undefined && explicitTrack === undefined) {
+        if (medium === "picture" && interpretation.audio !== undefined && explicitTrackId === undefined) {
           const afterPicture = applyNleTransaction(project, { commands });
           const nextComposition = afterPicture.compositions.find(entry => entry.id === composition.id)!;
           const audioPlacement = allocateTimelinePlacement(
             { project: afterPicture, composition: nextComposition, lockedTracks },
-            { medium: "audio", role: "audio", target: undefined, start: at, duration: length },
+            { medium: "audio", target: undefined, start: at, duration: length },
           );
           const audioItem = identity("media");
           const audioMaterialization = createMediaAssetMaterialization(audioPlacement.project, {
@@ -2440,7 +2580,7 @@ export class NleStudioProductSession {
         const placement = placePresent(operation, "picture", at, length, offering.role);
         const item = operation.id ?? identity("component");
         const initialLayout = operation.layout ?? offering.value.layout;
-        const layout = typeof initialLayout === "function" ? initialLayout(structuredClone(composition.canvas)) : initialLayout;
+        const layout = typeof initialLayout === "function" ? initialLayout(structuredClone(composition.picture.canvas)) : initialLayout;
         if (layout !== undefined || typeof initialLayout === "function") {
           assertNlePictureLayout(layout, `Component offering ${offering.package}#${offering.id} layout`);
         }
@@ -2506,6 +2646,7 @@ export class NleStudioProductSession {
           operator: offering.value.operator,
           parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
           ...(assets === undefined ? {} : { assets }),
+          ...(operation.mask === undefined ? {} : { mask: operation.mask }),
           ...(operation.controlTime === undefined ? {} : { controlTime: operation.controlTime }),
         });
         return commit([...placement.commands, ...materialization.commands], { item, track: placement.track });
@@ -2526,64 +2667,114 @@ export class NleStudioProductSession {
           throw new Error("NLE Studio Process requires distinct target Items and one target for an insertion anchor.");
         }
         const index = indexNleComposition(composition);
-        const commands = items.map((id, idx): Extract<NleCommand, { kind: "process.add" }> => {
+        const commands = items.map((id, idx): NleCommand => {
           const located = index.item(id);
-          if (located === undefined || located.item.kind !== "present" || located.item[medium] === undefined) {
+          if (located === undefined || located.medium !== medium || located.item.kind !== "present") {
             throw new Error(`NLE Studio Process ${operation.offering} requires Item ${id} to be a Present with ${medium} in ${composition.id}.`);
           }
           const { item, track } = located;
           if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Item ${id} is on locked Track ${track.name ?? track.id}.`);
           const procId = operation.id === undefined ? identity("process") : (items.length === 1 ? operation.id : `${operation.id}-${idx + 1}`);
-          return { kind: "process.add", item: id, medium, process: {
+          const controlTime = operation.controlTime ?? timing ?? nleLinearTimeMapping(item.duration);
+          if (medium === "picture") {
+            const process: NlePictureProcess = {
+              id: procId, operator, parameters, enabled: true,
+              ...(assets === undefined ? {} : { assets }),
+              ...(operation.mask === undefined ? {} : { mask: operation.mask }),
+              ...(operation.activeRange === undefined ? {} : { activeRange: operation.activeRange }),
+              controlTime,
+            };
+            return { kind: "picture-process.add", item: id, process, ...(before === undefined ? {} : { before }) };
+          }
+          if (operation.mask !== undefined) {
+            throw new Error(`NLE Audio Process ${operation.offering} does not support a Picture mask.`);
+          }
+          const process: NleAudioItemProcess = {
             id: procId, operator, parameters, enabled: true,
             ...(assets === undefined ? {} : { assets }),
             ...(operation.activeRange === undefined ? {} : { activeRange: operation.activeRange }),
-            controlTime: operation.controlTime ?? timing ?? nleLinearTimeMapping(item.duration),
-          }, ...(before === undefined ? {} : { before }) };
+            controlTime,
+          };
+          return { kind: "audio-item-process.add", item: id, process, ...(before === undefined ? {} : { before }) };
         });
         const first = commands[0]!;
+        const firstProcessId = first.kind === "picture-process.add" || first.kind === "audio-item-process.add" ? first.process.id : "";
         return commit(commands, { count: commands.length,
-          ...(commands.length === 1 ? { item: first.item, process: first.process.id } : {}) });
+          ...(commands.length === 1 ? { item: items[0]!, process: firstProcessId } : {}) });
       }
       case "process.enable":
       case "process.move":
       case "process.timing":
       case "process.update":
       case "process.remove": {
-        const item = currentItems().find(entry => entry.id === operation.item);
-        const process = item?.kind === "present" ? item[operation.medium]?.processes?.find(entry => entry.id === operation.process)
-          : undefined;
-        if (item === undefined || process === undefined) {
-          throw new Error(`NLE Item ${operation.item} has no ${operation.medium} Process ${operation.process}.`);
-        }
-        const address = { item: operation.item, medium: operation.medium };
+        const located = indexNleComposition(composition).item(operation.item);
         const result = { item: operation.item, process: operation.process };
+        if (operation.medium === "picture") {
+          const item = located?.medium === "picture" && located.item.kind === "present" ? located.item : undefined;
+          const process = item?.picture.processes?.find(entry => entry.id === operation.process);
+          if (item === undefined || process === undefined) {
+            throw new Error(`NLE Item ${operation.item} has no picture Process ${operation.process}.`);
+          }
+          if (operation.kind === "process.update") {
+            const updated = await applyProcessUpdate(process, operation);
+            return commit([{ kind: "picture-process.replace", item: operation.item, process: updated }], result);
+          }
+          if (operation.kind === "process.enable") {
+            return commit(process.enabled === operation.enabled ? [] : [{
+              kind: "picture-process.replace", item: operation.item, process: { ...process, enabled: operation.enabled },
+            }], result);
+          }
+          if (operation.kind === "process.timing") {
+            const timing = process.controlTime;
+            if (operation.edge === "mapping") {
+              if (timing === undefined || "pieces" in timing) return commit([], result);
+              return commit([{ kind: "picture-process.retime", item: operation.item, id: process.id,
+                controlTime: { ...resolveNleProcessTime(timing, item.duration), controlDuration: timing.controlDuration },
+              }], result);
+            }
+            const controlDuration = nleProcessControlDuration(timing, item.duration);
+            return commit([{ kind: "picture-process.retime", item: operation.item, id: process.id, controlTime: {
+              edge: operation.edge, controlDuration,
+              duration: duration ?? (timing !== undefined && "edge" in timing ? timing.duration : controlDuration),
+            } }], result);
+          }
+          if (operation.kind === "process.remove") return commit([{ kind: "picture-process.remove", item: operation.item, id: process.id }], result);
+          return commit(operation.before === process.id ? [] : [{
+            kind: "picture-process.move", item: operation.item, id: process.id, ...(operation.before === undefined ? {} : { before: operation.before }),
+          }], result);
+        }
+        const item = located?.medium === "audio" ? located.item : undefined;
+        const process = item?.processes?.find(entry => entry.id === operation.process);
+        if (item === undefined || process === undefined) {
+          throw new Error(`NLE Item ${operation.item} has no audio Process ${operation.process}.`);
+        }
         if (operation.kind === "process.update") {
+          if (operation.mask !== undefined) throw new Error(`NLE Audio Process ${process.id} does not support a Picture mask.`);
           const updated = await applyProcessUpdate(process, operation);
-          return commit([{ kind: "process.replace", ...address, process: updated }], result);
+          return commit([{ kind: "audio-item-process.replace", item: operation.item, process: updated }], result);
         }
         if (operation.kind === "process.enable") {
           return commit(process.enabled === operation.enabled ? [] : [{
-            kind: "process.replace", ...address, process: { ...process, enabled: operation.enabled },
+            kind: "audio-item-process.replace", item: operation.item, process: { ...process, enabled: operation.enabled },
           }], result);
         }
         if (operation.kind === "process.timing") {
           const timing = process.controlTime;
           if (operation.edge === "mapping") {
             if (timing === undefined || "pieces" in timing) return commit([], result);
-            return commit([{ kind: "process.retime", ...address, id: process.id,
+            return commit([{ kind: "audio-item-process.retime", item: operation.item, id: process.id,
               controlTime: { ...resolveNleProcessTime(timing, item.duration), controlDuration: timing.controlDuration },
             }], result);
           }
           const controlDuration = nleProcessControlDuration(timing, item.duration);
-          return commit([{ kind: "process.retime", ...address, id: process.id, controlTime: {
+          return commit([{ kind: "audio-item-process.retime", item: operation.item, id: process.id, controlTime: {
             edge: operation.edge, controlDuration,
             duration: duration ?? (timing !== undefined && "edge" in timing ? timing.duration : controlDuration),
           } }], result);
         }
-        if (operation.kind === "process.remove") return commit([{ kind: "process.remove", ...address, id: process.id }], result);
+        if (operation.kind === "process.remove") return commit([{ kind: "audio-item-process.remove", item: operation.item, id: process.id }], result);
         return commit(operation.before === process.id ? [] : [{
-          kind: "process.move", ...address, id: process.id, ...(operation.before === undefined ? {} : { before: operation.before }),
+          kind: "audio-item-process.move", item: operation.item, id: process.id, ...(operation.before === undefined ? {} : { before: operation.before }),
         }], result);
       }
       case "track-process.materialize": {
@@ -2594,8 +2785,8 @@ export class NleStudioProductSession {
         if (offering.medium !== "audio" || !offering.scopes.includes("track")) {
           throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to an Audio Track.`);
         }
-        const track = composition.tracks.find(entry => entry.id === operation.track);
-        if (track === undefined || track.kind !== "audio") {
+        const track = composition.audio.tracks.find(entry => entry.id === operation.track);
+        if (track === undefined) {
           throw new Error(`NLE Studio Track ${operation.track} is not an Audio Track in ${composition.id}.`);
         }
         if (lockedTracks.has(track.id)) {
@@ -2605,7 +2796,7 @@ export class NleStudioProductSession {
         const assets = await resolveAssetSeeds(operation.assets);
         const processId = operation.id ?? identity("process");
         return commit([{
-          kind: "track-process.add",
+          kind: "audio-track-process.add",
           track: track.id,
           process: {
             id: processId,
@@ -2621,9 +2812,9 @@ export class NleStudioProductSession {
       case "track-process.move":
       case "track-process.update":
       case "track-process.remove": {
-        const track = composition.tracks.find(entry => entry.id === operation.track);
-        const process = track?.kind === "audio" ? track.processes?.find(entry => entry.id === operation.process) : undefined;
-        if (track === undefined || track.kind !== "audio" || process === undefined) {
+        const track = composition.audio.tracks.find(entry => entry.id === operation.track);
+        const process = track?.processes?.find(entry => entry.id === operation.process);
+        if (track === undefined || process === undefined) {
           throw new Error(`NLE Audio Track ${operation.track} has no Process ${operation.process}.`);
         }
         if (lockedTracks.has(track.id)) {
@@ -2632,18 +2823,18 @@ export class NleStudioProductSession {
         const result = { track: track.id, process: process.id };
         if (operation.kind === "track-process.update") {
           const updated = await applyProcessUpdate(process, operation);
-          return commit([{ kind: "track-process.replace", track: track.id, process: updated }], result);
+          return commit([{ kind: "audio-track-process.replace", track: track.id, process: updated }], result);
         }
         if (operation.kind === "track-process.enable") {
           return commit(process.enabled === operation.enabled ? [] : [{
-            kind: "track-process.replace", track: track.id, process: { ...process, enabled: operation.enabled },
+            kind: "audio-track-process.replace", track: track.id, process: { ...process, enabled: operation.enabled },
           }], result);
         }
         if (operation.kind === "track-process.remove") {
-          return commit([{ kind: "track-process.remove", track: track.id, id: process.id }], result);
+          return commit([{ kind: "audio-track-process.remove", track: track.id, id: process.id }], result);
         }
         return commit(operation.before === process.id ? [] : [{
-          kind: "track-process.move", track: track.id, id: process.id,
+          kind: "audio-track-process.move", track: track.id, id: process.id,
           ...(operation.before === undefined ? {} : { before: operation.before }),
         }], result);
       }
@@ -2659,7 +2850,7 @@ export class NleStudioProductSession {
         return commit([{ kind: "audio-bus.add", composition: composition.id, bus }], { bus: id });
       }
       case "audio-bus.update": {
-        const existing = composition.audioBuses?.find(candidate => candidate.id === operation.bus);
+        const existing = composition.audio.buses.find(candidate => candidate.id === operation.bus);
         if (existing === undefined && operation.bus !== defaultNleAudioBusId) {
           throw new Error(`Unknown NLE Audio Bus ${operation.bus} in Composition ${composition.id}.`);
         }
@@ -2692,7 +2883,7 @@ export class NleStudioProductSession {
           ...(base.processes === undefined ? {} : { processes: base.processes }),
         };
         if (existing === undefined) {
-          const first = composition.audioBuses?.[0]?.id;
+          const first = composition.audio.buses[0]?.id;
           return commit([{
             kind: "audio-bus.add", composition: composition.id, bus,
             ...(first === undefined ? {} : { before: first }),
@@ -2704,13 +2895,12 @@ export class NleStudioProductSession {
         if (operation.bus === defaultNleAudioBusId) {
           throw new Error("Master Audio Bus cannot be removed.");
         }
-        const existing = composition.audioBuses?.find(candidate => candidate.id === operation.bus);
+        const existing = composition.audio.buses.find(candidate => candidate.id === operation.bus);
         if (existing === undefined) {
           throw new Error(`Unknown NLE Audio Bus ${operation.bus} in Composition ${composition.id}.`);
         }
         const commands: NleCommand[] = [];
-        for (const track of composition.tracks) {
-          if (track.kind !== "audio") continue;
+        for (const track of composition.audio.tracks) {
           const resetBus = track.audioBus === operation.bus;
           const hadSend = track.sends?.some(send => send.to === operation.bus) === true;
           if (!resetBus && !hadSend) continue;
@@ -2719,13 +2909,13 @@ export class NleStudioProductSession {
           }
           const filteredSends = track.sends?.filter(send => send.to !== operation.bus);
           commands.push({
-            kind: "track.update",
+            kind: "audio-track.update",
             id: track.id,
             ...(resetBus ? { audioBus: null } : {}),
             ...(hadSend ? { sends: filteredSends && filteredSends.length > 0 ? filteredSends : null } : {}),
           });
         }
-        for (const other of composition.audioBuses ?? []) {
+        for (const other of composition.audio.buses) {
           if (other.id === operation.bus) continue;
           const resetOutput = other.output === operation.bus;
           const hadSend = other.sends?.some(send => send.to === operation.bus) === true;
@@ -2761,7 +2951,7 @@ export class NleStudioProductSession {
         if (offering.medium !== "audio" || !offering.scopes.includes("bus")) {
           throw new Error(`NLE Studio Process ${operation.package}#${operation.offering} cannot be applied to an Audio Bus.`);
         }
-        const existing = composition.audioBuses?.find(candidate => candidate.id === operation.bus);
+        const existing = composition.audio.buses.find(candidate => candidate.id === operation.bus);
         if (existing === undefined && operation.bus !== defaultNleAudioBusId) {
           throw new Error(`Unknown NLE Audio Bus ${operation.bus} in Composition ${composition.id}.`);
         }
@@ -2786,7 +2976,7 @@ export class NleStudioProductSession {
         }
         const nextBus: NleAudioBus = { ...base, processes: current };
         if (existing === undefined) {
-          const first = composition.audioBuses?.[0]?.id;
+          const first = composition.audio.buses[0]?.id;
           return commit([{
             kind: "audio-bus.add", composition: composition.id, bus: nextBus,
             ...(first === undefined ? {} : { before: first }),
@@ -2799,7 +2989,7 @@ export class NleStudioProductSession {
       case "bus-process.remove":
       case "bus-process.update":
       case "bus-process.input": {
-        const bus = composition.audioBuses?.find(candidate => candidate.id === operation.bus);
+        const bus = composition.audio.buses.find(candidate => candidate.id === operation.bus);
         const processes = bus?.processes ?? [];
         const index = processes.findIndex(entry => entry.id === operation.process);
         if (bus === undefined || index < 0) {
@@ -2856,59 +3046,71 @@ export class NleStudioProductSession {
         if (offering === undefined) {
           throw new Error(`NLE Studio Transition offering ${operation.package}#${operation.offering} is not selected.`);
         }
-        const medium = offering.value.medium;
-        const items = "items" in operation ? currentItems().filter(item => operation.items.includes(item.id))
-          .sort((left, right) => compareExactTemporalValues(left.start, right.start)).map(item => item.id)
-          : resolveTransitionCut(composition, operation.track, operation.at, medium);
+        const pictureItems = composition.picture.tracks.flatMap(track => track.items);
+        const items = "items" in operation
+          ? pictureItems.filter(item => operation.items.includes(item.id))
+              .sort((left, right) => compareExactTemporalValues(left.start, right.start)).map(item => item.id)
+          : resolvePictureTransitionCut(composition, operation.track, operation.at);
         const [outgoing, incoming] = items;
-        if (!outgoing || !incoming || items.length !== 2) throw new Error("NLE Studio Transition requires two Items in the active Composition.");
-        const outgoingTrack = indexNleComposition(composition).item(outgoing)?.track;
-        if (outgoingTrack === undefined || outgoingTrack.kind !== medium) {
-          throw new Error(`NLE Studio ${medium} Transition requires Items on a ${medium} Track.`);
-        }
+        if (!outgoing || !incoming || items.length !== 2) throw new Error("NLE Studio Transition requires two Picture Items in the active Composition.");
         const assets = await resolveAssetSeeds(operation.assets);
         const transition = identity("transition");
-        const commands = planTimelineTransitionMaterialization(context, {
+        const commands: NleCommand[] = [...planTimelineTransitionMaterialization(context, {
           id: transition, outgoing, incoming,
           operator: offering.value.operator,
           parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
           ...(assets === undefined ? {} : { assets }),
           duration: duration ?? offering.value.duration,
-        }, duration === undefined);
-        return commit(commands, { transition });
+        }, duration === undefined)];
+        let crossfade: string | undefined;
+        if (operation.audioCrossfade !== undefined && operation.audioCrossfade !== false) {
+          const linkedCut = findLinkedAudioCrossfadeCut(composition, outgoing, incoming, lockedTracks);
+          if (linkedCut !== undefined) {
+            const cfg = operation.audioCrossfade === true ? {} : operation.audioCrossfade;
+            const cfDuration = cfg.duration
+              ?? (cfg.durationFrames === undefined ? undefined : frameTime(cfg.durationFrames))
+              ?? duration
+              ?? offering.value.duration;
+            crossfade = identity("crossfade");
+            commands.push(...planTimelineCrossfadeMaterialization(context, {
+              id: crossfade,
+              outgoing: linkedCut.outgoing,
+              incoming: linkedCut.incoming,
+              duration: cfDuration,
+              ...(cfg.curve === undefined ? {} : { curve: cfg.curve }),
+            }, cfg.duration === undefined && cfg.durationFrames === undefined));
+          }
+        }
+        return commit(commands, { transition, ...(crossfade === undefined ? {} : { crossfade }) });
       }
       case "transition.replace":
       case "transition.enable":
       case "transition.resize":
       case "transition.remove": {
-        const transition = composition.transitions.find(value => value.id === operation.transition);
+        const transition = composition.picture.transitions.find(value => value.id === operation.transition);
         if (transition === undefined) throw new Error(`Unknown NLE Transition ${operation.transition} in ${composition.id}.`);
         const result = { transition: transition.id };
-        if (operation.kind === "transition.remove") return commit([{ kind: "transition.remove", id: transition.id }], result);
+        if (operation.kind === "transition.remove") return commit([{ kind: "picture-transition.remove", id: transition.id }], result);
         if (operation.kind === "transition.enable") {
           const currentEnabled = transition.enabled !== false;
           if (currentEnabled === operation.enabled) return commit([], result);
           const { enabled: _prev, ...rest } = transition;
           return commit([{
-            kind: "transition.replace",
+            kind: "picture-transition.replace",
             transition: operation.enabled ? rest : { ...rest, enabled: false },
           }], result);
         }
         if (operation.kind === "transition.resize") return commit([{
-          kind: "transition.replace", transition: { ...transition, duration: operation.duration },
+          kind: "picture-transition.replace", transition: { ...transition, duration: operation.duration },
         }], result);
         const offering = this.#packages.transition(operation.package, operation.offering);
         if (offering === undefined) {
           throw new Error(`NLE Studio Transition offering ${operation.package}#${operation.offering} is not selected.`);
         }
-        const transitionTrack = indexNleComposition(composition).item(transition.outgoing)?.track;
-        if (transitionTrack === undefined || transitionTrack.kind !== offering.value.medium) {
-          throw new Error(`NLE Studio Transition ${transition.id} cannot be replaced with a ${offering.value.medium} Transition.`);
-        }
         const assets = await resolveAssetSeeds(operation.assets);
         const { assets: _prevAssets, parameterRefs: _prevRefs, ...base } = transition;
         return commit([{
-          kind: "transition.replace", transition: {
+          kind: "picture-transition.replace", transition: {
             ...base, duration: duration ?? transition.duration,
             operator: offering.value.operator,
             parameters: mergeOfferingParameters(offering.value.parameters, operation.parameters),
@@ -2916,12 +3118,45 @@ export class NleStudioProductSession {
           },
         }], result);
       }
-      case "matte.bind": return commit([planMatteBinding(composition, operation.content, operation.source)], undefined);
-      case "matte.remove": {
-        if (!composition.mattes.some(value => value.id === operation.matte)) {
-          throw new Error(`Unknown NLE Matte ${operation.matte} in ${composition.id}.`);
+      case "crossfade.add": {
+        const audioItems = composition.audio.tracks.flatMap(track => track.items);
+        const items = "items" in operation
+          ? audioItems.filter(item => operation.items.includes(item.id))
+              .sort((left, right) => compareExactTemporalValues(left.start, right.start)).map(item => item.id)
+          : resolveAudioCrossfadeCut(composition, operation.track, operation.at);
+        const [outgoing, incoming] = items;
+        if (!outgoing || !incoming || items.length !== 2) {
+          throw new Error("NLE Studio Audio Crossfade requires two Audio Items in the active Composition.");
         }
-        return commit([{ kind: "matte.remove", id: operation.matte }], undefined);
+        const crossfade = operation.id ?? identity("crossfade");
+        const defaultCrossfadeDuration: ExactTemporalValue = { ticks: "1", timeBase: { numerator: 1, denominator: 3 } };
+        const commands = planTimelineCrossfadeMaterialization(context, {
+          id: crossfade,
+          outgoing,
+          incoming,
+          duration: duration ?? defaultCrossfadeDuration,
+          ...(operation.curve === undefined ? {} : { curve: operation.curve }),
+        }, duration === undefined);
+        return commit(commands, { crossfade });
+      }
+      case "crossfade.update":
+      case "crossfade.remove": {
+        const existing = composition.audio.crossfades.find(value => value.id === operation.crossfade);
+        if (existing === undefined) throw new Error(`Unknown NLE Audio Crossfade ${operation.crossfade} in ${composition.id}.`);
+        const result = { crossfade: existing.id };
+        if (operation.kind === "crossfade.remove") return commit([{ kind: "audio-crossfade.remove", id: existing.id }], result);
+        const nextEnabled = operation.enabled ?? (existing.enabled !== false);
+        const nextCurve = operation.curve ?? existing.curve;
+        const nextDuration = duration ?? existing.duration;
+        const next: NleAudioCrossfade = {
+          id: existing.id,
+          outgoing: existing.outgoing,
+          incoming: existing.incoming,
+          duration: nextDuration,
+          ...(nextCurve === undefined || nextCurve === "equal-power" ? {} : { curve: nextCurve }),
+          ...(nextEnabled ? {} : { enabled: false }),
+        };
+        return commit([{ kind: "audio-crossfade.replace", crossfade: next }], result);
       }
       case "composition.materialize": {
         const source = project.compositions.find(entry => entry.id === operation.source);
@@ -2930,22 +3165,27 @@ export class NleStudioProductSession {
         const length = nleCompositionDuration(project, source);
         const signals = resolveNleCompositionSignals(project, source);
         const explicitTrackId = operation.track ?? ("target" in operation && operation.target && typeof operation.target === "object" && "track" in operation.target && typeof operation.target.track === "string" ? operation.target.track : undefined);
-        const explicitTrack = explicitTrackId === undefined ? undefined : composition.tracks.find(entry => entry.id === explicitTrackId);
-        const medium: "picture" | "audio" = explicitTrack !== undefined
-          ? explicitTrack.kind
-          : (!signals.hasPicture && signals.hasAudio ? "audio" : "picture");
+        const explicitMedium: "picture" | "audio" | undefined = explicitTrackId === undefined
+          ? undefined
+          : composition.picture.tracks.some(entry => entry.id === explicitTrackId)
+            ? "picture"
+            : composition.audio.tracks.some(entry => entry.id === explicitTrackId)
+              ? "audio"
+              : undefined;
+        const medium: "picture" | "audio" = explicitMedium
+          ?? (!signals.hasPicture && signals.hasAudio ? "audio" : "picture");
         const placement = placePresent(operation, medium, at, length);
         const item = identity("composition");
         const materialization = createCompositionMaterialization(placement.project, {
           id: item, track: placement.track, composition: source.id, at,
         });
         const commands: NleCommand[] = [...placement.commands, ...materialization.commands];
-        if (medium === "picture" && signals.hasAudio && explicitTrack === undefined) {
+        if (medium === "picture" && signals.hasAudio && explicitTrackId === undefined) {
           const afterPicture = applyNleTransaction(project, { commands });
           const nextComposition = afterPicture.compositions.find(entry => entry.id === composition.id)!;
           const audioPlacement = allocateTimelinePlacement(
             { project: afterPicture, composition: nextComposition, lockedTracks },
-            { medium: "audio", role: "audio", target: undefined, start: at, duration: length },
+            { medium: "audio", target: undefined, start: at, duration: length },
           );
           const audioItem = identity("composition");
           const audioMaterialization = createCompositionMaterialization(audioPlacement.project, {
@@ -2999,7 +3239,7 @@ export class NleStudioProductSession {
       case "component-media.unbind": {
         const located = indexNleProject(project).item(operation.item);
         if (located === undefined || located.composition.id !== composition.id
-          || located.item.kind !== "present" || located.item.source !== "component") {
+          || located.medium !== "picture" || located.item.kind !== "present" || located.item.source !== "component") {
           throw new Error(`NLE Item ${operation.item} is not a Component Present in ${composition.id}.`);
         }
         const binding = operation.kind === "component-media.bind" ? await this.#resolveMediaBinding(operation.media) : undefined;
@@ -3065,8 +3305,8 @@ export class NleStudioProductSession {
           throw new Error("The Picture source changed before preview sampling.");
         }
         if (target.kind === "composition") return { project, subject: { composition } };
-        const item = composition.tracks.flatMap(track => track.items).find(value => value.id === target.item);
-        if (item?.kind !== "present" || item.source !== "component" || item.picture === undefined) {
+        const item = composition.picture.tracks.flatMap(track => track.items).find(value => value.id === target.item);
+        if (item?.kind !== "present" || item.source !== "component") {
           throw new Error(`NLE Composition ${composition.id} has no Picture Component ${target.item}.`);
         }
         return { project, subject: { composition, item } };

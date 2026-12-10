@@ -508,14 +508,30 @@ export class ApplicationHost {
     }
     const name = input.name.trim();
     if (name.length === 0) throw new Error("Project name must be non-empty.");
-    let targetRoot = input.root?.trim();
-    if (!targetRoot) {
+    const explicitRoot = input.root?.trim();
+    let identified: IdentifiedApplicationProject | undefined;
+    if (explicitRoot) {
+      identified = await this.#projectProvider.createBlank({ root: explicitRoot, name });
+    } else {
       const parent = input.parentDir?.trim() || this.#state.settings().defaultProjectsDir;
       if (!parent) throw new Error("Choose a destination directory for the new project.");
-      const folder = slugifyId(name, name);
-      targetRoot = join(parent, folder);
+      const baseFolder = slugifyId(name, name);
+      for (let suffix = 1; suffix <= 1_000; suffix += 1) {
+        const candidateName = suffix === 1 ? name : `${name} ${suffix}`;
+        const candidateFolder = suffix === 1 ? baseFolder : `${baseFolder}-${suffix}`;
+        const candidateRoot = join(parent, candidateFolder);
+        try {
+          identified = await this.#projectProvider.createBlank({ root: candidateRoot, name: candidateName });
+          break;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!message.includes("already exists")) throw error;
+        }
+      }
+      if (identified === undefined) {
+        throw new Error(`Could not allocate a unique directory for project "${name}" under ${parent}.`);
+      }
     }
-    const identified = await this.#projectProvider.createBlank({ root: targetRoot, name });
     const record = await this.#state.upsertProject({
       root: identified.boundary.root,
       name: identified.boundary.manifest.name,

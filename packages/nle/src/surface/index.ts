@@ -7,7 +7,12 @@ export {
   openNleEditingSurface,
   type NleEditingSurfaceOptions,
 } from "./surface.js";
-export { mergeNleTimelineItemObservations, orderNleTimelineTracks, projectNleTimeline } from "./projection.js";
+export {
+  mergeNleTimelineItemObservations,
+  orderNleTimelineTracks,
+  projectNleTimeline,
+  type NleOrderedTimelineTrack,
+} from "./projection.js";
 export {
   createNleAuthoringContribution,
   createNleAuthoringHost,

@@ -164,6 +164,27 @@ export function requireProjectMediaFolder(root: Library["root"], id: string): No
   return result;
 }
 
+/** Find or create an ordinary virtual folder by name under `parent` (root when null). */
+export function ensureProjectMediaFolder(
+  root: Library["root"],
+  name: string,
+  parent: string | null = null,
+): { readonly id: string; readonly created: boolean } {
+  const normalized = folderName(name);
+  const siblings = parent === null ? root.folders : requireProjectMediaFolder(root, parent).folder.folders;
+  const existing = siblings.find(entry => entry.name === normalized);
+  if (existing !== undefined) return { id: existing.id, created: false };
+  const created: Folder = {
+    id: crypto.randomUUID(),
+    name: normalized,
+    createdAt: new Date().toISOString(),
+    folders: [],
+    assets: [],
+  };
+  siblings.push(created);
+  return { id: created.id, created: true };
+}
+
 export function moveProjectMediaAsset(root: Library["root"], reference: ProjectAssetReference, destination: string | null): boolean {
   const target = destination === null ? undefined : requireProjectMediaFolder(root, destination).folder;
   const findPlacement = (folders: Folder[]): Folder | undefined => {

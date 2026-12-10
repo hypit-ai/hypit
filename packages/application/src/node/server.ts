@@ -704,7 +704,6 @@ export class NodeApplicationServer {
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
-        ...(typeof body.storageOrigin === "string" ? { storageOrigin: body.storageOrigin } : {}),
       });
       sendJson(response, 200, updated);
       return true;
@@ -1216,6 +1215,8 @@ export class NodeApplicationServer {
     const pathname = url.pathname;
     const isSpaRoute = pathname === "/new-tab"
       || pathname === "/new-tab/"
+      || pathname === "/projects"
+      || pathname === "/projects/"
       || pathname === "/settings"
       || pathname === "/settings/"
       || /^\/projects\/[^/]+(?:\/(?:canvas|timeline|comments))?\/?$/u.test(pathname);
@@ -1354,7 +1355,11 @@ export class NodeApplicationServer {
       if (projectId !== undefined) {
         const lease = await this.application.openProject({ id: projectId });
         try {
-          const result = await library.components.adoptToProject(packageName, lease.host, version);
+          const result = await library.components.adoptToProject(
+            packageName,
+            lease.host,
+            version === undefined ? undefined : { version },
+          );
           sendJson(response, 200, result);
         } finally {
           await lease.close().catch(() => undefined);

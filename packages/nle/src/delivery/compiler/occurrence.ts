@@ -14,7 +14,7 @@ import {
 import { assertIdentity } from "../../index.js";
 import { assertHtmlPictureReconstruction } from "@hypit/picture-program";
 import { assertLocalSpatialDomain } from "./spatial.js";
-import type { Occurrence, OccurrencePlacement } from "./types.js";
+import type { AudioOccurrence, OccurrencePlacement, PictureOccurrence } from "./types.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -37,7 +37,7 @@ function rangeDuration(range: TemporalRange): ExactTemporalValue {
   return subtractExactTemporalValues(range.end, range.start);
 }
 
-export function occurrenceParentRange(value: Pick<Occurrence, "domain" | "placement">): TemporalRange {
+export function occurrenceParentRange(value: { readonly domain: LocalTemporalDomain; readonly placement: OccurrencePlacement }): TemporalRange {
   assertLocalTemporalDomain(value.domain);
   assertRange(value.placement.active, value.domain, "OccurrencePlacement.active");
   assertExactTemporalValue(value.placement.start, "OccurrencePlacement.start");
@@ -57,24 +57,24 @@ export function assertOccurrencePlacement(value: OccurrencePlacement, occurrence
   `Occurrence placement lies outside parent domain ${value.parent.id}.`);
 }
 
-export function assertOccurrence(value: Occurrence): void {
-  assertIdentity(value.id, "Occurrence.id");
+export function assertPictureOccurrence(value: PictureOccurrence): void {
+  assertIdentity(value.id, "PictureOccurrence.id");
   assertOccurrencePlacement(value.placement, value.domain);
-  assert(value.picture !== undefined || value.audio !== undefined, `Occurrence ${value.id} has no output.`);
-  if (value.picture !== undefined) {
-    assertLocalSpatialDomain(value.picture.spatialDomain);
-    if (value.picture.kind === "signal") {
-      assertSourceMapping(value.picture.mapping, value.domain, value.id);
-      if (value.picture.reconstruction !== undefined) {
-        assert(value.content.kind === "media", `Occurrence ${value.id} reconstruction requires a Media Picture.`);
-        assertHtmlPictureReconstruction(value.picture.reconstruction);
-      }
+  assertLocalSpatialDomain(value.picture.spatialDomain);
+  if (value.picture.kind === "signal") {
+    assertSourceMapping(value.picture.mapping, value.domain, value.id);
+    if (value.picture.reconstruction !== undefined) {
+      assert(value.content.kind === "media", `PictureOccurrence ${value.id} reconstruction requires Media.`);
+      assertHtmlPictureReconstruction(value.picture.reconstruction);
     }
   }
-  if (value.audio !== undefined) {
-    assert(value.content.kind === "media", `Occurrence ${value.id} Audio requires Media.`);
-    assertSourceMapping(value.audio, value.domain, value.id);
-  }
+}
+
+export function assertAudioOccurrence(value: AudioOccurrence): void {
+  assertIdentity(value.id, "AudioOccurrence.id");
+  assertOccurrencePlacement(value.placement, value.domain);
+  assert(value.content.kind === "media", `AudioOccurrence ${value.id} requires Media.`);
+  assertSourceMapping(value.audio, value.domain, value.id);
 }
 
 function assertSourceMapping(mapping: TemporalMap, domain: LocalTemporalDomain, id: string): void {

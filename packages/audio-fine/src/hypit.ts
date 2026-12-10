@@ -1,20 +1,5 @@
-import { definePack, defineProcess, defineTransition, msg, p } from "@hypit/nle/sdk";
+import { definePack, defineProcess, msg, p } from "@hypit/nle/sdk";
 import { audioFineLocalization } from "./localization.js";
-
-const seconds = (value: { readonly ticks: string; readonly timeBase: { readonly numerator: number; readonly denominator: number } }): number =>
-  (Number(value.ticks) * value.timeBase.numerator) / value.timeBase.denominator;
-
-const thirdSecond = { ticks: "1", timeBase: { numerator: 1, denominator: 3 } } as const;
-
-const curveField = p.select({
-  label: msg("common.curve", "Curve"),
-  default: "equal-power",
-  display: "segments",
-  options: [
-    { value: "equal-power", label: msg("common.curve.equalPower", "Equal power") },
-    { value: "linear", label: msg("common.curve.linear", "Linear") },
-  ],
-});
 
 const audioGain = defineProcess({
   id: "gain",
@@ -105,29 +90,6 @@ const audioFilter = defineProcess({
       return { controls: [], filter: `{{input:signal}}bandpass=f=${props.frequency}:width_type=h:w=${props.width}{{output}}` };
     }
     return { controls: [], filter: `{{input:signal}}highpass=f=${props.frequency}{{output}}` };
-  },
-});
-
-const audioCrossfade = defineTransition({
-  id: "crossfade",
-  title: msg("audio.crossfade.title", "Audio Crossfade"),
-  medium: "audio",
-  duration: thirdSecond,
-  props: {
-    curve: curveField,
-  },
-  presets: [
-    { id: "audio-crossfade", title: msg("audio.crossfade.title", "Audio Crossfade"), props: { curve: "equal-power" } },
-  ],
-  render: ({ props, domain }) => {
-    const duration = Math.max(1e-6, seconds(domain.duration));
-    const progress = `clip({{control:progress}}/${duration}\\,0\\,1)`;
-    const outGain = props.curve === "equal-power" ? `cos(${progress}*PI/2)` : `(1-${progress})`;
-    const inGain = props.curve === "equal-power" ? `sin(${progress}*PI/2)` : progress;
-    return {
-      controls: ["progress"],
-      filter: `{{input:outgoing}}volume='${outGain}':eval=frame{{local:out}};{{input:incoming}}volume='${inGain}':eval=frame{{local:in}};{{local:out}}{{local:in}}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0{{output}}`,
-    };
   },
 });
 
@@ -333,6 +295,5 @@ export const hypitPackage = definePack({
     audioLimiter,
     audioDenoise,
     audioLoudness,
-    audioCrossfade,
   ],
 });

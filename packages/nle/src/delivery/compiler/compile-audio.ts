@@ -62,10 +62,8 @@ export function compileAudio(input: {
         }];
       }
       if (node.kind === "use") {
-        const occurrence = program.occurrences[node.occurrence]!;
-        const content = occurrence.content;
-        if (content.kind !== "media" || occurrence.audio === undefined) throw new Error(`Audio use ${id} requires Media.`);
-        return [id, { kind: "media", id, media: content.media, targetStart: occurrence.placement.start,
+        const occurrence = graph.occurrences[node.occurrence]!;
+        return [id, { kind: "media", id, media: occurrence.content.media, targetStart: occurrence.placement.start,
           targetRange: occurrence.placement.active, mapping: occurrence.audio }];
       }
       return [id, { kind: "process", id, inputs: { ...node.inputs },

@@ -28,7 +28,7 @@ const requireHw = process.argv.includes("--require-hw");
 const { openNodeHypitApplication } = await import(pathToFileURL(join(repoRoot, "dist/application-node.js")).href);
 const { DEFAULT_PICTURE_OUTPUT_BACKGROUND } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
-const { applyNleTransaction, createNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
+const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const { openLocalRenderRuntime } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
 const { NleStudioProgramme, previewCanvas } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/programme.js")).href);
 const { captionItemsFromTokens, captionStylePresets } = await import(pathToFileURL(join(repoRoot, "packages/text-fine/dist/caption/authoring.js")).href);
@@ -644,9 +644,11 @@ export const hypitPackage = {
 
     async function runExportCase({
       name,
-      tracks,
-      audioBuses,
+      pictureTracks = [],
       transitions = [],
+      audioTracks = [],
+      audioBuses = [],
+      crossfades = [],
       groups = [],
       extraCompositions = [],
       parameterRecords,
@@ -670,11 +672,10 @@ export const hypitPackage = {
         ...project,
         ...(parameterRecords === undefined || parameterRecords.length === 0 ? {} : { parameterRecords }),
         compositions: [{
-          ...project.compositions[0],
-          canvas: { width, height },
-          tracks,
-          ...(audioBuses === undefined ? {} : { audioBuses }),
-          transitions,
+          id: project.compositions[0].id,
+          name: project.compositions[0].name,
+          picture: { canvas: { width, height }, tracks: pictureTracks, transitions },
+          audio: { tracks: audioTracks, buses: audioBuses, crossfades },
           groups,
         }, ...extraCompositions],
       };
@@ -786,10 +787,10 @@ export const hypitPackage = {
       duration: sec(durSec),
       enabled: true,
       sourceTime: opts.sourceTime ?? linearMap(durSec, 1, opts.sourceStart ?? 0, 1, opts.rateNum ?? 1, opts.rateDen ?? 1),
-      audio: {
-        ...(opts.animations === undefined ? {} : { animations: opts.animations }),
-        ...(opts.processes === undefined ? {} : { processes: opts.processes }),
-      },
+      ...(opts.gain === undefined ? {} : { gain: opts.gain }),
+      ...(opts.pan === undefined ? {} : { pan: opts.pan }),
+      ...(opts.animations === undefined ? {} : { animations: opts.animations }),
+      ...(opts.processes === undefined ? {} : { processes: opts.processes }),
     });
 
     const enforceWebCodecsDecode = (name, exec, opts = {}) => {
@@ -815,18 +816,17 @@ export const hypitPackage = {
       withAudio: true,
       expectAudio: true,
       smartRender: false,
-      tracks: [
+      pictureTracks: [
         {
           id: "v1",
-          kind: "picture",
           role: "picture",
           enabled: true,
           items: [mediaItem("c1-v", assets.classicAv, 0, 3)],
         },
+      ],
+      audioTracks: [
         {
           id: "a1",
-          kind: "audio",
-          role: "audio",
           enabled: true,
           processes: [
             { id: "at1", operator: { package: "@hypit/audio-fine", symbol: "gain" }, enabled: true, parameters: { gainDb: -2 } },
@@ -852,8 +852,8 @@ export const hypitPackage = {
       name: "02-fmp4-bf3",
       expectedFrames: 90,
       smartRender: false,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [mediaItem("c2", assets.fmp4, 0, 3)],
       }],
       check: ({ exec }) => enforceWebCodecsDecode("02-fmp4-bf3", exec),
@@ -863,8 +863,8 @@ export const hypitPackage = {
     await runExportCase({
       name: "03-fmp4-60fps-2x",
       expectedFrames: 60,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [mediaItem("c3", assets.fmp460, 0, 2, { rateNum: 2, rateDen: 1 })],
       }],
       check: ({ exec }) => enforceWebCodecsDecode("03-fmp4-60fps-2x", exec),
@@ -875,8 +875,8 @@ export const hypitPackage = {
     await runExportCase({
       name: "04a-mkv-ts-remux",
       expectedFrames: 60,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [
           mediaItem("c4a", assets.mkv, 0, 1),
           mediaItem("c4b", assets.ts, 1, 1),
@@ -892,8 +892,8 @@ export const hypitPackage = {
     await runExportCase({
       name: "04b-mkv-remux-hit",
       expectedFrames: 60,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [mediaItem("c4c", assets.mkv, 0, 2)],
       }],
       check: async ({ exec }) => {
@@ -908,8 +908,8 @@ export const hypitPackage = {
     await runExportCase({
       name: "05-rotated-vfr-pc",
       expectedFrames: 60,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [mediaItem("c5", assets.rotatedVfr, 0, 2)],
       }],
       check: ({ exec }) => enforceWebCodecsDecode("05-rotated-vfr-pc", exec),
@@ -919,16 +919,16 @@ export const hypitPackage = {
     await runExportCase({
       name: "06-dual-gpu-ops",
       expectedFrames: 90,
-      tracks: [
+      pictureTracks: [
         {
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+          id: "v1", role: "picture", enabled: true,
           items: [
             mediaItem("c6a", assets.classicAv, 0, 2),
             mediaItem("c6b", assets.fmp4, 2, 1),
           ],
         },
         {
-          id: "v2", kind: "picture", role: "picture", enabled: true,
+          id: "v2", role: "picture", enabled: true,
           items: [
             mediaItem("c6pip", assets.fmp460, 0, 3, {
               layout: { x: 860, y: 40, width: 380, height: 214, fit: "cover" },
@@ -941,7 +941,7 @@ export const hypitPackage = {
           ],
         },
         {
-          id: "adj1", kind: "picture", role: "filter", enabled: true,
+          id: "adj1", role: "filter", enabled: true,
           items: [{
             id: "grade1",
             kind: "adjust",
@@ -975,8 +975,8 @@ export const hypitPackage = {
       width: 640,
       height: 360,
       expectedFrames: 60,
-      tracks: [{
-        id: "v1", kind: "picture", role: "picture", enabled: true,
+      pictureTracks: [{
+        id: "v1", role: "picture", enabled: true,
         items: [mediaItem("c7", assets.tierCMov, 0, 2, { width: 640, height: 360 })],
       }],
       check: ({ exec }) => {
@@ -992,19 +992,19 @@ export const hypitPackage = {
     await runExportCase({
       name: "08-official-components",
       expectedFrames: 90,
-      tracks: [
+      pictureTracks: [
         {
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+          id: "v1", role: "picture", enabled: true,
           items: [mediaItem("c8v", assets.fmp4, 0, 3)],
         },
         {
-          id: "img1", kind: "picture", role: "picture", enabled: true,
+          id: "img1", role: "picture", enabled: true,
           items: [mediaItem("c8png", assets.overlayPng, 0, 3, {
             layout: { x: 40, y: 40, width: 240, height: 80, fit: "contain" },
           })],
         },
         {
-          id: "stk1", kind: "picture", role: "sticker", enabled: true,
+          id: "stk1", role: "sticker", enabled: true,
           items: [
             {
               id: "logo1", kind: "present", source: "component",
@@ -1016,7 +1016,7 @@ export const hypitPackage = {
           ],
         },
         {
-          id: "shp1", kind: "picture", role: "shape", enabled: true,
+          id: "shp1", role: "shape", enabled: true,
           items: [
             {
               id: "shape1", kind: "present", source: "component",
@@ -1028,7 +1028,7 @@ export const hypitPackage = {
           ],
         },
         {
-          id: "txt1", kind: "picture", role: "text", enabled: true,
+          id: "txt1", role: "text", enabled: true,
           items: [{
             id: "text1", kind: "present", source: "component",
             component: { package: "@hypit/text-fine", symbol: "fine" },
@@ -1050,7 +1050,7 @@ export const hypitPackage = {
           }],
         },
         {
-          id: "cmp1", kind: "picture", role: "component", enabled: true,
+          id: "cmp1", role: "component", enabled: true,
           items: [{
             id: "board1", kind: "present", source: "component",
             component: { package: "@hypit/ranking-board", symbol: "tier-board" },
@@ -1072,13 +1072,13 @@ export const hypitPackage = {
     await runExportCase({
       name: "09-custom-canvas-leaves",
       expectedFrames: 60,
-      tracks: [
+      pictureTracks: [
         {
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+          id: "v1", role: "picture", enabled: true,
           items: [mediaItem("c9v", assets.fmp4, 0, 2)],
         },
         {
-          id: "c1", kind: "picture", role: "component", enabled: true,
+          id: "c1", role: "component", enabled: true,
           items: [
             {
               id: "canv-pure", kind: "present", source: "component",
@@ -1090,7 +1090,7 @@ export const hypitPackage = {
           ],
         },
         {
-          id: "c2", kind: "picture", role: "component", enabled: true,
+          id: "c2", role: "component", enabled: true,
           items: [
             {
               id: "canv-seq", kind: "present", source: "component",
@@ -1128,8 +1128,8 @@ export const hypitPackage = {
       name: "10-static-reuse-preempt",
       expectedFrames: 60,
       expectMoving: false,
-      tracks: [{
-        id: "stk1", kind: "picture", role: "sticker", enabled: true,
+      pictureTracks: [{
+        id: "stk1", role: "sticker", enabled: true,
         items: [{
           id: "static-logo", kind: "present", source: "component",
           component: { package: "@hypit/picture-elements", symbol: "hypit-logo" },
@@ -1153,8 +1153,8 @@ export const hypitPackage = {
       await runExportCase({
         name: "11-hevc-hvc1",
         expectedFrames: 60,
-        tracks: [{
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+        pictureTracks: [{
+          id: "v1", role: "picture", enabled: true,
           items: [mediaItem("c11", assets.hevc, 0, 2)],
         }],
         check: ({ exec }) => {
@@ -1175,8 +1175,8 @@ export const hypitPackage = {
         width: 640,
         height: 360,
         expectedFrames: 60,
-        tracks: [{
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+        pictureTracks: [{
+          id: "v1", role: "picture", enabled: true,
           items: [mediaItem("c12", assets.vp9Webm, 0, 2, { width: 640, height: 360 })],
         }],
         check: ({ exec }) => {
@@ -1198,70 +1198,77 @@ export const hypitPackage = {
       extraCompositions: [{
         id: "sub-av",
         name: "Sub AV",
-        canvas: { width: 1280, height: 720 },
-        tracks: [
-          {
-            id: "sub-v1", kind: "picture", role: "picture", enabled: true,
-            items: [mediaItem("sub-cv", assets.classicAv, 0, 2)],
-          },
-          {
-            id: "sub-a1", kind: "audio", role: "audio", enabled: true,
-            audioBus: "dialogue",
-            gain: 0.85,
-            sends: [{ to: "aux-tone", gain: 0.3 }],
-            processes: [
-              { id: "sub-a1-hp", operator: { package: "@hypit/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "highpass", frequency: 120, width: 1200 } },
-            ],
-            items: [audioMediaItem("sub-ca1", assets.classicAv, 0, 2)],
-          },
-          {
-            id: "sub-a2", kind: "audio", role: "audio", enabled: true,
-            audioBus: "music",
-            items: [audioMediaItem("sub-ca2", assets.classicAv, 0, 2)],
-          },
-        ],
-        audioBuses: [
-          { id: "dialogue", name: "Dialogue", enabled: true, gain: 1 },
-          {
-            id: "music", name: "Music", enabled: true, gain: 0.6,
-            processes: [{
-              id: "sub-duck",
-              operator: { package: "@hypit/audio-fine", symbol: "duck" },
-              enabled: true,
-              parameters: { thresholdDb: -32, ratio: 8, attackMs: 30, releaseMs: 400 },
-              busInputs: { sidechain: "dialogue" },
-            }],
-          },
-          {
-            id: "aux-tone", name: "Aux Tone", enabled: true, gain: 0.5,
-            processes: [{
-              id: "sub-aux-lp",
-              operator: { package: "@hypit/audio-fine", symbol: "filter" },
-              enabled: true,
-              parameters: { mode: "lowpass", frequency: 1800, width: 1200 },
-            }],
-          },
-        ],
-        transitions: [],
-        mattes: [],
+        picture: {
+          canvas: { width: 1280, height: 720 },
+          tracks: [
+            {
+              id: "sub-v1", role: "picture", enabled: true,
+              items: [mediaItem("sub-cv", assets.classicAv, 0, 2)],
+            },
+          ],
+          transitions: [],
+        },
+        audio: {
+          tracks: [
+            {
+              id: "sub-a1", enabled: true,
+              audioBus: "dialogue",
+              gain: 0.85,
+              sends: [{ to: "aux-tone", gain: 0.3 }],
+              processes: [
+                { id: "sub-a1-hp", operator: { package: "@hypit/audio-fine", symbol: "filter" }, enabled: true, parameters: { mode: "highpass", frequency: 120, width: 1200 } },
+              ],
+              items: [audioMediaItem("sub-ca1", assets.classicAv, 0, 2)],
+            },
+            {
+              id: "sub-a2", enabled: true,
+              audioBus: "music",
+              items: [audioMediaItem("sub-ca2", assets.classicAv, 0, 2)],
+            },
+          ],
+          buses: [
+            { id: "dialogue", name: "Dialogue", enabled: true, gain: 1 },
+            {
+              id: "music", name: "Music", enabled: true, gain: 0.6,
+              processes: [{
+                id: "sub-duck",
+                operator: { package: "@hypit/audio-fine", symbol: "duck" },
+                enabled: true,
+                parameters: { thresholdDb: -32, ratio: 8, attackMs: 30, releaseMs: 400 },
+                busInputs: { sidechain: "dialogue" },
+              }],
+            },
+            {
+              id: "aux-tone", name: "Aux Tone", enabled: true, gain: 0.5,
+              processes: [{
+                id: "sub-aux-lp",
+                operator: { package: "@hypit/audio-fine", symbol: "filter" },
+                enabled: true,
+                parameters: { mode: "lowpass", frequency: 1800, width: 1200 },
+              }],
+            },
+          ],
+          crossfades: [],
+        },
         groups: [{ id: "sub-g1", items: ["sub-cv", "sub-ca1"] }],
       }],
-      tracks: [
+      pictureTracks: [
         {
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+          id: "v1", role: "picture", enabled: true,
           items: [{
             id: "root-comp-v", kind: "present", source: "composition", composition: "sub-av",
             start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
             picture: { layout: fullLayout() },
           }],
         },
+      ],
+      audioTracks: [
         {
-          id: "a1", kind: "audio", role: "audio", enabled: true,
+          id: "a1", enabled: true,
           audioBus: "master",
           items: [{
             id: "root-comp-a", kind: "present", source: "composition", composition: "sub-av",
             start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
-            audio: {},
           }],
         },
       ],
@@ -1381,11 +1388,11 @@ export const hypitPackage = {
         name: "17-multilingual-captions-and-text",
         expectedFrames: 90,
         parameterRecords: [zhEnTrack.styleRecord, koTrack.styleRecord, phraseTrack.styleRecord],
-        tracks: [
-          { id: "v1", kind: "picture", role: "picture", enabled: true, items: [mediaItem("c17-bg", assets.classicAv, 0, 3)] },
-          { id: "sub-main", kind: "picture", role: "subtitle", enabled: true, items: [...zhEnTrack.items, ...koTrack.items] },
-          { id: "sub-phrase", kind: "picture", role: "subtitle", enabled: true, items: [...phraseTrack.items] },
-          { id: "text-title", kind: "picture", role: "text", enabled: true, items: [fineKineticTitle] },
+        pictureTracks: [
+          { id: "v1", role: "picture", enabled: true, items: [mediaItem("c17-bg", assets.classicAv, 0, 3)] },
+          { id: "sub-main", role: "subtitle", enabled: true, items: [...zhEnTrack.items, ...koTrack.items] },
+          { id: "sub-phrase", role: "subtitle", enabled: true, items: [...phraseTrack.items] },
+          { id: "text-title", role: "text", enabled: true, items: [fineKineticTitle] },
         ],
         check: async ({ exec, outPath }) => {
           enforceWebCodecsDecode("17-multilingual-captions-and-text", exec);
@@ -1418,13 +1425,15 @@ export const hypitPackage = {
 
     // Case 14: All 6 new @hypit/audio-fine DSP operators (eq, compressor, reverb aux send, denoise, limiter, loudness) + I/O range export
     const dspMixProject = {
-      tracks: [
+      pictureTracks: [
         {
-          id: "v1", kind: "picture", role: "picture", enabled: true,
+          id: "v1", role: "picture", enabled: true,
           items: [mediaItem("c14-v", assets.classicAv, 0, 2)],
         },
+      ],
+      audioTracks: [
         {
-          id: "a-voice", kind: "audio", role: "audio", enabled: true,
+          id: "a-voice", enabled: true,
           audioBus: "dialogue",
           gain: 0.9,
           sends: [{ to: "aux-reverb", gain: 0.35 }],
@@ -1436,7 +1445,7 @@ export const hypitPackage = {
           items: [audioMediaItem("c14-a1", assets.classicAv, 0, 2)],
         },
         {
-          id: "a-music", kind: "audio", role: "audio", enabled: true,
+          id: "a-music", enabled: true,
           audioBus: "music",
           gain: 0.5,
           items: [audioMediaItem("c14-a2", assets.classicAv, 0, 2)],
@@ -1475,7 +1484,8 @@ export const hypitPackage = {
       withAudio: true,
       expectAudio: true,
       range: { start: sec(1, 2), end: sec(3, 2) },
-      tracks: dspMixProject.tracks,
+      pictureTracks: dspMixProject.pictureTracks,
+      audioTracks: dspMixProject.audioTracks,
       audioBuses: dspMixProject.audioBuses,
       check: ({ exec }) => enforceWebCodecsDecode("14-audio-dsp-io-range", exec),
     });
@@ -1599,25 +1609,34 @@ export const hypitPackage = {
       const updated = {
         ...alphaProject,
         compositions: [{
-          ...alphaProject.compositions[0],
-          canvas: { width: 640, height: 360 },
-          tracks: [
-            {
-              id: "stk1", kind: "picture", role: "sticker", enabled: true,
-              items: [{
-                id: "alpha-logo", kind: "present", source: "component",
-                component: { package: "@hypit/picture-elements", symbol: "hypit-logo" },
-                start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
-                parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
-                picture: { layout: { x: 120, y: 100, width: 400, height: 140, fit: "contain" } },
-              }],
-            },
-            {
-              id: "a1", kind: "audio", role: "audio", enabled: true,
-              items: [audioMediaItem("alpha-a1", assets.classicAv, 0, 1)],
-            },
-          ],
-          transitions: [],
+          id: alphaProject.compositions[0].id,
+          name: alphaProject.compositions[0].name,
+          picture: {
+            canvas: { width: 640, height: 360 },
+            tracks: [
+              {
+                id: "stk1", role: "sticker", enabled: true,
+                items: [{
+                  id: "alpha-logo", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "hypit-logo" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
+                  picture: { layout: { x: 120, y: 100, width: 400, height: 140, fit: "contain" } },
+                }],
+              },
+            ],
+            transitions: [],
+          },
+          audio: {
+            tracks: [
+              {
+                id: "a1", enabled: true,
+                items: [audioMediaItem("alpha-a1", assets.classicAv, 0, 1)],
+              },
+            ],
+            buses: [],
+            crossfades: [],
+          },
           groups: [],
         }],
       };
@@ -1713,118 +1732,124 @@ export const hypitPackage = {
       const updated = {
         ...animProject,
         compositions: [{
-          ...animProject.compositions[0],
-          canvas: { width: 640, height: 360 },
-          tracks: [
-            {
-              id: "v1", kind: "picture", role: "picture", enabled: true,
-              items: [{
-                id: "v-static", kind: "present", source: "media-frame",
-                asset: { path: assets.classicAv },
-                start: sec(0), duration: sec(1), enabled: true,
-                sourceTime: linearMap(1, 1, 1, 2, 0, 1),
-                picture: {
-                  layout: { x: 40, y: 24, width: 560, height: 312, fit: "cover" },
-                  processes: [{
-                    id: "p-border", enabled: true,
-                    operator: { package: "@hypit/motion-fine", symbol: "border" },
-                    parameters: { color: "#ff2222", width: 4 },
-                    activeRange: { start: sec(1, 5), end: sec(4, 5) },
-                    animations: {
-                      color: {
-                        type: "color",
-                        keyframes: [
-                          { at: sec(0), value: "#ff2222", easing: "ease-in-out" },
-                          { edge: "end", at: sec(0), value: "#2244ff" },
-                        ],
+          id: animProject.compositions[0].id,
+          name: animProject.compositions[0].name,
+          picture: {
+            canvas: { width: 640, height: 360 },
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [{
+                  id: "v-static", kind: "present", source: "media-frame",
+                  asset: { path: assets.classicAv },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1, 1, 1, 2, 0, 1),
+                  picture: {
+                    layout: { x: 40, y: 24, width: 560, height: 312, fit: "cover" },
+                    processes: [{
+                      id: "p-border", enabled: true,
+                      operator: { package: "@hypit/motion-fine", symbol: "border" },
+                      parameters: { color: "#ff2222", width: 4 },
+                      activeRange: { start: sec(1, 5), end: sec(4, 5) },
+                      animations: {
+                        color: {
+                          type: "color",
+                          keyframes: [
+                            { at: sec(0), value: "#ff2222", easing: "ease-in-out" },
+                            { edge: "end", at: sec(0), value: "#2244ff" },
+                          ],
+                        },
+                        width: {
+                          keyframes: [
+                            { at: sec(0), value: 4, easing: "linear" },
+                            { edge: "end", at: sec(0), value: 24 },
+                          ],
+                        },
                       },
-                      width: {
-                        keyframes: [
-                          { at: sec(0), value: 4, easing: "linear" },
-                          { edge: "end", at: sec(0), value: 24 },
-                        ],
-                      },
-                    },
-                  }],
-                },
-              }],
-            },
-            {
-              id: "fx1", kind: "picture", role: "effect", enabled: true,
-              items: [{
-                id: "adj-blur", kind: "adjust", name: "Blur Ramp",
-                operator: { package: "@hypit/motion-fine", symbol: "blur" },
-                start: sec(0), duration: sec(1), enabled: true,
-                parameters: { radius: 0 },
-                animations: {
-                  radius: {
-                    keyframes: [
-                      { at: sec(0), value: 0, easing: "ease-out" },
-                      { edge: "end", at: sec(0), value: 28 },
-                    ],
+                    }],
                   },
-                },
-              }],
-            },
-            {
-              id: "flt1", kind: "picture", role: "filter", enabled: true,
-              items: [{
-                id: "adj-grade", kind: "adjust", name: "Exposure Ramp",
-                operator: { package: "@hypit/color-fine", symbol: "grade" },
-                start: sec(0), duration: sec(1), enabled: true,
-                parameters: { exposure: -2 },
-                animations: {
-                  exposure: {
-                    keyframes: [
-                      { at: sec(0), value: -2.2, easing: "ease-in-out" },
-                      { edge: "end", at: sec(0), value: 1.8 },
-                    ],
-                  },
-                },
-              }],
-            },
-            {
-              id: "cmp1", kind: "picture", role: "component", enabled: true,
-              items: [{
-                id: "anim-badge-1", kind: "present", source: "component",
-                component: { package: customPkgName, symbol: "anim-badge" },
-                start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
-                parameters: { color: "#00ff44", scale: 0.7 },
-                animations: {
-                  color: {
-                    type: "color",
-                    keyframes: [
-                      { at: sec(0), value: "#00ff44", easing: "linear" },
-                      { at: sec(1), value: "#ff00cc" },
-                    ],
-                  },
-                  scale: {
-                    loop: "pingpong",
-                    keyframes: [
-                      { at: sec(0), value: 0.6, easing: "ease-in-out" },
-                      { at: sec(1, 2), value: 1.4 },
-                    ],
-                  },
-                },
-                picture: { layout: { x: 210, y: 125, width: 220, height: 110, fit: "contain" } },
-              }],
-            },
-            {
-              id: "a1", kind: "audio", role: "audio", enabled: true,
-              animations: {
-                pan: {
-                  keyframes: [
-                    { at: sec(0), value: -1, easing: "linear" },
-                    { at: sec(1), value: 1 },
-                  ],
-                },
+                }],
               },
-              items: [{
-                id: "a-ramp", kind: "present", source: "media",
-                asset: { path: assets.classicAv },
-                start: sec(0), duration: sec(1), enabled: true,
-                sourceTime: linearMap(1, 1),
-                audio: {
+              {
+                id: "fx1", role: "effect", enabled: true,
+                items: [{
+                  id: "adj-blur", kind: "adjust", name: "Blur Ramp",
+                  operator: { package: "@hypit/motion-fine", symbol: "blur" },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  parameters: { radius: 0 },
+                  animations: {
+                    radius: {
+                      keyframes: [
+                        { at: sec(0), value: 0, easing: "ease-out" },
+                        { edge: "end", at: sec(0), value: 28 },
+                      ],
+                    },
+                  },
+                }],
+              },
+              {
+                id: "flt1", role: "filter", enabled: true,
+                items: [{
+                  id: "adj-grade", kind: "adjust", name: "Exposure Ramp",
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  parameters: { exposure: -2 },
+                  animations: {
+                    exposure: {
+                      keyframes: [
+                        { at: sec(0), value: -2.2, easing: "ease-in-out" },
+                        { edge: "end", at: sec(0), value: 1.8 },
+                      ],
+                    },
+                  },
+                }],
+              },
+              {
+                id: "cmp1", role: "component", enabled: true,
+                items: [{
+                  id: "anim-badge-1", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "anim-badge" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { color: "#00ff44", scale: 0.7 },
+                  animations: {
+                    color: {
+                      type: "color",
+                      keyframes: [
+                        { at: sec(0), value: "#00ff44", easing: "linear" },
+                        { at: sec(1), value: "#ff00cc" },
+                      ],
+                    },
+                    scale: {
+                      loop: "pingpong",
+                      keyframes: [
+                        { at: sec(0), value: 0.6, easing: "ease-in-out" },
+                        { at: sec(1, 2), value: 1.4 },
+                      ],
+                    },
+                  },
+                  picture: { layout: { x: 210, y: 125, width: 220, height: 110, fit: "contain" } },
+                }],
+              },
+            ],
+            transitions: [],
+          },
+          audio: {
+            tracks: [
+              {
+                id: "a1", enabled: true,
+                animations: {
+                  pan: {
+                    keyframes: [
+                      { at: sec(0), value: -1, easing: "linear" },
+                      { at: sec(1), value: 1 },
+                    ],
+                  },
+                },
+                items: [{
+                  id: "a-ramp", kind: "present", source: "media",
+                  asset: { path: assets.classicAv },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1, 1),
                   gain: 1,
                   animations: {
                     gain: {
@@ -1834,11 +1859,12 @@ export const hypitPackage = {
                       ],
                     },
                   },
-                },
-              }],
-            },
-          ],
-          transitions: [],
+                }],
+              },
+            ],
+            buses: [],
+            crossfades: [],
+          },
           groups: [],
         }],
       };
@@ -1886,27 +1912,29 @@ export const hypitPackage = {
       const busAnimProject = {
         ...animProject,
         compositions: [{
-          ...animProject.compositions[0],
-          tracks: [{
-            id: "a1", kind: "audio", role: "audio", enabled: true, audioBus: "bus-a",
-            sends: [{
-              to: "bus-aux",
-              gain: 1,
-              animations: {
-                gain: {
-                  keyframes: [
-                    { at: sec(0), value: 0, easing: "linear" },
-                    { at: sec(1), value: 1 },
-                  ],
+          id: animProject.compositions[0].id,
+          name: animProject.compositions[0].name,
+          picture: { canvas: { width: 640, height: 360 }, tracks: [], transitions: [] },
+          audio: {
+            tracks: [{
+              id: "a1", enabled: true, audioBus: "bus-a",
+              sends: [{
+                to: "bus-aux",
+                gain: 1,
+                animations: {
+                  gain: {
+                    keyframes: [
+                      { at: sec(0), value: 0, easing: "linear" },
+                      { at: sec(1), value: 1 },
+                    ],
+                  },
                 },
-              },
-            }],
-            items: [{
-              id: "a-tone", kind: "present", source: "media",
-              asset: { path: assets.classicAv },
-              start: sec(0), duration: sec(1), enabled: true,
-              sourceTime: linearMap(1, 1),
-              audio: {
+              }],
+              items: [{
+                id: "a-tone", kind: "present", source: "media",
+                asset: { path: assets.classicAv },
+                start: sec(0), duration: sec(1), enabled: true,
+                sourceTime: linearMap(1, 1),
                 processes: [{
                   id: "p-db", enabled: true,
                   operator: { package: "@hypit/audio-fine", symbol: "gain" },
@@ -1920,25 +1948,25 @@ export const hypitPackage = {
                     },
                   },
                 }],
-              },
+              }],
             }],
-          }],
-          audioBuses: [
-            { id: "bus-a", name: "Dry", enabled: true, gain: 0 },
-            {
-              id: "bus-aux", name: "Aux", enabled: true,
-              animations: {
-                pan: {
-                  keyframes: [
-                    { at: sec(0), value: 1, easing: "linear" },
-                    { at: sec(1), value: -1 },
-                  ],
+            buses: [
+              { id: "bus-a", name: "Dry", enabled: true, gain: 0 },
+              {
+                id: "bus-aux", name: "Aux", enabled: true,
+                animations: {
+                  pan: {
+                    keyframes: [
+                      { at: sec(0), value: 1, easing: "linear" },
+                      { at: sec(1), value: -1 },
+                    ],
+                  },
                 },
               },
-            },
-            { id: "master", name: "Master", enabled: true },
-          ],
-          transitions: [],
+              { id: "master", name: "Master", enabled: true },
+            ],
+            crossfades: [],
+          },
           groups: [],
         }],
       };
@@ -1975,39 +2003,40 @@ export const hypitPackage = {
         ...motionBase,
         compositions: [{
           ...motionBase.compositions[0],
-          tracks: [{
-            id: "v-path", kind: "picture", role: "picture", enabled: true,
-            items: [{
-              id: "motion-bar", kind: "present", source: "media",
-              asset: { path: assets.overlayPng },
-              start: sec(0), duration: sec(1), enabled: true,
-              sourceTime: linearMap(1, 1),
-              picture: {
-                layout: { x: 40, y: 260, width: 120, height: 24, anchorX: 0.5, anchorY: 0.5, fit: "fill" },
-                animations: {
-                  position: {
-                    type: "vec2",
-                    autoOrient: true,
-                    keyframes: [
-                      { at: sec(0), value: [40, 260], outTangent: [0, -180] },
-                      { roving: true, value: [260, 48], inTangent: [-140, 0], outTangent: [140, 0] },
-                      { edge: "end", at: sec(0), value: [480, 260], inTangent: [0, -180] },
-                    ],
-                  },
-                  scale: {
-                    type: "vec2",
-                    keyframes: [
-                      { at: sec(0), value: [0.6, 0.6], easing: "linear" },
-                      { at: sec(1, 2), value: [1.0, 1.0], easing: "linear" },
-                      { edge: "end", at: sec(0), value: [1.2, 1.2] },
-                    ],
+          picture: {
+            ...motionBase.compositions[0].picture,
+            tracks: [{
+              id: "v-path", role: "picture", enabled: true,
+              items: [{
+                id: "motion-bar", kind: "present", source: "media",
+                asset: { path: assets.overlayPng },
+                start: sec(0), duration: sec(1), enabled: true,
+                sourceTime: linearMap(1, 1),
+                picture: {
+                  layout: { x: 40, y: 260, width: 120, height: 24, anchorX: 0.5, anchorY: 0.5, fit: "fill" },
+                  animations: {
+                    position: {
+                      type: "vec2",
+                      autoOrient: true,
+                      keyframes: [
+                        { at: sec(0), value: [40, 260], outTangent: [0, -180] },
+                        { roving: true, value: [260, 48], inTangent: [-140, 0], outTangent: [140, 0] },
+                        { edge: "end", at: sec(0), value: [480, 260], inTangent: [0, -180] },
+                      ],
+                    },
+                    scale: {
+                      type: "vec2",
+                      keyframes: [
+                        { at: sec(0), value: [0.6, 0.6], easing: "linear" },
+                        { at: sec(1, 2), value: [1.0, 1.0], easing: "linear" },
+                        { edge: "end", at: sec(0), value: [1.2, 1.2] },
+                      ],
+                    },
                   },
                 },
-              },
+              }],
             }],
-          }],
-          transitions: [],
-          groups: [],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(motionProject), "utf8");
@@ -2089,13 +2118,15 @@ export const hypitPackage = {
         ...previewBase,
         compositions: [{
           ...previewBase.compositions[0],
-          tracks: [{
-            id: "v1",
-            kind: "picture",
-            role: "picture",
-            enabled: true,
-            items: previewItems,
-          }],
+          picture: {
+            ...previewBase.compositions[0].picture,
+            tracks: [{
+              id: "v1",
+              role: "picture",
+              enabled: true,
+              items: previewItems,
+            }],
+          },
         }],
       };
       const expectedWindowKey = `0-${previewItems.length * 30}`;
@@ -2193,12 +2224,15 @@ export const hypitPackage = {
         ...oracleBase,
         compositions: [{
           ...oracleBase.compositions[0],
-          tracks: [
-            { id: "v1", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-rot90", assets.oracleRot90, 0, 1, { layout: { x: 0, y: 20, width: 180, height: 320, fit: "fill" } })] },
-            { id: "v2", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-sar43", assets.oracleSar43, 0, 1, { layout: { x: 200, y: 0, width: 240, height: 180, fit: "contain" } })] },
-            { id: "v3", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-bt601", assets.oracleColrBt601, 0, 1, { layout: { x: 200, y: 190, width: 210, height: 160, fit: "fill" } })] },
-            { id: "v4", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-pc", assets.oracleFullRangePc, 0, 1, { layout: { x: 430, y: 190, width: 210, height: 160, fit: "fill" } })] },
-          ],
+          picture: {
+            ...oracleBase.compositions[0].picture,
+            tracks: [
+              { id: "v1", role: "picture", enabled: true, items: [mediaItem("o-rot90", assets.oracleRot90, 0, 1, { layout: { x: 0, y: 20, width: 180, height: 320, fit: "fill" } })] },
+              { id: "v2", role: "picture", enabled: true, items: [mediaItem("o-sar43", assets.oracleSar43, 0, 1, { layout: { x: 200, y: 0, width: 240, height: 180, fit: "contain" } })] },
+              { id: "v3", role: "picture", enabled: true, items: [mediaItem("o-bt601", assets.oracleColrBt601, 0, 1, { layout: { x: 200, y: 190, width: 210, height: 160, fit: "fill" } })] },
+              { id: "v4", role: "picture", enabled: true, items: [mediaItem("o-pc", assets.oracleFullRangePc, 0, 1, { layout: { x: 430, y: 190, width: 210, height: 160, fit: "fill" } })] },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(oracleProject), "utf8");
@@ -2320,43 +2354,47 @@ export const hypitPackage = {
       const dagT0 = performance.now();
       const dagBase = createNleProject({
         id: "p21a-dag",
-        name: "21a-utime-shader-and-dag-matte",
+        name: "21a-utime-shader-and-dag-mask",
         canvas: { width: 640, height: 360 },
       });
       const dagProject = {
         ...dagBase,
         compositions: [{
           ...dagBase.compositions[0],
-          tracks: [
-            {
-              id: "v1", kind: "picture", role: "component", enabled: true,
-              items: [{
-                id: "c21-shader", kind: "present", source: "component",
-                component: { package: customPkgName, symbol: "utime-ramp" },
-                start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
-                parameters: {},
-                picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } },
-              }],
-            },
-            {
-              id: "m1", kind: "picture", role: "picture", enabled: true,
-              items: [mediaItem("c21-matte", assets.overlayPng, 0, 1, {
-                layout: { x: 0, y: 0, width: 320, height: 360, fit: "fill" },
-              })],
-            },
-            {
-              id: "adj1", kind: "picture", role: "filter", enabled: true,
-              items: [{
-                id: "c21-adj", kind: "adjust",
-                start: sec(0), duration: sec(1), enabled: true,
-                operator: { package: "@hypit/color-fine", symbol: "grade" },
-                parameters: { exposure: 2.0, saturation: -1 },
-              }],
-            },
-          ],
-          mattes: [{ id: "c21-matte-rel", content: "c21-adj", matte: "c21-matte", mode: "alpha", enabled: true }],
-          transitions: [],
-          groups: [],
+          picture: {
+            ...dagBase.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "component", enabled: true,
+                items: [{
+                  id: "c21-shader", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "utime-ramp" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: {},
+                  picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } },
+                }],
+              },
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c21-adj", kind: "adjust",
+                  start: sec(0), duration: sec(1), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  parameters: { exposure: 2.0, saturation: -1 },
+                  mask: {
+                    kind: "path",
+                    paths: [{
+                      id: "left-half",
+                      path: {
+                        closed: true,
+                        points: [{ p: [0, 0] }, { p: [0.5, 0] }, { p: [0.5, 1] }, { p: [0, 1] }],
+                      },
+                    }],
+                  },
+                }],
+              },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(dagProject), "utf8");
@@ -2401,11 +2439,11 @@ export const hypitPackage = {
           },
         },
       });
-      const dagExportRes = await awaitDelivery(dagExportHandle, "21a-utime-shader-and-dag-matte");
+      const dagExportRes = await awaitDelivery(dagExportHandle, "21a-utime-shader-and-dag-mask");
       assert(dagExportRes.execution.capture === "webcodecs",
-        `21a-utime-shader-and-dag-matte: expected webcodecs capture, got ${dagExportRes.execution.capture}`);
+        `21a-utime-shader-and-dag-mask: expected webcodecs capture, got ${dagExportRes.execution.capture}`);
       assert((dagExportRes.execution.timings?.staticReuseFrames ?? 0) === 0,
-        `21a-utime-shader-and-dag-matte: u_time shader was wrongly static-reused (${dagExportRes.execution.timings?.staticReuseFrames})`);
+        `21a-utime-shader-and-dag-mask: u_time shader was wrongly static-reused (${dagExportRes.execution.timings?.staticReuseFrames})`);
       const dagMp4Path = dagExportRes.resource.address;
       const [dagExpF0, dagExpF15, dagExpF29] = await Promise.all([
         decodeRaw(dagMp4Path, 0, "rgb24"),
@@ -2419,17 +2457,17 @@ export const hypitPackage = {
       const prevLeftF15 = sampleRgb(dagPrevRgb, 640, 160, 180);
       const prevRightF15 = sampleRgb(dagPrevRgb, 640, 480, 180);
       assert(rightF0[0] < 25 && rightF15[0] > 95 && rightF15[0] < 165 && rightF29[0] > 215,
-        `21a-utime-shader-and-dag-matte: expected u_time red ramp across frames, got f0=${JSON.stringify(rightF0)} f15=${JSON.stringify(rightF15)} f29=${JSON.stringify(rightF29)}`);
+        `21a-utime-shader-and-dag-mask: expected u_time red ramp across frames, got f0=${JSON.stringify(rightF0)} f15=${JSON.stringify(rightF15)} f29=${JSON.stringify(rightF29)}`);
       assert(leftF15[1] > rightF15[1] + 60 && leftF15[2] > rightF15[2] + 60,
-        `21a-utime-shader-and-dag-matte: expected masked adjust DAG contrast on left half, got left=${JSON.stringify(leftF15)} right=${JSON.stringify(rightF15)}`);
+        `21a-utime-shader-and-dag-mask: expected masked adjust DAG contrast on left half, got left=${JSON.stringify(leftF15)} right=${JSON.stringify(rightF15)}`);
       const diffLeft = maxRgbDiff(leftF15, prevLeftF15);
       const diffRight = maxRgbDiff(rightF15, prevRightF15);
       assert(diffLeft <= 8 && diffRight <= 8,
-        `21a-utime-shader-and-dag-matte: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight}`);
+        `21a-utime-shader-and-dag-mask: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight}`);
       const dagWallMs = Math.round(performance.now() - dagT0);
-      console.log(`  PASS 21a-utime-shader-and-dag-matte | 30f | staticReuse=0 | u_time R=${rightF0[0]}->${rightF15[0]}->${rightF29[0]} | matteL=${JSON.stringify(leftF15)} vs R=${JSON.stringify(rightF15)} | P-E diff=${Math.max(diffLeft, diffRight)} | ${(dagWallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 21a-utime-shader-and-dag-mask | 30f | staticReuse=0 | u_time R=${rightF0[0]}->${rightF15[0]}->${rightF29[0]} | maskL=${JSON.stringify(leftF15)} vs R=${JSON.stringify(rightF15)} | P-E diff=${Math.max(diffLeft, diffRight)} | ${(dagWallMs / 1000).toFixed(2)}s`);
       results.push({
-        name: "21a-utime-shader-and-dag-matte",
+        name: "21a-utime-shader-and-dag-mask",
         frames: 30, wallMs: dagWallMs, fps: dagExportRes.execution.throughputFps ?? 0,
         capture: dagExportRes.execution.capture, encoder: dagExportRes.execution.encoder ?? "webcodecs",
         decMode: "-", decodeMs: 0, renderMs: dagExportRes.execution.timings?.renderMs ?? 0,
@@ -2448,18 +2486,19 @@ export const hypitPackage = {
         ...seqBase,
         compositions: [{
           ...seqBase.compositions[0],
-          tracks: [{
-            id: "v1", kind: "picture", role: "component", enabled: true,
-            items: [{
-              id: "c21-seq", kind: "present", source: "component",
-              component: { package: customPkgName, symbol: "sequential-counter" },
-              start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
-              parameters: {},
-              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+          picture: {
+            ...seqBase.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "component", enabled: true,
+              items: [{
+                id: "c21-seq", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "sequential-counter" },
+                start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+                parameters: {},
+                picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+              }],
             }],
-          }],
-          transitions: [],
-          groups: [],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(seqProject), "utf8");
@@ -2515,8 +2554,7 @@ export const hypitPackage = {
     // Case 22: Hardware trilinear 3D LUT + inline vignette/grain single-pass + downsampled clarity parity
     {
       const c22T0 = performance.now();
-      const lutDir = join(projRoot, "luts");
-      await mkdir(lutDir, { recursive: true });
+      const lutStagingPath = join(workDir, "swap-rb.cube");
       const lutSize = 5;
       const lutLines = [`TITLE "SwapRB"`, `LUT_3D_SIZE ${lutSize}`];
       for (let b = 0; b < lutSize; b++) {
@@ -2530,7 +2568,8 @@ export const hypitPackage = {
           }
         }
       }
-      await writeFile(join(lutDir, "swap-rb.cube"), lutLines.join("\n") + "\n", "utf8");
+      await writeFile(lutStagingPath, lutLines.join("\n") + "\n", "utf8");
+      const lutAdopted = await host.assets.adoptAsset({ sourcePath: lutStagingPath, sourceName: "swap-rb.cube" });
 
       const decodeRgb24 = async (file, frameIndex) => {
         const { stdout } = await execFileAsync("ffmpeg", [
@@ -2557,29 +2596,31 @@ export const hypitPackage = {
         ...lutBase,
         compositions: [{
           ...lutBase.compositions[0],
-          tracks: [
-            {
-              id: "v1", kind: "picture", role: "picture", enabled: true,
-              items: [mediaItem("c22-src", assets.oracleColrBt601, 0, 1, {
-                layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" },
-              })],
-            },
-            {
-              id: "adj1", kind: "picture", role: "filter", enabled: true,
-              items: [{
-                id: "c22-grade", kind: "adjust",
-                start: sec(0), duration: sec(1), enabled: true,
-                operator: { package: "@hypit/color-fine", symbol: "grade" },
-                parameters: {
-                  lut: { path: "luts/swap-rb.cube", amount: 1 },
-                  vignette: 0.7,
-                  grain: 0.2,
-                },
-              }],
-            },
-          ],
-          transitions: [],
-          groups: [],
+          picture: {
+            ...lutBase.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [mediaItem("c22-src", assets.oracleColrBt601, 0, 1, {
+                  layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" },
+                })],
+              },
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c22-grade", kind: "adjust",
+                  start: sec(0), duration: sec(1), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  assets: { lut: lutAdopted.reference },
+                  parameters: {
+                    lut: { amount: 1 },
+                    vignette: 0.7,
+                    grain: 0.2,
+                  },
+                }],
+              },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(lutProject), "utf8");
@@ -2650,18 +2691,21 @@ export const hypitPackage = {
         ...lutProject,
         compositions: [{
           ...lutProject.compositions[0],
-          tracks: [
-            lutProject.compositions[0].tracks[0],
-            {
-              id: "adj1", kind: "picture", role: "filter", enabled: true,
-              items: [{
-                id: "c22-clarity", kind: "adjust",
-                start: sec(0), duration: sec(1), enabled: true,
-                operator: { package: "@hypit/color-fine", symbol: "grade" },
-                parameters: { clarity: 0.75, sharpen: 0.4, vignette: 0.4 },
-              }],
-            },
-          ],
+          picture: {
+            ...lutProject.compositions[0].picture,
+            tracks: [
+              lutProject.compositions[0].picture.tracks[0],
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c22-clarity", kind: "adjust",
+                  start: sec(0), duration: sec(1), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  parameters: { clarity: 0.75, sharpen: 0.4, vignette: 0.4 },
+                }],
+              },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(clarityProject), "utf8");
@@ -2768,18 +2812,19 @@ export const hypitPackage = {
         ...cpBase,
         compositions: [{
           ...cpBase.compositions[0],
-          tracks: [{
-            id: "v1", kind: "picture", role: "component", enabled: true,
-            items: [{
-              id: "c23-cp", kind: "present", source: "component",
-              component: { package: customPkgName, symbol: "sequential-checkpoint" },
-              start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
-              parameters: {},
-              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+          picture: {
+            ...cpBase.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "component", enabled: true,
+              items: [{
+                id: "c23-cp", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "sequential-checkpoint" },
+                start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+                parameters: {},
+                picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+              }],
             }],
-          }],
-          transitions: [],
-          groups: [],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(cpProject), "utf8");
@@ -2827,18 +2872,19 @@ export const hypitPackage = {
         ...rollBase,
         compositions: [{
           ...rollBase.compositions[0],
-          tracks: [{
-            id: "v1", kind: "picture", role: "component", enabled: true,
-            items: [{
-              id: "c23-roll", kind: "present", source: "component",
-              component: { package: customPkgName, symbol: "sequential-checkpoint" },
-              start: sec(0), duration: sec(5), enabled: true, sourceTime: linearMap(5, 1),
-              parameters: {},
-              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+          picture: {
+            ...rollBase.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "component", enabled: true,
+              items: [{
+                id: "c23-roll", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "sequential-checkpoint" },
+                start: sec(0), duration: sec(5), enabled: true, sourceTime: linearMap(5, 1),
+                parameters: {},
+                picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+              }],
             }],
-          }],
-          transitions: [],
-          groups: [],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(rollProject), "utf8");
@@ -2923,15 +2969,18 @@ export const hypitPackage = {
         ...cpProject,
         compositions: [{
           ...cpProject.compositions[0],
-          tracks: [
-            cpProject.compositions[0].tracks[0],
-            {
-              id: "v2", kind: "picture", role: "picture", enabled: true,
-              items: [mediaItem("c23-upper", assets.overlayPng, 0, 2, {
-                layout: { x: 420, y: 20, width: 180, height: 80, fit: "fill" },
-              })],
-            },
-          ],
+          picture: {
+            ...cpProject.compositions[0].picture,
+            tracks: [
+              cpProject.compositions[0].picture.tracks[0],
+              {
+                id: "v2", role: "picture", enabled: true,
+                items: [mediaItem("c23-upper", assets.overlayPng, 0, 2, {
+                  layout: { x: 420, y: 20, width: 180, height: 80, fit: "fill" },
+                })],
+              },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(editedProject), "utf8");
@@ -3010,24 +3059,31 @@ export const hypitPackage = {
         ...roughBase,
         compositions: [{
           ...roughBase.compositions[0],
-          tracks: [
-            {
-              id: "v1", kind: "picture", role: "picture", enabled: true,
-              items: [
-                mediaItem("c24-cut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
-                mediaItem("c24-cut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
-              ],
-            },
-            {
-              id: "a1", kind: "audio", role: "audio", enabled: true,
-              items: [
-                audioMediaItem("c24-acut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
-                audioMediaItem("c24-acut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
-              ],
-            },
-          ],
-          transitions: [],
-          groups: [],
+          picture: {
+            ...roughBase.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c24-cut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
+                  mediaItem("c24-cut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
+                ],
+              },
+            ],
+          },
+          audio: {
+            tracks: [
+              {
+                id: "a1", enabled: true,
+                items: [
+                  audioMediaItem("c24-acut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
+                  audioMediaItem("c24-acut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
+                ],
+              },
+            ],
+            buses: [],
+            crossfades: [],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(roughProject), "utf8");
@@ -3092,26 +3148,27 @@ export const hypitPackage = {
         ...parBase,
         compositions: [{
           ...parBase.compositions[0],
-          tracks: [
-            {
-              id: "v1", kind: "picture", role: "picture", enabled: true,
-              items: [
-                mediaItem("c24-p1", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
-                mediaItem("c24-p2", assets.classicAv, 3, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
-              ],
-            },
-            {
-              id: "adj1", kind: "picture", role: "filter", enabled: true,
-              items: [{
-                id: "c24-grade", kind: "adjust",
-                start: sec(0), duration: sec(6), enabled: true,
-                operator: { package: "@hypit/color-fine", symbol: "grade" },
-                parameters: { exposure: 0.2, contrast: 0.1 },
-              }],
-            },
-          ],
-          transitions: [],
-          groups: [],
+          picture: {
+            ...parBase.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c24-p1", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  mediaItem("c24-p2", assets.classicAv, 3, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                ],
+              },
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c24-grade", kind: "adjust",
+                  start: sec(0), duration: sec(6), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  parameters: { exposure: 0.2, contrast: 0.1 },
+                }],
+              },
+            ],
+          },
         }],
       };
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(parProject), "utf8");
@@ -3163,7 +3220,7 @@ export const hypitPackage = {
     }
 
     // Case 25: Track/item `enabled` selects active programme membership (no disabled tail padding,
-    // disabled transition/matte participants bypass cleanly, nested compositions with disabled tracks stay valid)
+    // disabled transition participants bypass cleanly, nested compositions with disabled tracks stay valid)
     {
       const c25T0 = performance.now();
       const base25 = createNleProject({
@@ -3175,63 +3232,67 @@ export const hypitPackage = {
         ...base25,
         compositions: [
           {
-            ...base25.compositions[0],
-            tracks: [
-              {
-                id: "v1", kind: "picture", role: "picture", enabled: true,
-                items: [
-                  mediaItem("c25-active", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
-                  { ...mediaItem("c25-disabled-tail", assets.classicAv, 1, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }), enabled: false },
-                ],
-              },
-              {
-                id: "v-matte", kind: "picture", role: "picture", enabled: true,
-                items: [
-                  { ...mediaItem("c25-matte-src", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }), enabled: false },
-                ],
-              },
-              {
-                id: "v-nested", kind: "picture", role: "picture", enabled: true,
-                items: [{
-                  id: "c25-nested-off", kind: "present", source: "composition", composition: "c25-sub-off",
-                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
-                  picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
-                }],
-              },
-              {
-                id: "v-disabled-track", kind: "picture", role: "picture", enabled: false,
-                items: [
-                  mediaItem("c25-track-off", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
-                ],
-              },
-              {
-                id: "a-disabled-track", kind: "audio", role: "audio", enabled: false,
-                items: [
-                  audioMediaItem("c25-audio-off", assets.classicAv, 0, 3),
-                ],
-              },
-            ],
-            transitions: [{
-              id: "c25-xfade", outgoing: "c25-active", incoming: "c25-disabled-tail",
-              duration: sec(1, 2),
-              operator: { package: "@hypit/motion-fine", symbol: "crossfade" },
-              parameters: {},
-            }],
-            mattes: [{
-              id: "c25-matte", content: "c25-active", matte: "c25-matte-src", mode: "luma", invert: false,
-            }],
+            id: base25.compositions[0].id,
+            name: base25.compositions[0].name,
+            picture: {
+              canvas: { width: 640, height: 360 },
+              tracks: [
+                {
+                  id: "v1", role: "picture", enabled: true,
+                  items: [
+                    mediaItem("c25-active", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                    { ...mediaItem("c25-disabled-tail", assets.classicAv, 1, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }), enabled: false },
+                  ],
+                },
+                {
+                  id: "v-nested", role: "picture", enabled: true,
+                  items: [{
+                    id: "c25-nested-off", kind: "present", source: "composition", composition: "c25-sub-off",
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+                {
+                  id: "v-disabled-track", role: "picture", enabled: false,
+                  items: [
+                    mediaItem("c25-track-off", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  ],
+                },
+              ],
+              transitions: [{
+                id: "c25-xfade", outgoing: "c25-active", incoming: "c25-disabled-tail",
+                duration: sec(1, 2),
+                operator: { package: "@hypit/motion-fine", symbol: "dissolve" },
+                parameters: {},
+              }],
+            },
+            audio: {
+              tracks: [
+                {
+                  id: "a-disabled-track", enabled: false,
+                  items: [
+                    audioMediaItem("c25-audio-off", assets.classicAv, 0, 3),
+                  ],
+                },
+              ],
+              buses: [],
+              crossfades: [],
+            },
             groups: [],
           },
           {
-            id: "c25-sub-off", name: "Sub Disabled", canvas: { width: 640, height: 360 },
-            tracks: [{
-              id: "sub-v1", kind: "picture", role: "picture", enabled: false,
-              items: [
-                mediaItem("c25-sub-clip", assets.classicAv, 0, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
-              ],
-            }],
-            transitions: [],
-            mattes: [],
+            id: "c25-sub-off", name: "Sub Disabled",
+            picture: {
+              canvas: { width: 640, height: 360 },
+              tracks: [{
+                id: "sub-v1", role: "picture", enabled: false,
+                items: [
+                  mediaItem("c25-sub-clip", assets.classicAv, 0, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                ],
+              }],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
             groups: [],
           },
         ],
@@ -3275,6 +3336,1011 @@ export const hypitPackage = {
         htmlRast: 0,
         staticReuse: res25.execution.timings?.staticReuseFrames ?? 0,
         minYavg: stats25.minYavg, maxYdif: stats25.maxYdif,
+      });
+    }
+
+    // Case 26: Complete blend-mode channels (HSL color/luminosity + source-atop clipping +
+    // stencil-alpha multi-layer cutout + silhouette-alpha punch-out + nested composition isolation + Preview/Export parity)
+    {
+      const c26T0 = performance.now();
+      const shapeItem = (id, color, x, y, width, height, opts = {}) => ({
+        id,
+        kind: "present",
+        source: "component",
+        component: { package: "@hypit/picture-elements", symbol: "shape" },
+        start: sec(0),
+        duration: sec(1),
+        enabled: true,
+        sourceTime: linearMap(1, 1),
+        parameters: {
+          kind: opts.kind ?? "rectangle",
+          fill: { color, opacity: 1 },
+          stroke: { color: "#000000", width: 0 },
+        },
+        picture: {
+          layout: { x, y, width, height, fit: "fill" },
+          ...(opts.blendMode === undefined ? {} : { blendMode: opts.blendMode }),
+          ...(opts.opacity === undefined ? {} : { opacity: opts.opacity }),
+        },
+      });
+      const nestedItem = (id, compositionId, x, y, width, height) => ({
+        id,
+        kind: "present",
+        source: "composition",
+        composition: compositionId,
+        start: sec(0),
+        duration: sec(1),
+        enabled: true,
+        sourceTime: linearMap(1, 1),
+        picture: {
+          layout: { x, y, width, height, fit: "fill" },
+        },
+      });
+      const base26 = createNleProject({
+        id: "p26-blend-modes",
+        name: "26-blend-modes-hsl-clipping-stencil",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj26 = {
+        ...base26,
+        compositions: [
+          {
+            ...base26.compositions[0],
+            picture: {
+              ...base26.compositions[0].picture,
+              tracks: [
+                // Global blue backdrop (#103080) verifies nested composition group isolation
+                {
+                  id: "v-bg", role: "shape", enabled: true,
+                  items: [shapeItem("c26-bg", "#103080", 0, 0, 640, 360)],
+                },
+                // Top-left: nested source-atop clipping mask
+                {
+                  id: "v-tl", role: "picture", enabled: true,
+                  items: [nestedItem("c26-tl", "c26-atop", 0, 0, 320, 180)],
+                },
+                // Top-right: nested stencil-alpha cutting two layers at once
+                {
+                  id: "v-tr", role: "picture", enabled: true,
+                  items: [nestedItem("c26-tr", "c26-stencil", 320, 0, 320, 180)],
+                },
+                // Bottom-left: nested silhouette-alpha punching a transparent hole
+                {
+                  id: "v-bl", role: "picture", enabled: true,
+                  items: [nestedItem("c26-bl", "c26-silhouette", 0, 180, 320, 180)],
+                },
+                // Bottom-right left half: HSL color blend (red hue/sat on mid-gray luma)
+                {
+                  id: "v-br-l-base", role: "shape", enabled: true,
+                  items: [shapeItem("c26-hsl-c-base", "#808080", 320, 180, 160, 180)],
+                },
+                {
+                  id: "v-br-l-top", role: "shape", enabled: true,
+                  items: [shapeItem("c26-hsl-c-top", "#ff0000", 320, 180, 160, 180, { blendMode: "color" })],
+                },
+                // Bottom-right right half: HSL luminosity blend (bright neutral luma on dark red)
+                {
+                  id: "v-br-r-base", role: "shape", enabled: true,
+                  items: [shapeItem("c26-hsl-l-base", "#661010", 480, 180, 160, 180)],
+                },
+                {
+                  id: "v-br-r-top", role: "shape", enabled: true,
+                  items: [shapeItem("c26-hsl-l-top", "#dcdcdc", 480, 180, 160, 180, { blendMode: "luminosity" })],
+                },
+              ],
+            },
+          },
+          {
+            id: "c26-atop", name: "Source Atop Clipping",
+            picture: {
+              canvas: { width: 320, height: 180 },
+              tracks: [
+                { id: "atop-base", role: "shape", enabled: true, items: [shapeItem("c26-atop-mask", "#ffffff", 60, 40, 200, 100)] },
+                { id: "atop-fill", role: "shape", enabled: true, items: [shapeItem("c26-atop-red", "#ff2020", 0, 0, 320, 180, { blendMode: "source-atop" })] },
+              ],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
+            groups: [],
+          },
+          {
+            id: "c26-stencil", name: "Stencil Alpha Multi-Layer",
+            picture: {
+              canvas: { width: 320, height: 180 },
+              tracks: [
+                { id: "st-l1", role: "shape", enabled: true, items: [shapeItem("c26-st-green", "#10e030", 0, 0, 160, 180)] },
+                { id: "st-l2", role: "shape", enabled: true, items: [shapeItem("c26-st-yellow", "#f0e010", 160, 0, 160, 180)] },
+                { id: "st-cut", role: "shape", enabled: true, items: [shapeItem("c26-st-box", "#ffffff", 60, 40, 200, 100, { blendMode: "stencil-alpha" })] },
+              ],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
+            groups: [],
+          },
+          {
+            id: "c26-silhouette", name: "Silhouette Alpha Punchout",
+            picture: {
+              canvas: { width: 320, height: 180 },
+              tracks: [
+                { id: "sil-base", role: "shape", enabled: true, items: [shapeItem("c26-sil-mag", "#e020d0", 0, 0, 320, 180)] },
+                { id: "sil-hole", role: "shape", enabled: true, items: [shapeItem("c26-sil-cut", "#ffffff", 80, 40, 160, 100, { blendMode: "silhouette-alpha" })] },
+              ],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
+            groups: [],
+          },
+        ],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj26), "utf8");
+
+      const decodeRawRgb = async (file, frameIndex) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const pxAt = (buf, x, y) => {
+        const off = (y * 640 + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const rgbDist = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      // Preview capture at frame 15
+      const comp26 = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj26, composition: proj26.compositions[0].id, pictureOnly: true,
+      });
+      const prevProg26 = comp26.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [15],
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, alpha: "opaque" },
+      });
+      const prevCap26 = await renderRuntime.video.openCapture({
+        program: prevProg26,
+        picture: { alpha: "opaque", matte: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+      });
+      let prevPng26;
+      try {
+        [prevPng26] = await prevCap26.captureFrames([0]);
+      } finally {
+        await prevCap26.close();
+      }
+      const prevPath26 = join(workDir, "c26-preview-f15.png");
+      await writeFile(prevPath26, prevPng26);
+      const prevRgb26 = await decodeRawRgb(prevPath26, 0);
+
+      // Export MP4
+      const h26 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/26-blend-modes.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const res26 = await awaitDelivery(h26, "26-blend-modes-hsl-clipping-stencil");
+      const probe26 = await probeMedia(res26.resource.address);
+      assert(Number(probe26.video?.nb_read_frames) === 30,
+        `26-blend-modes: expected 30 frames, got ${probe26.video?.nb_read_frames}`);
+      const expRgb26 = await decodeRawRgb(res26.resource.address, 15);
+
+      // Verify exact spatial regions & isolation
+      const atopInside = pxAt(expRgb26, 160, 90);
+      const atopOutside = pxAt(expRgb26, 20, 20);
+      const stGreen = pxAt(expRgb26, 420, 90);
+      const stYellow = pxAt(expRgb26, 540, 90);
+      const stOutside = pxAt(expRgb26, 340, 20);
+      const silEdge = pxAt(expRgb26, 30, 210);
+      const silHole = pxAt(expRgb26, 160, 270);
+      const hslColor = pxAt(expRgb26, 400, 270);
+      const hslLuma = pxAt(expRgb26, 560, 270);
+
+      assert(atopInside[0] > 210 && atopInside[1] < 50 && atopInside[2] < 50,
+        `26-blend-modes source-atop inside expected red, got ${JSON.stringify(atopInside)}`);
+      assert(atopOutside[2] > 100 && atopOutside[0] < 40 && atopOutside[1] < 70,
+        `26-blend-modes source-atop outside expected isolated blue bg, got ${JSON.stringify(atopOutside)}`);
+      assert(stGreen[1] > 180 && stGreen[0] < 50,
+        `26-blend-modes stencil-alpha left expected green, got ${JSON.stringify(stGreen)}`);
+      assert(stYellow[0] > 200 && stYellow[1] > 180 && stYellow[2] < 50,
+        `26-blend-modes stencil-alpha right expected yellow, got ${JSON.stringify(stYellow)}`);
+      assert(stOutside[2] > 100 && stOutside[0] < 40 && stOutside[1] < 70,
+        `26-blend-modes stencil-alpha outside expected isolated blue bg, got ${JSON.stringify(stOutside)}`);
+      assert(silEdge[0] > 180 && silEdge[2] > 160 && silEdge[1] < 60,
+        `26-blend-modes silhouette-alpha outside hole expected magenta, got ${JSON.stringify(silEdge)}`);
+      assert(silHole[2] > 100 && silHole[0] < 40 && silHole[1] < 70,
+        `26-blend-modes silhouette-alpha inside hole expected punched blue bg, got ${JSON.stringify(silHole)}`);
+      assert(hslColor[0] > 210 && hslColor[1] > 55 && hslColor[1] < 120 && hslColor[2] > 55 && hslColor[2] < 120,
+        `26-blend-modes HSL color expected red-tinted mid-luma (~255,73,73), got ${JSON.stringify(hslColor)}`);
+      assert(hslLuma[0] > 220 && hslLuma[1] > 170 && hslLuma[2] > 170 && hslLuma[0] > hslLuma[1] + 20,
+        `26-blend-modes HSL luminosity expected bright pink (~255,204,204), got ${JSON.stringify(hslLuma)}`);
+
+      // Verify Preview == Export across all 9 probe points
+      const probeCoords = [[160, 90], [20, 20], [420, 90], [540, 90], [340, 20], [30, 210], [160, 270], [400, 270], [560, 270]];
+      let maxPeDiff26 = 0;
+      for (const [x, y] of probeCoords) {
+        const d = rgbDist(pxAt(prevRgb26, x, y), pxAt(expRgb26, x, y));
+        if (d > maxPeDiff26) maxPeDiff26 = d;
+      }
+      assert(maxPeDiff26 <= 8, `26-blend-modes preview/export mismatch maxDiff=${maxPeDiff26}`);
+
+      const c26WallMs = Math.round(performance.now() - c26T0);
+      console.log(`  PASS 26-blend-modes-hsl-clipping-stencil | 30f | atop=${JSON.stringify(atopInside)}/${JSON.stringify(atopOutside)} | stencil=${JSON.stringify(stGreen)}+${JSON.stringify(stYellow)} | silHole=${JSON.stringify(silHole)} | hslC=${JSON.stringify(hslColor)} hslL=${JSON.stringify(hslLuma)} | P-E=${maxPeDiff26} | ${(c26WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "26-blend-modes-hsl-clipping-stencil",
+        frames: 30, wallMs: c26WallMs, fps: res26.execution.throughputFps ?? 0,
+        capture: res26.execution.capture, encoder: res26.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: 0, renderMs: res26.execution.timings?.renderMs ?? 0,
+        encodeMs: res26.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res26.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res26.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res26.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // 27. Phase 1 Slice 1B: First-class animated path, GPU path-mask (morph + boolean + feather + expansion + split),
+    //     ordered @hypit/motion-fine#media-matte (<asset-input>), and @hypit/picture-elements#shape (Trim Paths + Repeater + Path).
+    {
+      const c27T0 = performance.now();
+      const lumaMattePath = join(mediaDir, "c27-luma-half.png");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=white:s=128x256:d=0.04",
+        "-f", "lavfi", "-i", "color=c=black:s=128x256:d=0.04",
+        "-filter_complex", "[0:v][1:v]hstack=inputs=2",
+        "-frames:v", "1", lumaMattePath,
+      ]);
+      const lumaMatteAsset = await adopt(lumaMattePath, "image/png");
+
+      const triPath = {
+        closed: true,
+        points: [{ p: [0.5, 0.08] }, { p: [0.92, 0.92] }, { p: [0.08, 0.92] }],
+      };
+      const wideRectPath = {
+        closed: true,
+        points: [{ p: [0.08, 0.08] }, { p: [0.92, 0.08] }, { p: [0.92, 0.92] }, { p: [0.08, 0.92] }],
+      };
+      const holePath = {
+        closed: true,
+        points: [{ p: [0.36, 0.34] }, { p: [0.64, 0.34] }, { p: [0.64, 0.66] }, { p: [0.36, 0.66] }],
+      };
+      const repTilePath = {
+        closed: true,
+        points: [{ p: [0.04, 0.32] }, { p: [0.18, 0.32] }, { p: [0.18, 0.68] }, { p: [0.04, 0.68] }],
+      };
+
+      const base27 = createNleProject({
+        id: "case-27-path-mask-and-vector-modifiers",
+        name: "27-path-mask-media-matte-and-vector-modifiers",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj27Raw = {
+        ...base27,
+        compositions: [{
+          ...base27.compositions[0],
+          picture: {
+            ...base27.compositions[0].picture,
+            tracks: [
+              // Global dark navy backdrop #102040
+              {
+                id: "c27-bg", role: "shape", enabled: true,
+                items: [{
+                  id: "c27-bg-item", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "shape" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { kind: "rectangle", fill: { color: "#102040", opacity: 1 } },
+                  picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } },
+                }],
+              },
+              // Q1 (top-left 0..320, 0..180): @hypit/motion-fine#mask (triangle -> rect path morph + subtracted center hole + feather + expansion) ordered BEFORE shadow
+              {
+                id: "c27-q1", role: "shape", enabled: true,
+                items: [{
+                  id: "c27-mask-rect", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "shape" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { kind: "rectangle", fill: { color: "#f02020", opacity: 1 } },
+                  picture: {
+                    layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" },
+                    processes: [
+                      {
+                        id: "p-vec-mask",
+                        operator: { package: "@hypit/motion-fine", symbol: "mask" },
+                        enabled: true,
+                        parameters: {
+                          masks: [
+                            { id: "outer", mode: "add", path: triPath, opacity: 100, invert: false },
+                            { id: "hole", mode: "subtract", path: holePath, opacity: 100, invert: false },
+                          ],
+                          feather: 6,
+                          expansion: 4,
+                          opacity: 100,
+                          invert: false,
+                        },
+                        animations: {
+                          "masks.outer.path": {
+                            type: "path",
+                            keyframes: [
+                              { at: sec(0), value: triPath },
+                              { edge: "end", at: sec(0), value: wideRectPath },
+                            ],
+                          },
+                        },
+                      },
+                      {
+                        id: "p-shadow-after-mask",
+                        operator: { package: "@hypit/motion-fine", symbol: "shadow" },
+                        enabled: true,
+                        parameters: { color: "#000000", opacity: 90, offset: [0, 8], blur: 6 },
+                      },
+                    ],
+                  },
+                }],
+              },
+              // Q2 (top-right 320..640, 0..180): @hypit/motion-fine#media-matte with luma <asset-input>
+              {
+                id: "c27-q2", role: "shape", enabled: true,
+                items: [{
+                  id: "c27-media-matte-rect", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "shape" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { kind: "rectangle", fill: { color: "#10e040", opacity: 1 } },
+                  picture: {
+                    layout: { x: 320, y: 0, width: 320, height: 180, fit: "fill" },
+                    processes: [{
+                      id: "p-luma-matte",
+                      operator: { package: "@hypit/motion-fine", symbol: "media-matte" },
+                      enabled: true,
+                      assets: { matte: { path: lumaMatteAsset } },
+                      parameters: { channel: "luma", invert: false, feather: 4, opacity: 100, fit: "fill" },
+                    }],
+                  },
+                }],
+              },
+              // Q3 (bottom-left 0..320, 180..360): @hypit/picture-elements#shape animated Trim Paths on circle stroke
+              {
+                id: "c27-q3", role: "shape", enabled: true,
+                items: [{
+                  id: "c27-trim-circle", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "shape" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: {
+                    kind: "circle",
+                    fill: { color: "#ffffff", opacity: 0 },
+                    stroke: { color: "#ffe020", width: 16, lineCap: "butt" },
+                    trim: { start: 0, end: 100, offset: 0 },
+                  },
+                  animations: {
+                    "trim.end": {
+                      keyframes: [
+                        { at: sec(0), value: 25 },
+                        { edge: "end", at: sec(0), value: 100 },
+                      ],
+                    },
+                  },
+                  picture: { layout: { x: 90, y: 200, width: 140, height: 140, fit: "fill" } },
+                }],
+              },
+              // Q4 (bottom-right 320..640, 180..360): @hypit/picture-elements#shape kind="path" + animated Repeater
+              {
+                id: "c27-q4", role: "shape", enabled: true,
+                items: [{
+                  id: "c27-repeater-path", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "shape" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: {
+                    kind: "path",
+                    path: repTilePath,
+                    fill: { color: "#20e0f0", opacity: 1 },
+                    repeater: { copies: 4, offset: 0, position: [70, 0], scale: [1, 1], rotation: 0, startOpacity: 100, endOpacity: 100 },
+                  },
+                  animations: {
+                    "repeater.copies": {
+                      keyframes: [
+                        { at: sec(0), value: 1 },
+                        { edge: "end", at: sec(0), value: 4 },
+                      ],
+                    },
+                  },
+                  picture: { layout: { x: 320, y: 180, width: 320, height: 180, fit: "fill" } },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+
+      // Exercise item.split across the animated <animate type="path"> mask mid-morph before rendering through real delivery.start
+      const proj27 = applyNleTransaction(proj27Raw, {
+        commands: [{ kind: "item.split", id: "c27-mask-rect", at: sec(1, 2), rightId: "c27-mask-rect-r" }],
+      });
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj27), "utf8");
+
+      const decodeRawRgb27 = async (file, frameIndex) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const pxAt27 = (buf, x, y) => {
+        const off = (y * 640 + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const rgbDist27 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      // Preview capture at frame 15 (right on the item.split boundary!)
+      const comp27 = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj27, composition: proj27.compositions[0].id, pictureOnly: true,
+      });
+      const prevProg27 = comp27.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [15],
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, alpha: "opaque" },
+      });
+      const prevCap27 = await renderRuntime.video.openCapture({
+        program: prevProg27,
+        picture: { alpha: "opaque", matte: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+      });
+      let prevPng27;
+      try {
+        [prevPng27] = await prevCap27.captureFrames([0]);
+      } finally {
+        await prevCap27.close();
+      }
+      const prevPath27 = join(workDir, "c27-preview-f15.png");
+      await writeFile(prevPath27, prevPng27);
+      const prevRgb27 = await decodeRawRgb27(prevPath27, 0);
+
+      // Export MP4
+      const h27 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/27-path-mask-and-vector-modifiers.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const res27 = await awaitDelivery(h27, "27-path-mask-media-matte-and-vector-modifiers");
+      const probe27 = await probeMedia(res27.resource.address);
+      assert(Number(probe27.video?.nb_read_frames) === 30,
+        `27-path-mask: expected 30 frames, got ${probe27.video?.nb_read_frames}`);
+
+      const f0 = await decodeRawRgb27(res27.resource.address, 0);
+      const f15 = await decodeRawRgb27(res27.resource.address, 15);
+      const f29 = await decodeRawRgb27(res27.resource.address, 29);
+
+      // Q1: Path morphing (triangle -> wide rect) + subtracted center hole
+      const q1Corner0 = pxAt27(f0, 55, 35);
+      const q1Hole0 = pxAt27(f0, 160, 90);
+      const q1Corner29 = pxAt27(f29, 55, 35);
+      const q1Hole29 = pxAt27(f29, 160, 90);
+      assert(q1Corner0[0] < 45 && q1Corner0[2] > 45, `27 Q1 f0 top-left outside triangle expected navy bg, got ${JSON.stringify(q1Corner0)}`);
+      assert(q1Hole0[0] < 45 && q1Hole0[2] > 45, `27 Q1 f0 center hole expected navy bg, got ${JSON.stringify(q1Hole0)}`);
+      assert(q1Corner29[0] > 190 && q1Corner29[2] < 60, `27 Q1 f29 top-left inside morphed rect expected red, got ${JSON.stringify(q1Corner29)}`);
+      assert(q1Hole29[0] < 45 && q1Hole29[2] > 45, `27 Q1 f29 center hole still punched expected navy bg, got ${JSON.stringify(q1Hole29)}`);
+
+      // Q2: Media matte (left white -> bright green, right black -> navy bg)
+      const q2Left = pxAt27(f15, 380, 90);
+      const q2Right = pxAt27(f15, 580, 90);
+      assert(q2Left[1] > 180 && q2Left[0] < 60, `27 Q2 media-matte left expected green, got ${JSON.stringify(q2Left)}`);
+      assert(q2Right[2] > 45 && q2Right[1] < 60, `27 Q2 media-matte right expected navy bg, got ${JSON.stringify(q2Right)}`);
+
+      // Q3: Animated Trim Paths on circle centered at (160, 270), radius r = 62 (stroke 16 -> ring at 54..70)
+      // Top-right 45 deg: (160 + 44, 270 - 44) = (204, 226); Bottom-left 225 deg: (160 - 44, 270 + 44) = (116, 314)
+      const q3Tr0 = pxAt27(f0, 204, 226);
+      const q3Bl0 = pxAt27(f0, 116, 314);
+      const q3Bl29 = pxAt27(f29, 116, 314);
+      assert(q3Tr0[0] > 180 && q3Tr0[1] > 160 && q3Tr0[2] < 70, `27 Q3 f0 top-right trim arc expected yellow, got ${JSON.stringify(q3Tr0)}`);
+      assert(q3Bl0[0] < 50 && q3Bl0[2] > 45, `27 Q3 f0 bottom-left untrimmed arc expected navy bg, got ${JSON.stringify(q3Bl0)}`);
+      assert(q3Bl29[0] > 180 && q3Bl29[1] > 160 && q3Bl29[2] < 70, `27 Q3 f29 bottom-left full ring expected yellow, got ${JSON.stringify(q3Bl29)}`);
+
+      // Q4: Custom path + animated Repeater (tile center x = 320 + 0.11*320 + 70*k = 355 + 70*k, y = 270)
+      const q4Copy0_f0 = pxAt27(f0, 355, 270);
+      const q4Copy3_f0 = pxAt27(f0, 565, 270);
+      const q4Copy3_f29 = pxAt27(f29, 565, 270);
+      assert(q4Copy0_f0[1] > 180 && q4Copy0_f0[2] > 190, `27 Q4 f0 copy 0 expected cyan, got ${JSON.stringify(q4Copy0_f0)}`);
+      assert(q4Copy3_f0[1] < 60 && q4Copy3_f0[2] < 90, `27 Q4 f0 copy 3 absent expected navy bg, got ${JSON.stringify(q4Copy3_f0)}`);
+      assert(q4Copy3_f29[1] > 180 && q4Copy3_f29[2] > 190, `27 Q4 f29 copy 3 expected cyan, got ${JSON.stringify(q4Copy3_f29)}`);
+
+      // Preview vs Export parity at frame 15 across all 4 quadrants
+      const probe27Coords = [[160, 90], [260, 140], [380, 90], [580, 90], [204, 226], [355, 270], [495, 270]];
+      let maxPeDiff27 = 0;
+      for (const [x, y] of probe27Coords) {
+        const d = rgbDist27(pxAt27(prevRgb27, x, y), pxAt27(f15, x, y));
+        if (d > maxPeDiff27) maxPeDiff27 = d;
+      }
+      assert(maxPeDiff27 <= 10, `27-path-mask preview/export mismatch maxDiff=${maxPeDiff27}`);
+
+      const c27WallMs = Math.round(performance.now() - c27T0);
+      console.log(`  PASS 27-path-mask-media-matte-and-vector-modifiers | 30f | morph=${JSON.stringify(q1Corner0)}->${JSON.stringify(q1Corner29)} hole=${JSON.stringify(q1Hole29)} | matte=${JSON.stringify(q2Left)}/${JSON.stringify(q2Right)} | trim=${JSON.stringify(q3Bl0)}->${JSON.stringify(q3Bl29)} | rep=${JSON.stringify(q4Copy3_f0)}->${JSON.stringify(q4Copy3_f29)} | P-E=${maxPeDiff27} | ${(c27WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "27-path-mask-media-matte-and-vector-modifiers",
+        frames: 30, wallMs: c27WallMs, fps: res27.execution.throughputFps ?? 0,
+        capture: res27.execution.capture, encoder: res27.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: 0, renderMs: res27.execution.timings?.renderMs ?? 0,
+        encodeMs: res27.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res27.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res27.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res27.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // 28. Phase 1 Slice 1C: Self-contained <mask kind="path|media"> on <adjust> and Picture <process>
+    //     (animated Power Window + add/subtract + feather + item.split, invert with partial active window,
+    //      Item <process> local mask + activeRange, media luma feathered mask, Preview vs Export parity).
+    {
+      const c28T0 = performance.now();
+      const lumaMaskPath = join(mediaDir, "c28-luma-half.png");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=white:s=128x180:d=0.04",
+        "-f", "lavfi", "-i", "color=c=black:s=128x180:d=0.04",
+        "-filter_complex", "[0:v][1:v]hstack=inputs=2",
+        "-frames:v", "1", lumaMaskPath,
+      ]);
+      const lumaMaskAsset = await adopt(lumaMaskPath, "image/png");
+
+      const rectPath = (x0, y0, x1, y1) => ({
+        closed: true,
+        points: [{ p: [x0, y0] }, { p: [x1, y0] }, { p: [x1, y1] }, { p: [x0, y1] }],
+      });
+
+      const base28 = createNleProject({
+        id: "case-28-adjust-process-effect-masks",
+        name: "28-adjust-process-effect-masks",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj28Raw = {
+        ...base28,
+        compositions: [
+          {
+            ...base28.compositions[0],
+            picture: {
+              ...base28.compositions[0].picture,
+              tracks: [
+                // Q1 backdrop (top-left 0..320, 0..180): crimson #b82020
+                {
+                  id: "c28-q1-bg", role: "shape", enabled: true,
+                  items: [{
+                    id: "c28-q1-bg-item", kind: "present", source: "component",
+                    component: { package: "@hypit/picture-elements", symbol: "shape" },
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    parameters: { kind: "rectangle", fill: { color: "#b82020", opacity: 1 } },
+                    picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+                // Q1 <adjust>: animated Power Window (add expanding box + subtract center hole + feather: 2), split at t=0.5s
+                {
+                  id: "c28-q1-filter", role: "filter", enabled: true,
+                  items: [{
+                    id: "c28-q1-adj", kind: "adjust",
+                    start: sec(0), duration: sec(1), enabled: true,
+                    operator: { package: "@hypit/color-fine", symbol: "grade" },
+                    parameters: { exposure: 2.2, saturation: -1 },
+                    mask: {
+                      kind: "path",
+                      feather: 2,
+                      paths: [
+                        { id: "win", path: rectPath(0.04, 0.06, 0.24, 0.44) },
+                        { id: "hole", mode: "subtract", path: rectPath(0.09, 0.16, 0.19, 0.34) },
+                      ],
+                      animations: {
+                        "paths.win.path": {
+                          type: "path",
+                          keyframes: [
+                            { at: sec(0), value: rectPath(0.04, 0.06, 0.24, 0.44) },
+                            { at: sec(1), value: rectPath(0.04, 0.06, 0.46, 0.44) },
+                          ],
+                        },
+                      },
+                    },
+                  }],
+                },
+                // Q2 (top-right 320..640, 0..180): nested comp with inverted path mask <adjust> starting at t=0.2s
+                {
+                  id: "c28-q2-host", role: "picture", enabled: true,
+                  items: [{
+                    id: "c28-q2-comp-item", kind: "present", source: "composition", composition: "c28-q2-comp",
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    picture: { layout: { x: 320, y: 0, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+                // Q3 (bottom-left 0..320, 180..360): blue Item with local masked <process> + activeRange [0.5s, 1.0s]
+                {
+                  id: "c28-q3-track", role: "shape", enabled: true,
+                  items: [{
+                    id: "c28-q3-item", kind: "present", source: "component",
+                    component: { package: "@hypit/picture-elements", symbol: "shape" },
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    parameters: { kind: "rectangle", fill: { color: "#2040d0", opacity: 1 } },
+                    picture: {
+                      layout: { x: 0, y: 180, width: 320, height: 180, fit: "fill" },
+                      processes: [{
+                        id: "c28-q3-proc",
+                        operator: { package: "@hypit/color-fine", symbol: "grade" },
+                        enabled: true,
+                        parameters: { exposure: 2.4, saturation: -1 },
+                        activeRange: { start: sec(1, 2), end: sec(1) },
+                        mask: {
+                          kind: "path",
+                          paths: [{ id: "left", path: rectPath(0, 0, 0.5, 1) }],
+                        },
+                      }],
+                    },
+                  }],
+                },
+                // Q4 (bottom-right 320..640, 180..360): nested comp with media luma feathered <adjust> mask
+                {
+                  id: "c28-q4-host", role: "picture", enabled: true,
+                  items: [{
+                    id: "c28-q4-comp-item", kind: "present", source: "composition", composition: "c28-q4-comp",
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    picture: { layout: { x: 320, y: 180, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+              ],
+            },
+          },
+          {
+            id: "c28-q2-comp", name: "Q2 Inverted Adjust Window",
+            picture: {
+              canvas: { width: 320, height: 180 },
+              tracks: [
+                {
+                  id: "q2-bg", role: "shape", enabled: true,
+                  items: [{
+                    id: "q2-bg-item", kind: "present", source: "component",
+                    component: { package: "@hypit/picture-elements", symbol: "shape" },
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    parameters: { kind: "rectangle", fill: { color: "#b82020", opacity: 1 } },
+                    picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+                {
+                  id: "q2-adj-track", role: "filter", enabled: true,
+                  items: [{
+                    id: "c28-q2-adj", kind: "adjust",
+                    start: sec(1, 5), duration: sec(4, 5), enabled: true,
+                    operator: { package: "@hypit/color-fine", symbol: "grade" },
+                    parameters: { exposure: 2.2, saturation: -1 },
+                    mask: {
+                      kind: "path",
+                      invert: true,
+                      paths: [{ id: "center", path: rectPath(0.25, 0.25, 0.75, 0.75) }],
+                    },
+                  }],
+                },
+              ],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
+            groups: [],
+          },
+          {
+            id: "c28-q4-comp", name: "Q4 Media Luma Adjust Mask",
+            picture: {
+              canvas: { width: 320, height: 180 },
+              tracks: [
+                {
+                  id: "q4-bg", role: "shape", enabled: true,
+                  items: [{
+                    id: "q4-bg-item", kind: "present", source: "component",
+                    component: { package: "@hypit/picture-elements", symbol: "shape" },
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                    parameters: { kind: "rectangle", fill: { color: "#189830", opacity: 1 } },
+                    picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
+                  }],
+                },
+                {
+                  id: "q4-adj-track", role: "filter", enabled: true,
+                  items: [{
+                    id: "c28-q4-adj", kind: "adjust",
+                    start: sec(0), duration: sec(1), enabled: true,
+                    operator: { package: "@hypit/color-fine", symbol: "grade" },
+                    parameters: { exposure: 2.4, saturation: -1 },
+                    mask: {
+                      kind: "media",
+                      asset: { path: lumaMaskAsset },
+                      channel: "luma",
+                      feather: 4,
+                    },
+                  }],
+                },
+              ],
+              transitions: [],
+            },
+            audio: { tracks: [], buses: [], crossfades: [] },
+            groups: [],
+          },
+        ],
+      };
+
+      // Exercise item.split across the animated <adjust> Power Window and canonical SVML round-trip.
+      const proj28Split = applyNleTransaction(proj28Raw, {
+        commands: [{ kind: "item.split", id: "c28-q1-adj", at: sec(1, 2), rightId: "c28-q1-adj-right" }],
+      });
+      const svml28 = serializeNleProject(proj28Split);
+      const proj28 = readNleProject(svml28);
+      await writeFile(join(projRoot, "timeline.svml"), svml28, "utf8");
+
+      const comp28 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj28,
+        composition: proj28.compositions[0].id,
+        pictureOnly: true,
+      });
+      const prevProg28 = comp28.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [15],
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, alpha: "opaque" },
+      });
+      const prevCap28 = await renderRuntime.video.openCapture({
+        program: prevProg28,
+        picture: { alpha: "opaque", matte: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+      });
+      let prevPng28;
+      try {
+        const [png] = await prevCap28.captureFrames([0]);
+        prevPng28 = png;
+      } finally {
+        await prevCap28.close();
+      }
+      const prevPath28 = join(workDir, "c28-preview-f15.png");
+      await writeFile(prevPath28, prevPng28);
+
+      const h28 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/28-adjust-process-masks.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const res28 = await awaitDelivery(h28, "28-adjust-process-effect-masks");
+      assert(res28.execution.capture === "webcodecs", `28: expected webcodecs capture, got ${res28.execution.capture}`);
+
+      const decodeRgb28 = async (file, frameIndex) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vframes", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { encoding: "buffer", maxBuffer: 10 * 1024 * 1024 });
+        return stdout;
+      };
+      const pxAt28 = (buf, x, y) => {
+        const idx = (y * 640 + x) * 3;
+        return [buf[idx], buf[idx + 1], buf[idx + 2]];
+      };
+      const rgbDist28 = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      const [f0, f15, f29, prevRgb28] = await Promise.all([
+        decodeRgb28(res28.resource.address, 0),
+        decodeRgb28(res28.resource.address, 15),
+        decodeRgb28(res28.resource.address, 29),
+        decodeRgb28(prevPath28, 0),
+      ]);
+
+      // Q1: Animated <adjust> Power Window split at t=0.5s
+      const q1In0 = pxAt28(f0, 42, 90);
+      const q1Hole0 = pxAt28(f0, 90, 90);
+      const q1Right0 = pxAt28(f0, 240, 90);
+      const q1Hole29 = pxAt28(f29, 90, 90);
+      const q1Right29 = pxAt28(f29, 240, 90);
+      assert(q1In0[0] > 160 && q1In0[1] > 140 && q1In0[2] > 140, `28 Q1 f0 inside window expected graded gray, got ${JSON.stringify(q1In0)}`);
+      assert(q1Hole0[0] > 140 && q1Hole0[1] < 65 && q1Hole0[2] < 65, `28 Q1 f0 subtracted hole expected crimson, got ${JSON.stringify(q1Hole0)}`);
+      assert(q1Right0[0] > 140 && q1Right0[1] < 65 && q1Right0[2] < 65, `28 Q1 f0 outside initial window expected crimson, got ${JSON.stringify(q1Right0)}`);
+      assert(q1Right29[0] > 160 && q1Right29[1] > 140 && q1Right29[2] > 140, `28 Q1 f29 after split inside expanded window expected graded gray, got ${JSON.stringify(q1Right29)}`);
+      assert(q1Hole29[0] > 140 && q1Hole29[1] < 65 && q1Hole29[2] < 65, `28 Q1 f29 subtracted hole still crimson, got ${JSON.stringify(q1Hole29)}`);
+
+      // Q2: Inverted <adjust> mask with partial start=0.2s (f0 before start must NOT black out!)
+      const q2Outer0 = pxAt28(f0, 340, 20);
+      const q2Center0 = pxAt28(f0, 480, 90);
+      const q2Outer15 = pxAt28(f15, 340, 20);
+      const q2Center15 = pxAt28(f15, 480, 90);
+      assert(q2Outer0[0] > 140 && q2Outer0[1] < 65 && q2Outer0[2] < 65, `28 Q2 f0 before adjust start expected ungraded crimson (no blackout), got ${JSON.stringify(q2Outer0)}`);
+      assert(q2Center0[0] > 140 && q2Center0[1] < 65 && q2Center0[2] < 65, `28 Q2 f0 center expected crimson, got ${JSON.stringify(q2Center0)}`);
+      assert(q2Outer15[0] > 160 && q2Outer15[1] > 140 && q2Outer15[2] > 140, `28 Q2 f15 outer inverted region expected graded gray, got ${JSON.stringify(q2Outer15)}`);
+      assert(q2Center15[0] > 140 && q2Center15[1] < 65 && q2Center15[2] < 65, `28 Q2 f15 center inverted cutout expected original crimson, got ${JSON.stringify(q2Center15)}`);
+
+      // Q3: Item <process> local path mask + activeRange [0.5s, 1.0s]
+      const q3Left0 = pxAt28(f0, 80, 270);
+      const q3Left29 = pxAt28(f29, 80, 270);
+      const q3Right29 = pxAt28(f29, 240, 270);
+      assert(q3Left0[2] > 160 && q3Left0[0] < 70, `28 Q3 f0 before activeRange expected blue, got ${JSON.stringify(q3Left0)}`);
+      assert(q3Left29[0] > 160 && q3Left29[1] > 160 && q3Left29[2] > 170, `28 Q3 f29 inside process mask expected graded white/gray, got ${JSON.stringify(q3Left29)}`);
+      assert(q3Right29[2] > 160 && q3Right29[0] < 70, `28 Q3 f29 outside process mask expected original blue, got ${JSON.stringify(q3Right29)}`);
+
+      // Q4: <adjust> media luma feathered mask (left white -> graded, right black -> green)
+      const q4Left15 = pxAt28(f15, 380, 270);
+      const q4Right15 = pxAt28(f15, 580, 270);
+      assert(q4Left15[0] > 160 && q4Left15[1] > 160 && q4Left15[2] > 160, `28 Q4 f15 media luma white side expected graded gray, got ${JSON.stringify(q4Left15)}`);
+      assert(q4Right15[1] > 110 && q4Right15[0] < 65 && q4Right15[2] < 80, `28 Q4 f15 media luma black side expected green, got ${JSON.stringify(q4Right15)}`);
+
+      // Preview vs Export parity at frame 15 across all 4 quadrants
+      const probe28Coords = [[42, 90], [90, 90], [240, 90], [340, 20], [480, 90], [80, 270], [240, 270], [380, 270], [580, 270]];
+      let maxPeDiff28 = 0;
+      for (const [x, y] of probe28Coords) {
+        const d = rgbDist28(pxAt28(prevRgb28, x, y), pxAt28(f15, x, y));
+        if (d > maxPeDiff28) maxPeDiff28 = d;
+      }
+      assert(maxPeDiff28 <= 10, `28-adjust-process-effect-masks preview/export mismatch maxDiff=${maxPeDiff28}`);
+
+      const c28WallMs = Math.round(performance.now() - c28T0);
+      console.log(`  PASS 28-adjust-process-effect-masks | 30f | win=${JSON.stringify(q1Right0)}->${JSON.stringify(q1Right29)} | inv=${JSON.stringify(q2Outer0)}->${JSON.stringify(q2Outer15)}/${JSON.stringify(q2Center15)} | proc=${JSON.stringify(q3Left29)}/${JSON.stringify(q3Right29)} | media=${JSON.stringify(q4Left15)}/${JSON.stringify(q4Right15)} | P-E=${maxPeDiff28} | ${(c28WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "28-adjust-process-effect-masks",
+        frames: 30, wallMs: c28WallMs, fps: res28.execution.throughputFps ?? 0,
+        capture: res28.execution.capture, encoder: res28.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: 0, renderMs: res28.execution.timings?.renderMs ?? 0,
+        encodeMs: res28.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res28.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res28.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res28.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 29: Separated <picture> / <audio> domains + first-class acoustic <crossfade> (equal-power vs linear)
+    //          + paired Picture <transition> + canonical SVML round-trip + native WebAudio preview plan
+    {
+      const c29T0 = performance.now();
+      const toneWavPath = join(mediaDir, "c29-steady-tone.wav");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+        "-ac", "2", "-c:a", "pcm_s16le", toneWavPath,
+      ]);
+      const toneAsset = await adopt(toneWavPath, "audio/wav");
+
+      const base29 = createNleProject({
+        id: "case-29-audio-crossfade",
+        name: "29-audio-crossfade-and-av-domains",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj29Raw = {
+        ...base29,
+        compositions: [{
+          id: base29.compositions[0].id,
+          name: base29.compositions[0].name,
+          picture: {
+            canvas: { width: 640, height: 360 },
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [
+                mediaItem("c29-v1", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                mediaItem("c29-v2", assets.fmp4, 1, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                mediaItem("c29-v3", assets.classicAv, 2, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+              ],
+            }],
+            transitions: [{
+              id: "c29-tr1",
+              outgoing: "c29-v1",
+              incoming: "c29-v2",
+              duration: sec(1, 2),
+              operator: { package: "@hypit/motion-fine", symbol: "dissolve" },
+              parameters: {},
+            }],
+          },
+          audio: {
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [
+                audioMediaItem("c29-a1", toneAsset, 0, 1, { pan: -1, sourceTime: linearMap(1, 1, 1, 2) }),
+                audioMediaItem("c29-a2", toneAsset, 1, 1, { pan: 1, sourceTime: linearMap(1, 1, 1, 2) }),
+                audioMediaItem("c29-a3", toneAsset, 2, 1, { pan: -1, sourceTime: linearMap(1, 1, 1, 2) }),
+              ],
+            }],
+            buses: [],
+            crossfades: [
+              { id: "c29-xf-ep", outgoing: "c29-a1", incoming: "c29-a2", duration: sec(1, 2) },
+              { id: "c29-xf-lin", outgoing: "c29-a2", incoming: "c29-a3", duration: sec(1, 2), curve: "linear" },
+            ],
+          },
+          groups: [
+            { id: "c29-g1", items: ["c29-v1", "c29-a1"] },
+            { id: "c29-g2", items: ["c29-v2", "c29-a2"] },
+            { id: "c29-g3", items: ["c29-v3", "c29-a3"] },
+          ],
+        }],
+      };
+      const svml29 = serializeNleProject(proj29Raw);
+      const proj29 = readNleProject(svml29);
+      await writeFile(join(projRoot, "timeline.svml"), svml29, "utf8");
+
+      // Verify Studio preview programme compiles <crossfade> natively to zero-FFmpeg WebAudio cues
+      const prog29 = new NleStudioProgramme(host, "timeline.svml", renderRuntime.video);
+      try {
+        const sel29 = prog29.select("p29", proj29.compositions[0].id, proj29, { numerator: 30, denominator: 1 }, 1);
+        const plan29 = await prog29.audioPlan(sel29.generation, new AbortController().signal);
+        assert(plan29.kind === "webaudio" && plan29.cues.length >= 4,
+          `29-audio-crossfade: expected native WebAudio plan with crossfade cues, got ${JSON.stringify(plan29.kind)}`);
+        const hasEqualPowerTrack = plan29.cues.some(cue =>
+          (cue.gainTracks ?? []).some(track =>
+            track.keyframes.some(kf => kf.easing === "equal-power-out" || kf.easing === "equal-power-in")));
+        assert(hasEqualPowerTrack, "29-audio-crossfade: expected native equal-power automation track in WebAudio plan");
+      } finally {
+        await prog29.close();
+      }
+
+      // Render real AV MP4 + 48kHz stereo audio and verify equal-power (~0.707) vs linear (~0.50) midpoint levels
+      const h29 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/29-audio-crossfade.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      });
+      const res29 = await awaitDelivery(h29, "29-audio-crossfade-and-av-domains");
+      const probe29 = await probeMedia(res29.resource.address);
+      assert(Number(probe29.video?.nb_read_frames) === 90 && probe29.audio !== undefined && Number(probe29.audio.sample_rate) === 48000,
+        `29-audio-crossfade: expected 90 frames + 48kHz audio, got ${JSON.stringify(probe29)}`);
+
+      const fullLeft = await probeStereoWindowRms(res29.resource.address, 0.2, 0.5);
+      const epMid = await probeStereoWindowRms(res29.resource.address, 0.97, 1.03);
+      const fullRight = await probeStereoWindowRms(res29.resource.address, 1.35, 1.65);
+      const linMid = await probeStereoWindowRms(res29.resource.address, 1.97, 2.03);
+      const tailLeft = await probeStereoWindowRms(res29.resource.address, 2.4, 2.8);
+
+      assert(fullLeft.rmsL > 0.08 && fullLeft.rmsR < 0.01,
+        `29-audio-crossfade: expected hard-left clip 1, got L=${fullLeft.rmsL.toFixed(4)} R=${fullLeft.rmsR.toFixed(4)}`);
+      assert(fullRight.rmsR > 0.08 && fullRight.rmsL < 0.01,
+        `29-audio-crossfade: expected hard-right clip 2, got L=${fullRight.rmsL.toFixed(4)} R=${fullRight.rmsR.toFixed(4)}`);
+      assert(tailLeft.rmsL > 0.08 && tailLeft.rmsR < 0.01,
+        `29-audio-crossfade: expected hard-left clip 3, got L=${tailLeft.rmsL.toFixed(4)} R=${tailLeft.rmsR.toFixed(4)}`);
+
+      const epRatioL = epMid.rmsL / fullLeft.rmsL;
+      const epRatioR = epMid.rmsR / fullRight.rmsR;
+      const linRatioL = linMid.rmsL / fullLeft.rmsL;
+      const linRatioR = linMid.rmsR / fullRight.rmsR;
+      assert(epRatioL > 0.62 && epRatioL < 0.79 && epRatioR > 0.62 && epRatioR < 0.79,
+        `29-audio-crossfade: equal-power midpoint ratio expected ~0.707, got L=${epRatioL.toFixed(3)} R=${epRatioR.toFixed(3)}`);
+      assert(linRatioL > 0.42 && linRatioL < 0.58 && linRatioR > 0.42 && linRatioR < 0.58,
+        `29-audio-crossfade: linear midpoint ratio expected ~0.500, got L=${linRatioL.toFixed(3)} R=${linRatioR.toFixed(3)}`);
+      assert(epMid.rms > linMid.rms * 1.25,
+        `29-audio-crossfade: expected equal-power midpoint energy > linear midpoint (ep=${epMid.rms.toFixed(4)} lin=${linMid.rms.toFixed(4)})`);
+
+      const c29WallMs = Math.round(performance.now() - c29T0);
+      console.log(`  PASS 29-audio-crossfade-and-av-domains | 90f | WebAudio=native | eqPow=${epRatioL.toFixed(3)}/${epRatioR.toFixed(3)} | linear=${linRatioL.toFixed(3)}/${linRatioR.toFixed(3)} | ${(c29WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "29-audio-crossfade-and-av-domains",
+        frames: 90, wallMs: c29WallMs, fps: res29.execution.throughputFps ?? 0,
+        capture: res29.execution.capture, encoder: res29.execution.encoder ?? "webcodecs",
+        decMode: res29.execution.timings?.decoderMode ?? "-",
+        decodeMs: res29.execution.timings?.decodeMs ?? 0,
+        renderMs: res29.execution.timings?.renderMs ?? 0,
+        encodeMs: res29.execution.timings?.encodeMs ?? 0,
+        tierC: String(res29.execution.timings?.tierCFrames ?? 0),
+        resets: res29.execution.timings?.decoderResets ?? 0,
+        surf: res29.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: 0,
+        staticReuse: res29.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
       });
     }
 

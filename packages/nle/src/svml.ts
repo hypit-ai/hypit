@@ -5,11 +5,14 @@ import {
 } from "@hypit/temporal/algebra";
 import {
   formatNleEasing,
+  formatNlePathString,
   isNleZeroSpatialTangent,
   nleAnimatedTrackType,
   nleAnimatedValueTypes,
   nleAnimationLoops,
   parseNleEasing,
+  parseNlePathString,
+  type NleAnimatedPath,
   type NleAnimatedTrack,
   type NleAnimatedValue,
   type NleAnimatedValueType,
@@ -26,35 +29,49 @@ import {
   defaultNleAudioBusId,
   defaultNleEditRate,
   nleAudioAnimatedProperties,
+  nleAudioCrossfadeCurves,
   nleAudioSendAnimatedProperties,
+  nleEffectMaskChannels,
+  nleEffectMaskTimingModes,
+  nlePathEffectMaskModes,
   nlePictureAnimatedProperties,
   nleProjectFormat,
   isNleComponentTrackRole,
+  type NleAdjustItem,
   type NleAudioAnimations,
-  type NleAudioAppearance,
   type NleAudioBus,
   type NleAudioBusProcess,
+  type NleAudioComposition,
+  type NleAudioCrossfade,
+  type NleAudioCrossfadeCurve,
+  type NleAudioItem,
+  type NleAudioItemProcess,
   type NleAudioSend,
   type NleAudioSendAnimations,
-  type NleComponentItem,
+  type NleAudioTrack,
+  type NleAudioTrackProcess,
   type NleComposition,
-  type NleItem,
-  type NleMatte,
-  type NlePictureTrackRole,
-  type NleProcess,
-  type NleProcessControlTime,
-  type NlePictureAnimatedProperty,
+  type NleCompositionSourceWindow,
+  type NleEffectMask,
+  type NleEffectMaskChannel,
+  type NleEffectMaskFit,
+  type NleEffectMaskTimingMode,
+  type NlePathEffectMaskEntry,
+  type NlePathEffectMaskMode,
   type NlePictureAnimations,
   type NlePictureAppearance,
-  type NleMediaPictureAppearance,
+  type NlePictureComposition,
   type NlePictureCrop,
   type NlePictureLayout,
-  type NlePresentItem,
-  type NleProject,
+  type NlePicturePresentItem,
+  type NlePictureProcess,
   type NlePictureReconstruction,
+  type NlePictureTrack,
+  type NlePictureTrackRole,
+  type NlePictureTransition,
+  type NleProcessControlTime,
+  type NleProject,
   type NleTimeMapping,
-  type NleTrack,
-  type NleTransition,
 } from "./types.js";
 
 type XmlElement = {
@@ -508,12 +525,22 @@ function parseAnimatedValue(raw: string, type: NleAnimatedValueType, label: stri
     if (raw === "false") return false;
     fail(`${label} must be true or false.`);
   }
+  if (type === "path") {
+    try {
+      return parseNlePathString(raw, label);
+    } catch (error) {
+      fail(error instanceof Error ? error.message : String(error));
+    }
+  }
   return raw;
 }
 
 function formatAnimatedValue(value: NleAnimatedValue, type: NleAnimatedValueType): string {
   if (type === "vec2" || type === "vec3") {
     return (value as readonly number[]).join(",");
+  }
+  if (type === "path") {
+    return formatNlePathString(value as NleAnimatedPath);
   }
   return String(value);
 }
@@ -707,9 +734,98 @@ function readParameterRefs(value: XmlElement): readonly string[] | undefined {
   return refs.length === 0 ? undefined : refs;
 }
 
-function readProcess(value: XmlElement): NleProcess {
-  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "control-time"]);
+function readEffectMask(value: XmlElement): NleEffectMask {
+  const kind = attr(value, "kind");
+  if (kind === "path") {
+    attributes(value, ["kind"], ["feather", "expansion", "opacity", "invert"]);
+    assertChildren(value, ["path", "animate"]);
+    const paths: NlePathEffectMaskEntry[] = value.children
+      .filter((child) => child.name === "path")
+      .map((child, index) => {
+        attributes(child, ["id", "value"], ["mode", "opacity", "invert"]);
+        assertChildren(child, []);
+        const id = attr(child, "id");
+        const rawMode = optionalAttr(child, "mode");
+        if (rawMode !== undefined && !nlePathEffectMaskModes.includes(rawMode as NlePathEffectMaskMode)) {
+          fail(`<path id="${id}"> mode must be add, subtract or intersect.`);
+        }
+        let parsedPath: NleAnimatedPath;
+        try {
+          parsedPath = parseNlePathString(attr(child, "value"), `<mask> path[${index}]`);
+        } catch (error) {
+          fail(error instanceof Error ? error.message : String(error));
+        }
+        const opacity = optionalAttr(child, "opacity") === undefined ? undefined : numberAttr(child, "opacity");
+        const invert = optionalAttr(child, "invert") === undefined ? undefined : booleanAttr(child, "invert");
+        return {
+          id,
+          ...(rawMode === undefined || rawMode === "add" ? {} : { mode: rawMode as NlePathEffectMaskMode }),
+          path: parsedPath,
+          ...(opacity === undefined || opacity === 1 ? {} : { opacity }),
+          ...(invert === true ? { invert: true } : {}),
+        };
+      });
+    const feather = optionalAttr(value, "feather") === undefined ? undefined : numberAttr(value, "feather");
+    const expansion = optionalAttr(value, "expansion") === undefined ? undefined : numberAttr(value, "expansion");
+    const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
+    const invert = optionalAttr(value, "invert") === undefined ? undefined : booleanAttr(value, "invert");
+    const animations = readOpenAnimations(value);
+    return {
+      kind: "path",
+      paths,
+      ...(feather === undefined || feather === 0 ? {} : { feather }),
+      ...(expansion === undefined || expansion === 0 ? {} : { expansion }),
+      ...(opacity === undefined || opacity === 1 ? {} : { opacity }),
+      ...(invert === true ? { invert: true } : {}),
+      ...(animations === undefined ? {} : { animations }),
+    };
+  }
+  if (kind === "media") {
+    attributes(value, ["kind", "path"], ["channel", "feather", "opacity", "invert", "fit", "timing-mode", "speed"]);
+    assertChildren(value, ["animate"]);
+    const rawChannel = optionalAttr(value, "channel");
+    if (rawChannel !== undefined && !nleEffectMaskChannels.includes(rawChannel as NleEffectMaskChannel)) {
+      fail(`<mask> channel must be alpha or luma.`);
+    }
+    const rawFit = optionalAttr(value, "fit");
+    if (rawFit !== undefined && rawFit !== "fill" && rawFit !== "contain" && rawFit !== "cover") {
+      fail(`<mask> fit must be fill, contain or cover.`);
+    }
+    const rawTimingMode = optionalAttr(value, "timing-mode");
+    if (rawTimingMode !== undefined && !nleEffectMaskTimingModes.includes(rawTimingMode as NleEffectMaskTimingMode)) {
+      fail(`<mask> timing-mode must be sync, loop or hold.`);
+    }
+    const feather = optionalAttr(value, "feather") === undefined ? undefined : numberAttr(value, "feather");
+    const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
+    const invert = optionalAttr(value, "invert") === undefined ? undefined : booleanAttr(value, "invert");
+    const speed = optionalAttr(value, "speed") === undefined ? undefined : numberAttr(value, "speed");
+    const timingMode = rawTimingMode !== undefined && rawTimingMode !== "sync"
+      ? (rawTimingMode as NleEffectMaskTimingMode)
+      : undefined;
+    const timingSpeed = speed !== undefined && speed !== 1 ? speed : undefined;
+    const timing = timingMode !== undefined || timingSpeed !== undefined
+      ? {
+          ...(timingMode === undefined ? {} : { mode: timingMode }),
+          ...(timingSpeed === undefined ? {} : { speed: timingSpeed }),
+        }
+      : undefined;
+    const animations = readOpenAnimations(value);
+    return {
+      kind: "media",
+      asset: { path: attr(value, "path") },
+      ...(rawChannel === undefined || rawChannel === "alpha" ? {} : { channel: rawChannel as NleEffectMaskChannel }),
+      ...(feather === undefined || feather === 0 ? {} : { feather }),
+      ...(opacity === undefined || opacity === 1 ? {} : { opacity }),
+      ...(invert === true ? { invert: true } : {}),
+      ...(rawFit === undefined || rawFit === "fill" ? {} : { fit: rawFit as NleEffectMaskFit }),
+      ...(timing === undefined ? {} : { timing }),
+      ...(animations === undefined ? {} : { animations }),
+    };
+  }
+  return fail(`<mask> kind must be path or media.`);
+}
+
+function readProcessCore(value: XmlElement) {
   const activeStart = optionalAttr(value, "active-start");
   const activeEnd = optionalAttr(value, "active-end");
   if ((activeStart === undefined) !== (activeEnd === undefined)) {
@@ -734,6 +850,41 @@ function readProcess(value: XmlElement): NleProcess {
       },
     }),
     ...(controlTime === undefined ? {} : { controlTime: readProcessTime(controlTime) }),
+  };
+}
+
+function readPictureProcess(value: XmlElement): NlePictureProcess {
+  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "mask", "control-time"]);
+  const mask = optionalChild(value, "mask");
+  return {
+    ...readProcessCore(value),
+    ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
+  };
+}
+
+function readAudioProcess(value: XmlElement): NleAudioItemProcess & NleAudioTrackProcess {
+  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "control-time"]);
+  return readProcessCore(value);
+}
+
+function readAudioBusProcess(value: XmlElement): NleAudioBusProcess {
+  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "bus-input", "animate", "control-time"]);
+  const busInputEntries = value.children.filter(child => child.name === "bus-input").map(input => {
+    attributes(input, ["name", "bus"]);
+    assertChildren(input, []);
+    return [attr(input, "name"), attr(input, "bus")] as const;
+  });
+  const busInputNames = new Set<string>();
+  for (const [name] of busInputEntries) {
+    if (busInputNames.has(name)) fail(`<process> repeats Bus input ${name}.`);
+    busInputNames.add(name);
+  }
+  return {
+    ...readProcessCore(value),
+    ...(busInputEntries.length === 0 ? {} : { busInputs: Object.fromEntries(busInputEntries) }),
   };
 }
 
@@ -754,27 +905,6 @@ function readProcessTime(value: XmlElement): NleProcessControlTime {
   return duration === undefined ? mapping : { ...mapping, controlDuration: time(duration, "Control duration") };
 }
 
-function readPicture(value: XmlElement, media: boolean): NleMediaPictureAppearance {
-  attributes(value, [], ["opacity", "blend-mode"]);
-  assertChildren(value, media ? ["crop", "layout", "animate", "reconstruction", "process"] : ["crop", "layout", "animate", "process"]);
-  const crop = optionalChild(value, "crop");
-  const sampling = media ? optionalChild(value, "reconstruction") : undefined;
-  const opacity = optionalAttr(value, "opacity");
-  const blendMode = optionalAttr(value, "blend-mode");
-  const animations: NlePictureAnimations | undefined = readPictureAnimations(value);
-  return {
-    layout: readLayout(onlyChild(value, "layout")),
-    ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
-    ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
-    ...(crop === undefined ? {} : { crop: readCrop(crop) }),
-    ...(animations === undefined ? {} : { animations }),
-    ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
-    ...(value.children.some((child) => child.name === "process") ? {
-      processes: value.children.filter((child) => child.name === "process").map(readProcess),
-    } : {}),
-  };
-}
-
 function readCrop(value: XmlElement): NlePictureCrop {
   const sides = ["left", "top", "right", "bottom"] as const;
   attributes(value, [], sides);
@@ -782,40 +912,46 @@ function readCrop(value: XmlElement): NlePictureCrop {
   return Object.fromEntries(sides.flatMap(side => optionalAttr(value, side) === undefined ? [] : [[side, numberAttr(value, side)]]));
 }
 
-function readAudioSend(value: XmlElement): NleAudioSend {
-  attributes(value, ["to"], ["gain"]);
-  assertChildren(value, ["animate"]);
-  const gain = optionalAttr(value, "gain");
-  const animations: NleAudioSendAnimations | undefined = readBuiltInAnimations(value, nleAudioSendAnimatedProperties);
+function readSourceWindow(sourceTime: XmlElement): NleCompositionSourceWindow | undefined {
+  const windowStart = optionalAttr(sourceTime, "window-start");
+  const windowDuration = optionalAttr(sourceTime, "window-duration");
+  const boundaries = optionalAttr(sourceTime, "window-boundaries");
+  if ((windowStart === undefined) !== (windowDuration === undefined) || (windowStart === undefined && boundaries !== undefined)) {
+    fail("<source-time> requires window-start and window-duration for a reading window.");
+  }
+  if (windowStart === undefined) return undefined;
   return {
-    to: attr(value, "to"),
-    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
-    ...(animations === undefined ? {} : { animations }),
+    start: time(windowStart, "Composition source window start"),
+    duration: time(windowDuration!, "Composition source clock duration"),
+    ...(boundaries === undefined ? {} : { boundaries: boundaries.split(",").map(at => time(at, "Composition source clock boundary")) }),
   };
 }
 
-function readAudio(value: XmlElement): NleAudioAppearance {
-  attributes(value, [], ["gain", "pan"]);
-  assertChildren(value, ["animate", "process"]);
-  const gain = optionalAttr(value, "gain");
-  const pan = optionalAttr(value, "pan");
-  const animations: NleAudioAnimations | undefined = readBuiltInAnimations(value, nleAudioAnimatedProperties);
-  const processes = value.children.filter(child => child.name === "process").map(readProcess);
+function readPictureAppearance(value: XmlElement): NlePictureAppearance {
+  const crop = optionalChild(value, "crop");
+  const opacity = optionalAttr(value, "opacity");
+  const blendMode = optionalAttr(value, "blend-mode");
+  const animations = readPictureAnimations(value);
+  const processes = value.children.filter(child => child.name === "process").map(readPictureProcess);
   return {
-    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
-    ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
+    layout: readLayout(onlyChild(value, "layout")),
+    ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
+    ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
+    ...(crop === undefined ? {} : { crop: readCrop(crop) }),
     ...(animations === undefined ? {} : { animations }),
     ...(processes.length === 0 ? {} : { processes }),
   };
 }
 
-function readPresent(value: XmlElement): NlePresentItem {
-  attributes(value, ["id", "source", "start", "duration", "enabled"], ["name"]);
-  assertChildren(value, [
-    "source-time", "media", "component", "composition", "parameters", "parameter-ref", "asset-input", "animate", "picture", "audio",
-  ]);
+function readPicturePresent(value: XmlElement): NlePicturePresentItem {
+  attributes(value, ["id", "source", "start", "duration", "enabled"], ["name", "opacity", "blend-mode"]);
   const source = attr(value, "source");
-  const sourceTime = onlyChild(value, "source-time");
+  if (source !== "media" && source !== "media-frame" && source !== "component" && source !== "composition") {
+    fail(`<present> source ${source} is invalid.`);
+  }
+  const sourceChild = source === "media" || source === "media-frame" ? "media" : source;
+  assertChildren(value, [sourceChild, "source-time", "crop", "layout", "animate", "process"]);
+  const sourceTimeEl = onlyChild(value, "source-time");
   const base = {
     id: attr(value, "id"),
     ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
@@ -823,47 +959,39 @@ function readPresent(value: XmlElement): NlePresentItem {
     start: time(attr(value, "start"), `Present ${attr(value, "id")} start`),
     duration: time(attr(value, "duration"), `Present ${attr(value, "id")} duration`),
     enabled: booleanAttr(value, "enabled"),
-    sourceTime: readTimeMapping(sourceTime, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []),
+    sourceTime: readTimeMapping(sourceTimeEl, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []),
+    picture: readPictureAppearance(value),
   };
   if (source === "media" || source === "media-frame") {
-    assertChildren(value, source === "media" ? ["source-time", "media", "picture", "audio"]
-      : ["source-time", "media", "picture"]);
     const media = onlyChild(value, "media");
     attributes(media, ["path"]);
-    assertChildren(media, []);
-    const asset = { path: attr(media, "path") };
-    if (source === "media-frame") {
-      return { ...base, source, asset, picture: readPicture(onlyChild(value, "picture"), true) };
-    }
-    const picture = optionalChild(value, "picture");
-    const audio = optionalChild(value, "audio");
-    if ((picture === undefined) === (audio === undefined)) {
-      fail(`<present id="${base.id}"> must declare exactly one of <picture> or <audio>.`);
-    }
-    return picture !== undefined
-      ? { ...base, source, asset, picture: readPicture(picture, true) }
-      : { ...base, source, asset, audio: readAudio(audio!) };
+    assertChildren(media, ["reconstruction"]);
+    const sampling = optionalChild(media, "reconstruction");
+    return {
+      ...base,
+      source,
+      asset: { path: attr(media, "path") },
+      ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
+    };
   }
   if (source === "component") {
-    assertChildren(value, ["source-time", "component", "parameters", "parameter-ref", "asset-input", "animate", "picture"]);
     const component = onlyChild(value, "component");
     attributes(component, ["package", "symbol"], ["source-width", "source-height", "source-duration"]);
-    assertChildren(component, []);
+    assertChildren(component, ["parameters", "parameter-ref", "asset-input", "animate"]);
     const sourceWidth = optionalAttr(component, "source-width");
     const sourceHeight = optionalAttr(component, "source-height");
     if ((sourceWidth === undefined) !== (sourceHeight === undefined)) {
       fail(`<component> requires both source-width and source-height.`);
     }
     const sourceDuration = optionalAttr(component, "source-duration");
-    const assets = readAssetInputs(value, "<present>");
-    const refs = readParameterRefs(value);
-    const animations = readOpenAnimations(value);
+    const assets = readAssetInputs(component, "<component>");
+    const refs = readParameterRefs(component);
+    const animations = readOpenAnimations(component);
     return {
       ...base,
       source,
       component: packageSymbol(component),
-      picture: readPicture(onlyChild(value, "picture"), false),
-      parameters: jsonObject(onlyChild(value, "parameters")),
+      parameters: jsonObject(onlyChild(component, "parameters")),
       ...(refs === undefined ? {} : { parameterRefs: refs }),
       ...(assets === undefined ? {} : { assets }),
       ...(animations === undefined ? {} : { animations }),
@@ -875,41 +1003,23 @@ function readPresent(value: XmlElement): NlePresentItem {
       }),
     };
   }
-  if (source === "composition") {
-    assertChildren(value, ["source-time", "composition", "picture", "audio"]);
-    const composition = onlyChild(value, "composition");
-    const windowStart = optionalAttr(sourceTime, "window-start");
-    const windowDuration = optionalAttr(sourceTime, "window-duration");
-    const boundaries = optionalAttr(sourceTime, "window-boundaries");
-    if ((windowStart === undefined) !== (windowDuration === undefined) || (windowStart === undefined && boundaries !== undefined)) {
-      fail("<source-time> requires window-start and window-duration for a reading window.");
-    }
-    attributes(composition, ["ref"]);
-    assertChildren(composition, []);
-    const picture = optionalChild(value, "picture");
-    const audio = optionalChild(value, "audio");
-    if ((picture === undefined) === (audio === undefined)) {
-      fail(`<present id="${base.id}"> must declare exactly one of <picture> or <audio>.`);
-    }
-    const common = {
-      ...base, source: "composition" as const, composition: attr(composition, "ref"),
-      ...(windowStart === undefined ? {} : { sourceWindow: {
-        start: time(windowStart, "Composition source window start"),
-        duration: time(windowDuration!, "Composition source clock duration"),
-        ...(boundaries === undefined ? {} : { boundaries: boundaries.split(",").map(at => time(at, "Composition source clock boundary")) }),
-      } }),
-    };
-    return picture !== undefined
-      ? { ...common, picture: readPicture(picture, false) }
-      : { ...common, audio: readAudio(audio!) };
-  }
-  return fail(`<present> source ${source} is invalid.`);
+  const composition = onlyChild(value, "composition");
+  attributes(composition, ["ref"]);
+  assertChildren(composition, []);
+  const sourceWindow = readSourceWindow(sourceTimeEl);
+  return {
+    ...base,
+    source: "composition",
+    composition: attr(composition, "ref"),
+    ...(sourceWindow === undefined ? {} : { sourceWindow }),
+  };
 }
 
-function readAdjust(value: XmlElement): NleItem {
+function readAdjust(value: XmlElement): NleAdjustItem {
   attributes(value, ["id", "package", "symbol", "start", "duration", "enabled"], ["name"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "control-time"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "mask", "control-time"]);
   const controlTime = optionalChild(value, "control-time");
+  const mask = optionalChild(value, "mask");
   const parameterRefs = readParameterRefs(value);
   const assets = readAssetInputs(value, "<adjust>");
   const animations = readOpenAnimations(value);
@@ -925,118 +1035,28 @@ function readAdjust(value: XmlElement): NleItem {
     ...(parameterRefs === undefined ? {} : { parameterRefs }),
     ...(assets === undefined ? {} : { assets }),
     ...(animations === undefined ? {} : { animations }),
+    ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
     ...(controlTime === undefined ? {} : { controlTime: readProcessTime(controlTime) }),
   };
 }
 
-function readTrack(value: XmlElement): NleTrack {
-  const kind = attr(value, "kind");
-  if (kind !== "picture" && kind !== "audio") fail(`<track> kind ${kind} is invalid.`);
-  attributes(value, ["id", "kind", "role", "enabled"], kind === "audio" ? ["name", "audio-bus", "gain", "pan"] : ["name"]);
-  assertChildren(value, kind === "audio" ? ["animate", "send", "process", "present"] : ["present", "adjust"]);
+function readPictureTrack(value: XmlElement): NlePictureTrack {
+  attributes(value, ["id", "role", "enabled"], ["name"]);
+  assertChildren(value, ["present", "adjust"]);
   const role = attr(value, "role");
-  if (kind === "audio") {
-    if (role !== "audio") fail(`<track> audio Track role ${role} is invalid.`);
-    const audioBus = optionalAttr(value, "audio-bus");
-    const gain = optionalAttr(value, "gain");
-    const pan = optionalAttr(value, "pan");
-    const animations = readBuiltInAnimations(value, nleAudioAnimatedProperties);
-    const sends = value.children.filter(child => child.name === "send").map(readAudioSend);
-    const processes = value.children.filter(child => child.name === "process").map(readProcess);
-    const items = value.children.filter(child => child.name === "present").map(readPresent);
-    return {
-      id: attr(value, "id"),
-      ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
-      kind: "audio",
-      role: "audio",
-      enabled: booleanAttr(value, "enabled"),
-      ...(audioBus === undefined || audioBus === defaultNleAudioBusId ? {} : { audioBus }),
-      ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
-      ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
-      ...(animations === undefined ? {} : { animations }),
-      ...(sends.length === 0 ? {} : { sends }),
-      ...(processes.length === 0 ? {} : { processes }),
-      items,
-    };
-  }
   if (role !== "picture" && role !== "filter" && role !== "effect" && !isNleComponentTrackRole(role)) {
     fail(`<track> role ${role} is invalid.`);
   }
   return {
     id: attr(value, "id"),
     ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
-    kind: "picture",
     role: role as NlePictureTrackRole,
     enabled: booleanAttr(value, "enabled"),
-    items: value.children.map(child => child.name === "present" ? readPresent(child) : readAdjust(child)),
+    items: value.children.map(child => child.name === "present" ? readPicturePresent(child) : readAdjust(child)),
   };
 }
 
-function readBusProcess(value: XmlElement): NleAudioBusProcess {
-  attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "bus-input", "animate", "control-time"]);
-  const activeStart = optionalAttr(value, "active-start");
-  const activeEnd = optionalAttr(value, "active-end");
-  if ((activeStart === undefined) !== (activeEnd === undefined)) {
-    fail(`<process> requires both active-start and active-end.`);
-  }
-  const controlTime = optionalChild(value, "control-time");
-  const parameterRefs = readParameterRefs(value);
-  const assets = readAssetInputs(value, "<process>");
-  const animations = readOpenAnimations(value);
-  const busInputEntries = value.children.filter(child => child.name === "bus-input").map(input => {
-    attributes(input, ["name", "bus"]);
-    assertChildren(input, []);
-    return [attr(input, "name"), attr(input, "bus")] as const;
-  });
-  const busInputNames = new Set<string>();
-  for (const [name] of busInputEntries) {
-    if (busInputNames.has(name)) fail(`<process> repeats Bus input ${name}.`);
-    busInputNames.add(name);
-  }
-  return {
-    id: attr(value, "id"),
-    operator: packageSymbol(value),
-    enabled: booleanAttr(value, "enabled"),
-    parameters: jsonObject(onlyChild(value, "parameters")),
-    ...(parameterRefs === undefined ? {} : { parameterRefs }),
-    ...(assets === undefined ? {} : { assets }),
-    ...(animations === undefined ? {} : { animations }),
-    ...(busInputEntries.length === 0 ? {} : { busInputs: Object.fromEntries(busInputEntries) }),
-    ...(activeStart === undefined ? {} : {
-      activeRange: {
-        start: time(activeStart, `Process ${attr(value, "id")} active-start`),
-        end: time(activeEnd!, `Process ${attr(value, "id")} active-end`),
-      },
-    }),
-    ...(controlTime === undefined ? {} : { controlTime: readProcessTime(controlTime) }),
-  };
-}
-
-function readAudioBus(value: XmlElement): NleAudioBus {
-  attributes(value, ["id", "name", "enabled"], ["to", "gain", "pan"]);
-  assertChildren(value, ["animate", "send", "process"]);
-  const id = attr(value, "id");
-  const output = optionalAttr(value, "to");
-  const gain = optionalAttr(value, "gain");
-  const pan = optionalAttr(value, "pan");
-  const animations = readBuiltInAnimations(value, nleAudioAnimatedProperties);
-  const sends = value.children.filter(child => child.name === "send").map(readAudioSend);
-  const processes = value.children.filter(child => child.name === "process").map(readBusProcess);
-  return {
-    id,
-    name: attr(value, "name"),
-    enabled: booleanAttr(value, "enabled"),
-    ...(output === undefined || (id !== defaultNleAudioBusId && output === defaultNleAudioBusId) ? {} : { output }),
-    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
-    ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
-    ...(animations === undefined ? {} : { animations }),
-    ...(sends.length === 0 ? {} : { sends }),
-    ...(processes.length === 0 ? {} : { processes }),
-  };
-}
-
-function readTransition(value: XmlElement): NleTransition {
+function readPictureTransition(value: XmlElement): NlePictureTransition {
   attributes(value, ["id", "outgoing", "incoming", "duration", "package", "symbol"], ["name", "enabled"]);
   assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate"]);
   const name = optionalAttr(value, "name");
@@ -1059,37 +1079,155 @@ function readTransition(value: XmlElement): NleTransition {
   };
 }
 
-function readMatte(value: XmlElement): NleMatte {
-  attributes(value, ["id", "content", "matte"], ["mode", "invert", "enabled"]);
-  assertChildren(value, []);
-  const mode = optionalAttr(value, "mode");
-  if (mode !== undefined && mode !== "alpha" && mode !== "luma") {
-    fail(`<matte> mode must be alpha or luma.`);
+function readPictureDomain(value: XmlElement): NlePictureComposition {
+  attributes(value, ["width", "height"]);
+  assertChildren(value, ["track", "transition"]);
+  return {
+    canvas: { width: numberAttr(value, "width"), height: numberAttr(value, "height") },
+    tracks: value.children.filter(child => child.name === "track").map(readPictureTrack),
+    transitions: value.children.filter(child => child.name === "transition").map(readPictureTransition),
+  };
+}
+
+function readAudioSend(value: XmlElement): NleAudioSend {
+  attributes(value, ["to"], ["gain"]);
+  assertChildren(value, ["animate"]);
+  const gain = optionalAttr(value, "gain");
+  const animations: NleAudioSendAnimations | undefined = readBuiltInAnimations(value, nleAudioSendAnimatedProperties);
+  return {
+    to: attr(value, "to"),
+    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
+    ...(animations === undefined ? {} : { animations }),
+  };
+}
+
+function readAudioPresent(value: XmlElement): NleAudioItem {
+  attributes(value, ["id", "source", "start", "duration", "enabled"], ["name", "gain", "pan"]);
+  const source = attr(value, "source");
+  if (source !== "media" && source !== "composition") {
+    fail(`<present> source ${source} is invalid on an Audio Track.`);
   }
-  const invert = optionalAttr(value, "invert");
+  assertChildren(value, [source, "source-time", "animate", "process"]);
+  const sourceTimeEl = onlyChild(value, "source-time");
+  const gain = optionalAttr(value, "gain");
+  const pan = optionalAttr(value, "pan");
+  const animations = readBuiltInAnimations(value, nleAudioAnimatedProperties);
+  const processes = value.children.filter(child => child.name === "process").map(readAudioProcess);
+  const base = {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    kind: "present" as const,
+    start: time(attr(value, "start"), `Present ${attr(value, "id")} start`),
+    duration: time(attr(value, "duration"), `Present ${attr(value, "id")} duration`),
+    enabled: booleanAttr(value, "enabled"),
+    sourceTime: readTimeMapping(sourceTimeEl, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []),
+    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
+    ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
+    ...(animations === undefined ? {} : { animations }),
+    ...(processes.length === 0 ? {} : { processes }),
+  };
+  if (source === "media") {
+    const media = onlyChild(value, "media");
+    attributes(media, ["path"]);
+    assertChildren(media, []);
+    return { ...base, source: "media", asset: { path: attr(media, "path") } };
+  }
+  const composition = onlyChild(value, "composition");
+  attributes(composition, ["ref"]);
+  assertChildren(composition, []);
+  const sourceWindow = readSourceWindow(sourceTimeEl);
+  return {
+    ...base,
+    source: "composition",
+    composition: attr(composition, "ref"),
+    ...(sourceWindow === undefined ? {} : { sourceWindow }),
+  };
+}
+
+function readAudioTrack(value: XmlElement): NleAudioTrack {
+  attributes(value, ["id", "enabled"], ["name", "bus", "gain", "pan"]);
+  assertChildren(value, ["animate", "send", "process", "present"]);
+  const audioBus = optionalAttr(value, "bus");
+  const gain = optionalAttr(value, "gain");
+  const pan = optionalAttr(value, "pan");
+  const animations = readBuiltInAnimations(value, nleAudioAnimatedProperties);
+  const sends = value.children.filter(child => child.name === "send").map(readAudioSend);
+  const processes = value.children.filter(child => child.name === "process").map(readAudioProcess);
+  const items = value.children.filter(child => child.name === "present").map(readAudioPresent);
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    ...(audioBus === undefined || audioBus === defaultNleAudioBusId ? {} : { audioBus }),
+    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
+    ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
+    ...(animations === undefined ? {} : { animations }),
+    ...(sends.length === 0 ? {} : { sends }),
+    ...(processes.length === 0 ? {} : { processes }),
+    items,
+  };
+}
+
+function readAudioBus(value: XmlElement): NleAudioBus {
+  attributes(value, ["id", "name", "enabled"], ["to", "gain", "pan"]);
+  assertChildren(value, ["animate", "send", "process"]);
+  const id = attr(value, "id");
+  const output = optionalAttr(value, "to");
+  const gain = optionalAttr(value, "gain");
+  const pan = optionalAttr(value, "pan");
+  const animations = readBuiltInAnimations(value, nleAudioAnimatedProperties);
+  const sends = value.children.filter(child => child.name === "send").map(readAudioSend);
+  const processes = value.children.filter(child => child.name === "process").map(readAudioBusProcess);
+  return {
+    id,
+    name: attr(value, "name"),
+    enabled: booleanAttr(value, "enabled"),
+    ...(output === undefined || (id !== defaultNleAudioBusId && output === defaultNleAudioBusId) ? {} : { output }),
+    ...(gain === undefined ? {} : { gain: numberAttr(value, "gain") }),
+    ...(pan === undefined ? {} : { pan: numberAttr(value, "pan") }),
+    ...(animations === undefined ? {} : { animations }),
+    ...(sends.length === 0 ? {} : { sends }),
+    ...(processes.length === 0 ? {} : { processes }),
+  };
+}
+
+function readAudioCrossfade(value: XmlElement): NleAudioCrossfade {
+  attributes(value, ["id", "outgoing", "incoming", "duration"], ["curve", "enabled"]);
+  assertChildren(value, []);
+  const curve = optionalAttr(value, "curve");
+  if (curve !== undefined && !nleAudioCrossfadeCurves.includes(curve as NleAudioCrossfadeCurve)) {
+    fail(`<crossfade> curve must be equal-power or linear.`);
+  }
   const enabled = optionalAttr(value, "enabled");
   return {
     id: attr(value, "id"),
-    content: attr(value, "content"),
-    matte: attr(value, "matte"),
-    ...(mode === undefined || mode === "alpha" ? {} : { mode }),
-    ...(invert === undefined ? {} : { invert: booleanAttr(value, "invert") }),
     ...(enabled === undefined ? {} : { enabled: booleanAttr(value, "enabled") }),
+    outgoing: attr(value, "outgoing"),
+    incoming: attr(value, "incoming"),
+    duration: time(attr(value, "duration"), `Crossfade ${attr(value, "id")} duration`),
+    ...(curve === undefined || curve === "equal-power" ? {} : { curve: curve as NleAudioCrossfadeCurve }),
+  };
+}
+
+function readAudioDomain(value: XmlElement): NleAudioComposition {
+  attributes(value, []);
+  assertChildren(value, ["track", "bus", "crossfade"]);
+  return {
+    tracks: value.children.filter(child => child.name === "track").map(readAudioTrack),
+    buses: value.children.filter(child => child.name === "bus").map(readAudioBus),
+    crossfades: value.children.filter(child => child.name === "crossfade").map(readAudioCrossfade),
   };
 }
 
 function readComposition(value: XmlElement): NleComposition {
-  attributes(value, ["id", "name", "width", "height"]);
-  assertChildren(value, ["track", "audio-bus", "transition", "matte", "group"]);
-  const audioBuses = value.children.filter((child) => child.name === "audio-bus").map(readAudioBus);
+  attributes(value, ["id", "name"]);
+  assertChildren(value, ["picture", "audio", "group"]);
+  const audioEl = optionalChild(value, "audio");
   return {
     id: attr(value, "id"),
     name: attr(value, "name"),
-    canvas: { width: numberAttr(value, "width"), height: numberAttr(value, "height") },
-    tracks: value.children.filter((child) => child.name === "track").map(readTrack),
-    ...(audioBuses.length === 0 ? {} : { audioBuses }),
-    transitions: value.children.filter((child) => child.name === "transition").map(readTransition),
-    mattes: value.children.filter((child) => child.name === "matte").map(readMatte),
+    picture: readPictureDomain(onlyChild(value, "picture")),
+    audio: audioEl === undefined ? { tracks: [], buses: [], crossfades: [] } : readAudioDomain(audioEl),
     groups: value.children.filter((child) => child.name === "group").map(group => {
       attributes(group, ["id"]);
       assertChildren(group, ["member"]);
@@ -1158,7 +1296,7 @@ function json(value: Readonly<Record<string, unknown>>, depth: number, name = "p
 }
 
 function timeMapping(value: NleTimeMapping, depth: number, name: string, controlDuration?: ExactTemporalValue,
-  window?: Extract<NlePresentItem, { source: "composition" }>["sourceWindow"]): string {
+  window?: NleCompositionSourceWindow): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<${name}${a("control-duration", controlDuration === undefined ? undefined : exact(controlDuration))}`
     + `${a("window-start", window === undefined ? undefined : exact(window.start))}`
@@ -1248,7 +1386,55 @@ function reconstruction(value: NlePictureReconstruction, depth: number): string 
     + `${indent}</reconstruction>\n`;
 }
 
-function printProcess(value: NleProcess, depth: number): string {
+function printEffectMask(value: NleEffectMask, depth: number): string {
+  const indent = "  ".repeat(depth);
+  if (value.kind === "path") {
+    const feather = value.feather !== undefined && value.feather !== 0 ? value.feather : undefined;
+    const expansion = value.expansion !== undefined && value.expansion !== 0 ? value.expansion : undefined;
+    const opacity = value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
+    const invert = value.invert === true ? true : undefined;
+    let result = `${indent}<mask kind="path"${a("feather", feather)}${a("expansion", expansion)}${a("opacity", opacity)}${a("invert", invert)}>\n`;
+    for (const entry of value.paths) {
+      const mode = entry.mode !== undefined && entry.mode !== "add" ? entry.mode : undefined;
+      const entryOpacity = entry.opacity !== undefined && entry.opacity !== 1 ? entry.opacity : undefined;
+      const entryInvert = entry.invert === true ? true : undefined;
+      result += `${indent}  <path${a("id", entry.id)}${a("mode", mode)}${a("value", formatNlePathString(entry.path))}${a("opacity", entryOpacity)}${a("invert", entryInvert)} />\n`;
+    }
+    result += printOpenAnimations(value.animations, depth + 1);
+    return `${result}${indent}</mask>\n`;
+  }
+  const channel = value.channel !== undefined && value.channel !== "alpha" ? value.channel : undefined;
+  const feather = value.feather !== undefined && value.feather !== 0 ? value.feather : undefined;
+  const opacity = value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
+  const invert = value.invert === true ? true : undefined;
+  const fit = value.fit !== undefined && value.fit !== "fill" ? value.fit : undefined;
+  const timingMode = value.timing?.mode !== undefined && value.timing.mode !== "sync" ? value.timing.mode : undefined;
+  const speed = value.timing?.speed !== undefined && value.timing.speed !== 1 ? value.timing.speed : undefined;
+  const animated = printOpenAnimations(value.animations, depth + 1);
+  const attrs = ` kind="media"${a("path", value.asset.path)}${a("channel", channel)}${a("feather", feather)}`
+    + `${a("opacity", opacity)}${a("invert", invert)}${a("fit", fit)}${a("timing-mode", timingMode)}${a("speed", speed)}`;
+  if (animated.length === 0) return `${indent}<mask${attrs} />\n`;
+  return `${indent}<mask${attrs}>\n${animated}${indent}</mask>\n`;
+}
+
+function printPictureProcess(value: NlePictureProcess, depth: number): string {
+  const indent = "  ".repeat(depth);
+  let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
+    + `${a("enabled", value.enabled)}`
+    + `${a("active-start", value.activeRange === undefined ? undefined : exact(value.activeRange.start))}`
+    + `${a("active-end", value.activeRange === undefined ? undefined : exact(value.activeRange.end))}>\n`
+    + json(value.parameters, depth + 1);
+  for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
+  for (const [name, asset] of Object.entries(value.assets ?? {})) {
+    result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
+  }
+  result += printOpenAnimations(value.animations, depth + 1);
+  if (value.mask !== undefined) result += printEffectMask(value.mask, depth + 1);
+  if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
+  return `${result}${indent}</process>\n`;
+}
+
+function printAudioProcess(value: NleAudioItemProcess | NleAudioTrackProcess, depth: number): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
     + `${a("enabled", value.enabled)}`
@@ -1264,110 +1450,7 @@ function printProcess(value: NleProcess, depth: number): string {
   return `${result}${indent}</process>\n`;
 }
 
-function printProcessTime(value: NleProcessControlTime, depth: number): string {
-  if ("pieces" in value) return timeMapping(value, depth, "control-time", value.controlDuration);
-  return `${"  ".repeat(depth)}<control-time${a("edge", value.edge)}${a("duration", exact(value.duration))}`
-    + `${a("control-duration", exact(value.controlDuration))} />\n`;
-}
-
-function picture(value: NleMediaPictureAppearance, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const opacity = value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
-  const blendMode = value.blendMode !== undefined && value.blendMode !== "normal" ? value.blendMode : undefined;
-  let result = `${indent}<picture${a("opacity", opacity)}${a("blend-mode", blendMode)}>\n`;
-  const crop = value.crop;
-  if (crop !== undefined) {
-    result += `${indent}  <crop${a("left", crop.left)}${a("top", crop.top)}${a("right", crop.right)}${a("bottom", crop.bottom)} />\n`;
-  }
-  result += layout(value.layout, depth + 1);
-  result += printBuiltInAnimations(value.animations, nlePictureAnimatedProperties, depth + 1);
-  if (value.reconstruction !== undefined) result += reconstruction(value.reconstruction, depth + 1);
-  for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
-  return `${result}${indent}</picture>\n`;
-}
-
-function printAudioSend(value: NleAudioSend, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
-  const animated = printBuiltInAnimations(value.animations, nleAudioSendAnimatedProperties, depth + 1);
-  if (animated.length === 0) return `${indent}<send${a("to", value.to)}${a("gain", gain)} />\n`;
-  return `${indent}<send${a("to", value.to)}${a("gain", gain)}>\n${animated}${indent}</send>\n`;
-}
-
-function audio(value: NleAudioAppearance, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
-  const pan = value.pan !== undefined && value.pan !== 0 ? value.pan : undefined;
-  const animated = printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
-  const processes = value.processes ?? [];
-  if (animated.length === 0 && processes.length === 0) {
-    return `${indent}<audio${a("gain", gain)}${a("pan", pan)} />\n`;
-  }
-  let result = `${indent}<audio${a("gain", gain)}${a("pan", pan)}>\n`;
-  result += animated;
-  for (const valueProcess of processes) result += printProcess(valueProcess, depth + 1);
-  return `${result}${indent}</audio>\n`;
-}
-
-function present(value: NlePresentItem, depth: number): string {
-  const indent = "  ".repeat(depth);
-  let result = `${indent}<present${a("id", value.id)}${a("name", value.name)}${a("source", value.source)}`
-    + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}>\n`;
-  if ("asset" in value) result += `${indent}  <media${a("path", value.asset.path)} />\n`;
-  else if (value.source === "component") {
-    result += `${indent}  <component${a("package", value.component.package)}${a("symbol", value.component.symbol)}`
-      + `${a("source-width", value.sourceSize?.width)}${a("source-height", value.sourceSize?.height)}`
-      + `${a("source-duration", value.sourceDuration === undefined ? undefined : exact(value.sourceDuration))} />\n`;
-    result += json(value.parameters, depth + 1);
-    for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
-    for (const [name, asset] of Object.entries(value.assets ?? {})) {
-      result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
-    }
-    result += printOpenAnimations(value.animations, depth + 1);
-  } else result += `${indent}  <composition${a("ref", value.composition)} />\n`;
-  result += timeMapping(value.sourceTime, depth + 1, "source-time", undefined,
-    value.source === "composition" ? value.sourceWindow : undefined);
-  if (value.picture !== undefined) result += picture(value.picture, depth + 1);
-  if (value.audio !== undefined) result += audio(value.audio, depth + 1);
-  return `${result}${indent}</present>\n`;
-}
-
-function adjust(value: Extract<NleItem, { readonly kind: "adjust" }>, depth: number): string {
-  const indent = "  ".repeat(depth);
-  let result = `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("package", value.operator.package)}`
-    + `${a("symbol", value.operator.symbol)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
-    + `${a("enabled", value.enabled)}>\n`
-    + json(value.parameters, depth + 1);
-  for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
-  for (const [name, asset] of Object.entries(value.assets ?? {})) {
-    result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
-  }
-  result += printOpenAnimations(value.animations, depth + 1);
-  if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
-  return `${result}${indent}</adjust>\n`;
-}
-
-function track(value: NleTrack, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const audioBus = value.kind === "audio" && value.audioBus !== undefined && value.audioBus !== defaultNleAudioBusId
-    ? value.audioBus : undefined;
-  const gain = value.kind === "audio" && value.gain !== undefined && value.gain !== 1
-    ? value.gain : undefined;
-  const pan = value.kind === "audio" && value.pan !== undefined && value.pan !== 0
-    ? value.pan : undefined;
-  let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("kind", value.kind)}`
-    + `${a("role", value.role)}${a("enabled", value.enabled)}${a("audio-bus", audioBus)}${a("gain", gain)}${a("pan", pan)}>\n`;
-  if (value.kind === "audio") {
-    result += printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
-    for (const send of value.sends ?? []) result += printAudioSend(send, depth + 1);
-    for (const valueProcess of value.processes ?? []) result += printProcess(valueProcess, depth + 1);
-  }
-  for (const item of value.items) result += item.kind === "present" ? present(item, depth + 1)
-    : adjust(item, depth + 1);
-  return `${result}${indent}</track>\n`;
-}
-
-function printBusProcess(value: NleAudioBusProcess, depth: number): string {
+function printAudioBusProcess(value: NleAudioBusProcess, depth: number): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<process${a("id", value.id)}${a("package", value.operator.package)}${a("symbol", value.operator.symbol)}`
     + `${a("enabled", value.enabled)}`
@@ -1386,25 +1469,87 @@ function printBusProcess(value: NleAudioBusProcess, depth: number): string {
   return `${result}${indent}</process>\n`;
 }
 
-function audioBus(value: NleAudioBus, depth: number): string {
-  const indent = "  ".repeat(depth);
-  const output = value.output !== undefined && value.output !== defaultNleAudioBusId ? value.output : undefined;
-  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
-  const pan = value.pan !== undefined && value.pan !== 0 ? value.pan : undefined;
-  const animated = printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
-  const sends = value.sends ?? [];
-  const processes = value.processes ?? [];
-  if (animated.length === 0 && sends.length === 0 && processes.length === 0) {
-    return `${indent}<audio-bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("pan", pan)}${a("to", output)} />\n`;
-  }
-  let result = `${indent}<audio-bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("pan", pan)}${a("to", output)}>\n`;
-  result += animated;
-  for (const send of sends) result += printAudioSend(send, depth + 1);
-  for (const process of processes) result += printBusProcess(process, depth + 1);
-  return `${result}${indent}</audio-bus>\n`;
+function printProcessTime(value: NleProcessControlTime, depth: number): string {
+  if ("pieces" in value) return timeMapping(value, depth, "control-time", value.controlDuration);
+  return `${"  ".repeat(depth)}<control-time${a("edge", value.edge)}${a("duration", exact(value.duration))}`
+    + `${a("control-duration", exact(value.controlDuration))} />\n`;
 }
 
-function transition(value: NleTransition, depth: number): string {
+function printAudioSend(value: NleAudioSend, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
+  const animated = printBuiltInAnimations(value.animations, nleAudioSendAnimatedProperties, depth + 1);
+  if (animated.length === 0) return `${indent}<send${a("to", value.to)}${a("gain", gain)} />\n`;
+  return `${indent}<send${a("to", value.to)}${a("gain", gain)}>\n${animated}${indent}</send>\n`;
+}
+
+function printPicturePresent(value: NlePicturePresentItem, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const opacity = value.picture.opacity !== undefined && value.picture.opacity !== 1 ? value.picture.opacity : undefined;
+  const blendMode = value.picture.blendMode !== undefined && value.picture.blendMode !== "normal" ? value.picture.blendMode : undefined;
+  let result = `${indent}<present${a("id", value.id)}${a("name", value.name)}${a("source", value.source)}`
+    + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
+    + `${a("opacity", opacity)}${a("blend-mode", blendMode)}>\n`;
+  if (value.source === "media" || value.source === "media-frame") {
+    if (value.reconstruction === undefined) {
+      result += `${indent}  <media${a("path", value.asset.path)} />\n`;
+    } else {
+      result += `${indent}  <media${a("path", value.asset.path)}>\n`
+        + reconstruction(value.reconstruction, depth + 2)
+        + `${indent}  </media>\n`;
+    }
+  } else if (value.source === "component") {
+    result += `${indent}  <component${a("package", value.component.package)}${a("symbol", value.component.symbol)}`
+      + `${a("source-width", value.sourceSize?.width)}${a("source-height", value.sourceSize?.height)}`
+      + `${a("source-duration", value.sourceDuration === undefined ? undefined : exact(value.sourceDuration))}>\n`;
+    result += json(value.parameters, depth + 2);
+    for (const ref of value.parameterRefs ?? []) result += `${indent}    <parameter-ref${a("ref", ref)} />\n`;
+    for (const [name, asset] of Object.entries(value.assets ?? {})) {
+      result += `${indent}    <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
+    }
+    result += printOpenAnimations(value.animations, depth + 2);
+    result += `${indent}  </component>\n`;
+  } else {
+    result += `${indent}  <composition${a("ref", value.composition)} />\n`;
+  }
+  result += timeMapping(value.sourceTime, depth + 1, "source-time", undefined,
+    value.source === "composition" ? value.sourceWindow : undefined);
+  const crop = value.picture.crop;
+  if (crop !== undefined) {
+    result += `${indent}  <crop${a("left", crop.left)}${a("top", crop.top)}${a("right", crop.right)}${a("bottom", crop.bottom)} />\n`;
+  }
+  result += layout(value.picture.layout, depth + 1);
+  result += printBuiltInAnimations(value.picture.animations, nlePictureAnimatedProperties, depth + 1);
+  for (const proc of value.picture.processes ?? []) result += printPictureProcess(proc, depth + 1);
+  return `${result}${indent}</present>\n`;
+}
+
+function printAdjust(value: NleAdjustItem, depth: number): string {
+  const indent = "  ".repeat(depth);
+  let result = `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("package", value.operator.package)}`
+    + `${a("symbol", value.operator.symbol)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
+    + `${a("enabled", value.enabled)}>\n`
+    + json(value.parameters, depth + 1);
+  for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
+  for (const [name, asset] of Object.entries(value.assets ?? {})) {
+    result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
+  }
+  result += printOpenAnimations(value.animations, depth + 1);
+  if (value.mask !== undefined) result += printEffectMask(value.mask, depth + 1);
+  if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
+  return `${result}${indent}</adjust>\n`;
+}
+
+function printPictureTrack(value: NlePictureTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("role", value.role)}${a("enabled", value.enabled)}>\n`;
+  for (const item of value.items) {
+    result += item.kind === "present" ? printPicturePresent(item, depth + 1) : printAdjust(item, depth + 1);
+  }
+  return `${result}${indent}</track>\n`;
+}
+
+function printPictureTransition(value: NlePictureTransition, depth: number): string {
   const indent = "  ".repeat(depth);
   const enabled = value.enabled === false ? false : undefined;
   let result = `${indent}<transition${a("id", value.id)}${a("name", value.name)}${a("enabled", enabled)}${a("outgoing", value.outgoing)}${a("incoming", value.incoming)}`
@@ -1418,19 +1563,88 @@ function transition(value: NleTransition, depth: number): string {
   return `${result}${indent}</transition>\n`;
 }
 
+function printPictureDomain(value: NlePictureComposition, depth: number): string {
+  const indent = "  ".repeat(depth);
+  if (value.tracks.length === 0 && value.transitions.length === 0) {
+    return `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)} />\n`;
+  }
+  let result = `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}>\n`;
+  for (const valueTrack of value.tracks) result += printPictureTrack(valueTrack, depth + 1);
+  for (const entry of value.transitions) result += printPictureTransition(entry, depth + 1);
+  return `${result}${indent}</picture>\n`;
+}
+
+function printAudioPresent(value: NleAudioItem, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
+  const pan = value.pan !== undefined && value.pan !== 0 ? value.pan : undefined;
+  let result = `${indent}<present${a("id", value.id)}${a("name", value.name)}${a("source", value.source)}`
+    + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
+    + `${a("gain", gain)}${a("pan", pan)}>\n`;
+  if (value.source === "media") result += `${indent}  <media${a("path", value.asset.path)} />\n`;
+  else result += `${indent}  <composition${a("ref", value.composition)} />\n`;
+  result += timeMapping(value.sourceTime, depth + 1, "source-time", undefined,
+    value.source === "composition" ? value.sourceWindow : undefined);
+  result += printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
+  for (const proc of value.processes ?? []) result += printAudioProcess(proc, depth + 1);
+  return `${result}${indent}</present>\n`;
+}
+
+function printAudioTrack(value: NleAudioTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const audioBus = value.audioBus !== undefined && value.audioBus !== defaultNleAudioBusId ? value.audioBus : undefined;
+  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
+  const pan = value.pan !== undefined && value.pan !== 0 ? value.pan : undefined;
+  let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}`
+    + `${a("bus", audioBus)}${a("gain", gain)}${a("pan", pan)}>\n`;
+  result += printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
+  for (const send of value.sends ?? []) result += printAudioSend(send, depth + 1);
+  for (const proc of value.processes ?? []) result += printAudioProcess(proc, depth + 1);
+  for (const item of value.items) result += printAudioPresent(item, depth + 1);
+  return `${result}${indent}</track>\n`;
+}
+
+function printAudioBus(value: NleAudioBus, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const output = value.output !== undefined && value.output !== defaultNleAudioBusId ? value.output : undefined;
+  const gain = value.gain !== undefined && value.gain !== 1 ? value.gain : undefined;
+  const pan = value.pan !== undefined && value.pan !== 0 ? value.pan : undefined;
+  const animated = printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);
+  const sends = value.sends ?? [];
+  const processes = value.processes ?? [];
+  if (animated.length === 0 && sends.length === 0 && processes.length === 0) {
+    return `${indent}<bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("pan", pan)}${a("to", output)} />\n`;
+  }
+  let result = `${indent}<bus${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("gain", gain)}${a("pan", pan)}${a("to", output)}>\n`;
+  result += animated;
+  for (const send of sends) result += printAudioSend(send, depth + 1);
+  for (const process of processes) result += printAudioBusProcess(process, depth + 1);
+  return `${result}${indent}</bus>\n`;
+}
+
+function printAudioCrossfade(value: NleAudioCrossfade, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const enabled = value.enabled === false ? false : undefined;
+  const curve = value.curve !== undefined && value.curve !== "equal-power" ? value.curve : undefined;
+  return `${indent}<crossfade${a("id", value.id)}${a("outgoing", value.outgoing)}${a("incoming", value.incoming)}`
+    + `${a("duration", exact(value.duration))}${a("curve", curve)}${a("enabled", enabled)} />\n`;
+}
+
+function printAudioDomain(value: NleAudioComposition, depth: number): string {
+  if (value.tracks.length === 0 && value.buses.length === 0 && value.crossfades.length === 0) return "";
+  const indent = "  ".repeat(depth);
+  let result = `${indent}<audio>\n`;
+  for (const valueTrack of value.tracks) result += printAudioTrack(valueTrack, depth + 1);
+  for (const bus of value.buses) result += printAudioBus(bus, depth + 1);
+  for (const crossfade of value.crossfades) result += printAudioCrossfade(crossfade, depth + 1);
+  return `${result}${indent}</audio>\n`;
+}
+
 function composition(value: NleComposition, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<composition${a("id", value.id)}${a("name", value.name)}`
-    + `${a("width", value.canvas.width)}${a("height", value.canvas.height)}>\n`;
-  for (const valueTrack of value.tracks) result += track(valueTrack, depth + 1);
-  for (const bus of value.audioBuses ?? []) result += audioBus(bus, depth + 1);
-  for (const entry of value.transitions) result += transition(entry, depth + 1);
-  for (const matte of value.mattes) {
-    const mode = matte.mode !== undefined && matte.mode !== "alpha" ? matte.mode : undefined;
-    const invert = matte.invert === true ? true : undefined;
-    const enabled = matte.enabled === false ? false : undefined;
-    result += `${indent}  <matte${a("id", matte.id)}${a("content", matte.content)}${a("matte", matte.matte)}${a("mode", mode)}${a("invert", invert)}${a("enabled", enabled)} />\n`;
-  }
+  let result = `${indent}<composition${a("id", value.id)}${a("name", value.name)}>\n`;
+  result += printPictureDomain(value.picture, depth + 1);
+  result += printAudioDomain(value.audio, depth + 1);
   for (const group of value.groups) {
     result += `${indent}  <group${a("id", group.id)}>\n`;
     for (const item of group.items) result += `${indent}    <member${a("item", item)} />\n`;

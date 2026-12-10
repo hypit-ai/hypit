@@ -43,7 +43,7 @@ import { Topbar } from "./Topbar.js";
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
   readonly onNavigate: (route: string) => void;
-  readonly onRefresh: () => void;
+  readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 };
 

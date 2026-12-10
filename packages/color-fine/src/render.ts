@@ -1,6 +1,6 @@
 import { htmlRgbCurveSamples, type HtmlPictureAnimatedTrack, type HtmlRgbCurveName } from "@hypit/picture-program";
 import { compileNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
-import type { NlePictureProcessEffect } from "@hypit/nle/delivery";
+import type { NlePictureProcessEffect, NleProcessRenderContext } from "@hypit/nle/delivery";
 import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
@@ -59,7 +59,7 @@ const selectiveRows = {
   saturationToLightness: "saturationLightness",
 } as const;
 
-function closeTransfer(grade: ColorFineParameters): RgbTransfer {
+function closeTransfer(grade: ColorFineParameters, lutPath?: string): RgbTransfer {
   const {
     exposure = 0, contrast = 0, highlights = 0, shadows = 0, whites = 0, blacks = 0,
     temperature = 0, tint = 0, saturation = 0, vibrance = 0,
@@ -127,7 +127,7 @@ function closeTransfer(grade: ColorFineParameters): RgbTransfer {
       curves: rows, ...(vibrance === 0 ? {} : { vibrance }),
       ...(ranges.length === 0 ? {} : { ranges }),
     } }),
-    ...(grade.lut === undefined ? {} : { lut: grade.lut }),
+    ...(lutPath === undefined ? {} : { lut: { path: lutPath, amount: grade.lut?.amount ?? 1 } }),
     ...(sharpen || clarity || vignette || grain ? { detail: {
       sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }),
     } } : {}),
@@ -138,10 +138,16 @@ export function renderColorFine(
   parameters: unknown,
   duration: ExactTemporalValue,
   animations?: NleAnimationMap,
+  resources?: NleProcessRenderContext["resources"],
 ): RgbTransferEffect {
   assertColorFineParameters(parameters);
-  assertColorFineAnimations(animations, parameters);
-  const rgbTransfer = closeTransfer(parameters);
+  const lutAsset = resources?.assets?.lut;
+  if (lutAsset !== undefined && lutAsset.kind !== "lut") {
+    throw new Error(`Color Fine asset-input "lut" (${lutAsset.reference.path}) requires a .cube LUT asset, got ${lutAsset.kind}.`);
+  }
+  const lutPath = lutAsset?.reference.path;
+  assertColorFineAnimations(animations, lutPath !== undefined);
+  const rgbTransfer = closeTransfer(parameters, lutPath);
   const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
   for (const [key, track] of Object.entries(animations ?? {})) {
     if (track !== undefined) animatedParams[key] = compileNleAnimatedTrack(track, duration);
@@ -157,7 +163,7 @@ export function renderColorFine(
         exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0, temperature: parameters.temperature ?? 0,
         tint: parameters.tint ?? 0, saturation: parameters.saturation ?? 0, sharpen: parameters.sharpen ?? 0,
         clarity: parameters.clarity ?? 0, vignette: parameters.vignette ?? 0, grain: parameters.grain ?? 0,
-        "lut.amount": parameters.lut?.amount ?? 0,
+        "lut.amount": lutPath === undefined ? 0 : (parameters.lut?.amount ?? 1),
       },
       animated: {
         linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),

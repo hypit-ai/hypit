@@ -40,7 +40,7 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
     for (const name of index.assetPaths()) {
       if (await matches(resolve(root, name))) {
         for (const user of index.assetUsers(name)) {
-          const label = user.kind === "item" ? user.item.id : user.kind === "track" ? user.track.id : user.kind === "audio-bus" ? user.bus.id : user.transition.id;
+          const label = user.kind === "item" ? user.item.id : user.kind === "audio-track" ? user.track.id : user.kind === "audio-bus" ? user.bus.id : user.transition.id;
           uses.add(`${path} · ${label}`);
         }
       }

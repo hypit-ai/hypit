@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
-import { useEffect, useRef, useState } from "react";
-import { ExternalLink, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   beginAccountLogin,
   cancelAccountLogin,
@@ -13,11 +13,18 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
+import type { DiscoverTab } from "./discover-bridge.js";
 import { HypitBrandMark } from "./brand.js";
 import { COMMUNITY_LINKS } from "./shared/community.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
+
+export type TopbarHomeProps = {
+  readonly tabs: readonly DiscoverTab[];
+  readonly activeTab: string | null;
+  readonly onSelectTab: (tab: string | null) => void;
+};
 
 export type TopbarWorkspaceProps = {
   readonly projectId: string;
@@ -28,16 +35,103 @@ export type TopbarWorkspaceProps = {
 };
 
 export type TopbarProps = {
-  readonly surface: "home" | "workspace" | "settings";
+  readonly surface: "home" | "projects" | "workspace" | "settings";
   readonly variant?: "floating" | "solid";
   readonly themeSetting: ApplicationTheme;
   readonly capabilities: ApplicationCapabilities;
   readonly account: ApplicationAccountProjection;
   readonly onNavigate: (route: string) => void;
-  readonly onRefresh?: () => void;
+  readonly onRefresh?: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly home?: TopbarHomeProps;
   readonly workspace?: TopbarWorkspaceProps;
+  /** Notified whenever a Topbar popover/menu opens or closes (used to let clicks over iframes dismiss overlays). */
+  readonly onOverlayOpenChange?: (open: boolean) => void;
+  /** Optional override when clicking the brand logo (e.g. retrying Discover after connectivity returns). */
+  readonly onHomeClick?: () => void;
 };
+
+function HomeFormatNav({
+  tabs,
+  activeTab,
+  onSelectTab,
+}: {
+  readonly tabs: readonly DiscoverTab[];
+  readonly activeTab: string | null;
+  readonly onSelectTab: (tab: string | null) => void;
+}) {
+  const { t } = useI18n();
+  const scrollRef = useRef<HTMLElement>(null);
+  const [navScroll, setNavScroll] = useState({ left: false, right: false });
+
+  const syncNavScroll = useCallback(() => {
+    const row = scrollRef.current;
+    if (!row) return;
+    const left = row.scrollLeft > 4;
+    const right = row.scrollLeft + row.clientWidth < row.scrollWidth - 4;
+    setNavScroll((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+  }, []);
+
+  useEffect(() => {
+    const row = scrollRef.current;
+    if (!row) return;
+    syncNavScroll();
+    row.addEventListener("scroll", syncNavScroll, { passive: true });
+    const observer = new ResizeObserver(syncNavScroll);
+    observer.observe(row);
+    void document.fonts?.ready.then(() => syncNavScroll());
+    return () => {
+      row.removeEventListener("scroll", syncNavScroll);
+      observer.disconnect();
+    };
+  }, [syncNavScroll, tabs]);
+
+  const scrollNav = (direction: -1 | 1) => {
+    const row = scrollRef.current;
+    if (!row) return;
+    row.scrollBy({ left: direction * Math.round(row.clientWidth * 0.8), behavior: "smooth" });
+  };
+
+  return (
+    <div className={`home-nav${navScroll.left ? " is-left" : ""}${navScroll.right ? " is-right" : ""}`}>
+      {navScroll.left && (
+        <button
+          type="button"
+          className="home-nav-arrow home-nav-arrow--left"
+          aria-label={t("nav.scrollLeft")}
+          title={t("nav.scrollLeft")}
+          onClick={() => scrollNav(-1)}
+        >
+          <ChevronsLeft size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+      <nav className="home-nav-scroll" ref={scrollRef} aria-label={t("nav.discoverTabsAria")}>
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className="home-nav-item"
+            aria-current={activeTab === tab.id ? "page" : undefined}
+            onClick={() => onSelectTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+      {navScroll.right && (
+        <button
+          type="button"
+          className="home-nav-arrow home-nav-arrow--right"
+          aria-label={t("nav.scrollRight")}
+          title={t("nav.scrollRight")}
+          onClick={() => scrollNav(1)}
+        >
+          <ChevronsRight size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
+}
 
 function accountSummary(
   account: ApplicationAccountProjection,
@@ -73,6 +167,13 @@ export function Topbar(props: TopbarProps) {
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [languageOpen, setLanguageOpen] = useState(false);
+  const onOverlayOpenChange = props.onOverlayOpenChange;
+
+  useEffect(() => {
+    onOverlayOpenChange?.(accountOpen || languageOpen);
+    return () => onOverlayOpenChange?.(false);
+  }, [accountOpen, languageOpen, onOverlayOpenChange]);
   const [prefersDark, setPrefersDark] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -233,11 +334,25 @@ export function Topbar(props: TopbarProps) {
             onClick={(event) => {
               if (!shouldInterceptLinkClick(event)) return;
               event.preventDefault();
-              props.onNavigate("/new-tab");
+              if (props.onHomeClick) {
+                props.onHomeClick();
+              } else if (props.surface === "home" && props.home) {
+                props.home.onSelectTab(null);
+              } else {
+                props.onNavigate("/new-tab");
+              }
             }}
           >
             <HypitBrandMark />
           </a>
+
+          {props.surface === "home" && props.home && props.home.tabs.length > 0 && (
+            <HomeFormatNav
+              tabs={props.home.tabs}
+              activeTab={props.home.activeTab}
+              onSelectTab={props.home.onSelectTab}
+            />
+          )}
 
           {props.surface === "workspace" && workspace && (
             renaming ? (
@@ -273,6 +388,10 @@ export function Topbar(props: TopbarProps) {
                 <span className="studio-project-title-text">{workspace.projectName}</span>
               </button>
             )
+          )}
+
+          {props.surface === "projects" && (
+            <span className="studio-topbar-crumb">{t("nav.projects")}</span>
           )}
 
           {props.surface === "settings" && (
@@ -321,7 +440,7 @@ export function Topbar(props: TopbarProps) {
               </a>
             ))}
 
-            <LanguageMenu variant="icon" />
+            <LanguageMenu variant="icon" onOpenChange={setLanguageOpen} />
 
             <button
               type="button"
@@ -336,7 +455,23 @@ export function Topbar(props: TopbarProps) {
 
           <span className="studio-topbar-divider" aria-hidden="true" />
 
-          <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
+          <div className="studio-topbar-personal">
+            <a
+              href="/projects"
+              className={`studio-chrome-btn${props.surface === "projects" ? " is-active" : ""}`}
+              aria-label={t("nav.projects")}
+              aria-current={props.surface === "projects" ? "page" : undefined}
+              title={t("nav.projects")}
+              onClick={(event) => {
+                if (!shouldInterceptLinkClick(event)) return;
+                event.preventDefault();
+                props.onNavigate("/projects");
+              }}
+            >
+              <FolderKanban size={16} strokeWidth={1.75} aria-hidden="true" />
+            </a>
+
+            <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
             {props.surface === "workspace" ? (
               <Popover.Trigger
                 className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
@@ -471,6 +606,7 @@ export function Topbar(props: TopbarProps) {
               </Popover.Positioner>
             </Popover.Portal>
           </Popover.Root>
+          </div>
         </div>
       </header>
 

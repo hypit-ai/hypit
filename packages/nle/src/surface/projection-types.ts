@@ -2,7 +2,7 @@ import type { ExactTemporalValue, TemporalRate } from "@hypit/temporal/algebra";
 import type { NlePictureExtent, NlePictureRect } from "../picture.js";
 import type { NleSpatialEdit } from "../spatial-authoring.js";
 import type { NleParameterSourceEdit } from "../managed-parameters.js";
-import type { NleAudioBus, NleCanvas, NleEditGroup, NleParameterGroup, NlePictureCrop, NlePictureLayout, NlePresentItem, NleTrack } from "../types.js";
+import type { NleAudioBus, NleAudioCrossfadeCurve, NleCanvas, NleEditGroup, NleParameterGroup, NlePictureCrop, NlePictureLayout, NlePictureTrackRole, NlePresentItem } from "../types.js";
 
 /** Invocation-local package or Host description for one exact Item. */
 export type NleTimelineItemObservation = {
@@ -28,7 +28,6 @@ export type NleTimelineAffordancePolicy = Omit<NleTimelineItemCapabilities, "ite
 export type NleTimelineItemAffordances = NleTimelineAffordancePolicy & {
   readonly select: true;
   readonly setEnabled: boolean;
-  readonly bindMatte: boolean;
 };
 
 export type NleTimelineSceneItem = {
@@ -54,8 +53,8 @@ export type NleTimelineSceneItem = {
 export type NleTimelineSceneTrack = {
   readonly id: string;
   readonly name?: string;
-  readonly kind: NleTrack["kind"];
-  readonly role: NleTrack["role"];
+  readonly kind: "picture" | "audio";
+  readonly role: NlePictureTrackRole | "audio";
   readonly enabled: boolean;
   readonly audioBus?: string;
   readonly audioGain?: number;
@@ -67,6 +66,18 @@ export type NleTimelineSceneTrack = {
   readonly items: readonly NleTimelineSceneItem[];
 };
 
+export type NleTimelineSceneCrossfade = {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly outgoing: string;
+  readonly incoming: string;
+  readonly curve: NleAudioCrossfadeCurve;
+  readonly cutFrame: number;
+  readonly durationFrames: number;
+  readonly startFrame: number;
+  readonly endFrame: number;
+};
+
 /** Rebuildable finite read model for the active Composition Timeline. */
 export type NleTimelineScene = {
   readonly composition: string;
@@ -75,7 +86,6 @@ export type NleTimelineScene = {
   readonly audioBuses: readonly NleAudioBus[];
   readonly transitions: readonly {
     readonly id: string;
-    readonly medium: "picture" | "audio";
     readonly enabled: boolean;
     readonly outgoing: string;
     readonly incoming: string;
@@ -86,13 +96,18 @@ export type NleTimelineScene = {
     readonly endFrame: number;
   }[];
   readonly transitionCuts: readonly {
-    readonly medium: "picture" | "audio";
     readonly frame: number;
     readonly track: string;
     readonly outgoing: string;
     readonly incoming: string;
   }[];
-  readonly mattes: readonly { readonly id: string; readonly content: string; readonly matte: string }[];
+  readonly crossfades: readonly NleTimelineSceneCrossfade[];
+  readonly crossfadeCuts: readonly {
+    readonly frame: number;
+    readonly track: string;
+    readonly outgoing: string;
+    readonly incoming: string;
+  }[];
   readonly tracks: readonly NleTimelineSceneTrack[];
   /** Exclusive playback end on the edit grid. The last readable frame is one frame before it. */
   readonly programmeEndFrame: number;
@@ -254,6 +269,8 @@ export type NleInspectorField = {
   readonly parameterSource?: NleInspectorParameterSource;
   /** A declared Component Media input; its binding is edited through the Media input operation. */
   readonly mediaSlot?: string;
+  /** A declared `<asset-input>` slot on the Component, Process, Adjust, or Transition; edited directly on `assets[slot]`. */
+  readonly assetSlot?: string;
   /** Asset kinds accepted by an `asset-input` control (resolved from ProjectAssetService). */
   readonly assetKinds?: readonly NleInspectorAssetKind[];
   readonly editable?: true;
@@ -432,7 +449,6 @@ export type NleInspectorScene = {
 
 export type NleTransitionInspectorScene = {
   readonly id: string;
-  readonly medium: "picture" | "audio";
   readonly enabled: boolean;
   readonly title: string;
   readonly track: string;

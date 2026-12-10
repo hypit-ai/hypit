@@ -17,15 +17,20 @@ import {
   nleItemEnd,
   nleLinearTimeMapping,
   type NleAssetReference,
+  type NleAudioItem,
+  type NleAudioItemProcess,
+  type NleMediaAudioItem,
   type NleCommand,
   type NleComposition,
-  type NleItem,
+  type NleEffectMask,
+  type NleMediaPictureItem,
   type NleMediaInterpretation,
   type NleMediaReference,
   type NlePictureBlendMode,
   type NlePictureCrop,
+  type NlePictureItem,
   type NlePictureLayout,
-  type NleProcess,
+  type NlePictureProcess,
   type NleProcessControlTime,
   type NleProject,
 } from "../index.js";
@@ -166,7 +171,7 @@ export function planTimelineRateStretch(
     const item = entry.item;
     const piece = nleRetimeWindow(item)!;
     const sign: 1 | -1 = piece.rate.numerator < 0 ? -1 : 1;
-    if (entry.track.kind === "audio" && sign < 0) {
+    if (entry.medium === "audio" && sign < 0) {
       throw new Error(`NLE Audio Item ${item.id} rate-stretch requires a positive speed rate.`);
     }
     const sourceSpan = scaleExactTemporalValue(item.duration, {
@@ -177,10 +182,15 @@ export function planTimelineRateStretch(
     if (item.id === anchorItem.id) primaryRate = rate;
     const nextTime = nleLinearTimeMapping(newDuration, piece.sourceAtStart, rate);
     if (input.edge === "start" && compareExactTemporalValues(newStart, item.start) !== 0) {
-      const updated = item.kind === "present" && (item.source === "media" || item.source === "composition")
-        ? { ...structuredClone(item), start: structuredClone(newStart), duration: structuredClone(newDuration), sourceTime: nextTime }
-        : { ...structuredClone(item), start: structuredClone(newStart), duration: structuredClone(newDuration) };
-      commands.push({ kind: "item.replace", item: updated });
+      if (entry.medium === "picture") {
+        const updated = entry.item.kind === "present" && (entry.item.source === "media" || entry.item.source === "composition")
+          ? { ...structuredClone(entry.item), start: structuredClone(newStart), duration: structuredClone(newDuration), sourceTime: nextTime }
+          : { ...structuredClone(entry.item), start: structuredClone(newStart), duration: structuredClone(newDuration) };
+        commands.push({ kind: "picture-item.replace", item: updated });
+      } else {
+        const updated: NleAudioItem = { ...structuredClone(entry.item), start: structuredClone(newStart), duration: structuredClone(newDuration), sourceTime: nextTime };
+        commands.push({ kind: "audio-item.replace", item: updated });
+      }
     } else {
       commands.push({ kind: "item.retime", id: item.id, duration: newDuration, time: nextTime });
     }
@@ -269,24 +279,14 @@ export function planTimelineSlide(
   return { commands, count: movingIds.length + trims.length };
 }
 
-function buildReplacedMediaItem(
-  item: NleItem,
-  medium: "picture" | "audio",
+function buildReplacedMediaTiming(
+  item: NlePictureItem | NleAudioItem,
   asset: NleMediaReference,
   interpretation: NleMediaInterpretation,
   fit: "trim" | "stretch" | "error",
   sourceStartMode: "zero" | "preserve",
-): NleItem {
-  if (item.kind !== "present" || (item.source !== "media" && item.source !== "media-frame")) {
-    throw new Error(`NLE Item ${item.id} is not a Media Present and cannot replace media.`);
-  }
-  if (medium === "picture" && interpretation.picture === undefined) {
-    throw new Error(`Replacement Media ${asset.path} has no Picture stream for Picture Item ${item.id}.`);
-  }
-  if (medium === "audio" && interpretation.audio === undefined) {
-    throw new Error(`Replacement Media ${asset.path} has no Audio stream for Audio Item ${item.id}.`);
-  }
-  const existingPiece = item.source === "media" ? nleRetimeWindow(item) : undefined;
+) {
+  const existingPiece = item.kind === "present" && item.source === "media" ? nleRetimeWindow(item) : undefined;
   let duration = structuredClone(item.duration);
   let sourceTime = nleLinearTimeMapping(duration, exactTemporalZero(), { numerator: 0, denominator: 1 });
 
@@ -311,27 +311,66 @@ function buildReplacedMediaItem(
       sourceTime = nleLinearTimeMapping(duration, startOffset, rate);
     }
   }
+  return { duration, sourceTime };
+}
 
-  const base = {
+function buildReplacedPictureMedia(
+  item: NlePictureItem,
+  asset: NleMediaReference,
+  interpretation: NleMediaInterpretation,
+  fit: "trim" | "stretch" | "error",
+  sourceStartMode: "zero" | "preserve",
+): NleMediaPictureItem {
+  if (item.kind !== "present" || (item.source !== "media" && item.source !== "media-frame")) {
+    throw new Error(`NLE Item ${item.id} is not a Media Present and cannot replace media.`);
+  }
+  if (interpretation.picture === undefined) {
+    throw new Error(`Replacement Media ${asset.path} has no Picture stream for Picture Item ${item.id}.`);
+  }
+  const { duration, sourceTime } = buildReplacedMediaTiming(item, asset, interpretation, fit, sourceStartMode);
+  return {
     id: item.id,
-    kind: "present" as const,
-    source: "media" as const,
+    kind: "present",
+    source: "media",
     asset: structuredClone(asset),
     start: structuredClone(item.start),
     duration,
     sourceTime,
     enabled: item.enabled,
     ...(item.name === undefined ? {} : { name: item.name }),
+    ...(item.reconstruction === undefined ? {} : { reconstruction: structuredClone(item.reconstruction) }),
+    picture: structuredClone(item.picture),
   };
-  if (medium === "picture") {
-    return {
-      ...base,
-      picture: structuredClone(item.picture!),
-    };
+}
+
+function buildReplacedAudioMedia(
+  item: NleAudioItem,
+  asset: NleMediaReference,
+  interpretation: NleMediaInterpretation,
+  fit: "trim" | "stretch" | "error",
+  sourceStartMode: "zero" | "preserve",
+): NleMediaAudioItem {
+  if (item.source !== "media") {
+    throw new Error(`NLE Item ${item.id} is not a Media Present and cannot replace media.`);
   }
+  if (interpretation.audio === undefined) {
+    throw new Error(`Replacement Media ${asset.path} has no Audio stream for Audio Item ${item.id}.`);
+  }
+  const { duration, sourceTime } = buildReplacedMediaTiming(item, asset, interpretation, fit, sourceStartMode);
   return {
-    ...base,
-    audio: structuredClone(item.audio!),
+    id: item.id,
+    kind: "present",
+    source: "media",
+    asset: structuredClone(asset),
+    start: structuredClone(item.start),
+    duration,
+    sourceTime,
+    enabled: item.enabled,
+    ...(item.name === undefined ? {} : { name: item.name }),
+    ...(item.gain === undefined ? {} : { gain: item.gain }),
+    ...(item.pan === undefined ? {} : { pan: item.pan }),
+    ...(item.animations === undefined ? {} : { animations: structuredClone(item.animations) }),
+    ...(item.processes === undefined ? {} : { processes: structuredClone(item.processes) }),
   };
 }
 
@@ -355,34 +394,43 @@ export function planMediaReplace(
   if (lockedTracks.has(located.track.id)) {
     throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
   }
-  const item = located.item;
-  if (item.kind !== "present" || (item.source !== "media" && item.source !== "media-frame")) {
-    throw new Error(`NLE Item ${item.id} must be a Media Present for media.replace.`);
+  if (located.item.kind !== "present" || (located.item.source !== "media" && located.item.source !== "media-frame")) {
+    throw new Error(`NLE Item ${located.item.id} must be a Media Present for media.replace.`);
   }
   const fit = input.fit ?? "trim";
   const sourceStart = input.sourceStart ?? "zero";
-  const oldAssetPath = item.asset.path;
+  const oldAssetPath = located.item.asset.path;
   const commands: NleCommand[] = [];
   const replaced: string[] = [];
 
-  const primary = buildReplacedMediaItem(item, located.track.kind, input.asset, input.interpretation, fit, sourceStart);
-  commands.push({ kind: "item.replace", item: primary });
-  replaced.push(primary.id);
+  if (located.medium === "picture") {
+    const primary = buildReplacedPictureMedia(located.item, input.asset, input.interpretation, fit, sourceStart);
+    commands.push({ kind: "picture-item.replace", item: primary });
+    replaced.push(primary.id);
+  } else {
+    const primary = buildReplacedAudioMedia(located.item, input.asset, input.interpretation, fit, sourceStart);
+    commands.push({ kind: "audio-item.replace", item: primary });
+    replaced.push(primary.id);
+  }
 
   if (input.includeGroup !== false) {
-    for (const mateId of groupMates(composition, item.id)) {
-      if (mateId === item.id) continue;
+    for (const mateId of groupMates(composition, located.item.id)) {
+      if (mateId === located.item.id) continue;
       const mate = index.item(mateId);
       if (mate === undefined || lockedTracks.has(mate.track.id)) continue;
       if (mate.item.kind !== "present" || (mate.item.source !== "media" && mate.item.source !== "media-frame")) continue;
       if (mate.item.asset.path !== oldAssetPath) continue;
-      const mateHasStream = mate.track.kind === "picture"
-        ? input.interpretation.picture !== undefined
-        : input.interpretation.audio !== undefined;
-      if (!mateHasStream) continue;
-      const nextMate = buildReplacedMediaItem(mate.item, mate.track.kind, input.asset, input.interpretation, fit, sourceStart);
-      commands.push({ kind: "item.replace", item: nextMate });
-      replaced.push(nextMate.id);
+      if (mate.medium === "picture") {
+        if (input.interpretation.picture === undefined) continue;
+        const nextMate = buildReplacedPictureMedia(mate.item, input.asset, input.interpretation, fit, sourceStart);
+        commands.push({ kind: "picture-item.replace", item: nextMate });
+        replaced.push(nextMate.id);
+      } else {
+        if (input.interpretation.audio === undefined) continue;
+        const nextMate = buildReplacedAudioMedia(mate.item, input.asset, input.interpretation, fit, sourceStart);
+        commands.push({ kind: "audio-item.replace", item: nextMate });
+        replaced.push(nextMate.id);
+      }
     }
   }
   return { commands, replaced };
@@ -400,10 +448,10 @@ function adaptProcessControlTime(
   };
 }
 
-function cloneProcessesForTarget(
-  processes: readonly NleProcess[] | undefined,
+function cloneProcessesForTarget<P extends NlePictureProcess | NleAudioItemProcess>(
+  processes: readonly P[] | undefined,
   targetDuration: ExactTemporalValue,
-): NleProcess[] {
+): P[] {
   return (processes ?? []).map(process => {
     const adapted = adaptProcessControlTime(process.controlTime, targetDuration);
     const { activeRange: _dropRange, controlTime: _dropTime, ...rest } = structuredClone(process);
@@ -411,7 +459,7 @@ function cloneProcessesForTarget(
       ...rest,
       id: `process-${randomUUID()}`,
       ...(adapted === undefined ? {} : { controlTime: adapted }),
-    };
+    } as P;
   });
 }
 
@@ -435,12 +483,13 @@ export function planAttributesPaste(
   if (targetIds.length === 0) throw new Error("attributes.paste requires at least one target Item distinct from source.");
   const fields = new Set<NleStudioAttributeField>(input.fields);
   const mode = input.processMode ?? "replace";
-  const sourceItem = sourceLoc.item;
-  const sourcePiece = fields.has("retime") ? nleRetimeWindow(sourceItem) : undefined;
+  const sourcePiece = fields.has("retime") ? nleRetimeWindow(sourceLoc.item) : undefined;
   if (fields.has("retime") && sourcePiece === undefined) {
     throw new Error(`Source NLE Item ${input.source} has no uniform affine retime rate to paste.`);
   }
   const commands: NleCommand[] = [];
+  const wantsPicture = fields.has("layout") || fields.has("crop") || fields.has("opacity")
+    || fields.has("blendMode") || fields.has("pictureProcesses");
   for (const targetId of targetIds) {
     const targetLoc = index.item(targetId);
     if (targetLoc === undefined) {
@@ -449,62 +498,85 @@ export function planAttributesPaste(
     if (lockedTracks.has(targetLoc.track.id)) {
       throw new Error(`Target Track ${targetLoc.track.name ?? targetLoc.track.id} is locked.`);
     }
-    const clone = structuredClone(targetLoc.item);
-    const wantsPicture = fields.has("layout") || fields.has("crop") || fields.has("opacity")
-      || fields.has("blendMode") || fields.has("pictureProcesses");
-    if (wantsPicture) {
-      if (sourceItem.kind !== "present" || sourceItem.picture === undefined) {
-        throw new Error(`Source NLE Item ${input.source} has no Picture attributes to paste.`);
-      }
-      if (clone.kind !== "present" || clone.picture === undefined) {
-        throw new Error(`Target NLE Item ${targetId} is not a Picture Present.`);
-      }
-      const nextPic = { ...clone.picture };
-      if (fields.has("layout")) nextPic.layout = structuredClone(sourceItem.picture.layout);
-      if (fields.has("crop")) {
-        if ("crop" in sourceItem.picture && sourceItem.picture.crop !== undefined) {
-          (nextPic as { crop?: NlePictureCrop }).crop = structuredClone(sourceItem.picture.crop);
-        } else {
-          delete (nextPic as { crop?: NlePictureCrop }).crop;
-        }
-      }
-      if (fields.has("opacity")) {
-        if (sourceItem.picture.opacity !== undefined) nextPic.opacity = sourceItem.picture.opacity;
-        else delete (nextPic as { opacity?: number }).opacity;
-      }
-      if (fields.has("blendMode")) {
-        if (sourceItem.picture.blendMode !== undefined) nextPic.blendMode = sourceItem.picture.blendMode;
-        else delete (nextPic as { blendMode?: NlePictureBlendMode }).blendMode;
-      }
-      if (fields.has("pictureProcesses")) {
-        const copied = cloneProcessesForTarget(sourceItem.picture.processes, clone.duration);
-        const combined = mode === "append" ? [...(nextPic.processes ?? []), ...copied] : copied;
-        if (combined.length > 0) nextPic.processes = combined;
-        else delete (nextPic as { processes?: readonly NleProcess[] }).processes;
-      }
-      (clone as { picture: typeof nextPic }).picture = nextPic;
-    }
-    if (fields.has("audioProcesses")) {
-      if (sourceItem.kind !== "present" || sourceItem.audio === undefined) {
-        throw new Error(`Source NLE Item ${input.source} has no Audio processes to paste.`);
-      }
-      if (clone.kind !== "present" || clone.audio === undefined) {
+    if (targetLoc.medium === "picture") {
+      if (fields.has("audioProcesses")) {
         throw new Error(`Target NLE Item ${targetId} is not an Audio Present.`);
       }
-      const copied = cloneProcessesForTarget(sourceItem.audio.processes, clone.duration);
-      const combined = mode === "append" ? [...(clone.audio.processes ?? []), ...copied] : copied;
-      const nextAudio = { ...clone.audio };
-      if (combined.length > 0) (nextAudio as { processes?: readonly NleProcess[] }).processes = combined;
-      else delete (nextAudio as { processes?: readonly NleProcess[] }).processes;
-      (clone as { audio: typeof nextAudio }).audio = nextAudio;
+      const clone = structuredClone(targetLoc.item);
+      if (wantsPicture) {
+        if (sourceLoc.medium !== "picture" || sourceLoc.item.kind !== "present") {
+          throw new Error(`Source NLE Item ${input.source} has no Picture attributes to paste.`);
+        }
+        if (clone.kind !== "present") {
+          throw new Error(`Target NLE Item ${targetId} is not a Picture Present.`);
+        }
+        const nextPic = { ...clone.picture };
+        if (fields.has("layout")) nextPic.layout = structuredClone(sourceLoc.item.picture.layout);
+        if (fields.has("crop")) {
+          if (sourceLoc.item.picture.crop !== undefined) {
+            (nextPic as { crop?: NlePictureCrop }).crop = structuredClone(sourceLoc.item.picture.crop);
+          } else {
+            delete (nextPic as { crop?: NlePictureCrop }).crop;
+          }
+        }
+        if (fields.has("opacity")) {
+          if (sourceLoc.item.picture.opacity !== undefined) nextPic.opacity = sourceLoc.item.picture.opacity;
+          else delete (nextPic as { opacity?: number }).opacity;
+        }
+        if (fields.has("blendMode")) {
+          if (sourceLoc.item.picture.blendMode !== undefined) nextPic.blendMode = sourceLoc.item.picture.blendMode;
+          else delete (nextPic as { blendMode?: NlePictureBlendMode }).blendMode;
+        }
+        if (fields.has("pictureProcesses")) {
+          const copied = cloneProcessesForTarget(sourceLoc.item.picture.processes, clone.duration);
+          const combined = mode === "append" ? [...(nextPic.processes ?? []), ...copied] : copied;
+          if (combined.length > 0) nextPic.processes = combined;
+          else delete (nextPic as { processes?: readonly NlePictureProcess[] }).processes;
+        }
+        (clone as { picture: typeof nextPic }).picture = nextPic;
+      }
+      let finalItem: NlePictureItem = clone;
+      if (fields.has("retime") && sourcePiece !== undefined) {
+        const targetPiece = nleRetimeWindow(clone);
+        if (clone.kind !== "present" || targetPiece === undefined) {
+          throw new Error(`Target NLE Item ${targetId} requires an affine source window to paste retime.`);
+        }
+        const sourceSpan = scaleExactTemporalValue(clone.duration, {
+          numerator: Math.abs(targetPiece.rate.numerator),
+          denominator: targetPiece.rate.denominator,
+        });
+        const newDuration = scaleExactTemporalValue(sourceSpan, {
+          numerator: sourcePiece.rate.denominator,
+          denominator: Math.abs(sourcePiece.rate.numerator),
+        });
+        finalItem = clone.source === "media" || clone.source === "composition"
+          ? { ...clone, duration: newDuration, sourceTime: nleLinearTimeMapping(newDuration, targetPiece.sourceAtStart, sourcePiece.rate) }
+          : { ...clone, duration: newDuration };
+      }
+      commands.push({ kind: "picture-item.replace", item: finalItem });
+      continue;
     }
-    let finalItem: NleItem = clone;
+
+    if (wantsPicture) {
+      throw new Error(`Target NLE Item ${targetId} is not a Picture Present.`);
+    }
+    const clone = structuredClone(targetLoc.item);
+    if (fields.has("audioProcesses")) {
+      if (sourceLoc.medium !== "audio") {
+        throw new Error(`Source NLE Item ${input.source} has no Audio processes to paste.`);
+      }
+      const copied = cloneProcessesForTarget(sourceLoc.item.processes, clone.duration);
+      const combined = mode === "append" ? [...(clone.processes ?? []), ...copied] : copied;
+      if (combined.length > 0) (clone as { processes?: readonly NleAudioItemProcess[] }).processes = combined;
+      else delete (clone as { processes?: readonly NleAudioItemProcess[] }).processes;
+    }
+    let finalItem: NleAudioItem = clone;
     if (fields.has("retime") && sourcePiece !== undefined) {
       const targetPiece = nleRetimeWindow(clone);
-      if (clone.kind !== "present" || targetPiece === undefined) {
+      if (targetPiece === undefined) {
         throw new Error(`Target NLE Item ${targetId} requires an affine source window to paste retime.`);
       }
-      if (targetLoc.track.kind === "audio" && sourcePiece.rate.numerator <= 0) {
+      if (sourcePiece.rate.numerator <= 0) {
         throw new Error(`Cannot paste negative retime rate onto Audio Item ${targetId}.`);
       }
       const sourceSpan = scaleExactTemporalValue(clone.duration, {
@@ -515,11 +587,9 @@ export function planAttributesPaste(
         numerator: sourcePiece.rate.denominator,
         denominator: Math.abs(sourcePiece.rate.numerator),
       });
-      finalItem = clone.source === "media" || clone.source === "composition"
-        ? { ...clone, duration: newDuration, sourceTime: nleLinearTimeMapping(newDuration, targetPiece.sourceAtStart, sourcePiece.rate) }
-        : { ...clone, duration: newDuration };
+      finalItem = { ...clone, duration: newDuration, sourceTime: nleLinearTimeMapping(newDuration, targetPiece.sourceAtStart, sourcePiece.rate) };
     }
-    commands.push({ kind: "item.replace", item: finalItem });
+    commands.push({ kind: "audio-item.replace", item: finalItem });
   }
   return { commands, count: commands.length };
 }
@@ -534,8 +604,11 @@ export function planItemPatch(
     readonly crop?: NlePictureCrop | null;
     readonly opacity?: number | null;
     readonly blendMode?: NlePictureBlendMode | null;
+    readonly gain?: number | null;
+    readonly pan?: number | null;
     readonly parameters?: Readonly<Record<string, unknown>>;
     readonly resolvedAssets?: Readonly<Record<string, NleAssetReference | null>>;
+    readonly mask?: NleEffectMask | null;
   },
 ): { readonly commands: readonly NleCommand[] } {
   const { composition, lockedTracks } = context;
@@ -546,6 +619,33 @@ export function planItemPatch(
   if (lockedTracks.has(located.track.id)) {
     throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
   }
+  const hasPictureEdit = input.layout !== undefined || input.crop !== undefined
+    || input.opacity !== undefined || input.blendMode !== undefined;
+  const hasAudioEdit = input.gain !== undefined || input.pan !== undefined;
+
+  if (located.medium === "audio") {
+    if (hasPictureEdit) throw new Error(`NLE Audio Item ${input.item} has no Picture appearance to patch.`);
+    if (input.parameters !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support parameters.`);
+    if (input.resolvedAssets !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support asset inputs.`);
+    if (input.mask !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support an Item-level effect mask.`);
+    const clone = structuredClone(located.item);
+    if (input.name !== undefined) {
+      if (input.name === null || input.name.trim().length === 0) delete (clone as { name?: string }).name;
+      else (clone as { name?: string }).name = input.name.trim();
+    }
+    if (input.enabled !== undefined) (clone as { enabled: boolean }).enabled = input.enabled;
+    if (input.gain !== undefined) {
+      if (input.gain === null || input.gain === 1) delete (clone as { gain?: number }).gain;
+      else (clone as { gain?: number }).gain = input.gain;
+    }
+    if (input.pan !== undefined) {
+      if (input.pan === null || input.pan === 0) delete (clone as { pan?: number }).pan;
+      else (clone as { pan?: number }).pan = input.pan;
+    }
+    return { commands: [{ kind: "audio-item.replace", item: clone }] };
+  }
+
+  if (hasAudioEdit) throw new Error(`NLE Picture Item ${input.item} does not support Audio gain/pan.`);
   const clone = structuredClone(located.item);
   if (input.name !== undefined) {
     if (input.name === null || input.name.trim().length === 0) delete (clone as { name?: string }).name;
@@ -553,10 +653,8 @@ export function planItemPatch(
   }
   if (input.enabled !== undefined) (clone as { enabled: boolean }).enabled = input.enabled;
 
-  const hasPictureEdit = input.layout !== undefined || input.crop !== undefined
-    || input.opacity !== undefined || input.blendMode !== undefined;
   if (hasPictureEdit) {
-    if (clone.kind !== "present" || clone.picture === undefined) {
+    if (clone.kind !== "present") {
       throw new Error(`NLE Item ${input.item} has no Picture appearance to patch.`);
     }
     const nextPic = { ...clone.picture };
@@ -584,7 +682,7 @@ export function planItemPatch(
   }
 
   if (input.parameters !== undefined) {
-    if (clone.kind === "adjust" || (clone.kind === "present" && clone.source === "component")) {
+    if (clone.kind === "adjust" || clone.source === "component") {
       (clone as { parameters: Readonly<Record<string, unknown>> }).parameters = mergeParameterPatch(clone.parameters, input.parameters);
     } else {
       throw new Error(`NLE Item ${input.item} does not support parameters.`);
@@ -592,7 +690,7 @@ export function planItemPatch(
   }
 
   if (input.resolvedAssets !== undefined) {
-    if (clone.kind === "adjust" || (clone.kind === "present" && clone.source === "component")) {
+    if (clone.kind === "adjust" || clone.source === "component") {
       const nextAssets: Record<string, NleAssetReference> = { ...(clone.assets ?? {}) };
       for (const [slot, ref] of Object.entries(input.resolvedAssets)) {
         if (ref === null) delete nextAssets[slot];
@@ -605,5 +703,13 @@ export function planItemPatch(
     }
   }
 
-  return { commands: [{ kind: "item.replace", item: clone }] };
+  if (input.mask !== undefined) {
+    if (clone.kind !== "adjust") {
+      throw new Error(`NLE Item ${input.item} does not support an Item-level effect mask.`);
+    }
+    if (input.mask === null) delete (clone as { mask?: NleEffectMask }).mask;
+    else (clone as { mask?: NleEffectMask }).mask = structuredClone(input.mask);
+  }
+
+  return { commands: [{ kind: "picture-item.replace", item: clone }] };
 }

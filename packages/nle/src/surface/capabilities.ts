@@ -1,6 +1,5 @@
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
-import { indexNleComposition } from "../indexing.js";
 import type { NleProject } from "../types.js";
 import type {
   NleTimelineAffordancePolicy,
@@ -20,19 +19,14 @@ export function resolveNleTimelineItemCapabilities(
   editing: NleEditingContext,
 ): readonly NleTimelineItemCapabilities[] {
   const composition = findNleComposition(project, editing.activeComposition);
-  const index = indexNleComposition(composition);
-  const matteSources = new Set(composition.mattes.map(relation => relation.matte));
-  const lockedMatteContent = new Set(composition.mattes
-    .filter(relation => editing.lockedTracks.has(index.item(relation.matte)!.track.id))
-    .map(relation => relation.content));
-  return composition.tracks.flatMap((track) => track.items.map((item) => {
+  return [...composition.picture.tracks, ...composition.audio.tracks].flatMap((track) => track.items.map((item) => {
     const writable = !editing.lockedTracks.has(track.id);
     return {
       item: item.id,
       move: writable,
       trimStart: writable,
       trimEnd: writable,
-      split: writable && !matteSources.has(item.id) && !lockedMatteContent.has(item.id),
+      split: writable,
     };
   }));
 }

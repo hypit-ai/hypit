@@ -29,7 +29,7 @@ import { isNleComponentScene, nleRenderContributionKind, type NleRenderContribut
 export { isNleComponentScene, nleRenderContributionKind } from "./render-contribution.js";
 export type {
   NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentScene, NleComponentSceneLayer, NleComponentVisual,
-  NlePictureCanvasEffect, NlePictureMediaInput, NlePictureMediaInputTiming, NlePictureProcessEffect,
+  NlePictureCanvasEffect, NlePictureMediaInput, NlePictureMediaInputTiming, NlePicturePathMaskEffect, NlePictureProcessEffect,
   NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
   NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution,
   NleRenderValue, NleTransitionRenderContext,
@@ -60,8 +60,8 @@ import {
   type NleComponentItem,
   type NleComposition,
   type NleMediaReference,
+  type NlePictureTrack,
   type NleProject,
-  type NleTrack,
 } from "../index.js";
 import type { ResolvedMedia } from "@hypit/media";
 import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
@@ -69,7 +69,7 @@ import { resolveNleComponentDefinitions } from "../surface/index.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile } from "@hypit/project/node";
 
-type ComponentInput = { readonly composition: NleComposition; readonly track: NleTrack; readonly item: NleComponentItem };
+type ComponentInput = { readonly composition: NleComposition; readonly track: NlePictureTrack; readonly item: NleComponentItem };
 
 function compositionInputs(project: NleProject, entry: string, outputs: NleCompositionOutputs, selection?: NlePictureSelection) {
   const compositions = new Map(project.compositions.map(value => [value.id, value] as const));
@@ -82,37 +82,54 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
     if (visited.has(key)) return;
     visited.add(key);
     const composition = compositions.get(id)!;
-    const { located, pictureOrder, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
-    const activePicture = new Set(pictureOrder);
-    for (const { item, track } of located.values()) {
-      if (item.kind === "adjust") {
-        if (activePicture.has(item.id)) assetReferences.push(...Object.values(item.assets ?? {}));
-        continue;
+    const { pictureItems, audioItems, pictureOrder, requiredPicture, requiredAudio } =
+      selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
+    if (picture) {
+      const activePicture = new Set(pictureOrder);
+      for (const { item, track } of pictureItems.values()) {
+        if (item.kind === "adjust") {
+          if (activePicture.has(item.id)) {
+            assetReferences.push(...Object.values(item.assets ?? {}));
+            if (item.mask?.kind === "media") mediaReferences.push(item.mask.asset);
+          }
+          continue;
+        }
+        if (!requiredPicture.has(item.id)) continue;
+        if (item.source === "media" || item.source === "media-frame") {
+          mediaReferences.push(item.asset);
+        } else if (item.source === "component") {
+          assetReferences.push(...Object.values(item.assets ?? {}));
+          components.set(item.id, { composition, track, item });
+        } else {
+          visit(item.composition, { picture: true, audio: false });
+        }
+        for (const process of item.picture.processes ?? []) {
+          if (!process.enabled) continue;
+          assetReferences.push(...Object.values(process.assets ?? {}));
+          if (process.mask?.kind === "media") mediaReferences.push(process.mask.asset);
+        }
       }
-      if (item.kind !== "present") continue;
-      const needsPicture = requiredPicture.has(item.id);
-      const needsAudio = requiredAudio.has(item.id);
-      if (!needsPicture && !needsAudio) continue;
-      if ("asset" in item) mediaReferences.push(item.asset);
-      else if (item.source === "component") {
-        assetReferences.push(...Object.values(item.assets ?? {}));
-        if (needsPicture) components.set(item.id, { composition, track, item });
-      } else visit(item.composition, { picture: needsPicture, audio: needsAudio });
-      if (needsPicture) for (const process of item.picture?.processes ?? []) assetReferences.push(...Object.values(process.assets ?? {}));
-      if (needsAudio) for (const process of item.audio?.processes ?? []) assetReferences.push(...Object.values(process.assets ?? {}));
-    }
-    for (const transition of composition.transitions) {
-      if (transition.enabled === false) continue;
-      const active = (requiredPicture.has(transition.outgoing) && requiredPicture.has(transition.incoming))
-        || (requiredAudio.has(transition.outgoing) && requiredAudio.has(transition.incoming));
-      if (active) assetReferences.push(...Object.values(transition.assets ?? {}));
+      for (const transition of composition.picture.transitions) {
+        if (transition.enabled === false) continue;
+        if (requiredPicture.has(transition.outgoing) && requiredPicture.has(transition.incoming)) {
+          assetReferences.push(...Object.values(transition.assets ?? {}));
+        }
+      }
     }
     if (audio) {
-      for (const track of composition.tracks) {
-        if (track.kind !== "audio" || !track.enabled) continue;
+      for (const { item } of audioItems.values()) {
+        if (!requiredAudio.has(item.id)) continue;
+        if (item.source === "media") mediaReferences.push(item.asset);
+        else visit(item.composition, { picture: false, audio: true });
+        for (const process of item.processes ?? []) {
+          if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
+        }
+      }
+      for (const track of composition.audio.tracks) {
+        if (!track.enabled) continue;
         for (const process of track.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
       }
-      for (const bus of composition.audioBuses ?? []) {
+      for (const bus of composition.audio.buses) {
         if (!bus.enabled) continue;
         for (const process of bus.processes ?? []) if (process.enabled) assetReferences.push(...Object.values(process.assets ?? {}));
       }
@@ -260,23 +277,25 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const files = input.fileReads ?? new ProjectFileReads(input.host.files);
   const project = readCompilationProject(input, files);
   const composition = project.compositions.find(value => value.id === input.composition);
-  const track = composition?.tracks.find(value => value.items.some(item => item.id === input.item));
+  const track = composition?.picture.tracks.find(value => value.items.some(item => item.id === input.item));
   const item = track?.items.find(value => value.id === input.item);
-  if (composition === undefined || track === undefined || item?.kind !== "present" || item.source !== "component"
-    || item.picture === undefined) throw new Error(`NLE Composition ${input.composition} has no Picture Component ${input.item}.`);
+  if (composition === undefined || track === undefined || item?.kind !== "present" || item.source !== "component") {
+    throw new Error(`NLE Composition ${input.composition} has no Picture Component ${input.item}.`);
+  }
   const resolver = await prepareRenderResolver(input, files, project, [], Object.values(item.assets ?? {}), [{ composition, track, item }]);
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);
   if (!files.isCurrent()) throw new Error("Project inputs changed during NLE preparation.");
-  const occurrence = program.occurrences[item.id];
+  const pictureOccurrences = program.picture?.occurrences ?? {};
+  const occurrence = pictureOccurrences[item.id];
   const isStaticVisual = occurrence !== undefined
     && occurrence.content.kind === "visual"
     && !isHtmlCanvasVisual(occurrence.content.visual)
     && !isHtmlShaderVisual(occurrence.content.visual)
     && occurrence.content.visual.setup === undefined
-    && Object.keys(program.occurrences).length === 1;
+    && Object.keys(pictureOccurrences).length === 1;
   return {
     region: program.pictureDomain!.region,
-    constant: occurrence?.picture?.kind === "constant" && isStaticVisual,
+    constant: occurrence?.picture.kind === "constant" && isStaticVisual,
     compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
@@ -298,13 +317,16 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
       const located = affected.map(id => previous.lowering.input(project, id));
       const components = located.filter((value): value is ComponentInput =>
         value.item.kind === "present" && value.item.source === "component");
-      const mediaReferences = located.flatMap(({ item }) =>
-        item.kind === "present" && "asset" in item ? [item.asset] : []);
+      const mediaReferences = located.flatMap(({ item }) => {
+        if (item.kind === "adjust") return item.mask?.kind === "media" ? [item.mask.asset] : [];
+        const base = item.source === "media" || item.source === "media-frame" ? [item.asset] : [];
+        const maskMedia = (item.picture.processes ?? []).flatMap(p => p.enabled && p.mask?.kind === "media" ? [p.mask.asset] : []);
+        return [...base, ...maskMedia];
+      });
       const assetReferences = located.flatMap(({ item }) => {
         if (item.kind === "adjust") return Object.values(item.assets ?? {});
         const base = item.source === "component" ? Object.values(item.assets ?? {}) : [];
-        const procAssets = [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
-          .flatMap(process => Object.values(process.assets ?? {}));
+        const procAssets = (item.picture.processes ?? []).flatMap(process => Object.values(process.assets ?? {}));
         return [...base, ...procAssets];
       });
       const resolver = await prepareRenderResolver(input, files, project, mediaReferences, assetReferences, components, false);
@@ -401,9 +423,9 @@ export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInp
   if (program.audio === undefined) {
     throw new Error(`NLE Composition ${selected} has no Audio output to deliver as stems.`);
   }
-  const declared = new Map((composition.audioBuses ?? []).map(bus => [bus.id, bus] as const));
+  const declared = new Map(composition.audio.buses.map(bus => [bus.id, bus] as const));
   const orderedIds: string[] = [];
-  for (const bus of composition.audioBuses ?? []) orderedIds.push(bus.id);
+  for (const bus of composition.audio.buses) orderedIds.push(bus.id);
   if (!declared.has(defaultNleAudioBusId)) orderedIds.push(defaultNleAudioBusId);
   const requestedIds = input.profile.buses !== undefined && input.profile.buses.length > 0
     ? [...new Set(input.profile.buses)]

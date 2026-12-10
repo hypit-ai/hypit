@@ -5,6 +5,8 @@ export {
 } from "./packages.js";
 export {
   openNodeProjectComponentService,
+  resolveLibraryPackageEntry,
+  safeLibraryPackageDirName,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";

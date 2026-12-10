@@ -17,7 +17,10 @@ export {
   sealProjectManifest,
   serializeProjectManifest,
 } from "./manifest.js";
+export { ProjectLibraryPackageConflictError } from "./components.js";
 export type {
+  AdoptLibraryPackageRequest,
+  AdoptLibraryPackageResult,
   ProjectComponentChange,
   ProjectComponentDiagnostic,
   ProjectComponentListener,

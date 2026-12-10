@@ -30,6 +30,7 @@ export type HtmlVisualExecutionTelemetry = {
   readonly hardwareGpu?: boolean;
   readonly timings?: HtmlVideoExecutionTimings;
   readonly fallbackReason?: string;
+  readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
 };
 
 export type WebCodecsWorkerExportRequest = {
@@ -69,6 +70,8 @@ export type LocalHtmlRenderOptions = {
   readonly smartRender?: boolean;
   /** Parallel WebCodecs export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
   readonly parallelWebCodecs?: number | "auto";
+  /** Optional path to hand off a raw Annex-B H.264 stream from single-worker WebCodecs for single-pass final muxing. */
+  readonly rawH264Destination?: string;
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;

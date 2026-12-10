@@ -30,7 +30,7 @@ export function audioInputs(node: AudioNode): readonly string[] {
   }
 }
 
-function assertNode(id: string, node: AudioNode, program: CompilationGraph): void {
+function assertNode(id: string, node: AudioNode, value: AudioGraph, program: CompilationGraph): void {
   assertIdentity(id, "Audio node id");
   switch (node.kind) {
     case "silence": return;
@@ -38,8 +38,8 @@ function assertNode(id: string, node: AudioNode, program: CompilationGraph): voi
       assert(node.child.audio !== undefined, `Audio ${id} requires Composition Audio output.`);
       return;
     case "use": {
-      const occurrence = program.occurrences[node.occurrence];
-      assert(occurrence?.audio !== undefined, `Audio use ${id} requires a Audio read on ${node.occurrence}.`);
+      const occurrence = value.occurrences[node.occurrence];
+      assert(occurrence !== undefined, `Audio use ${id} requires an AudioOccurrence ${node.occurrence}.`);
       return;
     }
     case "restrict": assertRange(node.range, program.domain, `Audio restrict ${id}`); return;
@@ -58,7 +58,7 @@ export function assertAudioGraph(value: AudioGraph, program: CompilationGraph): 
   }
   const entries = Object.entries(value.nodes);
   assert(entries.length > 0, `Programme ${program.id} has no Audio nodes.`);
-  for (const [id, node] of entries) assertNode(id, node, program);
+  for (const [id, node] of entries) assertNode(id, node, value, program);
 }
 
 export function audioGraphUses(value: AudioGraph): Set<string> {

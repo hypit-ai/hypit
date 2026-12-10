@@ -1,9 +1,10 @@
-import type { ProjectFileReads } from "@hypit/project";
+import { readProjectFontSource, type ProjectFileReads } from "@hypit/project";
 import type { NleCompilationCache } from "../compilation-cache.js";
 import {
   assertHtmlCanvasVisual,
   assertHtmlContentVisual,
   assertHtmlPictureAnimatedParams,
+  assertHtmlPicturePathMaskProgram,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
@@ -19,8 +20,13 @@ import {
   assertPackageSymbol,
   compileNleAnimatedTrack,
   type CompiledNleAnimatedTrack,
-  type NleComponentItem, type NleProcess, type NlePictureReconstruction,
-  type NleTransition, type PackageSymbol,
+  type NleAudioProcess,
+  type NleComponentItem,
+  type NleOperatorAdjustItem,
+  type NlePictureProcess,
+  type NlePictureReconstruction,
+  type NlePictureTransition,
+  type PackageSymbol,
 } from "../../index.js";
 import {
   isNleComponentScene,
@@ -88,7 +94,6 @@ export function createNleRenderResolver(
   const pictureProcess = select(contributions, value => value.pictureProcesses, "Picture Process");
   const audioProcess = select(contributions, value => value.audioProcesses, "Audio Process");
   const transition = select(contributions, value => value.transitions, "Transition");
-  const audioTransition = select(contributions, value => value.audioTransitions, "Audio Transition");
   const pictureReconstruction = select(contributions, value => value.pictureReconstructions, "Picture Reconstruction");
   const evaluate = <T>(key: string, implementation: object, inputs: unknown, operation: () => T): T =>
     cache === undefined ? operation() : cache.evaluate(key, implementation, inputs, files, operation);
@@ -224,7 +229,20 @@ export function createNleRenderResolver(
         resources: {
           ...inputs.resources,
           resolveTextFont(source, weight, style) {
-            try { return resolveTextFont(source, weight, style); }
+            try {
+              const parsed = readProjectFontSource(source);
+              if (parsed.kind === "asset") {
+                const bound = context.assets?.[parsed.slot];
+                if (bound === undefined) {
+                  throw new Error(`Font source ${source} requires <asset-input name="${parsed.slot}" />.`);
+                }
+                if (bound.kind !== "font") {
+                  throw new Error(`Asset input "${parsed.slot}" (${bound.reference.path}) is a ${bound.kind} asset, not a font.`);
+                }
+                return resolveTextFont(`./${bound.reference.path}`, weight, style);
+              }
+              return resolveTextFont(source, weight, style);
+            }
             catch (cause) {
               throw new Error("NLE Item " + item.id + ": " + (cause instanceof Error ? cause.message : String(cause)), { cause });
             }
@@ -265,7 +283,7 @@ export function createNleRenderResolver(
       if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
       rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
     },
-    resolvePictureOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
+    resolvePictureOperator(process: NlePictureProcess | NleOperatorAdjustItem, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
         const effect = evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [
@@ -313,8 +331,12 @@ export function createNleRenderResolver(
             assertHtmlPictureTemporalProgram(rendered.temporal);
             return rendered;
           }
+          if ("pathMask" in rendered) {
+            assertHtmlPicturePathMaskProgram(rendered.pathMask, `Process ${process.id} pathMask`);
+            return rendered;
+          }
           if ("rgbTransfer" in rendered) return rendered;
-          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, or temporal).`);
+          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, temporal, or pathMask).`);
         });
         return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {
@@ -323,7 +345,7 @@ export function createNleRenderResolver(
         throw new Error(`NLE ${subject} (${process.operator.package}#${process.operator.symbol}): ${message}`, { cause });
       }
     },
-    resolveAudioOperator(process: NleProcess, context: NleProcessRenderContext, scopeId = "") {
+    resolveAudioOperator(process: NleAudioProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = audioProcess(process.operator, `Process ${process.id}`);
       const effect = evaluate(`audio:${scopeId}:${process.id}`, implementation.render, [
         process.operator,
@@ -355,7 +377,7 @@ export function createNleRenderResolver(
       }
       return effect;
     },
-    resolveTransition(value: NleTransition, context: NleTransitionRenderContext) {
+    resolveTransition(value: NlePictureTransition, context: NleTransitionRenderContext) {
       const implementation = transition(value.operator, `Transition ${value.id}`);
       return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
         const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
@@ -387,28 +409,6 @@ export function createNleRenderResolver(
         }
         throw new Error(`Transition ${value.id} must return a GPU shader or canvas effect.`);
       });
-    },
-    resolveAudioTransition(value: NleTransition, context: NleTransitionRenderContext) {
-      const implementation = audioTransition(value.operator, `Audio Transition ${value.id}`);
-      const effect = evaluate(`audio-transition:${value.id}`, implementation.render, [value.operator, value.parameters, context],
-        () => implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
-          domain: structuredClone(context.domain),
-          ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
-          ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
-            resources: {
-              media: structuredClone(context.resources?.media ?? {}),
-              ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
-              ...(resolvePackageResource === undefined ? {} : {
-                resolvePackageResource: (path: string, mediaType?: string) =>
-                  resolvePackageResource(value.operator.package, path, mediaType),
-              }),
-            },
-          }),
-        }));
-      if (typeof effect.filter !== "string" || effect.filter.trim().length === 0) {
-        throw new Error(`NLE Audio Transition ${value.id} requires a filter expression.`);
-      }
-      return effect;
     },
     resolvePictureReconstruction(value: NlePictureReconstruction,
       context: NlePictureReconstructionContext) {

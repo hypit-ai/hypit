@@ -45,8 +45,6 @@ export const trackAudioSettingsIcon = createLucideIcon("AudioKnob", [
   ["circle", { cx: "12", cy: "12", r: "1", fill: "currentColor", stroke: "none", key: "center" }],
 ]);
 
-const matteOutline = { cx: "12", cy: "12", r: "9", key: "edge" };
-
 export const timelineToolbarIcons = {
   frameSnap: createLucideIcon("FrameSnap", [
     ["rect", { x: "3", y: "4.5", width: "18", height: "15", rx: "2.2", key: "frame" }],
@@ -58,12 +56,5 @@ export const timelineToolbarIcons = {
 
 export const timelineBadgeIcons = {
   composition: { Icon: Layers, labelKey: "badge.composition" },
-  matteContent: { Icon: createLucideIcon("MatteContent", [
-    ["circle", matteOutline],
-    ["path", { d: "M12 3a9 9 0 0 1 0 18Z", fill: "currentColor", stroke: "none", key: "inside" }],
-  ]), labelKey: "badge.matteContent" },
-  matteSource: { Icon: createLucideIcon("MatteSource", [
-    ["circle", { ...matteOutline, strokeDasharray: "3 4" }],
-  ]), labelKey: "badge.matteSource" },
   group: { Icon: Group, labelKey: "badge.group" },
 } as const;

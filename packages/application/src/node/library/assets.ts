@@ -3,7 +3,6 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ProjectHost } from "@hypit/project";
-import type { NodeProjectHost } from "@hypit/project/node";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import type {
   AdoptLibraryAssetOptions,
@@ -12,7 +11,6 @@ import type {
   EnsureLibraryAssetResult,
 } from "../../library.js";
 import type { GlobalLibraryAssetObject, GlobalLibraryProjectedAsset } from "../../types.js";
-import { importProjectAssetFile, inferAudiovisualMediaType } from "../project-inspect.js";
 import { fetchBytes, sha256Hex, type NodeCatalogSource } from "./catalog-source.js";
 
 function safeAssetId(id: string): string {
@@ -45,16 +43,6 @@ function inferAssetMediaType(filename: string, explicit?: string): string {
   if (lower.endsWith(".woff2")) return "font/woff2";
   if (lower.endsWith(".glb")) return "model/gltf-binary";
   return "application/octet-stream";
-}
-
-function deduplicateDisplayName(requested: string, existingNames: ReadonlySet<string>): string {
-  const base = requested.trim();
-  if (!existingNames.has(base)) return base;
-  for (let suffix = 2; suffix < 10_000; suffix += 1) {
-    const candidate = `${base} (${suffix})`;
-    if (!existingNames.has(candidate)) return candidate;
-  }
-  return `${base} (${randomUUID().slice(0, 6)})`;
 }
 
 export type NodeApplicationAssetLibrary = ApplicationAssetLibraryService & {
@@ -162,52 +150,21 @@ export function createNodeApplicationAssetLibrary(options: {
     const run = (async (): Promise<AdoptLibraryAssetResult> => {
       const entry = await findAssetEntry(assetId);
       const ensured = await ensureEntry(assetId, entry);
-      const nodeHost = project as unknown as NodeProjectHost;
-      if (nodeHost.assets === undefined) {
-        throw new Error("Project asset adoption is unavailable on this Host.");
+      if (typeof project.assets.adoptLibraryAsset !== "function") {
+        throw new Error("Project Asset Service does not support Global Library adoption on this Host.");
       }
-
-      // Deterministic project-relative target under `assets/library/<safeAssetId>/` for natural idempotency.
-      const safeId = safeAssetId(assetId);
-      const safeFile = safeAssetFileName(entry.name);
-      const isAudiovisual = inferAudiovisualMediaType(ensured.cachePath) !== undefined;
-      const targetPath = isAudiovisual
-        ? `assets/library/${safeId}/${safeId}.media.json`
-        : `assets/library/${safeId}/${safeFile}`;
-
-      const currentCatalog = await project.assets.refresh();
-      const existing = currentCatalog.entries.find(
-        item => item.reference.path === targetPath && item.state === "available",
-      );
-      if (existing !== undefined) {
-        return {
-          ...ensured,
-          adoptedPath: existing.reference.path,
-          reused: true,
-        };
-      }
-
-      // Self-heal partial or broken prior adoption inside this asset's dedicated `assets/library/<id>/` folder.
-      const dedicatedDir = join(project.boundary.root, "assets", "library", safeId);
-      if (existsSync(dedicatedDir)) {
-        await rm(dedicatedDir, { recursive: true, force: true });
-      }
-
-      const existingDisplayNames = new Set(
-        currentCatalog.entries.flatMap(item => item.state === "available" ? [item.displayName] : []),
-      );
-      const preferredName = adoptOptions?.displayName?.trim() || entry.name;
-      const displayName = deduplicateDisplayName(preferredName, existingDisplayNames);
-
-      const adopted = await importProjectAssetFile(nodeHost, {
+      const adopted = await project.assets.adoptLibraryAsset({
+        id: assetId,
         sourcePath: ensured.cachePath,
-        target: targetPath,
-        ...(isAudiovisual ? { displayName } : {}),
+        sourceName: entry.name,
+        mediaType: ensured.mediaType,
+        ...(adoptOptions?.displayName === undefined ? {} : { displayName: adoptOptions.displayName }),
+        ...(adoptOptions?.folderName === undefined ? {} : { folderName: adoptOptions.folderName }),
       });
       return {
         ...ensured,
         adoptedPath: adopted.reference.path,
-        reused: false,
+        reused: adopted.reused,
       };
     })().finally(() => {
       inFlightAdoptions.delete(key);

@@ -48,6 +48,8 @@ function evalAudioEasing(easing: AudioAutomationEasing | undefined, t: number): 
   if (t >= 1) return 1;
   if (easing === undefined || easing === "linear") return t;
   if (easing === "hold") return 0;
+  if (easing === "equal-power-in") return Math.sin(t * Math.PI * 0.5);
+  if (easing === "equal-power-out") return 1 - Math.cos(t * Math.PI * 0.5);
   const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
   return solveBezier(x1, y1, x2, y2, t);
 }
@@ -55,6 +57,8 @@ function evalAudioEasing(easing: AudioAutomationEasing | undefined, t: number): 
 function audioEasingEndSlope(easing: AudioAutomationEasing | undefined): number {
   if (easing === undefined || easing === "linear") return 1;
   if (easing === "hold") return 0;
+  if (easing === "equal-power-in") return 0;
+  if (easing === "equal-power-out") return Math.PI * 0.5;
   const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
   if (1 - x2 > 1e-4) return (1 - y2) / (1 - x2);
   return (1 - solveBezier(x1, y1, x2, y2, 1 - 1e-4)) / 1e-4;
@@ -146,7 +150,7 @@ function assertAutomationTrack(track: AudioAutomationTrack, label: string, min?:
     if (max !== undefined && kf.value > max) throw new Error(`${label} keyframe value must be <= ${max}.`);
     if (kf.easing !== undefined) {
       if (typeof kf.easing === "string") {
-        if (!["linear", "hold", "ease", "ease-in", "ease-out", "ease-in-out"].includes(kf.easing)) {
+        if (!["linear", "hold", "ease", "ease-in", "ease-out", "ease-in-out", "equal-power-in", "equal-power-out"].includes(kf.easing)) {
           throw new Error(`${label} keyframe easing is invalid.`);
         }
       } else if (!Array.isArray(kf.easing) || kf.easing.length !== 4

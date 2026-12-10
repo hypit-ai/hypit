@@ -289,11 +289,14 @@ export function ReviewOverlay({
   const [bannerAttention, setBannerAttention] = useState(0);
   const cancelGesture = useRef<(() => void) | undefined>(undefined);
   const textDraftCommittedRef = useRef(false);
+  const callbacksRef = useRef({ onCreateMark, onUpdateMark, onBeginDraw });
+  callbacksRef.current = { onCreateMark, onUpdateMark, onBeginDraw };
 
   const liveFrame = usePlayheadFrame(playheadClock);
   const currentFrame = Math.round(liveFrame);
 
   const tool: ReviewAnnotationTool = state.kind === "review" ? "select" : state.tool;
+  const canEditMarks = tool === "select";
   const editableMarks = state.kind === "review" ? [] : state.marks;
   const editableFrame = state.kind === "compose" ? state.anchorFrame : state.kind === "edit" ? state.targetFrame : undefined;
   const selectedMarkIndex = state.kind === "review" ? undefined : state.selectedMark;
@@ -375,7 +378,9 @@ export function ReviewOverlay({
       return;
     }
 
-    if (tool === "select" || disabled) {
+    if (disabled) return;
+
+    if (tool === "select") {
       if (state.kind !== "review" && selectedMarkIndex !== undefined) {
         onSelectMark(undefined);
         return;
@@ -419,25 +424,36 @@ export function ReviewOverlay({
     const ensureDrawStarted = () => {
       if (drawNotified) return;
       drawNotified = true;
-      onBeginDraw();
+      callbacksRef.current.onBeginDraw();
+    };
+
+    const samplePathPoint = (pointEvent: { readonly clientX: number; readonly clientY: number }) => {
+      const stepDist = Math.hypot(pointEvent.clientX - lastClientX, pointEvent.clientY - lastClientY);
+      if (stepDist < PATH_SAMPLE_PX) return false;
+      const pointNorm = toNormalized(pointEvent, rect);
+      lastClientX = pointEvent.clientX;
+      lastClientY = pointEvent.clientY;
+      pathSpan += stepDist;
+      moved = true;
+      ensureDrawStarted();
+      rawPath.push([roundCoord(pointNorm.x), roundCoord(pointNorm.y)]);
+      return true;
     };
 
     cancelGesture.current = trackPointerGesture(element, event.pointerId, {
       move: moveEvent => {
-        const currentNorm = toNormalized(moveEvent, rect);
-        const distance = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY);
         if (tool === "path") {
-          const stepDist = Math.hypot(moveEvent.clientX - lastClientX, moveEvent.clientY - lastClientY);
-          if (stepDist < PATH_SAMPLE_PX) return;
-          lastClientX = moveEvent.clientX;
-          lastClientY = moveEvent.clientY;
-          pathSpan += stepDist;
-          moved = true;
-          ensureDrawStarted();
-          rawPath.push([roundCoord(currentNorm.x), roundCoord(currentNorm.y)]);
-          setLiveDraw(makePath([...rawPath], activeColor));
+          const samples = moveEvent.getCoalescedEvents?.();
+          const points = samples !== undefined && samples.length > 0 ? samples : [moveEvent];
+          let added = false;
+          for (const sample of points) {
+            if (samplePathPoint(sample)) added = true;
+          }
+          if (added) setLiveDraw(makePath([...rawPath], activeColor));
           return;
         }
+        const currentNorm = toNormalized(moveEvent, rect);
+        const distance = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY);
         if (!moved && distance < DRAG_THRESHOLD_PX) return;
         moved = true;
         ensureDrawStarted();
@@ -454,21 +470,27 @@ export function ReviewOverlay({
           const totalDist = Math.max(pathSpan, Math.hypot(releaseEvent.clientX - startClientX, releaseEvent.clientY - startClientY));
           if (totalDist < MIN_PATH_PX) return;
           const simplified = simplifyPathPoints(rawPath);
-          if (simplified.length >= 2) {
-            onCreateMark(makePath(simplified, activeColor));
+          const first = simplified[0];
+          if (first !== undefined && simplified.length >= 2 && simplified.some(([px, py]) => px !== first[0] || py !== first[1])) {
+            callbacksRef.current.onCreateMark(makePath(simplified, activeColor));
           }
           return;
         }
         const distance = Math.hypot(releaseEvent.clientX - startClientX, releaseEvent.clientY - startClientY);
         if (!moved && distance < DRAG_THRESHOLD_PX) return;
         if (tool === "arrow") {
-          if (distance >= MIN_ARROW_PX) onCreateMark(makeArrow(startNorm, endNorm, activeColor));
+          if (distance >= MIN_ARROW_PX) {
+            const arrow = makeArrow(startNorm, endNorm, activeColor);
+            if (Math.hypot(arrow.x2 - arrow.x1, arrow.y2 - arrow.y1) > 0) {
+              callbacksRef.current.onCreateMark(arrow);
+            }
+          }
           return;
         }
         const wPx = Math.abs(endNorm.x - startNorm.x) * rect.width;
         const hPx = Math.abs(endNorm.y - startNorm.y) * rect.height;
         if (Math.max(wPx, hPx) >= MIN_BOX_PX && wPx >= 2 && hPx >= 2) {
-          onCreateMark(makeBox(startNorm, endNorm, activeColor));
+          callbacksRef.current.onCreateMark(makeBox(startNorm, endNorm, activeColor));
         }
       },
       cancel: () => {
@@ -484,8 +506,7 @@ export function ReviewOverlay({
     mark: FeedbackMark,
     mode: "move" | BoxCorner | "arrow-start" | "arrow-end" | "text-scale",
   ) => {
-    if (disabled || event.button !== 0 || !event.isPrimary) return;
-    if (mode === "move" && tool !== "select") return;
+    if (disabled || !canEditMarks || event.button !== 0 || !event.isPrimary) return;
     const element = rootRef.current;
     if (element === null) return;
     const rect = element.getBoundingClientRect();
@@ -558,10 +579,12 @@ export function ReviewOverlay({
         latest = computeNext(moveEvent);
         setLiveEdit({ index, mark: latest });
       },
-      release: () => {
+      release: releaseEvent => {
         cancelGesture.current = undefined;
         setLiveEdit(undefined);
-        if (latest !== undefined) onUpdateMark(index, latest);
+        const movedOnRelease = Math.hypot(releaseEvent.clientX - startClientX, releaseEvent.clientY - startClientY) >= 2;
+        const finalMark = movedOnRelease ? computeNext(releaseEvent) : latest;
+        if (finalMark !== undefined) callbacksRef.current.onUpdateMark(index, finalMark);
       },
       cancel: () => {
         cancelGesture.current = undefined;
@@ -747,7 +770,7 @@ export function ReviewOverlay({
           const color = resolveMarkColor(mark);
           const selected = selectedMarkIndex === index;
           const hovered = hoveredMarkIndex === index;
-          const showControls = selected || hovered;
+          const showControls = canEditMarks && (selected || hovered);
           const del = deleteButtonPosition(mark, width, height);
           const bounds = mark.kind === "path" ? pathBounds(mark.points) : undefined;
           return (
@@ -755,11 +778,11 @@ export function ReviewOverlay({
               key={index}
               className="nle-review-draft-group"
               style={{ "--mark-color": color } as CSSProperties}
-              data-selected={selected || undefined}
-              data-hovered={hovered || undefined}
+              data-selected={(canEditMarks && selected) || undefined}
+              data-hovered={(canEditMarks && hovered) || undefined}
               filter={`url(#${filterId})`}
-              onPointerEnter={() => onHoverMark(index)}
-              onPointerLeave={() => onHoverMark(hoveredMarkIndex === index ? undefined : hoveredMarkIndex)}
+              onPointerEnter={() => { if (canEditMarks) onHoverMark(index); }}
+              onPointerLeave={() => { if (canEditMarks) onHoverMark(hoveredMarkIndex === index ? undefined : hoveredMarkIndex); }}
               onPointerDown={event => startMarkDrag(event, index, mark, "move")}
             >
               {bounds !== undefined && showControls && (
@@ -884,26 +907,20 @@ export function ReviewOverlay({
             const color = resolveMarkColor(mark);
             const selected = selectedMarkIndex === index;
             const hovered = hoveredMarkIndex === index;
-            const showControls = selected || hovered;
+            const showControls = canEditMarks && (selected || hovered);
             return (
               <div
                 key={`draft-text:${index}`}
                 className="nle-review-text-mark is-editable"
                 style={textChipStyle(mark, color, height)}
-                data-selected={selected || undefined}
-                data-hovered={hovered || undefined}
-                data-movable={(tool === "select") || undefined}
-                onPointerEnter={() => onHoverMark(index)}
-                onPointerLeave={() => onHoverMark(hoveredMarkIndex === index ? undefined : hoveredMarkIndex)}
-                onPointerDown={event => {
-                  if (tool !== "select") {
-                    event.stopPropagation();
-                    onSelectMark(index);
-                    return;
-                  }
-                  startMarkDrag(event, index, mark, "move");
-                }}
+                data-selected={(canEditMarks && selected) || undefined}
+                data-hovered={(canEditMarks && hovered) || undefined}
+                data-movable={canEditMarks || undefined}
+                onPointerEnter={() => { if (canEditMarks) onHoverMark(index); }}
+                onPointerLeave={() => { if (canEditMarks) onHoverMark(hoveredMarkIndex === index ? undefined : hoveredMarkIndex); }}
+                onPointerDown={event => startMarkDrag(event, index, mark, "move")}
                 onDoubleClick={event => {
+                  if (!canEditMarks) return;
                   event.stopPropagation();
                   onSelectMark(index);
                   setActiveTextDraft({

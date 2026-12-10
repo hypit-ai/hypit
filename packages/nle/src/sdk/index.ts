@@ -1,4 +1,16 @@
 export { msg, type LocalizedLabel, type LocalizedMessageRef, type LocalizedText } from "@hypit/project";
+export {
+  PICTURE_GAUSSIAN_BLUR,
+  gaussianBlurDownsampleScale,
+  gaussianBlurSupportRadius,
+} from "@hypit/picture-program";
+export {
+  formatNlePathString,
+  interpolateNlePaths,
+  parseNlePathString,
+  type NleAnimatedPath,
+  type NlePathPoint,
+} from "../animated.js";
 export { Fragment, h, rawHtml, type HypitJsxChild, type HypitJsxComponent, type HypitRawHtml } from "./jsx.js";
 export {
   p,
@@ -21,6 +33,7 @@ export {
   type SdkListItemField,
   type SdkMultilineField,
   type SdkNumberField,
+  type SdkPathField,
   type SdkSchemaShape,
   type SdkSelectField,
   type SdkSelectOption,

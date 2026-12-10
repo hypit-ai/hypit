@@ -1,10 +1,10 @@
 import { assertLocalTemporalDomain, compareExactTemporalValues } from "@hypit/temporal/algebra";
 import { assertAudioGraph, audioGraphUses, audioInputs } from "./audio.js";
 import { assertIdentity } from "../../index.js";
-import { assertOccurrence } from "./occurrence.js";
+import { assertAudioOccurrence, assertPictureOccurrence } from "./occurrence.js";
 import { assertPictureGraph, pictureGraphUses, pictureInputs } from "./picture.js";
 import { assertLocalSpatialDomain } from "./spatial.js";
-import type { CompilationGraph } from "./types.js";
+import type { AudioGraph, CompilationGraph, PictureGraph } from "./types.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -23,22 +23,32 @@ function assertCompilationGraph(value: CompilationGraph): void {
   } else {
     assert(value.pictureDomain !== undefined, `Programme ${value.id} Picture has no output spatial domain.`);
     assertLocalSpatialDomain(value.pictureDomain);
+    for (const [id, occurrence] of Object.entries(value.picture.occurrences)) {
+      assertIdentity(id, "PictureOccurrence id");
+      assert(id === occurrence.id, `PictureOccurrence key ${id} does not match identity ${occurrence.id}.`);
+      assertPictureOccurrence(occurrence);
+      assert(sameDomain(occurrence.placement.parent, value.domain),
+        `PictureOccurrence ${id} belongs to parent domain ${occurrence.placement.parent.id}, not ${value.domain.id}.`);
+    }
+    assertPictureGraph(value.picture, value);
   }
-  for (const [id, occurrence] of Object.entries(value.occurrences)) {
-    assertIdentity(id, "Programme Occurrence id");
-    assert(id === occurrence.id, `Occurrence key ${id} does not match identity ${occurrence.id}.`);
-    assertOccurrence(occurrence);
-    assert(sameDomain(occurrence.placement.parent, value.domain),
-      `Occurrence ${id} belongs to parent domain ${occurrence.placement.parent.id}, not ${value.domain.id}.`);
+  if (value.audio !== undefined) {
+    for (const [id, occurrence] of Object.entries(value.audio.occurrences)) {
+      assertIdentity(id, "AudioOccurrence id");
+      assert(id === occurrence.id, `AudioOccurrence key ${id} does not match identity ${occurrence.id}.`);
+      assertAudioOccurrence(occurrence);
+      assert(sameDomain(occurrence.placement.parent, value.domain),
+        `AudioOccurrence ${id} belongs to parent domain ${occurrence.placement.parent.id}, not ${value.domain.id}.`);
+    }
+    assertAudioGraph(value.audio, value);
   }
-  if (value.picture !== undefined) assertPictureGraph(value.picture, value);
-  if (value.audio !== undefined) assertAudioGraph(value.audio, value);
 }
 
 function reachableGraph<Node>(
   graph: { readonly root: string; readonly nodes: Readonly<Record<string, Node>> },
   inputs: (node: Node) => readonly string[],
   label: string,
+  extraRoots: readonly string[] = [],
 ): { readonly root: string; readonly nodes: Readonly<Record<string, Node>> } {
   const visiting = new Set<string>();
   const visited = new Set<string>();
@@ -53,31 +63,32 @@ function reachableGraph<Node>(
     visited.add(id);
   };
   visit(graph.root);
+  for (const extra of extraRoots) visit(extra);
   return { root: graph.root, nodes: Object.fromEntries(Object.entries(graph.nodes).filter(([id]) => visited.has(id))) };
 }
 
+function sealPictureGraph(graph: PictureGraph, label: string): PictureGraph {
+  const pruned = reachableGraph(graph, pictureInputs, label);
+  const uses = pictureGraphUses({ ...graph, ...pruned });
+  const occurrences = Object.fromEntries(Object.entries(graph.occurrences).filter(([id]) => uses.has(id)));
+  return { ...graph, ...pruned, occurrences };
+}
+
+function sealAudioGraph(graph: AudioGraph, label: string): AudioGraph {
+  const busRoots = Object.values(graph.buses ?? {});
+  const pruned = reachableGraph(graph, audioInputs, label, busRoots);
+  const uses = audioGraphUses({ ...graph, ...pruned });
+  const occurrences = Object.fromEntries(Object.entries(graph.occurrences).filter(([id]) => uses.has(id)));
+  return { ...graph, ...pruned, occurrences };
+}
+
 export function sealCompilationGraph(value: CompilationGraph, clone = true): CompilationGraph {
-  const picture = value.picture === undefined ? undefined
-    : { ...value.picture, ...reachableGraph(value.picture, pictureInputs, `Programme ${value.id} Picture`) };
-  const audio = value.audio === undefined ? undefined
-    : { ...value.audio, ...reachableGraph(value.audio, audioInputs, `Programme ${value.id} Audio`) };
-  const pictureUses = picture === undefined ? new Set<string>() : pictureGraphUses(picture);
-  const audioUses = audio === undefined ? new Set<string>() : audioGraphUses(audio);
-  const occurrences = Object.fromEntries(Object.entries(value.occurrences).flatMap(([id, occurrence]) => {
-    const pictureRead = pictureUses.has(id) ? occurrence.picture : undefined;
-    const audioRead = audioUses.has(id) ? occurrence.audio : undefined;
-    if (pictureRead === undefined && audioRead === undefined) return [];
-    return [[id, {
-      id: occurrence.id, content: occurrence.content, domain: occurrence.domain, placement: occurrence.placement,
-      ...(pictureRead === undefined ? {} : { picture: pictureRead }),
-      ...(audioRead === undefined ? {} : { audio: audioRead }),
-    }]];
-  }));
-  const programme = {
+  const picture = value.picture === undefined ? undefined : sealPictureGraph(value.picture, `Programme ${value.id} Picture`);
+  const audio = value.audio === undefined ? undefined : sealAudioGraph(value.audio, `Programme ${value.id} Audio`);
+  const programme: CompilationGraph = {
     ...value,
     ...(picture === undefined ? {} : { picture }),
     ...(audio === undefined ? {} : { audio }),
-    occurrences,
   };
   assertCompilationGraph(programme);
   return clone ? structuredClone(programme) : programme;

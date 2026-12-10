@@ -130,7 +130,9 @@ export function createProjectFontResolver(
         }
       };
       let face: LoadedFace;
-      if (selected.kind === "file") {
+      if (selected.kind === "asset") {
+        throw new Error(`Font source ${source} requires a component <asset-input name="${selected.slot}" /> binding.`);
+      } else if (selected.kind === "file") {
         tracked.add(selected.path);
         face = { files: [projectFile(selected.path)], weight: String(weight), style };
       } else if (selected.kind === "package") {

@@ -21,12 +21,27 @@ export const nleAnimationLoops = ["cycle", "pingpong", "offset", "continue"] as 
 export type NleAnimationLoop = typeof nleAnimationLoops[number];
 export type NleDiscreteAnimationLoop = "cycle" | "pingpong";
 
-export const nleAnimatedValueTypes = ["number", "vec2", "vec3", "color", "boolean", "string"] as const;
+export const nleAnimatedValueTypes = ["number", "vec2", "vec3", "color", "boolean", "string", "path"] as const;
 export type NleAnimatedValueType = typeof nleAnimatedValueTypes[number];
 
 export type NleAnimatedVec2 = readonly [number, number];
 export type NleAnimatedVec3 = readonly [number, number, number];
-export type NleAnimatedValue = number | NleAnimatedVec2 | NleAnimatedVec3 | string | boolean;
+
+export type NlePathPoint = {
+  /** Vertex position [x, y] (normalized [0..1] relative to reference box for masks & vector shapes). */
+  readonly p: NleAnimatedVec2;
+  /** Optional incoming cubic Bezier handle offset relative to `p` (default [0, 0]). */
+  readonly in?: NleAnimatedVec2;
+  /** Optional outgoing cubic Bezier handle offset relative to `p` (default [0, 0]). */
+  readonly out?: NleAnimatedVec2;
+};
+
+export type NleAnimatedPath = {
+  readonly closed: boolean;
+  readonly points: readonly NlePathPoint[];
+};
+
+export type NleAnimatedValue = number | NleAnimatedVec2 | NleAnimatedVec3 | string | boolean | NleAnimatedPath;
 
 export type NleKeyframe<V extends NleAnimatedValue = number> = {
   /** Exact offset from the anchored edge (start: from 0; end: signed offset from item duration, typically <= 0). */
@@ -96,13 +111,20 @@ export type NleStringAnimatedTrack = {
   readonly keyframes: readonly NleKeyframe<string>[];
 };
 
+export type NlePathAnimatedTrack = {
+  readonly type: "path";
+  readonly loop?: NleDiscreteAnimationLoop;
+  readonly keyframes: readonly NleKeyframe<NleAnimatedPath>[];
+};
+
 export type NleAnimatedTrack =
   | NleNumberAnimatedTrack
   | NleVec2AnimatedTrack
   | NleVec3AnimatedTrack
   | NleColorAnimatedTrack
   | NleBooleanAnimatedTrack
-  | NleStringAnimatedTrack;
+  | NleStringAnimatedTrack
+  | NlePathAnimatedTrack;
 
 export type NleAnimationMap = Readonly<Record<string, NleAnimatedTrack>>;
 
@@ -208,6 +230,206 @@ function assertNumericBounds(value: number, label: string, bounds?: NleAnimatedB
   }
 }
 
+function normalizeScalar(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function isZeroPair(pair: NleAnimatedVec2 | undefined): boolean {
+  return pair === undefined || (pair[0] === 0 && pair[1] === 0);
+}
+
+export function assertNlePath(value: unknown, label: string): asserts value is NleAnimatedPath {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${label} must be a path object.`);
+  }
+  const candidate = value as Record<string, unknown>;
+  for (const key of Object.keys(candidate)) {
+    if (key !== "closed" && key !== "points") {
+      throw new Error(`${label} contains unknown property ${key}.`);
+    }
+  }
+  if (typeof candidate.closed !== "boolean") {
+    throw new Error(`${label}.closed must be a boolean.`);
+  }
+  if (!Array.isArray(candidate.points) || candidate.points.length < 2) {
+    throw new Error(`${label}.points must contain at least 2 vertices.`);
+  }
+  for (let i = 0; i < candidate.points.length; i += 1) {
+    const pt = candidate.points[i];
+    if (typeof pt !== "object" || pt === null || Array.isArray(pt)) {
+      throw new Error(`${label}.points[${i}] must be an object.`);
+    }
+    const rec = pt as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      if (key !== "p" && key !== "in" && key !== "out") {
+        throw new Error(`${label}.points[${i}] contains unknown property ${key}.`);
+      }
+    }
+    const assertPair = (v: unknown, field: string) => {
+      if (!Array.isArray(v) || v.length !== 2 || !v.every(n => typeof n === "number" && Number.isFinite(n))) {
+        throw new Error(`${label}.points[${i}].${field} must be a finite [x, y] pair.`);
+      }
+    };
+    assertPair(rec.p, "p");
+    if (rec.in !== undefined) assertPair(rec.in, "in");
+    if (rec.out !== undefined) assertPair(rec.out, "out");
+  }
+}
+
+export function normalizeNlePath(path: NleAnimatedPath): NleAnimatedPath {
+  return {
+    closed: path.closed,
+    points: path.points.map(pt => {
+      const p: NleAnimatedVec2 = [normalizeScalar(pt.p[0]), normalizeScalar(pt.p[1])];
+      const inH: NleAnimatedVec2 | undefined = isZeroPair(pt.in)
+        ? undefined
+        : [normalizeScalar(pt.in![0]), normalizeScalar(pt.in![1])];
+      const outH: NleAnimatedVec2 | undefined = isZeroPair(pt.out)
+        ? undefined
+        : [normalizeScalar(pt.out![0]), normalizeScalar(pt.out![1])];
+      return {
+        p,
+        ...(inH === undefined ? {} : { in: inH }),
+        ...(outH === undefined ? {} : { out: outH }),
+      };
+    }),
+  };
+}
+
+function parseFinitePair(raw: string, label: string): NleAnimatedVec2 {
+  const parts = raw.split(",");
+  if (parts.length !== 2) throw new Error(`${label} must be an x,y pair.`);
+  const x = Number(parts[0]!.trim());
+  const y = Number(parts[1]!.trim());
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`${label} must contain finite numbers.`);
+  return [normalizeScalar(x), normalizeScalar(y)];
+}
+
+/**
+ * Parse canonical SVML path syntax:
+ * `x,y[(ix,iy|ox,oy)];...;Z` (omit trailing `;Z` for open paths).
+ */
+export function parseNlePathString(raw: string, label = "path"): NleAnimatedPath {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) throw new Error(`${label} must be a non-empty path string.`);
+  const tokens = trimmed.split(";").map(part => part.trim()).filter(part => part.length > 0);
+  if (tokens.length === 0) throw new Error(`${label} must contain vertices.`);
+  let closed = false;
+  if (tokens[tokens.length - 1] === "Z" || tokens[tokens.length - 1] === "z") {
+    closed = true;
+    tokens.pop();
+  }
+  if (tokens.length < 2) throw new Error(`${label} must contain at least 2 vertices.`);
+  const points: NlePathPoint[] = tokens.map((token, index) => {
+    const openIdx = token.indexOf("(");
+    if (openIdx < 0) {
+      return { p: parseFinitePair(token, `${label}[${index}]`) };
+    }
+    if (!token.endsWith(")")) {
+      throw new Error(`${label}[${index}] handle group is not closed with ')'.`);
+    }
+    const p = parseFinitePair(token.slice(0, openIdx), `${label}[${index}].p`);
+    const handlesRaw = token.slice(openIdx + 1, -1).split("|");
+    if (handlesRaw.length !== 2) {
+      throw new Error(`${label}[${index}] handles must be formatted as (ix,iy|ox,oy).`);
+    }
+    const inH = parseFinitePair(handlesRaw[0]!, `${label}[${index}].in`);
+    const outH = parseFinitePair(handlesRaw[1]!, `${label}[${index}].out`);
+    return {
+      p,
+      ...(isZeroPair(inH) ? {} : { in: inH }),
+      ...(isZeroPair(outH) ? {} : { out: outH }),
+    };
+  });
+  return { closed, points };
+}
+
+function formatNum(value: number): string {
+  const n = normalizeScalar(value);
+  return String(Number.isInteger(n) ? n : Number(n.toPrecision(10)));
+}
+
+/** Serialize an NleAnimatedPath into canonical lossless SVML attribute syntax. */
+export function formatNlePathString(path: NleAnimatedPath): string {
+  const normalized = normalizeNlePath(path);
+  const parts = normalized.points.map(pt => {
+    const pStr = `${formatNum(pt.p[0])},${formatNum(pt.p[1])}`;
+    if (pt.in === undefined && pt.out === undefined) return pStr;
+    const inH = pt.in ?? [0, 0];
+    const outH = pt.out ?? [0, 0];
+    return `${pStr}(${formatNum(inH[0])},${formatNum(inH[1])}|${formatNum(outH[0])},${formatNum(outH[1])})`;
+  });
+  if (normalized.closed) parts.push("Z");
+  return parts.join(";");
+}
+
+function subdividePathOnce(pts: NlePathPoint[], closed: boolean): NlePathPoint[] {
+  const segCount = closed ? pts.length : pts.length - 1;
+  if (segCount <= 0) return pts;
+  let bestIdx = 0;
+  let bestDistSq = -1;
+  for (let i = 0; i < segCount; i += 1) {
+    const a = pts[i]!.p;
+    const b = pts[(i + 1) % pts.length]!.p;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const d2 = dx * dx + dy * dy;
+    if (d2 > bestDistSq) {
+      bestDistSq = d2;
+      bestIdx = i;
+    }
+  }
+  const i0 = bestIdx;
+  const i1 = (bestIdx + 1) % pts.length;
+  const a = pts[i0]!;
+  const b = pts[i1]!;
+  const p0 = a.p;
+  const p3 = b.p;
+  const aOut = a.out ?? [0, 0];
+  const bIn = b.in ?? [0, 0];
+  const c1x = p0[0] + aOut[0], c1y = p0[1] + aOut[1];
+  const c2x = p3[0] + bIn[0], c2y = p3[1] + bIn[1];
+  const m01x = (p0[0] + c1x) * 0.5, m01y = (p0[1] + c1y) * 0.5;
+  const m12x = (c1x + c2x) * 0.5, m12y = (c1y + c2y) * 0.5;
+  const m23x = (c2x + p3[0]) * 0.5, m23y = (c2y + p3[1]) * 0.5;
+  const m012x = (m01x + m12x) * 0.5, m012y = (m01y + m12y) * 0.5;
+  const m123x = (m12x + m23x) * 0.5, m123y = (m12y + m23y) * 0.5;
+  const mx = (m012x + m123x) * 0.5, my = (m012y + m123y) * 0.5;
+  const out = pts.slice();
+  out[i0] = { p: p0, ...(a.in === undefined ? {} : { in: a.in }), out: [m01x - p0[0], m01y - p0[1]] };
+  out[i1] = { p: p3, in: [m23x - p3[0], m23y - p3[1]], ...(b.out === undefined ? {} : { out: b.out }) };
+  const midPt: NlePathPoint = {
+    p: [mx, my],
+    in: [m012x - mx, m012y - my],
+    out: [m123x - mx, m123y - my],
+  };
+  out.splice(i0 + 1, 0, midPt);
+  return out;
+}
+
+export function interpolateNlePaths(from: NleAnimatedPath, to: NleAnimatedPath, p: number): NleAnimatedPath {
+  if (p <= 0) return from;
+  if (p >= 1) return to;
+  if (from.closed !== to.closed) return p >= 1 ? to : from;
+  let ptsA = [...from.points];
+  let ptsB = [...to.points];
+  while (ptsA.length < ptsB.length) ptsA = subdividePathOnce(ptsA, from.closed);
+  while (ptsB.length < ptsA.length) ptsB = subdividePathOnce(ptsB, to.closed);
+  const points: NlePathPoint[] = ptsA.map((a, i) => {
+    const b = ptsB[i]!;
+    const aIn = a.in ?? [0, 0], bIn = b.in ?? [0, 0];
+    const aOut = a.out ?? [0, 0], bOut = b.out ?? [0, 0];
+    const inH: NleAnimatedVec2 = [aIn[0] + (bIn[0] - aIn[0]) * p, aIn[1] + (bIn[1] - aIn[1]) * p];
+    const outH: NleAnimatedVec2 = [aOut[0] + (bOut[0] - aOut[0]) * p, aOut[1] + (bOut[1] - aOut[1]) * p];
+    return {
+      p: [a.p[0] + (b.p[0] - a.p[0]) * p, a.p[1] + (b.p[1] - a.p[1]) * p],
+      ...(isZeroPair(inH) ? {} : { in: inH }),
+      ...(isZeroPair(outH) ? {} : { out: outH }),
+    };
+  });
+  return { closed: from.closed, points };
+}
+
 function assertKeyframeValue(
   value: unknown,
   type: NleAnimatedValueType,
@@ -239,6 +461,10 @@ function assertKeyframeValue(
   }
   if (type === "boolean") {
     if (typeof value !== "boolean") throw new Error(`${label} must be a boolean.`);
+    return;
+  }
+  if (type === "path") {
+    assertNlePath(value, label);
     return;
   }
   if (typeof value !== "string") {
@@ -299,7 +525,7 @@ export function assertNleAnimatedTrack(
     if (typeof candidate.loop !== "string" || !nleAnimationLoops.some(entry => entry === candidate.loop)) {
       throw new Error(`${label}.loop is invalid.`);
     }
-    if ((type === "color" || type === "boolean" || type === "string")
+    if ((type === "color" || type === "boolean" || type === "string" || type === "path")
       && (candidate.loop === "offset" || candidate.loop === "continue")) {
       throw new Error(`${label}.loop "${candidate.loop}" is only supported on numeric/vector tracks.`);
     }
@@ -564,6 +790,9 @@ function interpolateValue(
   }
   if (type === "color") {
     return interpolateOklabHexColor(left as string, right as string, p);
+  }
+  if (type === "path") {
+    return interpolateNlePaths(left as NleAnimatedPath, right as NleAnimatedPath, p);
   }
   return p >= 1 ? right : left;
 }

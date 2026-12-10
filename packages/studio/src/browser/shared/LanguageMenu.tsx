@@ -10,9 +10,11 @@ import {
 export type LanguageMenuProps = {
   /** Compact icon trigger for Topbar, or labeled dropdown button for Settings. */
   readonly variant: "icon" | "button";
+  /** Optional callback notified when the dropdown menu opens or closes. */
+  readonly onOpenChange?: (open: boolean) => void;
 };
 
-export function LanguageMenu({ variant }: LanguageMenuProps) {
+export function LanguageMenu({ variant, onOpenChange }: LanguageMenuProps) {
   const { preference, locale, systemLocale, t, setPreference } = useI18n();
   const currentNative = localeMetadata[locale].nativeName;
   const systemNative = localeMetadata[systemLocale].nativeName;
@@ -25,7 +27,7 @@ export function LanguageMenu({ variant }: LanguageMenuProps) {
   };
 
   return (
-    <Menu.Root>
+    <Menu.Root {...(onOpenChange === undefined ? {} : { onOpenChange })}>
       {variant === "icon" ? (
         <Menu.Trigger
           className="studio-chrome-btn"

@@ -219,7 +219,22 @@ export function simplifyPathPoints(
     const step = (simplified.length - 1) / (maxPoints - 1);
     simplified = Array.from({ length: maxPoints }, (_, index) => simplified[Math.round(index * step)]!);
   }
-  return simplified.map(([x, y]) => [roundCoord(x), roundCoord(y)] as const);
+  const rounded = simplified.map(([x, y]) => [roundCoord(x), roundCoord(y)] as const);
+  const [firstX, firstY] = rounded[0]!;
+  if (rounded.every(([px, py]) => px === firstX && py === firstY)) {
+    // Preserve the farthest point on tight closed loops so the stroke keeps non-zero span.
+    let farthest = deduped[0]!;
+    let maxDist = 0;
+    for (const pt of deduped) {
+      const dist = Math.hypot(pt[0] - firstX, pt[1] - firstY);
+      if (dist > maxDist) {
+        maxDist = dist;
+        farthest = pt;
+      }
+    }
+    if (maxDist > 0) return [rounded[0]!, farthest, rounded[rounded.length - 1]!];
+  }
+  return rounded;
 }
 
 /** Smooth quadratic Bézier SVG path through normalized points in pixel space. */

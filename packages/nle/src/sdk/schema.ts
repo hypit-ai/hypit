@@ -1,8 +1,13 @@
 import { resolveLocalizedLabel, type LocalizedLabel } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
+  assertNlePath,
+  formatNlePathString,
   nleAnimatedTrackType,
+  normalizeNlePath,
+  parseNlePathString,
   type CompiledNleAnimatedTrack,
+  type NleAnimatedPath,
   type NleAnimatedTrack,
   type NleAnimatedValue,
   type NleAnimationMap,
@@ -117,6 +122,13 @@ export type SdkVec2Field = {
   readonly animatable?: true;
 };
 
+export type SdkPathField = {
+  readonly kind: "path";
+  readonly label: LocalizedLabel;
+  readonly default: NleAnimatedPath;
+  readonly animatable?: true;
+};
+
 export type SdkLeafField =
   | SdkTextField
   | SdkMultilineField
@@ -128,7 +140,8 @@ export type SdkLeafField =
   | SdkTimeField
   | SdkTimeRangeField
   | SdkAssetField
-  | SdkVec2Field;
+  | SdkVec2Field
+  | SdkPathField;
 
 export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
   readonly kind: "group";
@@ -185,6 +198,7 @@ export type InferFieldValue<F> =
   F extends SdkTimeRangeField ? NleInspectorTimeRange | null :
   F extends SdkAssetField ? string :
   F extends SdkVec2Field ? readonly [number, number] :
+  F extends SdkPathField ? NleAnimatedPath :
   F extends SdkGroupField<infer Fields> ? InferSchema<Fields> :
   F extends SdkListField<infer Item> ? readonly (InferListItemRecord<Item> & { readonly id: string })[] :
   F extends SdkVariantField<infer Branches> ? {
@@ -325,6 +339,19 @@ export const p = {
       ...(options.animatable === true ? { animatable: true } : {}),
     };
   },
+  path(options: {
+    readonly label: LocalizedLabel;
+    readonly default: NleAnimatedPath;
+    readonly animatable?: true;
+  }): SdkPathField {
+    assertNlePath(options.default, "SDK path field default");
+    return {
+      kind: "path",
+      label: options.label,
+      default: normalizeNlePath(options.default),
+      ...(options.animatable === true ? { animatable: true } : {}),
+    };
+  },
   group<Fields extends SdkSchemaShape>(options: {
     readonly label: LocalizedLabel;
     readonly collapsed?: true;
@@ -380,6 +407,7 @@ function defaultLeafValue(field: SdkLeafField): unknown {
   switch (field.kind) {
     case "font": return [...field.default];
     case "vec2": return [field.default[0], field.default[1]];
+    case "path": return structuredClone(field.default);
     case "time": return structuredClone(field.default);
     case "timeRange": return field.default === null ? null : structuredClone(field.default);
     default: return field.default;
@@ -419,6 +447,20 @@ function readLeafValue(field: SdkLeafField, raw: unknown): unknown {
         return [clampNumber(raw[0], field), clampNumber(raw[1], field)];
       }
       return [field.default[0], field.default[1]];
+    case "path":
+      if (typeof raw === "string") {
+        try {
+          return normalizeNlePath(parseNlePathString(raw));
+        } catch {
+          return structuredClone(field.default);
+        }
+      }
+      try {
+        assertNlePath(raw, "path");
+        return normalizeNlePath(raw);
+      } catch {
+        return structuredClone(field.default);
+      }
   }
 }
 
@@ -503,7 +545,7 @@ export function readSchemaValues<S extends SdkSchemaShape>(
 }
 
 type ResolvedSchemaAnimTarget = {
-  readonly field: SdkNumberField | SdkVec2Field | SdkColorField | SdkBooleanField | SdkSelectField<string>;
+  readonly field: SdkNumberField | SdkVec2Field | SdkColorField | SdkBooleanField | SdkSelectField<string> | SdkPathField;
   readonly component?: 0 | 1;
 };
 
@@ -565,7 +607,7 @@ function resolveLeafTarget(field: SdkLeafField, rest: readonly string[]): Resolv
     return undefined;
   }
   if (rest.length !== 0) return undefined;
-  if (field.kind === "number" || field.kind === "color" || field.kind === "boolean" || field.kind === "select") {
+  if (field.kind === "number" || field.kind === "color" || field.kind === "boolean" || field.kind === "select" || field.kind === "path") {
     return { field };
   }
   return undefined;
@@ -638,6 +680,10 @@ export function validateSchemaAnimations<S extends SdkSchemaShape>(
         if (!field.options.some(option => option.value === value)) {
           throw new Error(`${label} animation "${path}" has unsupported option "${value}".`);
         }
+      }
+    } else if (field.kind === "path") {
+      if (trackType !== "path") {
+        throw new Error(`${label} animation "${path}" requires type="path".`);
       }
     }
   }
@@ -785,9 +831,9 @@ function projectLeafField(
       }
       return {
         fields: [{
-          id, label: fieldLabel, control: "asset-input", value: String(value),
+          id, label: fieldLabel, control: "asset-input", value: "",
+          assetSlot: mediaSlotId ?? path.join("."),
           ...(field.kinds === undefined ? {} : { assetKinds: field.kinds }),
-          operation: next => setOp(String(next)),
         }],
       };
     case "vec2": {
@@ -824,6 +870,17 @@ function projectLeafField(
         pair: { label: fieldLabel, fields: [firstId, secondId], prefixes: [prefix0, prefix1] },
       };
     }
+    case "path":
+      return {
+        fields: [{
+          id,
+          label: fieldLabel,
+          control: "text",
+          textSize: "long",
+          value: formatNlePathString(value as NleAnimatedPath),
+          operation: next => setOp(parseNlePathString(String(next), id)),
+        }],
+      };
   }
 }
 

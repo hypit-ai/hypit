@@ -135,17 +135,30 @@ export function useReviewComments(composition: string | undefined) {
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
-  const writing = useRef(false);
+  const pendingWrites = useRef(0);
+  const deferredRefresh = useRef(false);
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const activeResource = useRef<string | undefined>(undefined);
   const resource = composition === undefined ? undefined : `api/feedback?composition=${encodeURIComponent(composition)}`;
+  activeResource.current = resource;
 
   const refresh = useCallback(async () => {
-    if (composition === undefined || resource === undefined || writing.current) return;
+    if (composition === undefined || resource === undefined) return;
+    if (pendingWrites.current > 0) {
+      deferredRefresh.current = true;
+      return;
+    }
     const key = ++sequence.current;
     try {
       const comments = await request<readonly FeedbackComment[]>(resource);
-      if (key === sequence.current) { setResult({ composition, comments }); setFailure(""); }
+      if (key === sequence.current && activeResource.current === resource) {
+        setResult({ composition, comments });
+        setFailure("");
+      }
     } catch (error) {
-      if (key === sequence.current) setFailure(error instanceof Error ? error.message : String(error));
+      if (key === sequence.current && activeResource.current === resource) {
+        setFailure(error instanceof Error ? error.message : String(error));
+      }
     }
   }, [composition, resource]);
 
@@ -156,24 +169,43 @@ export function useReviewComments(composition: string | undefined) {
     return () => { sequence.current++; window.removeEventListener("focus", refresh); };
   }, [refresh]);
 
-  const edit = async (operation: FeedbackEdit): Promise<boolean> => {
-    if (composition === undefined || resource === undefined || writing.current) return false;
-    const key = ++sequence.current;
-    writing.current = true;
+  const edit = (operation: FeedbackEdit): Promise<boolean> => {
+    if (composition === undefined || resource === undefined) return Promise.resolve(false);
+    const targetComposition = composition;
+    const targetResource = resource;
+    pendingWrites.current += 1;
     setBusy(true);
-    setFailure("");
-    try {
-      const comments = await request<readonly FeedbackComment[]>(resource, operation);
-      if (key === sequence.current) setResult({ composition, comments });
-      return true;
-    } catch (error) {
-      if (key === sequence.current) setFailure(error instanceof Error ? error.message : String(error));
-      return false;
-    } finally {
-      writing.current = false;
-      setBusy(false);
-      if (key !== sequence.current) void latestRefresh.current();
-    }
+
+    let settle!: (ok: boolean) => void;
+    const outcome = new Promise<boolean>(resolve => { settle = resolve; });
+
+    writeQueue.current = writeQueue.current.then(async () => {
+      const key = ++sequence.current;
+      if (activeResource.current === targetResource) setFailure("");
+      try {
+        const comments = await request<readonly FeedbackComment[]>(targetResource, operation);
+        if (activeResource.current === targetResource && key === sequence.current) {
+          setResult({ composition: targetComposition, comments });
+        }
+        settle(true);
+      } catch (error) {
+        if (activeResource.current === targetResource && key === sequence.current) {
+          setFailure(error instanceof Error ? error.message : String(error));
+        }
+        settle(false);
+      } finally {
+        pendingWrites.current -= 1;
+        if (pendingWrites.current === 0) {
+          setBusy(false);
+          if (deferredRefresh.current) {
+            deferredRefresh.current = false;
+            void latestRefresh.current();
+          }
+        }
+      }
+    });
+
+    return outcome;
   };
   const latestRefresh = useRef(refresh);
   useEffect(() => { latestRefresh.current = refresh; }, [refresh]);
@@ -312,7 +344,7 @@ export function ReviewPanel({
     }).catch(() => undefined);
   };
 
-  const canSubmitCompose = loaded && !busy && hasProgramme && state.kind === "compose"
+  const canSubmitCompose = loaded && hasProgramme && state.kind === "compose"
     && (composeText.trim().length > 0 || composeMarks.length > 0);
   const hasComposeDraft = state.kind === "compose" && (composeText.length > 0 || composeMarks.length > 0);
   const composeAnnotating = state.kind === "compose" && state.tool !== "select";
@@ -605,7 +637,7 @@ export function ReviewPanel({
             aria-label={t("review.textAria")}
             placeholder={t("review.placeholder")}
             value={composeText}
-            disabled={!hasProgramme || busy || state.kind === "edit"}
+            disabled={!hasProgramme || state.kind === "edit"}
             onChange={event => onChangeDraftText(event.target.value)}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -626,7 +658,7 @@ export function ReviewPanel({
                 className="nle-review-composer-mark-trigger"
                 label={t("review.quickAnnotate")}
                 aria-pressed={composeAnnotating}
-                disabled={!hasProgramme || busy || state.kind === "edit"}
+                disabled={!hasProgramme || state.kind === "edit"}
                 onClick={onToggleAnnotateFromComposer}
               >
                 <Brush size={14}/>

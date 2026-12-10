@@ -218,18 +218,18 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
     seen.add(id);
     const composition = project.compositions.find(entry => entry.id === id);
     if (composition === undefined) return null;
-    const tracks = composition.tracks.flatMap(track => {
-      if (track.kind !== "audio" || !track.enabled) return [];
+    const tracks = composition.audio.tracks.flatMap(track => {
+      if (!track.enabled) return [];
       const items = track.items.flatMap<unknown>(item => {
-        if (!item.enabled || item.kind === "adjust" || item.audio === undefined) return [];
-        const processes = (item.audio.processes ?? []).filter(p => p.enabled).map(p => ({
+        if (!item.enabled) return [];
+        const processes = (item.processes ?? []).filter(p => p.enabled).map(p => ({
           id: p.id, operator: p.operator, parameters: p.parameters, parameterRefs: p.parameterRefs,
           assets: p.assets, activeRange: p.activeRange, controlTime: p.controlTime, animations: p.animations,
         }));
         return [{
           kind: "present", id: item.id, source: item.source, start: item.start, duration: item.duration,
           sourceTime: item.sourceTime,
-          gain: item.audio.gain, pan: item.audio.pan, animations: item.audio.animations,
+          gain: item.gain, pan: item.pan, animations: item.animations,
           ...(item.source === "media" ? { asset: item.asset } : {}),
           ...(item.source === "composition" ? { sourceWindow: item.sourceWindow, child: visit(item.composition) } : {}),
           processes,
@@ -241,15 +241,15 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
         assets: p.assets, activeRange: p.activeRange, controlTime: p.controlTime, animations: p.animations,
       }));
       return [{
-        id: track.id, kind: track.kind, audioBus: track.audioBus, gain: track.gain, pan: track.pan,
+        id: track.id, audioBus: track.audioBus, gain: track.gain, pan: track.pan,
         animations: track.animations, sends: track.sends, processes: trackProcesses, items,
       }];
     });
-    const activeAudioItems = new Set(composition.tracks.flatMap(track =>
-      track.kind === "audio" && track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
-    const audioTransitions = composition.transitions.filter(t =>
-      activeAudioItems.has(t.outgoing) && activeAudioItems.has(t.incoming) && t.enabled !== false);
-    return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audioBuses, audioTransitions };
+    const activeAudioItems = new Set(composition.audio.tracks.flatMap(track =>
+      track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
+    const audioCrossfades = composition.audio.crossfades.filter(c =>
+      activeAudioItems.has(c.outgoing) && activeAudioItems.has(c.incoming) && c.enabled !== false);
+    return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audio.buses, audioCrossfades };
   };
   const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
   return JSON.stringify([rate, operatorRecords, visit(compositionId)]);
@@ -403,7 +403,7 @@ export class NleStudioProgramme {
     if (value === undefined || proxies === undefined) return;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
     if (composition === undefined) return;
-    const expectedProfile = previewMediaProfile(composition.canvas);
+    const expectedProfile = previewMediaProfile(composition.picture.canvas);
     let changed = false;
     for (const change of changes) {
       if (change.profile.id !== expectedProfile.id
@@ -440,7 +440,7 @@ export class NleStudioProgramme {
   async #resolveRenditions(value: Programme, program: HtmlProgram, window: PictureWindow): Promise<ResolvedRenditions> {
     const renditions = this.host.assets.renditions;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
-    const profile = composition === undefined ? undefined : previewMediaProfile(composition.canvas);
+    const profile = composition === undefined ? undefined : previewMediaProfile(composition.picture.canvas);
     const sourceRenditions: Record<string, NleStudioProgrammeSourceRendition> = {};
     const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
     for (const source of program.videoSources) {
@@ -566,7 +566,7 @@ export class NleStudioProgramme {
     this.#current = nextProgramme;
     if (draft === undefined) {
       const comp = snapshot.compositions.find(entry => entry.id === composition);
-      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.canvas, "full");
+      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, "full");
       this.segments.syncComposition({
         documentPath: this.documentPath,
         composition,
@@ -684,12 +684,12 @@ export class NleStudioProgramme {
     if (value.compilation !== undefined) return value.compilation;
     const { snapshot, projection: { composition }, controller: { signal }, files } = value;
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
-    const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
-    const frames = [...new Set(selected.transitions
+    const items = new Map(selected.picture.tracks.flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
+    const frames = [...new Set(selected.picture.transitions
       .filter(transition => {
         const out = items.get(transition.outgoing);
         const inc = items.get(transition.incoming);
-        return out?.track.kind === "picture" && out.track.enabled && out.item.enabled
+        return out?.track.enabled === true && out.item.enabled
           && inc?.track.enabled === true && inc.item.enabled && transition.enabled !== false;
       })
       .map(transition =>
@@ -751,7 +751,7 @@ export class NleStudioProgramme {
     const sampleEnd = Math.min(window.frameCount, window.end + 1);
     const frames = Array.from({ length: sampleEnd - window.start }, (_, index) => window.start + index);
     // Always compile against full Composition logical extent; preview tier scales sampling density at runtime.
-    const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.canvas, "full");
+    const canvas = previewCanvas(snapshot.compositions.find(entry => entry.id === composition)!.picture.canvas, "full");
     const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
       pictureOnly: true, pictureDemand: { frameRate: rate, frames }, cache: this.#compilationCache,
@@ -779,9 +779,9 @@ export class NleStudioProgramme {
   async transitionPictures(generation: string): Promise<NleStudioTransitionPictureRoom> {
     const value = this.#find(generation);
     const active = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
-    const activePictureItems = new Set(active.tracks.flatMap(track =>
-      track.kind === "picture" && track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
-    if (!active.transitions.some(t => activePictureItems.has(t.outgoing) && activePictureItems.has(t.incoming) && t.enabled !== false)) return {};
+    const activePictureItems = new Set(active.picture.tracks.flatMap(track =>
+      track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
+    if (!active.picture.transitions.some(t => activePictureItems.has(t.outgoing) && activePictureItems.has(t.incoming) && t.enabled !== false)) return {};
     const { transitionPictureRoom } = await this.#compile(value);
     value.controller.signal.throwIfAborted();
     const frame = (time: ExactTemporalValue) => studioFramePosition(time, value.rate);

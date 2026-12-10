@@ -92,16 +92,12 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
-  const storageOrigin = typeof raw?.storageOrigin === "string" && raw.storageOrigin.trim().length > 0
-    ? raw.storageOrigin.trim()
-    : undefined;
   return {
     defaultProjectsDir: dir,
     preferredPort: port,
     theme,
     locale,
     ...(registryUrl === undefined ? {} : { registryUrl }),
-    ...(storageOrigin === undefined ? {} : { storageOrigin }),
   };
 }
 

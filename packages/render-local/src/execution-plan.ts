@@ -187,7 +187,8 @@ async function probeH264StreamProfileKey(
     const { stdout } = await execFileAsync(ffprobePath, [
       "-v", "error",
       "-select_streams", String(streamIndex),
-      "-show_entries", "stream=codec_name,profile,level,pix_fmt,width,height",
+      "-show_data_hash", "sha256",
+      "-show_entries", "stream=codec_name,profile,level,pix_fmt,width,height,start_time,extradata_hash",
       "-of", "json",
       address,
     ], {
@@ -197,8 +198,22 @@ async function probeH264StreamProfileKey(
     });
     const parsed = JSON.parse(stdout) as { streams?: readonly Record<string, unknown>[] };
     const s = parsed.streams?.[0];
-    if (s === undefined || s.codec_name !== "h264") return undefined;
-    return `${s.codec_name}:${s.profile ?? ""}:${s.level ?? ""}:${s.pix_fmt ?? ""}:${s.width}x${s.height}`;
+    if (
+      s === undefined
+      || s.codec_name !== "h264"
+      || s.pix_fmt !== "yuv420p"
+      || typeof s.profile !== "string"
+      || s.profile.length === 0
+      || typeof s.extradata_hash !== "string"
+      || s.extradata_hash.length === 0
+    ) {
+      return undefined;
+    }
+    const startTime = s.start_time === undefined ? 0 : Number(s.start_time);
+    if (!Number.isFinite(startTime) || Math.abs(startTime) > 0.002) {
+      return undefined;
+    }
+    return `${s.codec_name}:${s.profile}:${s.level ?? ""}:${s.pix_fmt}:${s.width}x${s.height}:${s.extradata_hash}`;
   } catch {
     return undefined;
   }
@@ -314,15 +329,14 @@ async function tryPlanFullPassthrough(input: {
     });
   }
 
-  // If splicing multiple distinct H.264 source files, require identical profile/level/pix_fmt for lossless concat.
-  if (distinctSources.size > 1) {
-    let commonKey: string | undefined;
-    for (const [address, streamIndex] of distinctSources) {
-      const key = await probeH264StreamProfileKey(address, streamIndex, ffprobePath, signal);
-      if (key === undefined) return undefined;
-      if (commonKey === undefined) commonKey = key;
-      else if (key !== commonKey) return undefined;
-    }
+  // Require standard 8-bit yuv420p H.264 with valid SPS/PPS extradata_hash and near-zero origin,
+  // and identical SPS/PPS profile across multiple distinct source files before lossless concat.
+  let commonKey: string | undefined;
+  for (const [address, streamIndex] of distinctSources) {
+    const key = await probeH264StreamProfileKey(address, streamIndex, ffprobePath, signal);
+    if (key === undefined) return undefined;
+    if (commonKey === undefined) commonKey = key;
+    else if (key !== commonKey) return undefined;
   }
 
   return segments;

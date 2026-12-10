@@ -53,10 +53,15 @@ function spansCover(outer: readonly HtmlFrameSpan[] | undefined, inner: readonly
   return true;
 }
 
+function isDestructiveStencilBlend(mode: string | undefined): boolean {
+  return mode === "stencil-alpha" || mode === "stencil-luma";
+}
+
 function isPassThroughBox(node: Extract<PictureCompositorNode, { readonly kind: "box" }>): boolean {
   if (node.children.length !== 1) return false;
   if (node.opacity !== undefined && node.opacity < 1 - 1e-9) return false;
   if (node.blendMode !== undefined && node.blendMode !== "normal") return false;
+  if (node.isolate === true) return false;
   if (node.clip === true) return false;
   if (node.matrix !== undefined && !isIdentityMat4(node.matrix)) return false;
   if (node.scale !== undefined && Math.abs(node.scale - 1) >= 1e-9) return false;
@@ -112,10 +117,32 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     const node = working[id];
     if (node === undefined) return true;
     if (node.kind === "box") {
+      if (isDestructiveStencilBlend(node.blendMode)) return false;
       if (node.opacity !== undefined && node.opacity <= 0) return true;
       if (node.children.length === 0) return true;
     }
     return false;
+  };
+
+  // Memoized check: does a subgraph contain any non-normal blend mode requiring group isolation?
+  const subtreeUsesBlend = new Map<string, boolean>();
+  const blendVisiting = new Set<string>();
+  const hasBackdropBlendInSubtree = (id: string): boolean => {
+    const cached = subtreeUsesBlend.get(id);
+    if (cached !== undefined) return cached;
+    if (blendVisiting.has(id)) return false;
+    const node = working[id];
+    if (node === undefined) return false;
+    blendVisiting.add(id);
+    let found = node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal";
+    if (!found) {
+      for (const cid of compositorChildIds(node)) {
+        if (hasBackdropBlendInSubtree(cid)) { found = true; break; }
+      }
+    }
+    blendVisiting.delete(id);
+    subtreeUsesBlend.set(id, found);
+    return found;
   };
 
   const simplify = (id: string): string => {
@@ -133,7 +160,8 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     switch (raw.kind) {
       case "box": {
         const nodeSpans = spans[id];
-        if ((raw.opacity !== undefined && raw.opacity <= 0) || nodeSpans === undefined || nodeSpans.length === 0) {
+        if ((!isDestructiveStencilBlend(raw.blendMode) && raw.opacity !== undefined && raw.opacity <= 0)
+          || nodeSpans === undefined || nodeSpans.length === 0) {
           next = { ...raw, children: [] };
         } else {
           const nextChildren: string[] = [];
@@ -141,9 +169,16 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
             const simplifiedChild = simplify(cid);
             if (!isDeadNode(simplifiedChild)) nextChildren.push(simplifiedChild);
           }
-          next = { ...raw, children: nextChildren };
+          const needsIsolate = raw.isolate === true && nextChildren.some(cid => hasBackdropBlendInSubtree(cid));
+          if (raw.isolate === true && !needsIsolate) {
+            const { isolate: _stripped, ...rest } = raw;
+            next = { ...rest, children: nextChildren };
+          } else {
+            next = { ...raw, children: nextChildren };
+          }
         }
         working[id] = next;
+        subtreeUsesBlend.delete(id);
         if (next.kind === "box" && isPassThroughBox(next)) {
           const sole = next.children[0]!;
           if (spansCover(spans[id], spans[sole])) {
@@ -306,7 +341,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     switch (node.kind) {
       case "box":
         payload = [
-          "box", node.reference, spans[id], node.clip, node.offset, node.scale, node.matrix, node.blendMode, node.opacity,
+          "box", node.reference, spans[id], node.clip, node.offset, node.scale, node.matrix, node.blendMode, node.opacity, node.isolate,
           node.children.map(computeSubtreeSig),
         ];
         break;
@@ -387,6 +422,13 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         break;
       case "alpha-mix":
         payload = ["alpha-mix", node.reference, spans[id], node.mode, node.invert, computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte)];
+        break;
+      case "path-mask":
+        payload = [
+          "path-mask", node.reference, spans[id], node.shapes,
+          node.expansion, node.expansionParam, node.feather, node.featherParam,
+          node.opacity, node.opacityParam, node.opacityScale, node.outset, node.animatedParams,
+        ];
         break;
       case "shader":
         payload = [

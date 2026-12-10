@@ -104,7 +104,6 @@ export type ApplicationSettings = {
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
   readonly registryUrl?: string;
-  readonly storageOrigin?: string;
 };
 
 /** One registry entry as stored; the display name stays in the boundary's manifest. */
@@ -460,6 +459,10 @@ export type GlobalLibraryPackageCardEntry = GlobalLibraryCardBase & {
   readonly package: string;
   readonly offering: string;
   readonly medium?: "picture" | "audio";
+  /** Optional scope hint for `process` cards so resident cards highlight valid drop targets before adoption. */
+  readonly scopes?: readonly ("item" | "track" | "bus")[];
+  /** Optional item-attach hint for `adjust` cards so resident cards highlight clip targets before adoption. */
+  readonly onItem?: "picture" | "audio";
   readonly overrides?: GlobalLibraryCardOverrides;
 };
 
@@ -481,6 +484,8 @@ export type GlobalLibraryCatalogIndex = {
 
 export type GlobalLibraryProjectedPackage = GlobalLibraryPackageEntry & {
   readonly resident: boolean;
+  /** True when `minEngineVersion` exceeds the running Hypit host release. */
+  readonly incompatible?: boolean;
 };
 
 export type GlobalLibraryProjectedAsset = GlobalLibraryAssetObject & {
@@ -492,6 +497,8 @@ export type GlobalLibraryProjectedPackageCard = GlobalLibraryPackageCardEntry & 
   readonly version: string;
   readonly bundled?: boolean;
   readonly resident: boolean;
+  /** True when the backing package requires a newer Hypit host release. */
+  readonly incompatible?: boolean;
 };
 
 export type GlobalLibraryProjectedAssetCard = GlobalLibraryAssetCardEntry & {

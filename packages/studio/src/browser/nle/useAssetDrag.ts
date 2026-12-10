@@ -5,7 +5,7 @@ import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
-import { catalogDragId, type StudioCatalogActivation } from "./catalogDrag.js";
+import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import { acceptsTimelinePlacement, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, locateTimelineDrop, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
@@ -34,7 +34,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     let pointer = { x, y, alt: event.altKey }, viewport: HTMLElement | undefined;
     const boundaries = timelineSnapBoundaries(scene);
     const id = source.kind === "media" ? source.entry.id : catalogDragId(source.entry);
-    const cuts = offering?.kind === "transition" ? transitionCuts(scene, offering.medium) : undefined;
+    const cuts = offering?.kind === "transition" ? transitionCuts(scene) : undefined;
     const medium = asset?.kind === "audio" ? "audio" : "picture";
     const placement = offering?.kind === "component" || offering?.kind === "adjust" ? offering : undefined;
     const destinationRole = placement?.role ?? medium;
@@ -64,7 +64,8 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         return;
       }
       const process = offering?.kind === "process" ? offering.medium
-        : offering?.kind === "adjust" && location.gap === undefined ? offering.onItem : undefined;
+        : offering?.kind === "adjust" && location.gap === undefined ? offering.onItem
+        : asset?.kind === "lut" && location.gap === undefined ? "picture" : undefined;
       if (process !== undefined) {
         const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
         if (allowItem) {
@@ -117,7 +118,9 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const locate = () => {
       if (!moved) return;
       const hit = document.elementFromPoint(pointer.x, pointer.y);
-      const folderId = asset !== undefined ? hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop : undefined;
+      const folderId = asset !== undefined && !asset.id.startsWith(stockAssetDragPrefix)
+        ? hit?.closest<HTMLElement>("[data-media-folder-drop]")?.dataset.mediaFolderDrop
+        : undefined;
       folder = folderId === "" ? null : folderId;
       drop = undefined;
       if (offering?.kind === "process" && offering.medium === "audio") {

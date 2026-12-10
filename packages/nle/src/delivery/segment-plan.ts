@@ -13,7 +13,7 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import type { CompilationGraph, Occurrence, PictureNode, PictureNodeId } from "./compiler/types.js";
+import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
 const SEGMENT_SIGNATURE_VERSION = 3;
 
@@ -105,7 +105,7 @@ function collectBoundaryFrames(
       if (node === undefined) return;
       switch (node.kind) {
         case "use": {
-          const occ = graph.occurrences[node.occurrence];
+          const occ = picture.occurrences[node.occurrence];
           if (occ !== undefined) {
             addTime(occ.placement.active.start);
             addTime(occ.placement.active.end);
@@ -154,6 +154,7 @@ function collectBoundaryFrames(
           for (const child of Object.values(node.inputs)) visit(child);
           break;
         case "transparent":
+        case "path-mask":
           break;
       }
     };
@@ -273,7 +274,7 @@ function normalizeSegmentFromGraph(
   let hasHeavyDynamic = false;
   let hasSequential = false;
 
-  const normalizeOccurrence = (occ: Occurrence, origin: Rational | undefined): unknown => {
+  const normalizeOccurrence = (occ: PictureOccurrence, origin: Rational | undefined): unknown => {
     const relStart = origin === undefined
       ? rationalKey(exactTemporalRational(occ.placement.start))
       : relRationalKey(occ.placement.start, origin);
@@ -391,7 +392,7 @@ function normalizeSegmentFromGraph(
       case "transparent":
         return null;
       case "use": {
-        const occ = currentGraph.occurrences[node.occurrence];
+        const occ = picture.occurrences[node.occurrence];
         if (occ === undefined) return null;
         if (activeStart !== undefined && activeEnd !== undefined) {
           const oStart = exactTemporalRational(occ.placement.active.start);
@@ -425,7 +426,9 @@ function normalizeSegmentFromGraph(
           .map(id => normalizeNode(currentGraph, id, origin, activeStart, activeEnd))
           .filter(value => value !== null);
         if (children.length === 0) return null;
-        return children.length === 1 ? children[0] : { kind: "over", inputs: children };
+        return children.length === 1 && !node.isolate
+          ? children[0]
+          : { kind: "over", ...(node.isolate ? { isolate: true } : {}), inputs: children };
       }
       case "crop": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
@@ -457,7 +460,6 @@ function normalizeSegmentFromGraph(
             return normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
           }
         }
-        hasAnimatedNode = true;
         return {
           kind: "alpha-mix",
           mode: node.mode,
@@ -511,6 +513,16 @@ function normalizeSegmentFromGraph(
           input: child,
         };
       }
+      case "path-mask": {
+        if (node.pathMask.animatedParams !== undefined && Object.keys(node.pathMask.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
+        return {
+          kind: "path-mask",
+          pathMask: node.pathMask,
+          controls: normalizeControlMappings(node.controlMappings),
+        };
+      }
       case "shader": {
         const entries = Object.keys(node.inputs).sort().map(k => [
           k,
@@ -518,7 +530,7 @@ function normalizeSegmentFromGraph(
         ]);
         if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
-          const occ = currentGraph.occurrences[node.sourceOccurrence];
+          const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
             const oStart = exactTemporalRational(occ.placement.active.start);
             const oEnd = exactTemporalRational(occ.placement.active.end);
@@ -554,7 +566,7 @@ function normalizeSegmentFromGraph(
         ]);
         if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
-          const occ = currentGraph.occurrences[node.sourceOccurrence];
+          const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
             const oStart = exactTemporalRational(occ.placement.active.start);
             const oEnd = exactTemporalRational(occ.placement.active.end);

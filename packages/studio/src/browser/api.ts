@@ -15,7 +15,6 @@ export type ApplicationSettings = {
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
   readonly registryUrl?: string;
-  readonly storageOrigin?: string;
 };
 
 export type RegisteredProject = {
@@ -314,7 +313,11 @@ const refreshKinds = new Set([
   "product.closed",
 ]);
 
-export function subscribeApplicationEvents(onChange: () => void): () => void {
+export function subscribeApplicationEvents(
+  onChange: () => void,
+  options?: { readonly kinds?: ReadonlySet<string> },
+): () => void {
+  const acceptedKinds = options?.kinds ?? refreshKinds;
   let closed = false;
   let socket: WebSocket | undefined;
   let generation = 0;
@@ -347,7 +350,7 @@ export function subscribeApplicationEvents(onChange: () => void): () => void {
           scheduleRefresh();
           return;
         }
-        if (message.type === "change" && message.event?.kind && refreshKinds.has(message.event.kind)) {
+        if (message.type === "change" && message.event?.kind && acceptedKinds.has(message.event.kind)) {
           scheduleRefresh();
         }
       } catch { /* ignore malformed frames */ }

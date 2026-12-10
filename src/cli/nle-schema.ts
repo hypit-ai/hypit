@@ -121,7 +121,7 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
   {
     kind: "media.replace",
     family: "replace-and-paste",
-    summary: "Swap the underlying media asset of a clip while preserving placement, layout, crop, processes, transitions, and mattes.",
+    summary: "Swap the underlying media asset of a clip while preserving placement, layout, crop, processes, and transitions.",
     fields: {
       item: "string",
       media: "string (project asset path, e.g. assets/shot-v2.media.json)",
@@ -168,8 +168,8 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
   {
     kind: "adjust.materialize",
     family: "materialize",
-    summary: "Place an adjust filter/effect item across a timeline range.",
-    fields: { id: "string?", package: "string", offering: "string", at: "Time", duration: "Time?", target: "DropDestination?", parameters: "object?", assets: "Record<slot, path>?" },
+    summary: "Place an adjust filter/effect item across a timeline range (optionally scoped by a self-contained path/media mask).",
+    fields: { id: "string?", package: "string", offering: "string", at: "Time", duration: "Time?", target: "DropDestination?", parameters: "object?", assets: "Record<slot, path>?", mask: "NleEffectMask?" },
     example: { kind: "adjust.materialize", package: "@hypit/color-fine", offering: "grade", at: 0, duration: 5, parameters: { contrast: 0.2 } },
   },
   {
@@ -187,26 +187,26 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
     example: { kind: "component-media.bind", item: "card-1", slot: "video", media: "assets/demo.media.json" },
   },
 
-  // 4. Item, Process, Transition & Matte editing
+  // 4. Item, Process & Transition editing
   {
     kind: "item.patch",
     family: "item-and-effects",
-    summary: "Patch item name, enabled, layout, crop, opacity, blendMode, deep-merged parameters, or asset slots.",
-    fields: { item: "string", name: "string|null?", enabled: "boolean?", layout: "NlePictureLayout?", crop: "NlePictureCrop|null?", opacity: "number|null?", blendMode: "string|null?", parameters: "object?", assets: "Record<slot, path|null>?" },
+    summary: "Patch item name, enabled, picture layout/crop/opacity/blendMode, audio gain/pan, deep-merged parameters, asset slots, or adjust effect mask.",
+    fields: { item: "string", name: "string|null?", enabled: "boolean?", layout: "NlePictureLayout?", crop: "NlePictureCrop|null?", opacity: "number|null?", blendMode: "string|null?", gain: "number|null?", pan: "number|null?", parameters: "object?", assets: "Record<slot, path|null>?", mask: "NleEffectMask|null?" },
     example: { kind: "item.patch", item: "title-1", opacity: 0.9, parameters: { text: "Updated Title" } },
   },
   {
     kind: "process.materialize",
     family: "item-and-effects",
-    summary: "Attach an installed picture or audio process offering onto one or more items.",
-    fields: { id: "string?", package: "string", offering: "string", items: "string[]", before: "string?", parameters: "object?", assets: "Record<slot, path>?", activeRange: "{ start: Time, end: Time }?" },
+    summary: "Attach an installed picture or audio process offering onto one or more items (picture processes accept an optional self-contained mask).",
+    fields: { id: "string?", package: "string", offering: "string", items: "string[]", before: "string?", parameters: "object?", assets: "Record<slot, path>?", mask: "NleEffectMask?", activeRange: "{ start: Time, end: Time }?" },
     example: { kind: "process.materialize", id: "grade-1", package: "@hypit/color-fine", offering: "grade", items: ["shot-1"], parameters: { exposure: 0.3 } },
   },
   {
     kind: "process.update",
     family: "item-and-effects",
-    summary: "Patch parameters, enabled state, or assets on an item process.",
-    fields: { item: "string", medium: '"picture" | "audio"', process: "string", enabled: "boolean?", parameters: "object?", assets: "Record<slot, path|null>?" },
+    summary: "Patch parameters, enabled state, assets, or picture effect mask on an item process.",
+    fields: { item: "string", medium: '"picture" | "audio"', process: "string", enabled: "boolean?", parameters: "object?", assets: "Record<slot, path|null>?", mask: "NleEffectMask|null?" },
     example: { kind: "process.update", item: "shot-1", medium: "picture", process: "grade-1", parameters: { saturation: 0.2 } },
   },
   {
@@ -219,24 +219,24 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
   {
     kind: "transition.materialize | transition.replace | transition.resize | transition.enable | transition.remove",
     family: "item-and-effects",
-    summary: "Create, replace, resize, toggle, or remove a picture or audio transition at a direct cut.",
-    fields: { package: "string?", offering: "string?", items: "[outgoing, incoming]?", transition: "string?", duration: "Time?", parameters: "object?" },
-    example: { kind: "transition.materialize", package: "@hypit/audio-fine", offering: "audio-crossfade", items: ["a1-c1", "a1-c2"], duration: 0.4 },
-  },
-  {
-    kind: "matte.bind | matte.remove",
-    family: "item-and-effects",
-    summary: "Bind or remove a picture matte relation between content and matte source items.",
-    fields: { content: "string?", source: "string?", matte: "string?" },
-    example: { kind: "matte.bind", content: "shot-1", source: "mask-shape-1" },
+    summary: "Create, replace, resize, toggle, or remove a Picture Transition at a direct cut (optionally pairing an Audio Crossfade on linked group clips via audioCrossfade).",
+    fields: { package: "string?", offering: "string?", items: "[outgoing, incoming]?", transition: "string?", duration: "Time?", parameters: "object?", audioCrossfade: '{ duration?: Time, curve?: "equal-power" | "linear" }?' },
+    example: { kind: "transition.materialize", package: "@hypit/motion-fine", offering: "dissolve", items: ["v1-c1", "v1-c2"], duration: 0.5, audioCrossfade: { curve: "equal-power" } },
   },
 
-  // 5. Audio Track & Bus Mixing
+  // 5. Audio Track, Crossfade & Bus Mixing
+  {
+    kind: "crossfade.add | crossfade.update | crossfade.remove",
+    family: "audio-mixing",
+    summary: "Add, update (duration/curve/enabled), or remove a first-class Audio Crossfade at an adjacent Audio cut.",
+    fields: { id: "string?", crossfade: "string?", items: "[outgoing, incoming]?", duration: "Time?", curve: '"equal-power" | "linear"?', enabled: "boolean?" },
+    example: { kind: "crossfade.add", id: "xf-1", items: ["a1-c1", "a1-c2"], duration: 0.4, curve: "equal-power" },
+  },
   {
     kind: "track.create | track.update | track.remove",
     family: "audio-mixing",
-    summary: "Create, update (name/enabled/gain/audioBus/sends), or remove a picture or audio track.",
-    fields: { id: "string?", track: "string?", trackKind: '"picture"|"audio"?', role: "NleTrackRole?", name: "string|null?", enabled: "boolean?", gain: "number|null?", audioBus: "string|null?", sends: "{ to: string, gain?: number }[]|null?" },
+    summary: "Create, update (name/enabled, plus gain/pan/audioBus/sends on audio tracks), or remove a Picture Track or Audio Track.",
+    fields: { id: "string?", track: "string?", trackKind: '"picture"|"audio"?', role: "NlePictureTrackRole? (picture tracks only)", name: "string|null?", enabled: "boolean?", gain: "number|null?", pan: "number|null?", audioBus: "string|null?", sends: "{ to: string, gain?: number }[]|null?" },
     example: { kind: "track.update", track: "voice", gain: 0.9, audioBus: "dialogue", sends: [{ to: "reverb-aux", gain: 0.25 }] },
   },
   {

@@ -1,4 +1,10 @@
-import { defineProcess, msg, p } from "@hypit/nle/sdk";
+import {
+  PICTURE_GAUSSIAN_BLUR,
+  defineProcess,
+  gaussianBlurDownsampleScale,
+  msg,
+  p,
+} from "@hypit/nle/sdk";
 
 function hexRgb(hex: string): readonly [number, number, number] {
   return [
@@ -44,15 +50,15 @@ const shadowBlurXFragment = `
 uniform sampler2D u_signal;
 uniform float u_blur;
 void main() {
-  if (u_blur <= 0.01) { fragColor = vec4(0.0, 0.0, 0.0, texture(u_signal, v_uv).a); return; }
-  float sigma = max(u_blur * 0.5, 0.25);
-  float maxRadius = sigma * 3.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, 0.125))), 1, 48);
+  if (u_blur <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) { fragColor = vec4(0.0, 0.0, 0.0, texture(u_signal, v_uv).a); return; }
+  float sigma = max(u_blur * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
+  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
+  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
   float stepPx = maxRadius / float(taps);
   float invSigma2 = 1.0 / (sigma * sigma);
   float acc = texture(u_signal, v_uv).a;
   float wSum = 1.0;
-  for (int i = 1; i <= 48; i++) {
+  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
     if (i > taps) break;
     float d = stepPx * float(i);
     float w = exp(-0.5 * (d * d) * invSigma2);
@@ -69,15 +75,15 @@ const shadowBlurYFragment = `
 uniform sampler2D u_blurX;
 uniform float u_blur;
 void main() {
-  if (u_blur <= 0.01) { fragColor = texture(u_blurX, v_uv); return; }
-  float sigma = max(u_blur * 0.5, 0.25);
-  float maxRadius = sigma * 3.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, 0.125))), 1, 48);
+  if (u_blur <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) { fragColor = texture(u_blurX, v_uv); return; }
+  float sigma = max(u_blur * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
+  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
+  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
   float stepPx = maxRadius / float(taps);
   float invSigma2 = 1.0 / (sigma * sigma);
   float acc = texture(u_blurX, v_uv).a;
   float wSum = 1.0;
-  for (int i = 1; i <= 48; i++) {
+  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
     if (i > taps) break;
     float d = stepPx * float(i);
     float w = exp(-0.5 * (d * d) * invSigma2);
@@ -176,7 +182,7 @@ export const shadowStyle = defineProcess({
       top: Math.max(0, 3 * maxBlur - yBounds.min),
       bottom: Math.max(0, 3 * maxBlur + yBounds.max),
     };
-    const blurScale = maxBlur > 64 ? 0.25 : maxBlur > 16 ? 0.5 : 1;
+    const blurScale = gaussianBlurDownsampleScale(maxBlur);
     const bindings: Record<string, string | { readonly param: string; readonly scale?: number; readonly colorFormat?: "rgb" }> = {};
     if (animated.has("color")) bindings.u_color = { param: "color", colorFormat: "rgb" };
     if (animated.has("opacity")) bindings.u_opacity = { param: "opacity", scale: 0.01 };

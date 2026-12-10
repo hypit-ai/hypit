@@ -1,5 +1,5 @@
 import { trackPointerGesture } from "./pointer-gesture.js";
-import type { NleComposition } from "@hypit/nle";
+import type { NleCanvas } from "@hypit/nle";
 import { House } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useLayoutEffect, useRef, type PointerEvent } from "react";
@@ -9,7 +9,7 @@ import { useNleT } from "./i18n.js";
 import { fadeMotion } from "./motion.js";
 import { useGestureOrder } from "./useGestureOrder.js";
 
-type Canvas = NleComposition["canvas"];
+type Canvas = NleCanvas;
 const tabDropSlop = 14;
 
 export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
