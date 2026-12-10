@@ -1,5 +1,12 @@
 import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/picture-program";
-import type { HtmlVideoCaptureMode, HtmlVideoEncoder, HtmlVideoExecutionTimings, HtmlVideoFormat } from "@hypit/picture-program/video";
+import type {
+  HtmlRenderSegmentStore,
+  HtmlVideoCaptureMode,
+  HtmlVideoDeliveryCacheHint,
+  HtmlVideoEncoder,
+  HtmlVideoExecutionTimings,
+  HtmlVideoFormat,
+} from "@hypit/picture-program/video";
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
 import type { ExportStreamHandle } from "./server.js";
@@ -42,6 +49,7 @@ export type WebCodecsWorkerExportResult = {
   readonly codec: string;
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
+  readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
   readonly timings?: HtmlVideoExecutionTimings;
   readonly encoderFallback?: string;
 };
@@ -53,6 +61,14 @@ export type LocalHtmlRenderOptions = {
   readonly remuxCacheRoot?: string;
   /** Optional host-owned warm Chromium/WebGL/WebCodecs worker shared across segment caching and exports. */
   readonly warmWorker?: LocalWarmRenderWorker;
+  /** Optional host-owned RenderCache store for segment and subtree reuse during delivery. */
+  readonly segmentStore?: HtmlRenderSegmentStore;
+  /** Optional delivery cache hint (scope + segment signatures) supplied by NLE compilation. */
+  readonly cache?: HtmlVideoDeliveryCacheHint;
+  /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
+  readonly smartRender?: boolean;
+  /** Parallel WebCodecs export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
+  readonly parallelWebCodecs?: number | "auto";
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
@@ -100,6 +116,14 @@ export type HtmlFrameCaptureWorker = {
     request: WebCodecsWorkerExportRequest,
     signal?: AbortSignal,
   ) => Promise<WebCodecsWorkerExportResult>;
+  /** Optional fast sibling page opened inside the same warm browser process for parallel chunk export. */
+  readonly openSibling?: (input: {
+    readonly url: string;
+    readonly width: number;
+    readonly height: number;
+    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
+    readonly signal?: AbortSignal;
+  }) => Promise<HtmlFrameCaptureWorker>;
   readonly gpuInfo?: GpuRendererInfo;
   readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;

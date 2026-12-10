@@ -14,6 +14,7 @@ import type {
   HtmlAudioDeliveryPlan,
   HtmlAudioStemResult,
   HtmlAudioStemsDeliveryPlan,
+  HtmlRenderSegmentStore,
   HtmlVideoCapabilities,
   HtmlVideoExecution,
   HtmlVideoExecutionOptions,
@@ -54,6 +55,7 @@ export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
   readonly remuxCacheRoot?: string;
   readonly warmWorker?: LocalWarmRenderWorker;
+  readonly segmentStore?: HtmlRenderSegmentStore;
   readonly onExportStart?: () => void;
   readonly onExportEnd?: () => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
@@ -469,6 +471,9 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         format,
         ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),
+        ...(this.#tools.segmentStore === undefined ? {} : { segmentStore: this.#tools.segmentStore }),
+        ...(plan.cache === undefined ? {} : { cache: plan.cache }),
+        ...(plan.smartRender === undefined ? {} : { smartRender: plan.smartRender }),
         indexVideoFrames: this.#indexVideoFrames,
         onGpuObserved: (info: GpuRendererInfo) => {
           this.#observedGpu = info;
@@ -507,7 +512,11 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
           + `${execution.timings.tierCSpawns ? `(${execution.timings.tierCSpawns}p)` : ""}`
           + `${execution.timings.decoderResets !== undefined ? ` resets=${execution.timings.decoderResets}` : ""}`
           + `${execution.timings.peakSurfaces !== undefined && execution.timings.peakSurfaces > 0 ? ` surf=${execution.timings.peakSurfaces}` : ""}`
-          + `${execution.timings.htmlLeafRasterizations !== undefined && execution.timings.htmlLeafRasterizations > 0 ? ` htmlRast=${execution.timings.htmlLeafRasterizations}` : ""}`;
+          + `${execution.timings.htmlLeafRasterizations !== undefined && execution.timings.htmlLeafRasterizations > 0 ? ` htmlRast=${execution.timings.htmlLeafRasterizations}` : ""}`
+          + `${execution.timings.cachedSegmentFrames !== undefined && execution.timings.cachedSegmentFrames > 0 ? ` cached=${execution.timings.cachedSegmentFrames}f` : ""}`
+          + `${execution.timings.subtreeCacheHits !== undefined && execution.timings.subtreeCacheHits > 0 ? ` subtreeHits=${execution.timings.subtreeCacheHits}` : ""}`
+          + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`
+          + `${execution.timings.parallelWorkers !== undefined && execution.timings.parallelWorkers > 1 ? ` workers=${execution.timings.parallelWorkers}` : ""}`;
       const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
       const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
       const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";

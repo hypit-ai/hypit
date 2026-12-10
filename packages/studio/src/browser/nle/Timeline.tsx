@@ -279,7 +279,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const [cutCursor, setCutCursor] = useState<{ readonly track: string; readonly frame: number }>();
   const cancelTrim = useRef<() => void>(() => undefined);
   const snapBoundaries = useMemo(() => timelineSnapBoundaries(scene), [scene]);
-  const seekEnd = scene.programmeEndFrame;
+  const seekEnd = Math.max(scene.programmeEndFrame, scene.editEndFrame);
   const seek = useTimelineSeek(scroller, pixels, seekEnd, snap ? snapBoundaries : undefined, onSeek, present, scene.editRate, frameGrid);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
     selection, onSelect, disabled: busy || !present,

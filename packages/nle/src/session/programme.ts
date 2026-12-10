@@ -1,9 +1,9 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
-import { HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
-import type { MediaProxyProfile, MediaResource } from "@hypit/media";
+import { classifyVideoContainerTransport, type MediaProxyProfile, type MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/render-local/media";
 import { indexNleProject, nleCompositionDuration, type NleProject } from "../index.js";
@@ -22,6 +22,7 @@ import { sharedProjectSegmentCoordinator, type ProjectSegmentCoordinator } from 
 import { renderProgrammeDriverScript } from "./programme-driver.js";
 import type {
   NleStudioProgrammeProjection,
+  NleStudioProgrammeSourceRendition,
   NleStudioTransitionPictureEdgeRoom,
   NleStudioTransitionPictureRoom,
 } from "./protocol.js";
@@ -244,8 +245,10 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
         animations: track.animations, sends: track.sends, processes: trackProcesses, items,
       }];
     });
-    const audioItems = new Set(composition.tracks.flatMap(track => track.kind === "audio" ? track.items.map(item => item.id) : []));
-    const audioTransitions = composition.transitions.filter(t => audioItems.has(t.outgoing) && t.enabled !== false);
+    const activeAudioItems = new Set(composition.tracks.flatMap(track =>
+      track.kind === "audio" && track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
+    const audioTransitions = composition.transitions.filter(t =>
+      activeAudioItems.has(t.outgoing) && activeAudioItems.has(t.incoming) && t.enabled !== false);
     return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audioBuses, audioTransitions };
   };
   const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
@@ -276,7 +279,7 @@ function previewCanvasAtScale(source: { readonly width: number; readonly height:
   return {
     width: Math.min(maxWidth, even(source.width * boundedScale)),
     height: Math.min(maxHeight, even(source.height * boundedScale)),
-    background: "#15161b",
+    background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
   };
 }
 
@@ -285,32 +288,9 @@ function previewMediaProfile(canvas: { readonly width: number; readonly height: 
   return { id: `preview-${canvas.width}x${canvas.height}`, maxWidth: canvas.width, maxHeight: canvas.height };
 }
 
-type SourceRendition = { readonly url?: string; readonly native: boolean };
 type ResolvedRenditions = {
-  readonly nativeSources: readonly string[];
-  readonly sourceRenditions: Readonly<Record<string, SourceRendition>>;
+  readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
 };
-
-function isNativeVideoInterpretation(input: {
-  readonly streamIndex: number;
-  readonly presentationStart: ExactTemporalValue;
-  readonly reconstruction?: unknown;
-  readonly resource: MediaResource;
-  readonly interpretation: {
-    readonly rotationDegrees: number;
-    readonly sampleAspectRatio: { readonly numerator: number; readonly denominator: number };
-    readonly picture: { readonly alphaMode: string; readonly colorMatrix: string; readonly colorRange: string };
-  };
-}): boolean {
-  return input.streamIndex === 0
-    && input.presentationStart.ticks === "0" && input.reconstruction === undefined
-    && input.interpretation.rotationDegrees === 0
-    && input.interpretation.sampleAspectRatio.denominator === input.interpretation.sampleAspectRatio.numerator
-    && input.interpretation.picture.alphaMode === "opaque"
-    && input.interpretation.picture.colorMatrix === "bt709"
-    && input.interpretation.picture.colorRange === "limited"
-    && ["video/mp4", "video/webm", "video/ogg"].includes(input.resource.mediaType);
-}
 
 function programmePresentation(
   program: HtmlProgram,
@@ -332,7 +312,6 @@ function programmePresentation(
     fps: program.frameRate.numerator / program.frameRate.denominator,
     density: nleStudioPreviewTierScale[tier],
     draft,
-    nativeSources: renditions.nativeSources,
     sourceRenditions: renditions.sourceRenditions,
     lookAhead, samples, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
   };
@@ -348,6 +327,7 @@ function programmeDriver(
 ) {
   return renderProgrammeDriverScript({
     generation,
+    background: program.canvas.background,
     presentation: programmePresentation(program, window, tier, renditions, draft),
   });
 }
@@ -458,38 +438,49 @@ export class NleStudioProgramme {
   }
 
   async #resolveRenditions(value: Programme, program: HtmlProgram, window: PictureWindow): Promise<ResolvedRenditions> {
-    const proxies = this.host.assets.proxies;
+    const renditions = this.host.assets.renditions;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
     const profile = composition === undefined ? undefined : previewMediaProfile(composition.canvas);
-    const nativeSources: string[] = [];
-    const sourceRenditions: Record<string, SourceRendition> = {};
+    const sourceRenditions: Record<string, NleStudioProgrammeSourceRendition> = {};
+    const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
     for (const source of program.videoSources) {
-      let native = isNativeVideoInterpretation(source);
-      let url: string | undefined;
-      if (proxies !== undefined && profile !== undefined && source.assetPath !== undefined) {
-        value.usedMedia.add(source.assetPath);
-        try {
-          const resolved = await proxies.resolve({ path: source.assetPath }, profile);
-          value.resolvedMedia.set(source.assetPath, resolved.media.resource.address);
-          if (resolved.state === "proxy" && resolved.media.interpretation.picture?.kind === "signal") {
-            const pic = resolved.media.interpretation.picture;
-            url = this.#leaseResource(window, resolved.media.resource);
-            native = isNativeVideoInterpretation({
-              streamIndex: pic.streamIndex,
-              presentationStart: pic.presentationStart,
-              reconstruction: source.reconstruction,
-              resource: resolved.media.resource,
-              interpretation: pic.interpretation,
+      if (source.assetPath !== undefined) value.usedMedia.add(source.assetPath);
+      if (renditions !== undefined) {
+        const resolved = source.assetPath !== undefined
+          ? await renditions.resolveVideo({
+              reference: { path: source.assetPath },
+              intent: "interactive",
+              ...(profile === undefined ? {} : { profile }),
+              signal,
+            })
+          : await renditions.resolveVideoResource({
+              resource: source.resource,
+              streamIndex: source.streamIndex,
+              presentationStart: source.presentationStart,
+              interpretation: source.interpretation,
+              signal,
             });
-          }
-        } catch {
-          // Fall back cleanly to the accepted source rendition if proxy resolution fails.
+        if (source.assetPath !== undefined) {
+          value.resolvedMedia.set(source.assetPath, resolved.resource.address);
         }
+        sourceRenditions[source.id] = {
+          url: this.#leaseResource(window, resolved.resource),
+          transport: resolved.transport,
+          interpretation: resolved.interpretation,
+        };
+      } else {
+        sourceRenditions[source.id] = {
+          url: this.#leaseResource(window, source.resource),
+          transport: classifyVideoContainerTransport({
+            mediaType: source.resource.mediaType,
+            address: source.resource.address,
+            alphaMode: source.interpretation.picture.alphaMode,
+          }),
+          interpretation: source.interpretation,
+        };
       }
-      if (native) nativeSources.push(source.id);
-      sourceRenditions[source.id] = url === undefined ? { native } : { url, native };
     }
-    return { nativeSources, sourceRenditions };
+    return { sourceRenditions };
   }
 
   #remember(value: Programme | undefined): void {
@@ -695,7 +686,12 @@ export class NleStudioProgramme {
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
     const items = new Map(selected.tracks.flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
     const frames = [...new Set(selected.transitions
-      .filter(transition => items.get(transition.outgoing)?.track.kind === "picture" && transition.enabled !== false)
+      .filter(transition => {
+        const out = items.get(transition.outgoing);
+        const inc = items.get(transition.incoming);
+        return out?.track.kind === "picture" && out.track.enabled && out.item.enabled
+          && inc?.track.enabled === true && inc.item.enabled && transition.enabled !== false;
+      })
       .map(transition =>
         Math.max(0, Math.floor(studioFramePosition(items.get(transition.incoming)!.item.start, value.rate)))))].sort((a,b) => a-b);
     const pending = prepareNleCompilation({
@@ -783,8 +779,9 @@ export class NleStudioProgramme {
   async transitionPictures(generation: string): Promise<NleStudioTransitionPictureRoom> {
     const value = this.#find(generation);
     const active = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
-    const pictureItems = new Set(active.tracks.flatMap(track => track.kind === "picture" ? track.items.map(item => item.id) : []));
-    if (!active.transitions.some(t => pictureItems.has(t.outgoing) && t.enabled !== false)) return {};
+    const activePictureItems = new Set(active.tracks.flatMap(track =>
+      track.kind === "picture" && track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
+    if (!active.transitions.some(t => activePictureItems.has(t.outgoing) && activePictureItems.has(t.incoming) && t.enabled !== false)) return {};
     const { transitionPictureRoom } = await this.#compile(value);
     value.controller.signal.throwIfAborted();
     const frame = (time: ExactTemporalValue) => studioFramePosition(time, value.rate);

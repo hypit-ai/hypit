@@ -157,7 +157,7 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
           visit(child, undefined);
           continue;
         }
-        const duration = index(child).full.programmeEnd;
+        const duration = index(child).full.sourceEnd;
         const evaluate = createRationalTemporalMapEvaluator(nleCompositionSourceMap(item, sealLocalTemporalDomain({ id: `${child.id}:time`, duration })));
         const start = exactTemporalRational(item.start), end = exactTemporalRational(nleItemEnd(item));
         const mapped = samples.flatMap(sample => {

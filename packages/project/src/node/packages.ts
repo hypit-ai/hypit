@@ -1,15 +1,11 @@
-import { build as esbuild, type Plugin } from "esbuild";
+import type { Plugin } from "esbuild";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  createProjectPackageEnvironment,
   assertNpmPackageName,
   type HypitPackageModule,
-  type ProjectManifest,
-  type ProjectPackageEnvironment,
 } from "../index.js";
 
 export function discoverDefaultHypitModuleBridge(): Record<string, string> {
@@ -54,6 +50,7 @@ export function discoverDefaultHypitModuleBridge(): Record<string, string> {
     "@hypit/nle",
     "@hypit/nle/surface",
     "@hypit/nle/delivery",
+    "@hypit/nle/authoring",
     "@hypit/project",
     "@hypit/media",
     "@hypit/temporal",
@@ -127,16 +124,6 @@ export function createNodeProjectPackageResolver(root: string): (name: string, e
   };
 }
 
-export type BundledNodeHypitPackage = {
-  readonly module: HypitPackageModule;
-  readonly directory: string;
-};
-
-/** Optional external resolver for packages not installed in `<project>/node_modules/` (e.g. Global Library cache). */
-export type NodeProjectPackageLocator = (
-  selection: ProjectManifest["packages"][number],
-) => { readonly directory: string; readonly entryPath: string } | undefined;
-
 function versionedModuleUrl(packageDirectory: string, modulePath: string): string {
   const url = pathToFileURL(modulePath);
   try {
@@ -155,72 +142,42 @@ function versionedModuleUrl(packageDirectory: string, modulePath: string): strin
   return url.href;
 }
 
-export async function loadNodeProjectPackages(
+/**
+ * Loads optional third-party Hypit packages installed via `<project>/package.json` + `node_modules/`
+ * (escape hatch). Non-Hypit npm dependencies (e.g. `three`, `d3`) are skipped silently.
+ */
+export async function loadNodeProjectNpmPackages(
   root: string,
-  manifest: ProjectManifest,
-  locator?: NodeProjectPackageLocator,
-  moduleBridge?: Readonly<Record<string, string>>,
+  skipPackages: ReadonlySet<string> = new Set(),
 ): Promise<{
   readonly modules: readonly HypitPackageModule[];
   readonly directories: ReadonlyMap<string, string>;
 }> {
   const modules: HypitPackageModule[] = [];
   const directories = new Map<string, string>();
-  if (manifest.packages.length > 0) {
-    let installed: ReturnType<typeof createNodeProjectPackageResolver> | undefined;
-    const getInstalled = () => installed ??= createNodeProjectPackageResolver(root);
-    let bridge: Readonly<Record<string, string>> | undefined;
-    const getBridge = () => bridge ??= moduleBridge ?? discoverDefaultHypitModuleBridge();
-    for (const selection of manifest.packages) {
-      const located = locator?.(selection);
-      let modulePath: string;
-      let packageDirectory: string;
-      let importUrl: string;
-      if (located !== undefined) {
-        packageDirectory = realpathSync(located.directory);
-        modulePath = realpathSync(located.entryPath);
-        // Zero-node_modules Global Library packages resolve `@hypit/*` against the Host's live modules.
-        const safeId = selection.name.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
-        const cacheDir = join(root, ".hypit", "cache", "library", safeId);
-        await mkdir(cacheDir, { recursive: true });
-        const outFile = join(cacheDir, "entry.mjs");
-        await esbuild({
-          entryPoints: [modulePath],
-          outfile: outFile,
-          bundle: true,
-          platform: "node",
-          format: "esm",
-          target: "node22",
-          logLevel: "silent",
-          plugins: [createHypitModuleBridgePlugin(getBridge())],
-        });
-        importUrl = versionedModuleUrl(packageDirectory, outFile);
-      } else {
-        modulePath = getInstalled()(selection.name, "hypit", "Project manifest activation");
-        packageDirectory = realpathSync(resolve(root, "node_modules", selection.name));
-        importUrl = versionedModuleUrl(packageDirectory, modulePath);
-      }
-      const imported = await import(importUrl) as Readonly<Record<string, unknown>>;
-      if (!Object.hasOwn(imported, "hypitPackage")) {
-        throw new Error(`Project package ${selection.name} export ./hypit does not declare hypitPackage.`);
-      }
-      modules.push(imported.hypitPackage as HypitPackageModule);
-      directories.set(selection.name, packageDirectory);
+  const declared = declaredNodeProjectPackages(root);
+  if (declared.size === 0) return { modules, directories };
+  const pkgPath = resolve(root, "package.json");
+  const require = createRequire(pkgPath);
+  for (const name of [...declared].sort((a, b) => a.localeCompare(b))) {
+    if (skipPackages.has(name)) continue;
+    const installedPath = resolve(root, "node_modules", name);
+    if (!existsSync(installedPath)) continue;
+    let modulePath: string;
+    let packageDirectory: string;
+    try {
+      packageDirectory = realpathSync(installedPath);
+      modulePath = realpathSync(require.resolve(`${name}/hypit`));
+      const rel = relative(packageDirectory, modulePath);
+      if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) continue;
+    } catch {
+      // Ordinary non-Hypit npm dependency (e.g. three, d3) — skip.
+      continue;
     }
+    const imported = await import(versionedModuleUrl(packageDirectory, modulePath)) as Readonly<Record<string, unknown>>;
+    if (!Object.hasOwn(imported, "hypitPackage")) continue;
+    modules.push(imported.hypitPackage as HypitPackageModule);
+    directories.set(name, packageDirectory);
   }
   return { modules, directories };
-}
-
-export async function loadNodeProjectPackageEnvironment(
-  root: string,
-  manifest: ProjectManifest,
-  bundled: readonly BundledNodeHypitPackage[] = [],
-  locator?: NodeProjectPackageLocator,
-): Promise<ProjectPackageEnvironment> {
-  const { modules } = await loadNodeProjectPackages(root, manifest, locator);
-  return createProjectPackageEnvironment(
-    manifest,
-    modules,
-    bundled.map((entry) => entry.module),
-  );
 }

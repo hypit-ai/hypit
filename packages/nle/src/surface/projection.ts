@@ -128,10 +128,6 @@ export function projectNleTimeline(
 
   const { programmeEnd, editEnd } = resolveNleCompositionSignals(project, composition);
   const matteContents = new Set(composition.mattes.map(({ content }) => content));
-  const requiredItems = new Set([
-    ...composition.transitions.flatMap(({ outgoing, incoming }) => [outgoing, incoming]),
-    ...composition.mattes.flatMap(({ content, matte }) => [content, matte]),
-  ]);
   const timelineTracks = orderNleTimelineTracks(composition.tracks);
   const tracks = timelineTracks.map((track) => {
     const locked = editing.lockedTracks.has(track.id);
@@ -165,7 +161,7 @@ export function projectNleTimeline(
         },
         affordances: {
           select: true,
-          setEnabled: !locked && !requiredItems.has(item.id),
+          setEnabled: !locked,
           bindMatte: !locked && item.enabled && !matteContents.has(item.id) && isNleMatteTarget(item, track),
           move: capability?.move === true && policy.move,
           trimStart: capability?.trimStart === true && policy.trimStart,

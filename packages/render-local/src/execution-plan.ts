@@ -1,0 +1,555 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import {
+  programTemporalMode,
+  type HtmlFrameSpan,
+  type HtmlProgram,
+  type HtmlRasterRequest,
+  type HtmlVideoSource,
+  type PictureCompositorNode,
+  type PictureOutputColorimetry,
+} from "@hypit/picture-program";
+import type {
+  HtmlRenderSegmentArtifact,
+  HtmlRenderSegmentStore,
+  HtmlVideoDeliveryCacheHint,
+  HtmlVideoFormat,
+} from "@hypit/picture-program/video";
+import { localVideoFrameOrdinal } from "./media/index.js";
+import { localVideoSourceVersion } from "./source-frames.js";
+import type { HtmlSourceFrameIndexReader } from "./types.js";
+
+const execFileAsync = promisify(execFile);
+
+export type DeliveryExecutionSegment =
+  | {
+      readonly kind: "cached-segment";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly signature: string;
+      readonly artifact: HtmlRenderSegmentArtifact;
+    }
+  | {
+      readonly kind: "passthrough-copy";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly sourceAddress: string;
+      readonly streamIndex: number;
+      readonly sourceStartSec: number;
+      readonly startAtOrigin: boolean;
+      readonly coversFullSource: boolean;
+      readonly frameCount: number;
+      readonly codec: string;
+    }
+  | {
+      readonly kind: "gpu-parallel-chunk";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+    }
+  | {
+      readonly kind: "gpu-sequential-run";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+    };
+
+export type DeliveryExecutionPlan = {
+  readonly range: HtmlFrameSpan;
+  readonly segments: readonly DeliveryExecutionSegment[];
+  readonly cachedFrames: number;
+  readonly passthroughFrames: number;
+  readonly gpuFrames: number;
+  /** Observed codec/colorimetry required for bitstream-homogeneous lossless concat when cached segments are present. */
+  readonly expectedCodec?: string;
+  readonly expectedColorimetry?: PictureOutputColorimetry;
+};
+
+export type PlanDeliveryExecutionInput = {
+  readonly program: HtmlProgram;
+  readonly range: HtmlFrameSpan;
+  readonly quality: HtmlRasterRequest["quality"];
+  readonly format: HtmlVideoFormat;
+  readonly alpha: "opaque" | "straight";
+  readonly smartRender?: boolean;
+  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly cache?: HtmlVideoDeliveryCacheHint;
+  readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
+  readonly ffprobePath?: string;
+  readonly signal?: AbortSignal;
+};
+
+function colorimetryKey(value: PictureOutputColorimetry | undefined): string {
+  if (value === undefined) return "default";
+  return `${value.primaries}:${value.transfer}:${value.matrix}:${value.range}`;
+}
+
+function escapeConcatPath(filePath: string): string {
+  return filePath.replaceAll("'", "'\\''");
+}
+
+function spansOverlapRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
+  if (spans === undefined || spans.length === 0) return false;
+  return spans.some(span => span.startFrame < endFrameExclusive && span.endFrameExclusive > startFrame);
+}
+
+function spansCoverRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
+  if (spans === undefined || spans.length === 0) return false;
+  let cursor = startFrame;
+  for (const span of spans) {
+    if (span.endFrameExclusive <= cursor) continue;
+    if (span.startFrame > cursor) return false;
+    cursor = Math.min(endFrameExclusive, span.endFrameExclusive);
+    if (cursor >= endFrameExclusive) return true;
+  }
+  return false;
+}
+
+function isIdentityMat4(m: readonly number[]): boolean {
+  if (m.length !== 16) return false;
+  return Math.abs(m[0]! - 1) < 1e-6 && Math.abs(m[1]!) < 1e-6 && Math.abs(m[2]!) < 1e-6 && Math.abs(m[3]!) < 1e-6
+    && Math.abs(m[4]!) < 1e-6 && Math.abs(m[5]! - 1) < 1e-6 && Math.abs(m[6]!) < 1e-6 && Math.abs(m[7]!) < 1e-6
+    && Math.abs(m[8]!) < 1e-6 && Math.abs(m[9]!) < 1e-6 && Math.abs(m[10]! - 1) < 1e-6 && Math.abs(m[11]!) < 1e-6
+    && Math.abs(m[12]!) < 1e-6 && Math.abs(m[13]!) < 1e-6 && Math.abs(m[14]!) < 1e-6 && Math.abs(m[15]! - 1) < 1e-6;
+}
+
+function findSoleUnmodifiedVideoSource(
+  program: HtmlProgram,
+  startFrame: number,
+  endFrameExclusive: number,
+): HtmlVideoSource | undefined {
+  const { compositor, spans } = program.document;
+  const videoById = new Map(program.videoSources.map(src => [src.id, src] as const));
+  let curId: string | undefined = compositor.root;
+  const seen = new Set<string>();
+  while (curId !== undefined) {
+    if (seen.has(curId)) return undefined;
+    seen.add(curId);
+    const node: PictureCompositorNode | undefined = compositor.nodes[curId];
+    if (node === undefined) return undefined;
+    if (!spansCoverRange(spans[curId], startFrame, endFrameExclusive)) return undefined;
+    if (node.kind === "box") {
+      if (node.opacity !== undefined && Math.abs(node.opacity - 1) >= 1e-6) return undefined;
+      if (node.blendMode !== undefined && node.blendMode !== "normal") return undefined;
+      if (node.clip === true) return undefined;
+      if (node.matrix !== undefined && !isIdentityMat4(node.matrix)) return undefined;
+      if (node.scale !== undefined && Math.abs(node.scale - 1) >= 1e-6) return undefined;
+      if (node.offset !== undefined && (Math.abs(node.offset[0]) >= 1e-6 || Math.abs(node.offset[1]) >= 1e-6)) return undefined;
+      const activeChildren: readonly string[] = node.children.filter(
+        (cid: string) => spansOverlapRange(spans[cid], startFrame, endFrameExclusive),
+      );
+      if (activeChildren.length !== 1) return undefined;
+      curId = activeChildren[0];
+      continue;
+    }
+    if (node.kind !== "video") return undefined;
+    if (
+      Math.abs(node.reference.x) >= 1e-6
+      || Math.abs(node.reference.y) >= 1e-6
+      || Math.abs(node.reference.width - program.canvas.width) >= 1e-6
+      || Math.abs(node.reference.height - program.canvas.height) >= 1e-6
+    ) {
+      return undefined;
+    }
+    const src = videoById.get(node.sourceId);
+    if (src === undefined) return undefined;
+    const isMp4 = src.resource.mediaType === "video/mp4" || src.resource.address.toLowerCase().endsWith(".mp4");
+    if (!isMp4) return undefined;
+    const interp = src.interpretation;
+    if (
+      interp.codedWidth !== program.canvas.width
+      || interp.codedHeight !== program.canvas.height
+      || interp.rotationDegrees !== 0
+      || interp.sampleAspectRatio.numerator !== interp.sampleAspectRatio.denominator
+      || interp.picture.alphaMode !== "opaque"
+      || interp.picture.colorPrimaries !== "bt709"
+      || interp.picture.colorMatrix !== "bt709"
+      || interp.picture.colorRange !== "limited"
+    ) {
+      return undefined;
+    }
+    for (let f = startFrame; f < endFrameExclusive; f += 1) {
+      if (src.sourceFrames[f] === null || src.sourceFrames[f] === undefined) return undefined;
+    }
+    return src;
+  }
+  return undefined;
+}
+
+async function probeH264StreamProfileKey(
+  address: string,
+  streamIndex: number,
+  ffprobePath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync(ffprobePath, [
+      "-v", "error",
+      "-select_streams", String(streamIndex),
+      "-show_entries", "stream=codec_name,profile,level,pix_fmt,width,height",
+      "-of", "json",
+      address,
+    ], {
+      timeout: 15_000,
+      windowsHide: true,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    const parsed = JSON.parse(stdout) as { streams?: readonly Record<string, unknown>[] };
+    const s = parsed.streams?.[0];
+    if (s === undefined || s.codec_name !== "h264") return undefined;
+    return `${s.codec_name}:${s.profile ?? ""}:${s.level ?? ""}:${s.pix_fmt ?? ""}:${s.width}x${s.height}`;
+  } catch {
+    return undefined;
+  }
+}
+
+async function tryPlanFullPassthrough(input: {
+  readonly program: HtmlProgram;
+  readonly range: HtmlFrameSpan;
+  readonly indexVideoFrames: HtmlSourceFrameIndexReader;
+  readonly ffprobePath: string;
+  readonly signal?: AbortSignal;
+}): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
+  const { program, range, indexVideoFrames, ffprobePath, signal } = input;
+  const boundaries = new Set<number>([range.startFrame, range.endFrameExclusive]);
+  for (const nodeSpans of Object.values(program.document.spans)) {
+    for (const span of nodeSpans) {
+      if (span.startFrame > range.startFrame && span.startFrame < range.endFrameExclusive) {
+        boundaries.add(span.startFrame);
+      }
+      if (span.endFrameExclusive > range.startFrame && span.endFrameExclusive < range.endFrameExclusive) {
+        boundaries.add(span.endFrameExclusive);
+      }
+    }
+  }
+  const sorted = [...boundaries].sort((a, b) => a - b);
+  const rawSpans: { startFrame: number; endFrameExclusive: number; source: HtmlVideoSource }[] = [];
+  for (let i = 0; i + 1 < sorted.length; i += 1) {
+    const s = sorted[i]!;
+    const e = sorted[i + 1]!;
+    if (e <= s) continue;
+    const src = findSoleUnmodifiedVideoSource(program, s, e);
+    if (src === undefined) return undefined;
+    const prev = rawSpans.at(-1);
+    if (prev !== undefined && prev.source.id === src.id && prev.endFrameExclusive === s) {
+      prev.endFrameExclusive = e;
+    } else {
+      rawSpans.push({ startFrame: s, endFrameExclusive: e, source: src });
+    }
+  }
+  if (rawSpans.length === 0) return undefined;
+
+  const expectedFrameDurSec = program.frameRate.denominator / program.frameRate.numerator;
+  const segments: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] = [];
+  const distinctSources = new Map<string, number>();
+
+  for (const span of rawSpans) {
+    signal?.throwIfAborted();
+    const { source, startFrame, endFrameExclusive } = span;
+    const frameCount = endFrameExclusive - startFrame;
+    const version = await localVideoSourceVersion(source.resource.address);
+    const index = await indexVideoFrames(
+      {
+        address: source.resource.address,
+        stream: source.streamIndex,
+        ffprobePath,
+        ...(signal === undefined ? {} : { signal }),
+      },
+      version,
+    );
+    if (
+      index.codec !== "h264"
+      || index.width !== program.canvas.width
+      || index.height !== program.canvas.height
+      || index.keyframes.length === 0
+    ) {
+      return undefined;
+    }
+    const ordinals: number[] = [];
+    for (let f = startFrame; f < endFrameExclusive; f += 1) {
+      const sample = source.sourceFrames[f]!;
+      const ord = localVideoFrameOrdinal(
+        index,
+        sample.position,
+        sample.side,
+        source.reconstruction?.kind,
+        source.presentationStart,
+      );
+      if (ordinals.length > 0 && ord !== ordinals[ordinals.length - 1]! + 1) {
+        return undefined; // Non-1:1 cadence (speed ramp, VFR drop/dup, or CFR conversion) -> must GPU render.
+      }
+      ordinals.push(ord);
+    }
+    const ordStart = ordinals[0]!;
+    const ordEndExclusive = ordinals[ordinals.length - 1]! + 1;
+    const keyframeSet = new Set(index.keyframes);
+    const startAligned = keyframeSet.has(ordStart);
+    const endAligned = ordEndExclusive === index.timestamps.length || keyframeSet.has(ordEndExclusive);
+    if (!startAligned || !endAligned) return undefined;
+
+    // Verify source CFR cadence matches output frame rate within 0.5%.
+    const tbScale = Number(index.timeBase.numerator) / Number(index.timeBase.denominator);
+    if (frameCount > 1) {
+      const spanDurSec = Number(index.timestamps[ordEndExclusive - 1]! - index.timestamps[ordStart]!) * tbScale;
+      const avgStepSec = spanDurSec / (frameCount - 1);
+      if (Math.abs(avgStepSec - expectedFrameDurSec) > expectedFrameDurSec * 0.005) {
+        return undefined;
+      }
+    }
+
+    const sourceStartSec = Math.max(0, Number(index.timestamps[ordStart]!) * tbScale);
+    distinctSources.set(source.resource.address, source.streamIndex);
+    segments.push({
+      kind: "passthrough-copy",
+      startFrame,
+      endFrameExclusive,
+      sourceAddress: source.resource.address,
+      streamIndex: source.streamIndex,
+      sourceStartSec,
+      startAtOrigin: ordStart === 0,
+      coversFullSource: ordStart === 0 && ordEndExclusive === index.timestamps.length,
+      frameCount,
+      codec: "h264",
+    });
+  }
+
+  // If splicing multiple distinct H.264 source files, require identical profile/level/pix_fmt for lossless concat.
+  if (distinctSources.size > 1) {
+    let commonKey: string | undefined;
+    for (const [address, streamIndex] of distinctSources) {
+      const key = await probeH264StreamProfileKey(address, streamIndex, ffprobePath, signal);
+      if (key === undefined) return undefined;
+      if (commonKey === undefined) commonKey = key;
+      else if (key !== commonKey) return undefined;
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Losslessly extract an IDR-aligned H.264 segment into a faststart MP4 via `-c:v copy` (zero re-encoding).
+ */
+export async function extractPassthroughMp4Segment(input: {
+  readonly segment: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly destination: string;
+  readonly ffmpegPath: string;
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  const { segment, frameRate, destination, ffmpegPath, signal } = input;
+  const args: string[] = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"];
+  if (!segment.startAtOrigin) {
+    // Half-millisecond forward nudge keeps AVSEEK_FLAG_BACKWARD locked onto exact keyframe PTS under rational rounding.
+    const seekSec = (segment.sourceStartSec + 0.0005).toFixed(6);
+    args.push("-ss", seekSec);
+  }
+  args.push("-i", segment.sourceAddress, "-map", `0:${segment.streamIndex}`, "-an", "-c:v", "copy");
+  if (!segment.coversFullSource) {
+    args.push("-frames:v", String(segment.frameCount));
+  }
+  if (!segment.startAtOrigin) {
+    args.push("-avoid_negative_ts", "make_zero");
+  }
+  args.push("-video_track_timescale", String(frameRate.numerator), "-movflags", "+faststart", destination);
+  await execFileAsync(ffmpegPath, args, {
+    timeout: 120_000,
+    windowsHide: true,
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
+
+/**
+ * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent WebCodecs export.
+ */
+export function splitParallelWebCodecsChunks(
+  span: HtmlFrameSpan,
+  fps: number,
+  workerCount: number,
+): readonly HtmlFrameSpan[] {
+  const total = span.endFrameExclusive - span.startFrame;
+  const count = Math.max(1, Math.min(workerCount, total));
+  if (count <= 1) return [span];
+  const gop = Math.max(1, Math.round(fps * 2));
+  const targetChunk = total / count;
+  const chunks: HtmlFrameSpan[] = [];
+  let cursor = span.startFrame;
+  for (let i = 0; i < count; i += 1) {
+    if (i === count - 1) {
+      chunks.push({ startFrame: cursor, endFrameExclusive: span.endFrameExclusive });
+      break;
+    }
+    const idealEnd = span.startFrame + Math.round(targetChunk * (i + 1));
+    const alignedOffset = Math.max(gop, Math.round((idealEnd - span.startFrame) / gop) * gop);
+    const alignedEnd = span.startFrame + alignedOffset;
+    const minRemaining = count - 1 - i;
+    const end = (alignedEnd > cursor && span.endFrameExclusive - alignedEnd >= minRemaining)
+      ? alignedEnd
+      : Math.max(cursor + 1, Math.min(span.endFrameExclusive - minRemaining, idealEnd));
+    chunks.push({ startFrame: cursor, endFrameExclusive: end });
+    cursor = end;
+  }
+  return chunks;
+}
+
+/**
+ * Losslessly splice closed-GOP MP4 segments sharing identical codec/colorimetry into one faststart MP4
+ * via FFmpeg's concat demuxer (`-c:v copy`, zero re-encoding).
+ */
+export async function concatMp4SegmentsLosslessly(input: {
+  readonly segmentPaths: readonly string[];
+  readonly destination: string;
+  readonly ffmpegPath: string;
+  readonly signal?: AbortSignal;
+}): Promise<void> {
+  if (input.segmentPaths.length === 0) {
+    throw new Error("Cannot concat an empty list of MP4 segments.");
+  }
+  input.signal?.throwIfAborted();
+  if (input.segmentPaths.length === 1) {
+    await copyFile(input.segmentPaths[0]!, input.destination);
+    return;
+  }
+  const listPath = join(dirname(input.destination), `.concat-${randomUUID()}.txt`);
+  const body = input.segmentPaths.map(filePath => `file '${escapeConcatPath(filePath)}'`).join("\n") + "\n";
+  await writeFile(listPath, body, "utf8");
+  try {
+    await execFileAsync(input.ffmpegPath, [
+      "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+      "-f", "concat", "-safe", "0",
+      "-i", listPath,
+      "-an", "-c:v", "copy",
+      "-movflags", "+faststart",
+      input.destination,
+    ], {
+      timeout: 180_000,
+      windowsHide: true,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+  } finally {
+    await rm(listPath, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Stage 3 Execution Planner: maps a compiled PictureProgram + delivery range + RenderCache
+ * into an ordered sequence of `passthrough-copy`, `cached-segment`, `gpu-sequential-run`, and `gpu-parallel-chunk` segments.
+ */
+export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
+  const { program, range, quality, format, alpha, segmentStore, cache, signal } = input;
+  const totalFrames = range.endFrameExclusive - range.startFrame;
+  if (totalFrames <= 0) {
+    return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
+  }
+
+  // Stage 3 Smart Render: lossless H.264 stream-copy on unmodified IDR-aligned spans (zero re-encoding).
+  const allowSmartRender = input.smartRender ?? (quality !== "draft");
+  if (
+    allowSmartRender
+    && format === "mp4"
+    && alpha !== "straight"
+    && input.indexVideoFrames !== undefined
+    && program.videoSources.length > 0
+  ) {
+    const passthrough = await tryPlanFullPassthrough({
+      program,
+      range,
+      indexVideoFrames: input.indexVideoFrames,
+      ffprobePath: input.ffprobePath ?? "ffprobe",
+      ...(signal === undefined ? {} : { signal }),
+    }).catch(() => undefined);
+    if (passthrough !== undefined && passthrough.length > 0) {
+      return {
+        range,
+        segments: passthrough,
+        cachedFrames: 0,
+        passthroughFrames: totalFrames,
+        gpuFrames: 0,
+        expectedCodec: "h264",
+      };
+    }
+  }
+
+  const hits: Extract<DeliveryExecutionSegment, { readonly kind: "cached-segment" }>[] = [];
+  let expectedCodec: string | undefined;
+  let expectedColorimetry: PictureOutputColorimetry | undefined;
+
+  if (format === "mp4" && alpha !== "straight" && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
+    const candidates = cache.segments
+      .filter(seg =>
+        seg.startFrame >= range.startFrame
+        && seg.endFrameExclusive <= range.endFrameExclusive
+        && seg.endFrameExclusive > seg.startFrame,
+      )
+      .sort((a, b) => a.startFrame - b.startFrame);
+
+    let cursor = range.startFrame;
+    for (const candidate of candidates) {
+      signal?.throwIfAborted();
+      if (candidate.startFrame < cursor) continue;
+      const artifact = await segmentStore.lookup(cache.scope, candidate.signature);
+      if (artifact === undefined) continue;
+      const expectedFrames = candidate.endFrameExclusive - candidate.startFrame;
+      const matchesSpec = artifact.width === program.canvas.width
+        && artifact.height === program.canvas.height
+        && artifact.frameCount === expectedFrames
+        && artifact.frameRate.numerator === program.frameRate.numerator
+        && artifact.frameRate.denominator === program.frameRate.denominator
+        && artifact.quality === quality
+        && artifact.encoder === "webcodecs";
+      if (!matchesSpec) continue;
+      if (hits.length === 0) {
+        expectedCodec = artifact.codec;
+        expectedColorimetry = artifact.colorimetry;
+      } else if (
+        artifact.codec !== expectedCodec
+        || colorimetryKey(artifact.colorimetry) !== colorimetryKey(expectedColorimetry)
+      ) {
+        continue;
+      }
+      hits.push({
+        kind: "cached-segment",
+        startFrame: candidate.startFrame,
+        endFrameExclusive: candidate.endFrameExclusive,
+        signature: candidate.signature,
+        artifact,
+      });
+      cursor = candidate.endFrameExclusive;
+    }
+  }
+
+  const segments: DeliveryExecutionSegment[] = [];
+  let cachedFrames = 0;
+  let gpuFrames = 0;
+
+  const pushGpuGap = (startFrame: number, endFrameExclusive: number): void => {
+    if (endFrameExclusive <= startFrame) return;
+    const mode = programTemporalMode(program, { startFrame, endFrameExclusive });
+    segments.push({
+      kind: mode === "sequential" ? "gpu-sequential-run" : "gpu-parallel-chunk",
+      startFrame,
+      endFrameExclusive,
+    });
+    gpuFrames += endFrameExclusive - startFrame;
+  };
+
+  let cursor = range.startFrame;
+  for (const hit of hits) {
+    if (hit.startFrame > cursor) pushGpuGap(cursor, hit.startFrame);
+    segments.push(hit);
+    cachedFrames += hit.endFrameExclusive - hit.startFrame;
+    cursor = hit.endFrameExclusive;
+  }
+  if (cursor < range.endFrameExclusive) pushGpuGap(cursor, range.endFrameExclusive);
+
+  return {
+    range,
+    segments,
+    cachedFrames,
+    passthroughFrames: 0,
+    gpuFrames,
+    ...(expectedCodec === undefined ? {} : { expectedCodec }),
+    ...(expectedColorimetry === undefined ? {} : { expectedColorimetry }),
+  };
+}

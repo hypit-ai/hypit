@@ -527,26 +527,52 @@ export function compileCaptionFine(
     activeBox.mode !== "off",
     Math.max(motionOvershoot(activeBox.enter ?? "none"), motionOvershoot(activeBox.exit ?? "none")),
   );
+  let paintL = 4, paintR = 4, paintT = 4, paintB = 4;
+  const expandPaint = (left: number, right: number, top: number, bottom: number) => {
+    paintL = Math.max(paintL, Math.max(0, left) + 4);
+    paintR = Math.max(paintR, Math.max(0, right) + 4);
+    paintT = Math.max(paintT, Math.max(0, top) + 4);
+    paintB = Math.max(paintB, Math.max(0, bottom) + 4);
+  };
   for (const paint of [...basePaints, ...activePaints]) {
-    if (paint.kind === "stroke") expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
-    else if (paint.kind === "shadow") {
+    if (paint.kind === "stroke") {
+      expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+      expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+    } else if (paint.kind === "shadow") {
       const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
       expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+      expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
     } else if (paint.kind === "glow") {
       const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
       expand(r, r, r, r);
+      expandPaint(r, r, r, r);
     } else if (paint.kind === "long-shadow") {
       const rad = (paint.angleDeg * Math.PI) / 180;
       const dx = Math.cos(rad) * paint.distancePx;
       const dy = Math.sin(rad) * paint.distancePx;
       expand(-dx, dx, -dy, dy);
+      expandPaint(-dx, dx, -dy, dy);
     }
   }
   const underlinePad = Math.max(
     baseUnderline.mode === "off" ? 0 : baseUnderline.thickness + Math.max(0, baseUnderline.offset),
     activeUnderline.mode === "off" ? 0 : activeUnderline.thickness + Math.max(0, activeUnderline.offset),
   );
-  if (underlinePad > 0) expand(0, 0, 0, underlinePad);
+  if (underlinePad > 0) {
+    expand(0, 0, 0, underlinePad);
+    expandPaint(0, 0, 0, underlinePad + 2);
+  }
+  const computeBoxPad = (b: typeof cueBox) => {
+    const s = b.shadow.opacity > 0 ? b.shadow : undefined;
+    const sb = s ? s.blur * 2 + s.spread : 0;
+    const bw = b.borderWidth / 2 + 2;
+    return {
+      left: Math.ceil(b.paddingX + bw + (s ? Math.max(0, sb - s.offsetX) : 0)),
+      right: Math.ceil(b.paddingX + bw + (s ? Math.max(0, sb + s.offsetX) : 0)),
+      top: Math.ceil(b.paddingY + bw + (s ? Math.max(0, sb - s.offsetY) : 0)),
+      bottom: Math.ceil(b.paddingY + bw + (s ? Math.max(0, sb + s.offsetY) : 0)),
+    };
+  };
   const atomBleed = Math.max(motionOvershoot(atom.enter), motionOvershoot(atom.exit));
   const responseBleed = activeResponse.kind === "none" ? 0
     : Math.max(motionOvershoot(activeResponse.kind), Math.max(0, activeResponse.scale - 1) * fontSizePx);
@@ -576,10 +602,15 @@ export function compileCaptionFine(
         active: { fill: activeColor, glow: { color: activeGlow.color, opacity: activeGlow.opacity, blur: activeGlow.blur } },
       },
       underline: baseUnderline, activeUnderline,
+      cueVisible,
+      paintPad: { left: Math.ceil(paintL), top: Math.ceil(paintT), right: Math.ceil(paintR), bottom: Math.ceil(paintB) },
+      cueBoxPad: computeBoxPad(cueBox),
+      activeBoxPad: computeBoxPad(activeBox),
     },
     html: `<div data-hypit-caption-fine data-caption-cue><svg data-caption-cue-union aria-hidden="true"><path></path></svg><svg data-caption-active-union aria-hidden="true"><path></path></svg><svg data-caption-isolated-boxes aria-hidden="true"></svg><div data-caption-text-stack>${layer("base", text, opacity)}${layer("active", activeText, activeOpacity)}${layer("active-underline", activeUnderlineText)}</div></div>`,
     css: `
 :scope>[data-caption-cue]{position:relative;width:max-content;white-space:pre-wrap;text-align:${textAlign}}
+:scope>[data-caption-cue][data-hypit-hide-cue-backdrop]::before{display:none!important}
 ${cueBackdrop}
 :scope [data-hypit-text-fragment]{display:block}
 ${trailingLine}

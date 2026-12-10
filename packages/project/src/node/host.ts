@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { ProjectMediaProxyExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
+import type { ProjectMediaProxyExecutor, ProjectMediaRemuxExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
 import {
   openNodeProjectAssetService,
   type NodeProjectAssetService,
@@ -20,7 +20,6 @@ import {
 } from "../index.js";
 import { openNodeProjectComponentService, type NodeProjectComponentService } from "./components.js";
 import { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
-import type { BundledNodeHypitPackage, NodeProjectPackageLocator } from "./packages.js";
 import { createNodeProjectFiles } from "./files.js";
 
 async function filePresent(root: string, relativePath: string): Promise<boolean> {
@@ -43,11 +42,9 @@ export type OpenNodeProjectHostOptions = {
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
   readonly mediaProxyExecutor?: ProjectMediaProxyExecutor;
+  readonly mediaRemuxExecutor?: ProjectMediaRemuxExecutor;
   /** The Media Executor step this Host binds for adoption. */
   readonly mediaInspector?: ProjectMediaInspector;
-  readonly bundledPackages?: readonly BundledNodeHypitPackage[];
-  /** Optional external package locator (e.g. Global Library cache `<data-root>/library/components`). */
-  readonly packageLocator?: NodeProjectPackageLocator;
   /** Optional specifier bridge for `@hypit/sdk` & `@hypit/*` when compiling `<project>/components/`. */
   readonly componentModuleBridge?: Readonly<Record<string, string>>;
   /** Disable fs.watch for `<project>/components/` (defaults to true). */
@@ -67,12 +64,9 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   if (!information.isDirectory()) throw new Error(`Project Boundary ${requested} is not a directory.`);
   const root = await realpath(requested);
   const manifest = await readNodeProjectManifest(root);
-  const bundled = options.bundledPackages ?? [];
   const components = await openNodeProjectComponentService({
     root,
     manifest,
-    bundled,
-    ...(options.packageLocator === undefined ? {} : { packageLocator: options.packageLocator }),
     ...(options.componentModuleBridge === undefined ? {} : { moduleBridge: options.componentModuleBridge }),
     ...(options.watchComponents === undefined ? {} : { watch: options.watchComponents }),
   });
@@ -83,6 +77,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     ...(proxyDirectory === undefined || options.mediaProxyExecutor === undefined ? {} : {
       proxies: { directory: proxyDirectory, executor: options.mediaProxyExecutor },
     }),
+    ...(options.mediaRemuxExecutor === undefined ? {} : { remux: options.mediaRemuxExecutor }),
     ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }) });
   const packageFilesCache = new Map<string, ProjectFiles>();
   const resources = openProjectResourceGateway(assets, (packageName, path) => {

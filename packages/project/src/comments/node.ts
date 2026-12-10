@@ -41,7 +41,14 @@ class NodeFeedbackService {
       const previous = this.#read();
       const comments = [...previous.comments];
       if (edit.kind === "add") {
-        comments.push({ ...subject, id: `c-${randomUUID()}`, at: edit.at, text: edit.text, resolved: false });
+        comments.push({
+          ...subject,
+          id: `c-${randomUUID()}`,
+          at: edit.at,
+          ...(edit.marks !== undefined && edit.marks.length > 0 ? { marks: edit.marks } : {}),
+          text: edit.text,
+          resolved: false,
+        });
       } else {
         const { before } = edit;
         const index = comments.findIndex(comment => comment.id === before.id);
@@ -50,7 +57,20 @@ class NodeFeedbackService {
           throw new FeedbackRevisionConflict("评论已改变，请刷新后重试。");
         }
         if (edit.kind === "remove") comments.splice(index, 1);
-        else comments[index] = { ...before, text: edit.text, resolved: edit.resolved };
+        else {
+          const nextMarks = edit.marks === undefined
+            ? before.marks
+            : (edit.marks.length > 0 ? edit.marks : undefined);
+          comments[index] = {
+            document: before.document,
+            composition: before.composition,
+            id: before.id,
+            at: before.at,
+            ...(nextMarks === undefined ? {} : { marks: nextMarks }),
+            text: edit.text,
+            resolved: edit.resolved,
+          };
+        }
       }
       const document = readFeedbackDocument({ format: "hypit.feedback", comments });
       const destination = await prepareNodeProjectFile(this.project.boundary.root, this.path,
@@ -64,6 +84,7 @@ class NodeFeedbackService {
       } finally {
         await rm(stage, { recursive: true, force: true });
       }
+      this.project.notifyFeedbackChanged?.();
       return document.comments.filter(comment => comment.document === subject.document && comment.composition === subject.composition);
     });
     this.#pending = saved.catch(() => undefined);

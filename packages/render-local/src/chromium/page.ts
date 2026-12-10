@@ -8,6 +8,7 @@ import { chromiumGpuLaunchArgs, type GpuRendererInfo } from "../hardware.js";
 import { terminateLocalProcessTree } from "../index.js";
 
 type PendingCall = { readonly resolve: (value: unknown) => void; readonly reject: (reason: unknown) => void };
+let nextCdpMessageId = 1;
 type ProtocolMessage = {
   readonly id?: number;
   readonly method?: string;
@@ -35,17 +36,30 @@ export class ChromiumHtmlPage {
   readonly #socket: WebSocket;
   readonly #directory: string;
   readonly #sessionId: string;
+  readonly #targetId: string;
+  readonly #ownsBrowser: boolean;
   readonly #pending = new Map<number, PendingCall>();
   readonly #events = new Map<string, PendingCall[]>();
   readonly #onMessage: (event: MessageEvent) => void;
   readonly #onClose: () => void;
   readonly gpuInfo: GpuRendererInfo | undefined;
   #lastTransparent: boolean | undefined;
-  #nextId = 1;
 
-  private constructor(process: ChildProcessByStdio<null, Readable, Readable>, socket: WebSocket,
-    directory: string, sessionId: string, gpuInfo?: GpuRendererInfo) {
-    this.#process = process; this.#socket = socket; this.#directory = directory; this.#sessionId = sessionId;
+  private constructor(
+    process: ChildProcessByStdio<null, Readable, Readable>,
+    socket: WebSocket,
+    directory: string,
+    sessionId: string,
+    targetId: string,
+    ownsBrowser: boolean,
+    gpuInfo?: GpuRendererInfo,
+  ) {
+    this.#process = process;
+    this.#socket = socket;
+    this.#directory = directory;
+    this.#sessionId = sessionId;
+    this.#targetId = targetId;
+    this.#ownsBrowser = ownsBrowser;
     this.gpuInfo = gpuInfo;
     this.#onMessage = (event) => {
       const message = JSON.parse(String(event.data)) as ProtocolMessage;
@@ -120,40 +134,12 @@ export class ChromiumHtmlPage {
         socket!.addEventListener("error", () => reject(new Error("Cannot connect to Chromium DevTools.")), { once: true });
       });
       stage = "creating the capture page";
-      const provisional = new ChromiumHtmlPage(process, socket, directory, "");
+      const provisional = new ChromiumHtmlPage(process, socket, directory, "", "", false);
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumHtmlPage(process, socket, directory, attached.sessionId);
+      const page = new ChromiumHtmlPage(process, socket, directory, attached.sessionId, target.targetId, true);
       provisional.#detach();
-      await page.#call("Page.enable", {}, true);
-      await page.#call("Runtime.enable", {}, true);
-      await page.#call("Emulation.setDeviceMetricsOverride", { width: input.width, height: input.height,
-        deviceScaleFactor: 1, mobile: false }, true);
-      stage = "loading the HTML program";
-      const navigation = page.#call("Page.navigate", { url: input.url }, true).then(value => {
-        const { errorText } = value as { errorText?: string };
-        if (errorText !== undefined) throw new Error(`Cannot load the HTML program: ${errorText}.`);
-      });
-      await Promise.all([page.#event("Page.loadEventFired"), navigation]);
-      stage = "preparing the HTML program";
-      await page.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', 'rgba')`, true);
-      await page.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(input.selection)})`, true);
-      stage = "initializing GPU context";
-      const rawGpuInfo = await page.#evaluate(
-        "window.__hypitFrameProgram.ensureGpuReady ? window.__hypitFrameProgram.ensureGpuReady() : window.__hypitFrameProgram.getGpuInfo?.()",
-        true,
-      ).catch(() => undefined);
-      const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
-        && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
-        ? {
-            vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
-            renderer: (rawGpuInfo as { renderer: string }).renderer,
-            hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),
-          }
-        : undefined;
-      if (gpuInfo !== undefined) {
-        (page as { gpuInfo: GpuRendererInfo | undefined }).gpuInfo = gpuInfo;
-      }
+      await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
       return page;
     };
     try {
@@ -227,7 +213,86 @@ export class ChromiumHtmlPage {
     return this.#evaluate(expression, true);
   }
 
+  async #initializeLoadedProgram(
+    url: string,
+    width: number,
+    height: number,
+    selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[],
+    onStage?: (stage: string) => void,
+  ): Promise<void> {
+    await this.#call("Page.enable", {}, true);
+    await this.#call("Runtime.enable", {}, true);
+    await this.#call("Emulation.setDeviceMetricsOverride", {
+      width, height, deviceScaleFactor: 1, mobile: false,
+    }, true);
+    onStage?.("loading the HTML program");
+    const navigation = this.#call("Page.navigate", { url }, true).then(value => {
+      const { errorText } = value as { errorText?: string };
+      if (errorText !== undefined) throw new Error(`Cannot load the HTML program: ${errorText}.`);
+    });
+    await Promise.all([this.#event("Page.loadEventFired"), navigation]);
+    onStage?.("preparing the HTML program");
+    await this.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', 'rgba')`, true);
+    await this.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(selection)})`, true);
+    onStage?.("initializing GPU context");
+    const rawGpuInfo = await this.#evaluate(
+      "window.__hypitFrameProgram.ensureGpuReady ? window.__hypitFrameProgram.ensureGpuReady() : window.__hypitFrameProgram.getGpuInfo?.()",
+      true,
+    ).catch(() => undefined);
+    const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
+      && typeof (rawGpuInfo as { renderer?: unknown }).renderer === "string"
+      ? {
+          vendor: String((rawGpuInfo as { vendor?: unknown }).vendor ?? ""),
+          renderer: (rawGpuInfo as { renderer: string }).renderer,
+          hardwareAccelerated: Boolean((rawGpuInfo as { hardwareAccelerated?: unknown }).hardwareAccelerated),
+        }
+      : undefined;
+    if (gpuInfo !== undefined) {
+      (this as { gpuInfo: GpuRendererInfo | undefined }).gpuInfo = gpuInfo;
+    }
+  }
+
+  /** Open a lightweight sibling tab inside this already-warm Chromium process (shares GPU + encoder daemon). */
+  async openSibling(input: {
+    readonly url: string;
+    readonly width: number;
+    readonly height: number;
+    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
+    readonly signal?: AbortSignal;
+  }): Promise<ChromiumHtmlPage> {
+    input.signal?.throwIfAborted();
+    const target = await this.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
+    const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
+    const sibling = new ChromiumHtmlPage(
+      this.#process,
+      this.#socket,
+      this.#directory,
+      attached.sessionId,
+      target.targetId,
+      false,
+      this.gpuInfo,
+    );
+    try {
+      await sibling.#initializeLoadedProgram(input.url, input.width, input.height, input.selection);
+      input.signal?.throwIfAborted();
+      return sibling;
+    } catch (error) {
+      await sibling.close().catch(() => undefined);
+      throw error;
+    }
+  }
+
   async close(): Promise<void> {
+    if (!this.#ownsBrowser) {
+      try {
+        if (this.#socket.readyState === WebSocket.OPEN && this.#targetId.length > 0) {
+          await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
+        }
+      } finally {
+        this.#detach();
+      }
+      return;
+    }
     this.#socket.close();
     await closeChromiumProcess(this.#process, this.#directory);
   }
@@ -249,7 +314,7 @@ export class ChromiumHtmlPage {
   }
 
   #call(method: string, params: unknown, session = false): Promise<unknown> {
-    const id = this.#nextId++;
+    const id = nextCdpMessageId++;
     const message = { id, method, params, ...(session && this.#sessionId.length > 0 ? { sessionId: this.#sessionId } : {}) };
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject }); this.#socket.send(JSON.stringify(message));

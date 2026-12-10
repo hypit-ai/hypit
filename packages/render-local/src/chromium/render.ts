@@ -11,6 +11,35 @@ export async function inspectChromiumExecutable(chromePath?: string): Promise<st
   return resolved;
 }
 
+function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= page.close();
+  const abort = () => { void close().catch(() => undefined); };
+  signal?.addEventListener("abort", abort, { once: true });
+  return {
+    update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => page.update(update),
+    capture: (frame: number, transparent: boolean, callSignal?: AbortSignal) => page.capture(frame, transparent, callSignal),
+    exportWebCodecs: (exportReq: import("../types.js").WebCodecsWorkerExportRequest, callSignal?: AbortSignal) =>
+      page.exportWebCodecs(exportReq, callSignal),
+    openSibling: async (siblingInput: {
+      readonly url: string;
+      readonly width: number;
+      readonly height: number;
+      readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
+      readonly signal?: AbortSignal;
+    }) => {
+      const sibling = await page.openSibling(siblingInput);
+      return wrapChromiumPage(sibling, siblingInput.signal);
+    },
+    ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
+    measure: (elements: readonly string[]) => page.measure(htmlPictureMeasurementScript(elements)),
+    close: () => {
+      signal?.removeEventListener("abort", abort);
+      return close();
+    },
+  };
+}
+
 /** Chromium contributes only a frame-capture worker; shared execution owns staging, ordering and encoding. */
 export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
   return {
@@ -29,26 +58,11 @@ export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
           ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
           : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }],
       });
-      let closing: Promise<void> | undefined;
-      const close = () => closing ??= page.close();
-      const abort = () => { void close().catch(() => undefined); };
-      options.signal?.addEventListener("abort", abort, { once: true });
       if (options.signal?.aborted === true) {
-        options.signal.removeEventListener("abort", abort);
-        await close();
+        await page.close();
         options.signal.throwIfAborted();
       }
-      return {
-        update: update => page.update(update),
-        capture: (frame, transparent, signal) => page.capture(frame, transparent, signal),
-        exportWebCodecs: (exportReq, signal) => page.exportWebCodecs(exportReq, signal),
-        ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
-        measure: elements => page.measure(htmlPictureMeasurementScript(elements)),
-        close: () => {
-          options.signal?.removeEventListener("abort", abort);
-          return close();
-        },
-      };
+      return wrapChromiumPage(page, options.signal);
     },
   };
 }

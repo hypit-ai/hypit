@@ -2,11 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hypitPackage as audioFinePackage } from "@hypit/audio-fine/hypit";
-import { hypitPackage as colorFinePackage } from "@hypit/color-fine/hypit";
-import { hypitPackage as motionFinePackage } from "@hypit/motion-fine/hypit";
-import { hypitPackage as pictureElementsPackage } from "@hypit/picture-elements/hypit";
-import { hypitPackage as textFinePackage } from "@hypit/text-fine/hypit";
 import {
   createApplicationJobTracker,
   openApplicationHost,
@@ -25,6 +20,7 @@ import {
   openNodeApplicationServer,
   openNodeApplicationStateStore,
   openNodeApplicationLibrary,
+  type BundledLibraryPackage,
   type NodeApplicationExecutionAdapter,
   type NodeApplicationLibraryService,
   type NodeApplicationProductAdapter,
@@ -40,7 +36,7 @@ import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
 import { nleStudioNodeProductAdapter } from "@hypit/nle/session/node";
-import { prepareNodeProjectFile, type BundledNodeHypitPackage } from "@hypit/project/node";
+import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
   type LocalRenderRuntime,
@@ -139,14 +135,14 @@ async function ensureCanonicalDocument(project: ProjectHost, product: string, do
   }
 }
 
-function bundledStandardLibrary(): readonly BundledNodeHypitPackage[] {
+function bundledLibraryPackages(): readonly BundledLibraryPackage[] {
   const resolveDir = (specifier: string) => dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
   return [
-    { module: textFinePackage, directory: resolveDir("@hypit/text-fine/hypit") },
-    { module: pictureElementsPackage, directory: resolveDir("@hypit/picture-elements/hypit") },
-    { module: colorFinePackage, directory: resolveDir("@hypit/color-fine/hypit") },
-    { module: motionFinePackage, directory: resolveDir("@hypit/motion-fine/hypit") },
-    { module: audioFinePackage, directory: resolveDir("@hypit/audio-fine/hypit") },
+    { package: "@hypit/text-fine", directory: resolveDir("@hypit/text-fine/hypit") },
+    { package: "@hypit/picture-elements", directory: resolveDir("@hypit/picture-elements/hypit") },
+    { package: "@hypit/color-fine", directory: resolveDir("@hypit/color-fine/hypit") },
+    { package: "@hypit/motion-fine", directory: resolveDir("@hypit/motion-fine/hypit") },
+    { package: "@hypit/audio-fine", directory: resolveDir("@hypit/audio-fine/hypit") },
   ];
 }
 
@@ -161,7 +157,7 @@ export function openNodeHypitApplication(
   });
   const byok = options.byok ?? openNodeApplicationByokStore({ dataRoot });
   const jobs = options.jobs ?? createApplicationJobTracker();
-  const bundledPackages = bundledStandardLibrary();
+  const bundledPackages = bundledLibraryPackages();
   const ownsLibrary = options.library === undefined;
   const library = options.library ?? openNodeApplicationLibrary({
     dataRoot,
@@ -178,6 +174,7 @@ export function openNodeHypitApplication(
     inspectMedia: renderRuntime.inspectMedia.bind(renderRuntime),
     mediaProxyDirectory: renderRuntime.mediaProxyDirectory.bind(renderRuntime),
     openMediaViewExecutor: renderRuntime.openMediaViewExecutor.bind(renderRuntime),
+    mediaRemuxExecutor: renderRuntime.mediaRemuxExecutor,
     mediaProxyExecutor: {
       generate: (generation: Parameters<typeof renderRuntime.generateMediaProxy>[0]) => {
         const controller = new AbortController();
@@ -205,8 +202,6 @@ export function openNodeHypitApplication(
     ...(options.capabilities === undefined ? {} : { capabilities: options.capabilities }),
     ensureDocument: ensureCanonicalDocument,
     projects: createNodeApplicationProjectProvider({
-      bundledPackages,
-      packageLocator: library.packageLocator(),
       mediaRuntime: trackedMediaRuntime,
       projectIdForRoot: root => state.projectByRoot(root)?.id,
     }),

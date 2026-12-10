@@ -14,6 +14,41 @@ export type HtmlCanvas = {
   readonly alpha?: "opaque" | "straight";
 };
 
+export type PictureWorkingSpace = {
+  readonly colorSpace: "srgb" | "linear-srgb";
+  readonly precision: "uint8" | "float16";
+};
+
+export type PictureOutputColorimetry = {
+  readonly primaries: "bt709";
+  readonly transfer: "bt709" | "srgb";
+  readonly matrix: "bt709" | "bt601";
+  readonly range: "limited" | "full";
+  readonly bitDepth: 8;
+};
+
+export type PictureOutputSpec = {
+  readonly canvas: HtmlCanvas;
+  readonly workingSpace: PictureWorkingSpace;
+  readonly outputColorimetry: PictureOutputColorimetry;
+};
+
+/** Single canonical default canvas backdrop shared by preview, segment cache, and delivery. */
+export const DEFAULT_PICTURE_OUTPUT_BACKGROUND = "#000000";
+
+export const DEFAULT_PICTURE_WORKING_SPACE: PictureWorkingSpace = {
+  colorSpace: "srgb",
+  precision: "uint8",
+};
+
+export const DEFAULT_PICTURE_OUTPUT_COLORIMETRY: PictureOutputColorimetry = {
+  primaries: "bt709",
+  transfer: "bt709",
+  matrix: "bt709",
+  range: "limited",
+  bitDepth: 8,
+};
+
 export type HtmlFrameSpan = {
   readonly startFrame: number;
   readonly endFrameExclusive: number;
@@ -40,6 +75,8 @@ export type HtmlArtifact = HtmlArtifactBase & (
 export type HtmlVideoSource = {
   readonly id: string;
   readonly elementId: string;
+  /** Declared HtmlArtifact identity in `HtmlProgram.artifacts` supplying this video resource. */
+  readonly artifactId: string;
   /** Optional Project Media Asset path so preview Hosts can select low-density proxy renditions at runtime without altering the compiled closure. */
   readonly assetPath?: string;
   readonly resource: MediaResource;
@@ -83,7 +120,7 @@ export type HtmlVisualDependency =
 export type PictureTemporalSemantics =
   | { readonly mode: "pure" }
   | { readonly mode: "seekable"; readonly seekCost: "constant" | "linear" }
-  | { readonly mode: "sequential"; readonly preroll: ExactTemporalValue };
+  | { readonly mode: "sequential"; readonly preroll: ExactTemporalValue; readonly checkpointable?: boolean };
 
 export type HtmlVisual = {
   /** Static/discrete HTML fragment placed inside one compiler-owned root. */

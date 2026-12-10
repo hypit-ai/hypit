@@ -72,7 +72,12 @@ export function assertPictureTemporalSemantics(value: PictureTemporalSemantics, 
     return;
   }
   if (value.mode === "sequential") {
-    if (Object.keys(value).some(key => key !== "mode" && key !== "preroll")) throw new Error(`${label} has unknown fields.`);
+    if (Object.keys(value).some(key => key !== "mode" && key !== "preroll" && key !== "checkpointable")) {
+      throw new Error(`${label} has unknown fields.`);
+    }
+    if (value.checkpointable !== undefined && typeof value.checkpointable !== "boolean") {
+      throw new Error(`${label} checkpointable must be boolean.`);
+    }
     assertExactTemporalValue(value.preroll, `${label} preroll`);
     if (compareExactTemporalValues(value.preroll, exactTemporalZero()) < 0) {
       throw new Error(`${label} preroll must be nonnegative.`);

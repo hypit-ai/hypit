@@ -17,3 +17,4 @@ export {
   type AdoptProjectMediaResult,
   type ProjectMediaInspector,
 } from "./service.js";
+export { NodeProjectMediaRenditions } from "./renditions.js";

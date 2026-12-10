@@ -1,6 +1,10 @@
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { Menu } from "@base-ui/react/menu";
-import { AudioLines, Check, Gauge, Maximize2, Minimize2, Pause, Play, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
+import {
+  ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Gauge, Maximize2, Minimize2, MousePointer2, Pause, Play, SquareDashed, StepBack,
+  StepForward, Type, Undo2, Volume2, VolumeX, X,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
@@ -11,6 +15,9 @@ import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
 import { resolveStudioUrl } from "./api.js";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
+import { ReviewColorButton } from "./ReviewColorButton.js";
+import { ReviewScrubber } from "./ReviewScrubber.js";
+import { reviewTimecode, type IndexedReviewComment, type ReviewAnnotationTool } from "./review-model.js";
 import { timecode } from "./timecode.js";
 
 type SourcePlayback = {
@@ -141,6 +148,58 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
   </>;
 }
 
+export type PreviewMonitorReviewProps = {
+  readonly compositions: readonly { readonly id: string; readonly name: string; readonly isRoot: boolean }[];
+  readonly activeComposition: string;
+  readonly onSelectComposition: (id: string) => void;
+  readonly comments: readonly IndexedReviewComment[];
+  readonly selectedCommentId: string | undefined;
+  readonly hoveredCommentId: string | undefined;
+  readonly onSelectComment: (entry: IndexedReviewComment) => void;
+  readonly onHoverComment: (id: string | undefined) => void;
+  readonly activeTool: ReviewAnnotationTool;
+  readonly onSelectTool: (tool: ReviewAnnotationTool) => void;
+  readonly activeColor: string;
+  readonly onSelectColor: (color: string) => void;
+  readonly activeMarksCount: number;
+  readonly onUndoMark: () => void;
+  readonly onClearMarks: () => void;
+  readonly draftAnchorFrame: number | undefined;
+  readonly stepper: {
+    readonly currentIndex: number;
+    readonly total: number;
+    readonly canPrevious: boolean;
+    readonly canNext: boolean;
+    readonly previous: () => void;
+    readonly next: () => void;
+  };
+  readonly disabled: boolean;
+};
+
+function ReviewTransportTimecode({ playheadClock, end, fps }: {
+  readonly playheadClock: PlayheadClock;
+  readonly end: number;
+  readonly fps: number;
+}) {
+  const frame = usePlayheadFrame(playheadClock);
+  const currentLabel = reviewTimecode(Math.floor(Math.min(frame, end)), fps, end);
+  const endLabel = reviewTimecode(end, fps, end);
+  return (
+    <span className="nle-transport-time">
+      <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
+      <span className="separator">/</span>
+      <span className="total">{endLabel}</span>
+    </span>
+  );
+}
+
+const reviewDrawTools = [
+  { id: "path", labelKey: "review.tool.path", shortcut: "B", Icon: Brush },
+  { id: "box", labelKey: "review.tool.box", shortcut: "R", Icon: SquareDashed },
+  { id: "arrow", labelKey: "review.tool.arrow", shortcut: "A", Icon: ArrowUpRight },
+  { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
+] as const;
+
 export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
@@ -168,7 +227,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onPrerenderSegments?: () => void;
   readonly onClearSegmentCache?: () => void;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
-  readonly review?: { readonly previous: (() => void) | undefined; readonly next: (() => void) | undefined };
+  readonly review?: PreviewMonitorReviewProps;
   readonly children: ReactNode;
 }) {
   const t = useNleT();
@@ -237,8 +296,44 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
     aria-valuetext={staticSource ? undefined : currentLabel}
     onChange={event => seek(event.currentTarget.valueAsNumber)}/>;
 
-  return <section className="nle-monitor">
-    <div className="nle-panel-header nle-monitor-title"><span title={title}>{title}</span>
+  const activeComp = review?.compositions.find(comp => comp.id === review.activeComposition);
+  const showReviewHeaderCompSwitcher = review !== undefined && source === undefined && review.compositions.length > 1 && activeComp !== undefined;
+  const headerTitle = review !== undefined && source === undefined && activeComp !== undefined
+    ? activeComp.name
+    : title;
+
+  return <section className="nle-monitor" data-review={(review !== undefined && source === undefined) || undefined}>
+    <div className="nle-panel-header nle-monitor-title">
+      {showReviewHeaderCompSwitcher ? (
+        <Menu.Root modal={false}>
+          <Menu.Trigger className="nle-monitor-comp-trigger" aria-label={t("comp.projectTimelines")}>
+            <span>{activeComp.name}</span>
+            <ChevronDown size={13} aria-hidden="true"/>
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner className="dropdown-positioner" align="start" sideOffset={6} collisionPadding={10}>
+              <Menu.Popup className="dropdown-content dropdown-menu nle-monitor-menu" aria-label={t("comp.projectTimelines")}>
+                <Menu.Group>
+                  <Menu.GroupLabel className="dropdown-group-label">{t("comp.projectTimelines")}</Menu.GroupLabel>
+                  <Menu.RadioGroup value={review.activeComposition} onValueChange={value => review.onSelectComposition(String(value))}>
+                    {review.compositions.map(comp => (
+                      <Menu.RadioItem className="dropdown-item" key={comp.id} value={comp.id} closeOnClick>
+                        <span className="dropdown-item-label">{comp.name}</span>
+                        {comp.isRoot && <span className="dropdown-item-hint">{t("comp.rootTimeline")}</span>}
+                        <span className="dropdown-item-check-slot" aria-hidden="true">
+                          <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                        </span>
+                      </Menu.RadioItem>
+                    ))}
+                  </Menu.RadioGroup>
+                </Menu.Group>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      ) : (
+        <span title={headerTitle}>{headerTitle}</span>
+      )}
       {source === undefined && (
         <span
           className="nle-monitor-drop-dot"
@@ -320,25 +415,156 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
           </div>}
       </div>}
     </div>
-    <div className="nle-transport" data-static={staticSource}>
-      {source === undefined
-        ? <ProgrammeTransportReadout playheadClock={programme.playheadClock} end={programme.end} fps={fps}
-            frameGrid={programme.frameGrid} canSeek={canSeek} onSeek={programme.seek}/>
-        : <>{scrubber()}
-          <span className="nle-transport-time">
-            <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
-            <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span></>}
-      <button type="button" className="nle-play" aria-label={playing ? t("monitor.pause") : t("monitor.play")} disabled={!canPlay && !playing}
-        onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
-      <span className="nle-transport-actions">
-        <IconButton label={review !== undefined ? t("monitor.prevComment") : source === undefined ? t("monitor.prevFrame") : t("monitor.backFiveSeconds")}
-          disabled={review !== undefined ? review.previous === undefined : source !== undefined && !canSeek}
-          onClick={() => review !== undefined ? review.previous?.() : source === undefined ? programme.step(-1) : playback.step(-5)}><StepBack size={15}/></IconButton>
-        <IconButton label={review !== undefined ? t("monitor.nextComment") : source === undefined ? t("monitor.nextFrame") : t("monitor.forwardFiveSeconds")}
-          disabled={review !== undefined ? review.next === undefined : source !== undefined && !canSeek}
-          onClick={() => review !== undefined ? review.next?.() : source === undefined ? programme.step(1) : playback.step(5)}><StepForward size={15}/></IconButton>
-        <IconButton label={muted ? t("monitor.unmute") : t("monitor.mute")} disabled={staticSource} onClick={onMute}>{muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}</IconButton>
-      </span>
-    </div>
+    {review !== undefined && source === undefined ? (
+      <div className="nle-review-transport">
+        <ReviewScrubber
+          playheadClock={programme.playheadClock}
+          end={programme.end}
+          fps={fps}
+          frameGrid={programme.frameGrid}
+          canSeek={canSeek}
+          comments={review.comments}
+          selectedCommentId={review.selectedCommentId}
+          hoveredCommentId={review.hoveredCommentId}
+          draftAnchorFrame={review.draftAnchorFrame}
+          onSeek={programme.seek}
+          onSelectComment={review.onSelectComment}
+          onHoverComment={review.onHoverComment}
+        />
+        <div className="nle-review-transport-bar">
+          <div className="nle-review-transport-left">
+            <button
+              type="button"
+              className="nle-play"
+              aria-label={playing ? t("monitor.pause") : t("monitor.play")}
+              title={playing ? t("monitor.pause") : t("monitor.play")}
+              disabled={!canPlay && !playing}
+              onClick={programme.toggle}
+            >
+              {playing ? <Pause size={16}/> : <Play size={16}/>}
+            </button>
+            <IconButton label={t("monitor.prevFrame")} disabled={!canSeek} onClick={() => programme.step(-1)}>
+              <StepBack size={14}/>
+            </IconButton>
+            <IconButton label={t("monitor.nextFrame")} disabled={!canSeek} onClick={() => programme.step(1)}>
+              <StepForward size={14}/>
+            </IconButton>
+            <ReviewTransportTimecode playheadClock={programme.playheadClock} end={programme.end} fps={fps}/>
+          </div>
+
+          <div className="nle-review-stage-toolbar" role="group" aria-label={t("review.toolsAria")}>
+            <IconButton
+              className="nle-review-stage-tool"
+              label={`${t("review.tool.select")} (V)`}
+              aria-pressed={review.activeTool === "select"}
+              disabled={review.disabled}
+              onClick={() => review.onSelectTool("select")}
+            >
+              <MousePointer2 size={14}/>
+            </IconButton>
+            <span className="nle-review-stage-divider" aria-hidden="true"/>
+            {reviewDrawTools.map(({ id, labelKey, shortcut, Icon }) => {
+              const active = review.activeTool === id;
+              return (
+                <IconButton
+                  key={id}
+                  className="nle-review-stage-tool"
+                  label={`${t(labelKey)} (${shortcut})`}
+                  aria-pressed={active}
+                  disabled={review.disabled}
+                  onClick={() => review.onSelectTool(active ? "select" : id)}
+                >
+                  <Icon size={14}/>
+                </IconButton>
+              );
+            })}
+            <span className="nle-review-stage-divider" aria-hidden="true"/>
+            <ReviewColorButton
+              value={review.activeColor}
+              disabled={review.disabled}
+              onChange={review.onSelectColor}
+            />
+            {review.activeMarksCount > 0 && (
+              <>
+                <span className="nle-review-stage-divider" aria-hidden="true"/>
+                <IconButton
+                  className="nle-review-stage-tool"
+                  label={t("review.undoMark")}
+                  disabled={review.disabled}
+                  onClick={review.onUndoMark}
+                >
+                  <Undo2 size={13}/>
+                </IconButton>
+                <button
+                  type="button"
+                  className="nle-review-stage-clear"
+                  aria-label={t("review.clearMarks")}
+                  title={t("review.clearMarks")}
+                  disabled={review.disabled}
+                  onClick={review.onClearMarks}
+                >
+                  <X size={12} aria-hidden="true"/>
+                  <span>{review.activeMarksCount}</span>
+                </button>
+              </>
+            )}
+          </div>
+
+          <div className="nle-review-transport-right">
+            <div className="nle-review-stepper" role="group" aria-label={t("review.stepperAria")}>
+              <IconButton
+                label={`${t("monitor.prevComment")} (↑)`}
+                disabled={!review.stepper.canPrevious}
+                onClick={review.stepper.previous}
+              >
+                <ChevronLeft size={14}/>
+              </IconButton>
+              <span
+                className="nle-review-stepper-count"
+                data-empty={(review.stepper.total === 0 || review.stepper.currentIndex < 0) || undefined}
+                aria-live="polite"
+              >
+                {review.stepper.total === 0
+                  ? "0 / 0"
+                  : review.stepper.currentIndex >= 0
+                    ? `${review.stepper.currentIndex + 1} / ${review.stepper.total}`
+                    : `– / ${review.stepper.total}`}
+              </span>
+              <IconButton
+                label={`${t("monitor.nextComment")} (↓)`}
+                disabled={!review.stepper.canNext}
+                onClick={review.stepper.next}
+              >
+                <ChevronRight size={14}/>
+              </IconButton>
+            </div>
+            <IconButton label={muted ? t("monitor.unmute") : t("monitor.mute")} onClick={onMute}>
+              {muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}
+            </IconButton>
+          </div>
+        </div>
+      </div>
+    ) : (
+      <div className="nle-transport" data-static={staticSource}>
+        {source === undefined
+          ? <ProgrammeTransportReadout playheadClock={programme.playheadClock} end={programme.end} fps={fps}
+              frameGrid={programme.frameGrid} canSeek={canSeek} onSeek={programme.seek}/>
+          : <>{scrubber()}
+            <span className="nle-transport-time">
+              <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
+              <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span></>}
+        <button type="button" className="nle-play" aria-label={playing ? t("monitor.pause") : t("monitor.play")} disabled={!canPlay && !playing}
+          onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
+        <span className="nle-transport-actions">
+          <IconButton label={source === undefined ? t("monitor.prevFrame") : t("monitor.backFiveSeconds")}
+            disabled={source !== undefined && !canSeek}
+            onClick={() => source === undefined ? programme.step(-1) : playback.step(-5)}><StepBack size={15}/></IconButton>
+          <IconButton label={source === undefined ? t("monitor.nextFrame") : t("monitor.forwardFiveSeconds")}
+            disabled={source !== undefined && !canSeek}
+            onClick={() => source === undefined ? programme.step(1) : playback.step(5)}><StepForward size={15}/></IconButton>
+          <IconButton label={muted ? t("monitor.unmute") : t("monitor.mute")} disabled={staticSource} onClick={onMute}>{muted ? <VolumeX size={15}/> : <Volume2 size={15}/>}</IconButton>
+        </span>
+      </div>
+    )}
   </section>;
 }

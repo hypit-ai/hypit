@@ -99,12 +99,12 @@ export type StudioGlobalLibraryCardOverrides = {
   readonly assets?: Readonly<Record<string, string>>;
 };
 
-export type StudioGlobalLibraryCard = {
+export type StudioGlobalLibraryPackageCard = {
   readonly id: string;
+  readonly kind: "component" | "process" | "adjust" | "transition";
   readonly package: string;
   readonly offering: string;
   readonly version: string;
-  readonly kind: "component" | "process" | "adjust" | "transition";
   readonly medium?: "picture" | "audio";
   readonly category: string;
   readonly subcategories?: readonly string[];
@@ -117,32 +117,50 @@ export type StudioGlobalLibraryCard = {
   readonly resident: boolean;
 };
 
-export type StudioGlobalLibraryAsset = {
-  readonly id: string;
+export type StudioGlobalLibraryAssetObject = {
   readonly kind: "video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data";
+  readonly name: string;
+  readonly url: string;
+  readonly mediaType?: string;
+  readonly bytes?: number;
+  readonly sha256?: string;
+  readonly durationSeconds?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly alpha?: boolean;
+  readonly bpm?: number;
+  readonly loopable?: boolean;
+  readonly license?: string;
+  readonly resident: boolean;
+};
+
+export type StudioGlobalLibraryAssetCard = {
+  readonly id: string;
+  readonly kind: "asset";
+  readonly asset: string;
+  readonly assetKind: StudioGlobalLibraryAssetObject["kind"];
+  readonly category: "asset" | "audio";
   readonly subcategories?: readonly string[];
   readonly title: StudioGlobalLibraryLocalizedText;
   readonly description?: StudioGlobalLibraryLocalizedText;
   readonly tags?: readonly string[];
   readonly preview?: { readonly poster?: string; readonly motion?: string; readonly audio?: string };
-  readonly file: {
-    readonly name: string;
-    readonly url: string;
-    readonly mediaType?: string;
-    readonly bytes?: number;
-    readonly sha256?: string;
-  };
   readonly durationSeconds?: number;
+  readonly width?: number;
+  readonly height?: number;
   readonly resident: boolean;
 };
+
+export type StudioGlobalLibraryCard = StudioGlobalLibraryPackageCard | StudioGlobalLibraryAssetCard;
 
 export type StudioGlobalLibraryProjection = {
   readonly source: "snapshot" | "cache" | "remote";
   readonly updatedAt?: string;
   readonly packages: Readonly<Record<string, StudioGlobalLibraryPackage>>;
+  readonly assets: Readonly<Record<string, StudioGlobalLibraryAssetObject>>;
   readonly subcategories: Readonly<Record<string, readonly StudioGlobalLibrarySubcategory[]>>;
   readonly cards: readonly StudioGlobalLibraryCard[];
-  readonly assets: readonly StudioGlobalLibraryAsset[];
 };
 
 export async function readGlobalLibrary(refresh = false): Promise<StudioGlobalLibraryProjection | undefined> {
@@ -155,26 +173,41 @@ export async function readGlobalLibrary(refresh = false): Promise<StudioGlobalLi
   }
 }
 
-export type StudioPreparedLibraryCard = {
-  readonly cardId: string;
-  readonly package: string;
-  readonly offering: string;
-  readonly version: string;
-  readonly bundled: boolean;
-  readonly downloaded: boolean;
-  readonly resolvedAssets: Readonly<Record<string, string>>;
-  readonly adoptedAssets: readonly {
-    readonly id: string;
+export type StudioPreparedLibraryCard =
+  | {
+    readonly kind: "asset";
+    readonly cardId: string;
+    readonly assetId: string;
     readonly filename: string;
-    readonly adoptedPath: string;
+    readonly mediaType: string;
     readonly downloaded: boolean;
-    readonly reused: boolean;
-  }[];
-};
+    readonly adoptedPath?: string;
+    readonly reused?: boolean;
+  }
+  | {
+    readonly kind: "component" | "process" | "adjust" | "transition";
+    readonly cardId: string;
+    readonly package: string;
+    readonly offering: string;
+    readonly version: string;
+    readonly bundled: boolean;
+    readonly downloaded: boolean;
+    readonly adoptedPath?: string;
+    readonly reused?: boolean;
+    readonly resolvedAssets: Readonly<Record<string, string>>;
+    readonly adoptedAssets: readonly {
+      readonly id: string;
+      readonly filename: string;
+      readonly adoptedPath: string;
+      readonly downloaded: boolean;
+      readonly reused: boolean;
+    }[];
+  };
 
 export async function prepareGlobalLibraryCard(input: {
   readonly cardId: string;
   readonly projectId?: string;
+  readonly locale?: string;
 }): Promise<StudioPreparedLibraryCard> {
   const response = await fetch("/api/library/prepare-card", {
     method: "POST",
@@ -186,9 +219,42 @@ export async function prepareGlobalLibraryCard(input: {
   return data;
 }
 
+export async function ensureGlobalLibraryPackage(input: {
+  readonly projectId?: string;
+  readonly package: string;
+  readonly version?: string;
+}): Promise<{
+  readonly package: string;
+  readonly version: string;
+  readonly directory: string;
+  readonly bundled: boolean;
+  readonly downloaded: boolean;
+  readonly adoptedPath?: string;
+  readonly reused?: boolean;
+}> {
+  const response = await fetch("/api/library/ensure", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await response.json() as {
+    readonly package: string;
+    readonly version: string;
+    readonly directory: string;
+    readonly bundled: boolean;
+    readonly downloaded: boolean;
+    readonly adoptedPath?: string;
+    readonly reused?: boolean;
+    readonly error?: string;
+  };
+  if (!response.ok) throw new Error(data.error ?? `Global Library package ensure failed (${response.status}).`);
+  return data;
+}
+
 export async function ensureGlobalLibraryAsset(input: {
   readonly projectId?: string;
   readonly assetId: string;
+  readonly displayName?: string;
 }): Promise<{ readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean }> {
   const response = await fetch("/api/library/ensure", {
     method: "POST",
@@ -197,21 +263,6 @@ export async function ensureGlobalLibraryAsset(input: {
   });
   const data = await response.json() as { readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean; readonly error?: string };
   if (!response.ok) throw new Error(data.error ?? `Global Library asset ensure failed (${response.status}).`);
-  return data;
-}
-
-export async function ejectComponentToProject(input: {
-  readonly projectId: string;
-  readonly package: string;
-  readonly slug?: string;
-}): Promise<{ readonly id: string; readonly package: string; readonly directory: string }> {
-  const response = await fetch(`/api/projects/${encodeURIComponent(input.projectId)}/components/eject`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ package: input.package, ...(input.slug === undefined ? {} : { slug: input.slug }) }),
-  });
-  const data = await response.json() as { readonly id: string; readonly package: string; readonly directory: string; readonly error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Component eject failed (${response.status}).`);
   return data;
 }
 

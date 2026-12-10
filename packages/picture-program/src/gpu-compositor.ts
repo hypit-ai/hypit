@@ -7,6 +7,48 @@ import {
 } from "./picture-space.js";
 import type { PictureTemporalSemantics } from "./types.js";
 
+/** Authoritative execution-time classification for any Picture compositor node or segment. */
+export type PictureNodeTemporalMode = "static" | "pure" | "sequential";
+
+export type PictureNodeContract = {
+  /**
+   * - "static": frame-independent (safe to reuse across frames when inputs are static).
+   * - "pure": time-dependent stateless function f(t, inputs) (safe for random seek & parallel splitting).
+   * - "sequential": stateful history machine (requires ordered stepping across frames).
+   */
+  readonly temporal: PictureNodeTemporalMode;
+  /** True when the node has an async preparation barrier before first render. */
+  readonly asyncPrepare?: boolean;
+  /** True when a sequential node supports captureState/restoreState checkpointing. */
+  readonly checkpointable?: boolean;
+};
+
+const TEMPORAL_RANK: Readonly<Record<PictureNodeTemporalMode, number>> = {
+  static: 0,
+  pure: 1,
+  sequential: 2,
+};
+
+/** Lattice join over PictureNodeTemporalMode (`static < pure < sequential`). */
+export function joinPictureTemporalMode(
+  left: PictureNodeTemporalMode,
+  right: PictureNodeTemporalMode,
+): PictureNodeTemporalMode {
+  return TEMPORAL_RANK[left] >= TEMPORAL_RANK[right] ? left : right;
+}
+
+const GLSL_COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu;
+const GLSL_TIME_UNIFORM_RE = /\b(?:u_time|u_frame|u_source_time)\b/u;
+
+/** True when any GLSL pass references a time-varying built-in uniform (`u_time`, `u_frame`, or `u_source_time`). */
+export function shaderUsesTimeUniforms(passes: readonly { readonly fragment: string }[]): boolean {
+  for (const pass of passes) {
+    const stripped = pass.fragment.replace(GLSL_COMMENT_RE, " ");
+    if (GLSL_TIME_UNIFORM_RE.test(stripped)) return true;
+  }
+  return false;
+}
+
 export type HtmlPictureBlendMode =
   | "normal"
   | "multiply"
@@ -136,11 +178,15 @@ export type HtmlPictureTemporalProgram = {
   readonly mode?: "average" | "max";
 };
 
-export type PictureCompositorNode =
+type PictureCompositorNodeBase = {
+  readonly reference: HtmlPictureRect;
+  readonly contract: PictureNodeContract;
+};
+
+export type PictureCompositorNode = PictureCompositorNodeBase & (
   | {
       readonly kind: "box";
       readonly children: readonly string[];
-      readonly reference: HtmlPictureRect;
       readonly clip?: boolean;
       readonly offset?: readonly [number, number];
       readonly scale?: number;
@@ -148,13 +194,12 @@ export type PictureCompositorNode =
       readonly blendMode?: HtmlPictureBlendMode;
       readonly opacity?: number;
     }
-  | { readonly kind: "crop"; readonly input: string; readonly rect: HtmlPictureRect; readonly reference: HtmlPictureRect }
-  | { readonly kind: "remap"; readonly input: string; readonly matrix: readonly number[]; readonly reference: HtmlPictureRect }
-  | { readonly kind: "image"; readonly url: string; readonly reference: HtmlPictureRect }
-  | { readonly kind: "video"; readonly sourceId: string; readonly reference: HtmlPictureRect }
+  | { readonly kind: "crop"; readonly input: string; readonly rect: HtmlPictureRect }
+  | { readonly kind: "remap"; readonly input: string; readonly matrix: readonly number[] }
+  | { readonly kind: "image"; readonly url: string }
+  | { readonly kind: "video"; readonly sourceId: string }
   | {
       readonly kind: "html-leaf";
-      readonly reference: HtmlPictureRect;
       readonly hasSetup: boolean;
       readonly outset?: HtmlPictureOutset;
       readonly temporal?: PictureTemporalSemantics;
@@ -165,7 +210,6 @@ export type PictureCompositorNode =
       readonly inputs?: Readonly<Record<string, string>>;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-      readonly reference: HtmlPictureRect;
       readonly temporal?: PictureTemporalSemantics;
     }
   | {
@@ -176,7 +220,6 @@ export type PictureCompositorNode =
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-      readonly reference: HtmlPictureRect;
     }
   | {
       readonly kind: "alpha-mask";
@@ -184,7 +227,6 @@ export type PictureCompositorNode =
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
-      readonly reference: HtmlPictureRect;
     }
   | {
       readonly kind: "alpha-mix";
@@ -193,9 +235,7 @@ export type PictureCompositorNode =
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
-      readonly reference: HtmlPictureRect;
     }
-  | { readonly kind: "raster-reference"; readonly snapshot: string; readonly reference: HtmlPictureRect }
   | {
       readonly kind: "spatial";
       readonly input: string;
@@ -204,7 +244,6 @@ export type PictureCompositorNode =
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-      readonly reference: HtmlPictureRect;
     }
   | {
       readonly kind: "shader";
@@ -225,7 +264,6 @@ export type PictureCompositorNode =
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
       readonly resources?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
-      readonly reference: HtmlPictureRect;
     }
   | {
       readonly kind: "temporal";
@@ -236,14 +274,22 @@ export type PictureCompositorNode =
       readonly weights?: readonly number[];
       readonly decay?: number;
       readonly mode?: "average" | "max";
-      readonly reference: HtmlPictureRect;
-    };
+    }
+);
 
 export type PictureCompositorDocument = {
   readonly root: string;
   readonly nodes: Readonly<Record<string, PictureCompositorNode>>;
   readonly shaders: readonly string[];
   readonly evaluators: readonly string[];
+  /** Highest temporal execution dependency across the compiled compositor DAG. */
+  readonly temporal: PictureNodeTemporalMode;
+  /** True when any reachable node requires reading the destination backdrop (non-normal blendMode). */
+  readonly usesBackdropBlend?: boolean;
+  /** True when the compositor DAG can render directly to the presentation framebuffer without a root FBO blit. */
+  readonly canRenderDirectToScreen?: boolean;
+  /** Deterministic content-addressed structural signatures per reachable node (for subtree caching & checkpoints). */
+  readonly subtreeSignatures?: Readonly<Record<string, string>>;
 };
 
 export function assertHtmlPictureOutset(outset: HtmlPictureOutset, label = "Picture outset"): void {

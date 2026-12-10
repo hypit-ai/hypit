@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
+import { isHtmlCanvasVisual, isHtmlShaderVisual, shaderUsesTimeUniforms, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   compareRational,
@@ -339,13 +339,19 @@ function normalizeSegmentFromGraph(
     }
 
     if (isHtmlShaderVisual(visual)) {
-      hasDynamicVisual = true;
-      if (visual.shader.passes.length >= 3) hasHeavyDynamic = true;
+      const shader = visual.shader;
+      if (shader.evaluate !== undefined
+        || (shader.uniformBindings !== undefined && Object.keys(shader.uniformBindings).length > 0)
+        || (shader.animatedParams !== undefined && Object.keys(shader.animatedParams).length > 0)
+        || shaderUsesTimeUniforms(shader.passes)) {
+        hasDynamicVisual = true;
+      }
+      if (shader.passes.length >= 3) hasHeavyDynamic = true;
       return {
         kind: "shader-visual",
         relStart,
         relActive,
-        shader: visual.shader,
+        shader,
         deps,
         picture: occ.picture?.kind === "signal"
           ? { kind: "signal", mapping: normalizeTemporalMap(occ.picture.mapping) }
@@ -465,7 +471,11 @@ function normalizeSegmentFromGraph(
       case "rgb-transfer": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        if (node.evaluate !== undefined || node.animatedParams !== undefined) hasAnimatedNode = true;
+        if (node.evaluate !== undefined
+          || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0)
+          || (node.transfer.detail?.grain ?? 0) > 0) {
+          hasAnimatedNode = true;
+        }
         return {
           kind: "rgb-transfer",
           transfer: node.transfer,
@@ -479,7 +489,10 @@ function normalizeSegmentFromGraph(
       case "spatial": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (child === null) return null;
-        hasAnimatedNode = true;
+        if (node.spatial.evaluate !== undefined
+          || (node.spatial.animatedParams !== undefined && Object.keys(node.spatial.animatedParams).length > 0)) {
+          hasAnimatedNode = true;
+        }
         return {
           kind: "spatial",
           spatial: node.spatial,
@@ -513,7 +526,12 @@ function normalizeSegmentFromGraph(
           }
         }
         if (node.shader.passes.length >= 3) hasHeavyDynamic = true;
-        hasAnimatedNode = true;
+        if (node.shader.evaluate !== undefined
+          || (node.shader.uniformBindings !== undefined && Object.keys(node.shader.uniformBindings).length > 0)
+          || (node.shader.animatedParams !== undefined && Object.keys(node.shader.animatedParams).length > 0)
+          || shaderUsesTimeUniforms(node.shader.passes)) {
+          hasAnimatedNode = true;
+        }
         const deps = (node.dependencies ?? []).map(dep => ({
           id: dep.id,
           kind: dep.kind,

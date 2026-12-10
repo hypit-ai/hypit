@@ -1,7 +1,13 @@
+import { joinPictureTemporalMode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
 import { htmlPictureRuntime } from "./picture-runtime.js";
 import type { HtmlPictureDocument } from "./picture-program.js";
-import { verifyPictureInterpretation, type MediaResource } from "@hypit/media";
-import { assertExactTemporalValue } from "@hypit/temporal/algebra";
+import {
+  classifyVideoContainerTransport,
+  verifyPictureInterpretation,
+  type MediaResource,
+  type VideoRenditionTransport,
+} from "@hypit/media";
+import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { assertHtmlPictureReconstruction } from "./reconstruction.js";
 import type { HtmlArtifact, HtmlArtifactUsage, HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "./types.js";
 
@@ -84,13 +90,17 @@ export function assertHtmlProgram(value: HtmlProgram): void {
     if (artifact.kind === "picture") verifyPictureInterpretation(artifact.picture,
       `HTML Programme Artifact ${artifact.id} Picture`);
   }
-  const referenced = new Set([...JSON.stringify(value.document).matchAll(ARTIFACT_URI)].map((match) => match[1]!));
+  const referenced = new Set([
+    ...[...JSON.stringify(value.document).matchAll(ARTIFACT_URI)].map((match) => match[1]!),
+    ...value.videoSources.map((source) => source.artifactId),
+  ]);
   if (referenced.size !== artifactIds.size || [...referenced].some((id) => !artifactIds.has(id))) {
     throw new Error("HTML Programme Artifact placeholders do not match its declared dependencies.");
   }
   const sourceIds = new Set<string>();
   for (const source of value.videoSources) {
-    if (!IDENTITY.test(source.id) || sourceIds.has(source.id) || !IDENTITY.test(source.elementId)) {
+    if (!IDENTITY.test(source.id) || sourceIds.has(source.id) || !IDENTITY.test(source.elementId)
+      || !IDENTITY.test(source.artifactId) || !artifactIds.has(source.artifactId)) {
       throw new Error(`HTML Programme Video Source ${source.id} is invalid or repeated.`);
     }
     sourceIds.add(source.id);
@@ -138,16 +148,46 @@ export function selectHtmlVideoSources(program: HtmlProgram, selection?: readonl
   return program.videoSources.filter((source) => overlaps(source.usage, selection));
 }
 
+/** Authoritative temporal execution mode for a compiled Picture Programme over an optional frame range. */
+export function programTemporalMode(program: HtmlProgram, range?: HtmlFrameSpan): PictureNodeTemporalMode {
+  const segments = program.document.segments;
+  if (segments === undefined || segments.length === 0) return program.document.compositor.temporal;
+  let mode: PictureNodeTemporalMode = "static";
+  for (const seg of segments) {
+    if (range !== undefined && (seg.endFrameExclusive <= range.startFrame || seg.startFrame >= range.endFrameExclusive)) {
+      continue;
+    }
+    mode = joinPictureTemporalMode(mode, seg.temporal);
+    if (mode === "sequential") return mode;
+  }
+  return mode;
+}
+
+export type HtmlProgramVideoSourceState = {
+  readonly id: string;
+  readonly url: string;
+  readonly transport: VideoRenditionTransport;
+  readonly streamIndex: number;
+  readonly presentationStart: ExactTemporalValue;
+  readonly interpretation: HtmlVideoSource["interpretation"];
+  readonly frames: HtmlVideoSource["sourceFrames"];
+  readonly reconstruction?: "sided" | "nearest";
+};
+
+export type HtmlProgramVideoSourceOverride = {
+  readonly url?: string;
+  readonly transport?: VideoRenditionTransport;
+  readonly streamIndex?: number;
+  readonly presentationStart?: ExactTemporalValue;
+  readonly interpretation?: HtmlVideoSource["interpretation"];
+};
+
 export type HtmlProgramState = {
   readonly frameRate: HtmlProgram["frameRate"];
   readonly frameCount: number;
   readonly canvas: HtmlProgram["canvas"];
   readonly document: HtmlPictureDocument;
-  readonly sources: readonly {
-    readonly id: string;
-    readonly frames: HtmlVideoSource["sourceFrames"];
-    readonly reconstruction?: "sided" | "nearest";
-  }[];
+  readonly sources: readonly HtmlProgramVideoSourceState[];
 };
 
 export type HtmlProgramUpdate = {
@@ -228,18 +268,22 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
 /** Resource bindings and unchanged execution records survive author revisions within one origin. */
 export class HtmlProgramMaterializer {
   readonly #validated = new WeakSet<HtmlProgram>();
-  readonly #sources = new WeakMap<HtmlProgram["videoSources"], HtmlProgramState["sources"]>();
+  #sources = new WeakMap<HtmlProgram["videoSources"], HtmlProgramState["sources"]>();
   #addresses = new Map<string, string>();
   #records = new WeakMap<object, unknown>();
-  materialize(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): HtmlProgramState {
+  materialize(
+    program: HtmlProgram,
+    resolve: (resource: MediaResource, id: string) => string,
+    resolveVideoSource?: (source: HtmlVideoSource, baseUrl: string) => HtmlProgramVideoSourceOverride | undefined,
+  ): HtmlProgramState {
     if (!this.#validated.has(program)) {
       const predecessor = incrementalPrograms.get(program)?.deref();
       if (predecessor === undefined || !this.#validated.has(predecessor)) assertHtmlProgram(program);
       this.#validated.add(program);
     }
-    const addresses = new Map(program.artifacts.map(artifact => [artifact.id, resolve(artifact.resource, artifact.id)
-      .replace(/[\s"'<>\\]/gu, char => [...new TextEncoder().encode(char)]
-        .map(byte => `%${byte.toString(16).padStart(2, "0").toUpperCase()}`).join(""))]));
+    const encodeUrl = (value: string): string => value.replace(/[\s"'<>\\]/gu, char => [...new TextEncoder().encode(char)]
+      .map(byte => `%${byte.toString(16).padStart(2, "0").toUpperCase()}`).join(""));
+    const addresses = new Map(program.artifacts.map(artifact => [artifact.id, encodeUrl(resolve(artifact.resource, artifact.id))]));
     let addressChanged = false;
     for (const [id, address] of addresses) {
       const prior = this.#addresses.get(id);
@@ -247,6 +291,7 @@ export class HtmlProgramMaterializer {
     }
     if (addressChanged) {
       this.#records = new WeakMap();
+      this.#sources = new WeakMap();
       this.#addresses = new Map(addresses);
     } else {
       for (const [id, address] of addresses) this.#addresses.set(id, address);
@@ -267,14 +312,31 @@ export class HtmlProgramMaterializer {
       }
       return value;
     };
-    let sources = this.#sources.get(program.videoSources);
+    let sources = resolveVideoSource === undefined ? this.#sources.get(program.videoSources) : undefined;
     if (sources === undefined) {
-      sources = program.videoSources.map(source => ({
-        id: source.id,
-        frames: source.sourceFrames,
-        ...(source.reconstruction === undefined ? {} : { reconstruction: source.reconstruction.kind }),
-      }));
-      this.#sources.set(program.videoSources, sources);
+      sources = program.videoSources.map(source => {
+        const baseUrl = addresses.get(source.artifactId);
+        if (baseUrl === undefined) throw new Error(`HTML Programme Video Source ${source.id} Artifact ${source.artifactId} is undeclared.`);
+        const override = resolveVideoSource?.(source, baseUrl);
+        const url = override?.url === undefined ? baseUrl : encodeUrl(override.url);
+        const interpretation = override?.interpretation ?? source.interpretation;
+        const transport = override?.transport ?? classifyVideoContainerTransport({
+          mediaType: source.resource.mediaType,
+          address: source.resource.address,
+          alphaMode: interpretation.picture.alphaMode,
+        });
+        return {
+          id: source.id,
+          url,
+          transport,
+          streamIndex: override?.streamIndex ?? source.streamIndex,
+          presentationStart: override?.presentationStart ?? source.presentationStart,
+          interpretation,
+          frames: source.sourceFrames,
+          ...(source.reconstruction === undefined ? {} : { reconstruction: source.reconstruction.kind }),
+        };
+      });
+      if (resolveVideoSource === undefined) this.#sources.set(program.videoSources, sources);
     }
     return {
       frameRate: program.frameRate, frameCount: program.frameCount, canvas: program.canvas,
@@ -284,8 +346,12 @@ export class HtmlProgramMaterializer {
   }
 }
 
-export function materializeHtmlProgramState(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): HtmlProgramState {
-  return new HtmlProgramMaterializer().materialize(program, resolve);
+export function materializeHtmlProgramState(
+  program: HtmlProgram,
+  resolve: (resource: MediaResource, id: string) => string,
+  resolveVideoSource?: (source: HtmlVideoSource, baseUrl: string) => HtmlProgramVideoSourceOverride | undefined,
+): HtmlProgramState {
+  return new HtmlProgramMaterializer().materialize(program, resolve, resolveVideoSource);
 }
 
 export function htmlProgramDocument(state: HtmlProgramState): string {

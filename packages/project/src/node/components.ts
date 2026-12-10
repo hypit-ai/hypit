@@ -1,9 +1,10 @@
 import { build as esbuild } from "esbuild";
 import { watch, type FSWatcher, existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  assertNpmPackageName,
   createProjectPackageEnvironment,
   defineHypitPackage,
   isLocalComponentPackage,
@@ -19,561 +20,47 @@ import {
 import {
   createHypitModuleBridgePlugin,
   discoverDefaultHypitModuleBridge,
-  loadNodeProjectPackages,
-  type BundledNodeHypitPackage,
-  type NodeProjectPackageLocator,
+  loadNodeProjectNpmPackages,
 } from "./packages.js";
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
+const libraryEntryCandidates = [
+  "src/hypit.tsx",
+  "src/hypit.ts",
+  "hypit.tsx",
+  "hypit.ts",
+  "dist/hypit.js",
+  "dist/hypit.mjs",
+  "hypit.js",
+  "hypit.mjs",
+  "index.tsx",
+  "index.ts",
+  "index.mjs",
+  "index.js",
+] as const;
+const libraryBrowserEntryCandidates = [
+  "src/scene.tsx",
+  "src/scene.ts",
+  "scene.tsx",
+  "scene.ts",
+  "src/client.tsx",
+  "src/client.ts",
+  "dist/client.mjs",
+  "dist/client.js",
+  "client.mjs",
+  "client.js",
+] as const;
 
 export type OpenNodeProjectComponentServiceOptions = {
   readonly root: string;
   readonly manifest: ProjectManifest;
-  readonly bundled?: readonly BundledNodeHypitPackage[];
-  /** Optional resolver for non-node_modules packages (e.g. Global Library `<data-root>/library/components`). */
-  readonly packageLocator?: NodeProjectPackageLocator;
   /** Explicit specifier → absolute file path bridge for `@hypit/sdk` and `@hypit/*` imports inside `<project>/components/`. */
   readonly moduleBridge?: Readonly<Record<string, string>>;
-  /** Disable fs.watch when caller only wants explicit `refresh()`. Defaults to true. */
+  /** Disable fs.watch for `<project>/components/` (defaults to true). */
   readonly watch?: boolean;
 };
-
-type DeclarativeComponentConfig = {
-  readonly kind: "sticker" | "effect-overlay" | "lottie" | "lut-filter";
-  readonly title: string;
-  readonly file: string;
-  readonly poster?: string;
-  readonly motion?: string;
-  readonly duration?: number;
-  readonly width?: number;
-  readonly height?: number;
-  readonly blend?: string;
-  readonly loop?: boolean;
-  readonly amount?: number;
-};
-
-function inferMediaType(filePath: string): string {
-  switch (extname(filePath).toLowerCase()) {
-    case ".png": return "image/png";
-    case ".jpg":
-    case ".jpeg": return "image/jpeg";
-    case ".webp": return "image/webp";
-    case ".gif": return "image/gif";
-    case ".svg": return "image/svg+xml";
-    case ".json": return "application/json";
-    case ".webm": return "video/webm";
-    case ".mp4": return "video/mp4";
-    default: return "application/octet-stream";
-  }
-}
-
-function defaultDuration(seconds: number | undefined): { readonly ticks: string; readonly timeBase: { readonly numerator: number; readonly denominator: number } } {
-  const value = seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? seconds : 5;
-  if (Number.isInteger(value)) return { ticks: String(value), timeBase: { numerator: 1, denominator: 1 } };
-  return { ticks: String(Math.round(value * 1000)), timeBase: { numerator: 1, denominator: 1000 } };
-}
-
-function escapeHtmlAttr(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
-function buildDeclarativeModule(id: string, directory: string, rawConfig: unknown): HypitPackageModule {
-  if (rawConfig === null || typeof rawConfig !== "object" || Array.isArray(rawConfig)) {
-    throw new Error("component.json must be a JSON object.");
-  }
-  const cfg = rawConfig as Partial<DeclarativeComponentConfig>;
-  if (cfg.kind !== "sticker" && cfg.kind !== "effect-overlay" && cfg.kind !== "lottie" && cfg.kind !== "lut-filter") {
-    throw new Error(`component.json kind must be "sticker", "effect-overlay", "lottie", or "lut-filter".`);
-  }
-  if (typeof cfg.title !== "string" || cfg.title.trim().length === 0) {
-    throw new Error("component.json title must be a non-empty string.");
-  }
-  if (typeof cfg.file !== "string" || cfg.file.trim().length === 0 || cfg.file.includes("..") || cfg.file.startsWith("/")) {
-    throw new Error("component.json file must be a relative path inside the component directory.");
-  }
-  if (!existsSync(resolve(directory, cfg.file))) {
-    throw new Error(`component.json references missing file ${cfg.file}.`);
-  }
-
-  const packageName = `local/${id}`;
-  const symbol = { package: packageName, symbol: id };
-  const role = cfg.kind === "sticker" ? "sticker" : "component";
-  const width = typeof cfg.width === "number" && Number.isFinite(cfg.width) && cfg.width > 0 ? cfg.width : 512;
-  const height = typeof cfg.height === "number" && Number.isFinite(cfg.height) && cfg.height > 0 ? cfg.height : 512;
-  const duration = defaultDuration(cfg.duration);
-  const mediaType = inferMediaType(cfg.file);
-  const preview = cfg.poster !== undefined && existsSync(resolve(directory, cfg.poster))
-    ? {
-        poster: cfg.poster,
-        ...(cfg.motion !== undefined && existsSync(resolve(directory, cfg.motion)) ? { motion: cfg.motion } : {}),
-      }
-    : (cfg.kind !== "lottie" && cfg.kind !== "lut-filter" && [".png", ".webp", ".jpg", ".jpeg"].includes(extname(cfg.file).toLowerCase())
-        ? { poster: cfg.file }
-        : undefined);
-
-  if (cfg.kind === "lut-filter") {
-    const defaultAmount = typeof cfg.amount === "number" && Number.isFinite(cfg.amount)
-      ? Math.max(0, Math.min(1, cfg.amount))
-      : 1;
-    const readAmount = (raw: Readonly<Record<string, unknown>>) => {
-      const value = typeof raw.amount === "number" && Number.isFinite(raw.amount) ? raw.amount : defaultAmount;
-      return Math.max(0, Math.min(1, value));
-    };
-    return {
-      package: packageName,
-      contributions: [
-        {
-          kind: "hypit.nle-authoring",
-          value: {
-            kind: "hypit.nle-authoring",
-            package: packageName,
-            components: [],
-            operators: [{
-              operator: symbol,
-              editParameters: (operation: unknown, ctx: { readonly parameters: Readonly<Record<string, unknown>> }) => {
-                if (operation !== null && typeof operation === "object" && !Array.isArray(operation)) {
-                  const op = operation as { field?: unknown; value?: unknown };
-                  if (op.field === "amount" && typeof op.value === "number" && Number.isFinite(op.value)) {
-                    return { amount: Math.max(0, Math.min(1, op.value / 100)) };
-                  }
-                }
-                return { amount: readAmount(ctx.parameters) };
-              },
-            }],
-          },
-        },
-        {
-          kind: "hypit.nle-inspector-presentation",
-          value: {
-            kind: "hypit.nle-inspector-presentation",
-            package: packageName,
-            components: [],
-            operators: [{
-              operator: symbol,
-              title: cfg.title,
-              processTiming: false,
-              project: ({ parameters }: { readonly parameters: Readonly<Record<string, unknown>> }) => ({
-                fields: [{
-                  id: "amount",
-                  label: "强度",
-                  control: "number",
-                  value: Math.round(readAmount(parameters) * 100),
-                  minimum: 0,
-                  maximum: 100,
-                  step: 1,
-                  unit: "%",
-                  slider: {},
-                  operation: (value: unknown) => ({ field: "amount", value }),
-                }],
-              }),
-            }],
-          },
-        },
-        {
-          kind: "hypit.nle-render",
-          value: {
-            pictureProcesses: [{
-              symbol: id,
-              render: (_value: unknown, ctx: { readonly parameters: Readonly<Record<string, unknown>> }) => ({
-                rgbTransfer: {
-                  lut: { source: "package", path: cfg.file!, amount: readAmount(ctx.parameters) },
-                },
-              }),
-            }],
-          },
-        },
-      ],
-      catalog: [{
-        id,
-        kind: "hypit.nle-adjust",
-        title: cfg.title,
-        ...(preview === undefined ? {} : { preview }),
-        value: {
-          role: "filter",
-          operator: symbol,
-          parameters: { amount: defaultAmount },
-          duration,
-          onItem: { medium: "picture", operator: symbol, parameters: { amount: defaultAmount } },
-        },
-      }],
-    };
-  }
-
-  if (cfg.kind === "sticker") {
-    const readParams = (raw: Readonly<Record<string, unknown>>) => ({
-      flipX: raw.flipX === true,
-    });
-    return defineHypitPackage({
-      package: packageName,
-      contributions: [
-        {
-          kind: "hypit.nle-component-definition",
-          value: {
-            kind: "hypit.nle-component-definition",
-            package: packageName,
-            components: [{ component: symbol, role, sourceTime: () => ({ kind: "constant" }) }],
-          },
-        },
-        {
-          kind: "hypit.nle-authoring",
-          value: {
-            kind: "hypit.nle-authoring",
-            package: packageName,
-            components: [{
-              component: symbol,
-              editParameters: (operation: unknown, { item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-                const current = readParams(item.parameters);
-                if (operation !== null && typeof operation === "object" && "flipX" in operation) {
-                  return { ...current, flipX: Boolean((operation as { flipX: unknown }).flipX) };
-                }
-                return current;
-              },
-            }],
-            operators: [],
-          },
-        },
-        {
-          kind: "hypit.nle-inspector-presentation",
-          value: {
-            kind: "hypit.nle-inspector-presentation",
-            package: packageName,
-            components: [{
-              component: symbol,
-              title: cfg.title,
-              project: ({ item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-                const { flipX } = readParams(item.parameters);
-                return {
-                  fields: [{
-                    id: "flipX",
-                    label: "水平翻转",
-                    control: "boolean",
-                    value: flipX,
-                    operation: (value: unknown) => ({ flipX: Boolean(value) }),
-                  }],
-                };
-              },
-            }],
-            operators: [],
-          },
-        },
-        {
-          kind: "hypit.nle-render",
-          value: {
-            components: [{
-              symbol: id,
-              prepare(input: {
-                readonly parameters: Readonly<Record<string, unknown>>;
-                readonly resources: { readonly resolvePackageResource?: (path: string, mediaType?: string) => { readonly address: string; readonly mediaType: string } };
-              }) {
-                const { flipX } = readParams(input.parameters);
-                const resolved = input.resources.resolvePackageResource?.(cfg.file!, mediaType)
-                  ?? { address: resolve(directory, cfg.file!), mediaType };
-                return {
-                  region: { x: 0, y: 0, width, height },
-                  visual: {
-                    html: `<img src="hypit-dependency://sticker_asset" alt="${escapeHtmlAttr(cfg.title!)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain;${flipX ? "transform:scaleX(-1);" : ""}">`,
-                    dependencies: [{
-                      id: "sticker_asset",
-                      kind: "data",
-                      resource: { address: resolved.address, mediaType: resolved.mediaType },
-                    }],
-                  },
-                };
-              },
-            }],
-          },
-        },
-      ],
-      catalog: [{
-        id,
-        kind: "hypit.nle-component",
-        title: cfg.title,
-        ...(preview === undefined ? {} : { preview }),
-        value: {
-          component: symbol,
-          duration,
-          parameters: { flipX: false },
-          layout: (canvas: { readonly width: number; readonly height: number }) => {
-            const edge = Math.min(canvas.width, canvas.height) * 0.28;
-            return { x: (canvas.width - edge) / 2, y: (canvas.height - edge) / 2, width: edge, height: edge, fit: "contain" };
-          },
-        },
-      }],
-    });
-  }
-
-  if (cfg.kind === "effect-overlay") {
-    const blends = ["screen", "normal", "lighten", "overlay", "multiply"] as const;
-    const defaultBlend = typeof cfg.blend === "string" && (blends as readonly string[]).includes(cfg.blend) ? cfg.blend : "screen";
-    const readParams = (raw: Readonly<Record<string, unknown>>) => ({
-      blend: typeof raw.blend === "string" && (blends as readonly string[]).includes(raw.blend) ? raw.blend : defaultBlend,
-      intensity: typeof raw.intensity === "number" && Number.isFinite(raw.intensity) ? Math.max(0, Math.min(1, raw.intensity)) : 1,
-    });
-    return defineHypitPackage({
-      package: packageName,
-      contributions: [
-        {
-          kind: "hypit.nle-component-definition",
-          value: {
-            kind: "hypit.nle-component-definition",
-            package: packageName,
-            components: [{ component: symbol, role, sourceTime: () => ({ kind: "constant" }) }],
-          },
-        },
-        {
-          kind: "hypit.nle-authoring",
-          value: {
-            kind: "hypit.nle-authoring",
-            package: packageName,
-            components: [{
-              component: symbol,
-              editParameters: (operation: unknown, { item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-                const current = readParams(item.parameters);
-                if (operation !== null && typeof operation === "object") {
-                  const op = operation as Record<string, unknown>;
-                  if ("blend" in op) return readParams({ ...current, blend: op.blend });
-                  if ("intensity" in op) return readParams({ ...current, intensity: op.intensity });
-                }
-                return current;
-              },
-            }],
-            operators: [],
-          },
-        },
-        {
-          kind: "hypit.nle-inspector-presentation",
-          value: {
-            kind: "hypit.nle-inspector-presentation",
-            package: packageName,
-            components: [{
-              component: symbol,
-              title: cfg.title,
-              project: ({ item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-                const { blend, intensity } = readParams(item.parameters);
-                return {
-                  fields: [
-                    {
-                      id: "intensity", label: "强度", control: "number", value: intensity,
-                      minimum: 0, maximum: 1, step: 0.01, slider: {},
-                      operation: (value: unknown) => ({ intensity: Number(value) }),
-                    },
-                    {
-                      id: "blend", label: "混合方式", control: "select", value: blend,
-                      options: [
-                        { value: "screen", label: "滤色" },
-                        { value: "normal", label: "正常" },
-                        { value: "lighten", label: "变亮" },
-                        { value: "overlay", label: "叠加" },
-                        { value: "multiply", label: "正片叠底" },
-                      ],
-                      operation: (value: unknown) => ({ blend: String(value) }),
-                    },
-                  ],
-                };
-              },
-            }],
-            operators: [],
-          },
-        },
-        {
-          kind: "hypit.nle-render",
-          value: {
-            components: [{
-              symbol: id,
-              prepare(input: {
-                readonly parameters: Readonly<Record<string, unknown>>;
-                readonly resources: { readonly resolvePackageResource?: (path: string, mediaType?: string) => { readonly address: string; readonly mediaType: string } };
-              }) {
-                const { blend, intensity } = readParams(input.parameters);
-                const resolved = input.resources.resolvePackageResource?.(cfg.file!, mediaType)
-                  ?? { address: resolve(directory, cfg.file!), mediaType };
-                return {
-                  region: { x: 0, y: 0, width, height },
-                  visual: {
-                    kind: "scene",
-                    layers: [{
-                      id: "overlay",
-                      opacity: intensity,
-                      blendMode: blend,
-                      content: {
-                        kind: "html",
-                        visual: {
-                          html: `<img src="hypit-dependency://overlay_asset" alt="${escapeHtmlAttr(cfg.title!)}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;">`,
-                          dependencies: [{
-                            id: "overlay_asset",
-                            kind: "data",
-                            resource: { address: resolved.address, mediaType: resolved.mediaType },
-                          }],
-                        },
-                      },
-                    }],
-                  },
-                };
-              },
-            }],
-          },
-        },
-      ],
-      catalog: [{
-        id,
-        kind: "hypit.nle-component",
-        title: cfg.title,
-        ...(preview === undefined ? {} : { preview }),
-        value: {
-          component: symbol,
-          duration,
-          parameters: { blend: defaultBlend, intensity: 1 },
-          layout: (canvas: { readonly width: number; readonly height: number }) => ({
-            x: 0, y: 0, width: canvas.width, height: canvas.height, fit: "cover",
-          }),
-        },
-      }],
-    });
-  }
-
-  // kind === "lottie"
-  const readLottieParams = (raw: Readonly<Record<string, unknown>>) => ({
-    speed: typeof raw.speed === "number" && Number.isFinite(raw.speed) ? Math.max(0.1, Math.min(4, raw.speed)) : 1,
-    loop: typeof raw.loop === "boolean" ? raw.loop : (cfg.loop ?? true),
-  });
-  return defineHypitPackage({
-    package: packageName,
-    contributions: [
-      {
-        kind: "hypit.nle-component-definition",
-        value: {
-          kind: "hypit.nle-component-definition",
-          package: packageName,
-          components: [{ component: symbol, role, sourceTime: () => ({ kind: "timed" }) }],
-        },
-      },
-      {
-        kind: "hypit.nle-authoring",
-        value: {
-          kind: "hypit.nle-authoring",
-          package: packageName,
-          components: [{
-            component: symbol,
-            editParameters: (operation: unknown, { item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-              const current = readLottieParams(item.parameters);
-              if (operation !== null && typeof operation === "object") {
-                const op = operation as Record<string, unknown>;
-                if ("speed" in op) return readLottieParams({ ...current, speed: op.speed });
-                if ("loop" in op) return readLottieParams({ ...current, loop: op.loop });
-              }
-              return current;
-            },
-          }],
-          operators: [],
-        },
-      },
-      {
-        kind: "hypit.nle-inspector-presentation",
-        value: {
-          kind: "hypit.nle-inspector-presentation",
-          package: packageName,
-          components: [{
-            component: symbol,
-            title: cfg.title,
-            project: ({ item }: { readonly item: { readonly parameters: Readonly<Record<string, unknown>> } }) => {
-              const { speed, loop } = readLottieParams(item.parameters);
-              return {
-                fields: [
-                  {
-                    id: "speed", label: "速度", control: "number", value: speed,
-                    minimum: 0.1, maximum: 4, step: 0.1, unit: "x", slider: {},
-                    operation: (value: unknown) => ({ speed: Number(value) }),
-                  },
-                  {
-                    id: "loop", label: "循环", control: "boolean", value: loop,
-                    operation: (value: unknown) => ({ loop: Boolean(value) }),
-                  },
-                ],
-              };
-            },
-          }],
-          operators: [],
-        },
-      },
-      {
-        kind: "hypit.nle-render",
-        value: {
-          components: [{
-            symbol: id,
-            prepare(input: {
-              readonly parameters: Readonly<Record<string, unknown>>;
-              readonly resources: { readonly resolvePackageResource?: (path: string, mediaType?: string) => { readonly address: string; readonly mediaType: string } };
-            }) {
-              const { speed, loop } = readLottieParams(input.parameters);
-              const resolved = input.resources.resolvePackageResource?.(cfg.file!, "application/json")
-                ?? { address: resolve(directory, cfg.file!), mediaType: "application/json" };
-              return {
-                region: { x: 0, y: 0, width, height },
-                visual: {
-                  kind: "canvas",
-                  temporal: { mode: "pure" },
-                  data: { speed, loop, width, height },
-                  prepare: `
-const res = await fetch(context.resource('lottie_data'), { signal: context.signal });
-if (!res.ok) throw new Error('Failed to load Lottie JSON (' + res.status + ').');
-return await res.json();`,
-                  setup: `
-const anim = context.prepared;
-const ctx = canvas.getContext('2d');
-const fps = Number(anim?.fr) > 0 ? Number(anim.fr) : 30;
-const ip = Number(anim?.ip) || 0;
-const op = Number(anim?.op) > ip ? Number(anim.op) : ip + fps;
-const span = Math.max(1, op - ip);
-const seconds = v => Number(v.ticks) * v.timeBase.numerator / v.timeBase.denominator;
-let player = null;
-if (typeof window.__hypitCreateLottieCanvasPlayer === 'function') {
-  player = window.__hypitCreateLottieCanvasPlayer(canvas, anim);
-  context.onDispose(() => player?.destroy?.());
-}
-return sourceTime => {
-  const rawFrame = seconds(sourceTime) * fps * (data.speed || 1);
-  const frame = data.loop ? ip + (((rawFrame % span) + span) % span) : Math.min(op - 1, ip + Math.max(0, rawFrame));
-  if (player) {
-    player.goToAndStop(frame, true);
-    return;
-  }
-  if (!ctx) return;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-};`,
-                  dependencies: [{
-                    id: "lottie_data",
-                    kind: "data",
-                    resource: { address: resolved.address, mediaType: "application/json" },
-                  }],
-                },
-              };
-            },
-          }],
-        },
-      },
-    ],
-    catalog: [{
-      id,
-      kind: "hypit.nle-component",
-      title: cfg.title,
-      ...(preview === undefined ? {} : { preview }),
-      value: {
-        component: symbol,
-        duration,
-        parameters: { speed: 1, loop: cfg.loop ?? true },
-        layout: (canvas: { readonly width: number; readonly height: number }) => {
-          const edge = Math.min(canvas.width, canvas.height) * 0.4;
-          return { x: (canvas.width - edge) / 2, y: (canvas.height - edge) / 2, width: edge, height: edge, fit: "contain" };
-        },
-      },
-    }],
-  });
-}
-
-const discoverDefaultModuleBridge = discoverDefaultHypitModuleBridge;
-const createBridgePlugin = createHypitModuleBridgePlugin;
 
 function extractHypitModule(packageName: string, imported: Readonly<Record<string, unknown>>): HypitPackageModule {
   const candidate = Object.hasOwn(imported, "hypitPackage") ? imported.hypitPackage : imported.default;
@@ -585,21 +72,53 @@ function extractHypitModule(packageName: string, imported: Readonly<Record<strin
     if ("package" in candidate && "contributions" in candidate && "catalog" in candidate) {
       const mod = defineHypitPackage(candidate as HypitPackageModule);
       if (mod.package !== packageName) {
-        throw new Error(`Local component declared package ${mod.package}, expected ${packageName}.`);
+        throw new Error(`Component declared package ${mod.package}, expected ${packageName}.`);
       }
       return mod;
     }
   }
   throw new Error(
-    `Local component ${packageName} must default-export defineComponent()/defineProcess()/defineAdjust()/defineTransition()/definePack() or export hypitPackage.`,
+    `Component ${packageName} must default-export defineComponent()/defineProcess()/defineAdjust()/defineTransition()/definePack() or export hypitPackage.`,
   );
+}
+
+function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
+  const candidate = resolve(dirReal, relPath);
+  if (!existsSync(candidate)) return undefined;
+  const real = realpathSync(candidate);
+  const rel = relative(dirReal, real);
+  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return undefined;
+  return real;
+}
+
+function resolveLibraryPackageEntry(dirReal: string, pkgJson: Readonly<Record<string, unknown>>): string | undefined {
+  const exportsField = pkgJson.exports;
+  if (exportsField !== null && typeof exportsField === "object" && !Array.isArray(exportsField)) {
+    const hypitExport = (exportsField as Readonly<Record<string, unknown>>)["./hypit"];
+    if (typeof hypitExport === "string") {
+      const found = resolveInsideDirectory(dirReal, hypitExport);
+      if (found !== undefined) return found;
+    } else if (hypitExport !== null && typeof hypitExport === "object" && !Array.isArray(hypitExport)) {
+      const record = hypitExport as Readonly<Record<string, unknown>>;
+      for (const key of ["hypit-source", "default"]) {
+        const value = record[key];
+        if (typeof value === "string") {
+          const found = resolveInsideDirectory(dirReal, value);
+          if (found !== undefined) return found;
+        }
+      }
+    }
+  }
+  for (const rel of libraryEntryCandidates) {
+    const found = resolveInsideDirectory(dirReal, rel);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
   readonly #root: string;
   #manifest: ProjectManifest;
-  readonly #bundled: readonly BundledNodeHypitPackage[];
-  readonly #packageLocator: NodeProjectPackageLocator | undefined;
   readonly #bridge: Readonly<Record<string, string>>;
   #environment: ProjectPackageEnvironment;
   #generation = 0;
@@ -616,8 +135,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   constructor(options: {
     root: string;
     manifest: ProjectManifest;
-    bundled: readonly BundledNodeHypitPackage[];
-    packageLocator: NodeProjectPackageLocator | undefined;
     bridge: Readonly<Record<string, string>>;
     initialEnvironment: ProjectPackageEnvironment;
     initialDiagnostics: readonly ProjectComponentDiagnostic[];
@@ -627,8 +144,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   }) {
     this.#root = options.root;
     this.#manifest = options.manifest;
-    this.#bundled = options.bundled;
-    this.#packageLocator = options.packageLocator;
     this.#bridge = options.bridge;
     this.#environment = options.initialEnvironment;
     this.#diagnostics = options.initialDiagnostics;
@@ -679,8 +194,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
       const scanned = await scanAndLoadComponents({
         root: this.#root,
         manifest: this.#manifest,
-        bundled: this.#bundled,
-        packageLocator: this.#packageLocator,
         bridge: this.#bridge,
         generation: nextGeneration,
       });
@@ -765,14 +278,14 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
 
 async function compileCodeComponent(options: {
   readonly root: string;
-  readonly id: string;
+  readonly cacheSubpath: string;
+  readonly packageName: string;
   readonly entryFile: string;
   readonly browserEntryFile?: string;
   readonly bridge: Readonly<Record<string, string>>;
   readonly generation: number;
 }): Promise<{ readonly module: HypitPackageModule; readonly clientBundlePath?: string }> {
-  const packageName = `local/${options.id}`;
-  const cacheDir = join(options.root, ".hypit", "cache", "components", options.id);
+  const cacheDir = join(options.root, ".hypit", "cache", "components", options.cacheSubpath);
   await mkdir(cacheDir, { recursive: true });
   const shimPath = join(options.root, ".hypit", "cache", "components", "_jsx-shim.mjs");
   if (!existsSync(shimPath)) {
@@ -792,7 +305,7 @@ async function compileCodeComponent(options: {
     format: "esm",
     target: "node22",
     logLevel: "silent",
-    plugins: [createBridgePlugin(options.bridge)],
+    plugins: [createHypitModuleBridgePlugin(options.bridge)],
     ...(isTsx ? {
       jsx: "transform",
       jsxFactory: "__hypit_h",
@@ -812,7 +325,7 @@ async function compileCodeComponent(options: {
       format: "esm",
       target: "es2022",
       logLevel: "silent",
-      plugins: [createBridgePlugin(options.bridge)],
+      plugins: [createHypitModuleBridgePlugin(options.bridge)],
     });
     clientBundlePath = clientOut;
   }
@@ -821,7 +334,7 @@ async function compileCodeComponent(options: {
   const url = pathToFileURL(outFile);
   url.searchParams.set("hypit-v", `${info.mtimeNs}-${info.size}-${options.generation}`);
   const imported = await import(url.href) as Readonly<Record<string, unknown>>;
-  const mod = extractHypitModule(packageName, imported);
+  const mod = extractHypitModule(options.packageName, imported);
   return {
     module: mod,
     ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
@@ -831,8 +344,6 @@ async function compileCodeComponent(options: {
 async function scanAndLoadComponents(options: {
   readonly root: string;
   readonly manifest: ProjectManifest;
-  readonly bundled: readonly BundledNodeHypitPackage[];
-  readonly packageLocator: NodeProjectPackageLocator | undefined;
   readonly bridge: Readonly<Record<string, string>>;
   readonly generation: number;
 }): Promise<{
@@ -841,26 +352,119 @@ async function scanAndLoadComponents(options: {
   readonly localRecords: readonly ProjectLocalComponentRecord[];
   readonly packageDirectories: Map<string, string>;
 }> {
-  const { modules: selectedModules, directories: selectedDirectories } = await loadNodeProjectPackages(
-    options.root,
-    options.manifest,
-    options.packageLocator,
-    options.bridge,
-  );
-  const packageDirectories = new Map<string, string>();
-  for (const entry of options.bundled) {
-    packageDirectories.set(entry.module.package, realpathSync(entry.directory));
-  }
-  for (const [name, directory] of selectedDirectories.entries()) {
-    packageDirectories.set(name, directory);
-  }
-
-  const localModules: HypitPackageModule[] = [];
+  const loadedModules: HypitPackageModule[] = [];
+  const loadedPackageNames = new Set<string>();
   const diagnostics: ProjectComponentDiagnostic[] = [];
   const localRecords: ProjectLocalComponentRecord[] = [];
+  const packageDirectories = new Map<string, string>();
+
   const componentsRoot = join(options.root, "components");
   const rootInfo = await stat(componentsRoot).catch(() => undefined);
 
+  // 1. Adopted Global Library packages under `<project>/components/library/<safePkg>/` (preserving `package.json` name).
+  const libraryRoot = join(componentsRoot, "library");
+  const libraryInfo = await stat(libraryRoot).catch(() => undefined);
+  if (libraryInfo !== undefined && libraryInfo.isDirectory()) {
+    const entries = (await readdir(libraryRoot, { withFileTypes: true }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
+      const dirPath = join(libraryRoot, entry.name);
+      const relativePath = `components/library/${entry.name}`;
+      let packageName = entry.name;
+      try {
+        const dirReal = realpathSync(dirPath);
+        const pkgJsonPath = join(dirReal, "package.json");
+        if (!existsSync(pkgJsonPath)) {
+          diagnostics.push({
+            id: entry.name,
+            package: packageName,
+            path: relativePath,
+            message: `Adopted library component ${relativePath} is missing package.json.`,
+          });
+          continue;
+        }
+        const pkgJson = JSON.parse(await readFile(pkgJsonPath, "utf8")) as unknown;
+        if (pkgJson === null || typeof pkgJson !== "object" || Array.isArray(pkgJson)) {
+          throw new Error(`${relativePath}/package.json must be a JSON object.`);
+        }
+        const rawName = (pkgJson as Readonly<Record<string, unknown>>).name;
+        assertNpmPackageName(rawName, `${relativePath}/package.json name`);
+        packageName = rawName;
+        if (loadedPackageNames.has(packageName)) {
+          diagnostics.push({
+            id: entry.name,
+            package: packageName,
+            path: relativePath,
+            message: `Duplicate library component package ${packageName}.`,
+          });
+          continue;
+        }
+        const codeEntry = resolveLibraryPackageEntry(dirReal, pkgJson as Readonly<Record<string, unknown>>);
+        if (codeEntry === undefined) {
+          diagnostics.push({
+            id: entry.name,
+            package: packageName,
+            path: relativePath,
+            message: `Adopted library package ${packageName} has no loadable ./hypit entry.`,
+          });
+          continue;
+        }
+        const browserEntry = libraryBrowserEntryCandidates
+          .map(rel => resolveInsideDirectory(dirReal, rel))
+          .find((found): found is string => found !== undefined);
+        const { module, clientBundlePath } = await compileCodeComponent({
+          root: options.root,
+          cacheSubpath: join("library", entry.name),
+          packageName,
+          entryFile: codeEntry,
+          ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
+          bridge: options.bridge,
+          generation: options.generation,
+        });
+        loadedModules.push(module);
+        loadedPackageNames.add(packageName);
+        packageDirectories.set(packageName, dirReal);
+        localRecords.push({
+          id: entry.name,
+          package: packageName,
+          path: relativePath,
+          directory: dirReal,
+          sourceKind: "library",
+          ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
+        });
+      } catch (error) {
+        diagnostics.push({
+          id: entry.name,
+          package: packageName,
+          path: relativePath,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
+  // 2. Optional third-party npm escape-hatch packages installed via `<project>/package.json`.
+  try {
+    const npm = await loadNodeProjectNpmPackages(options.root, loadedPackageNames);
+    for (const mod of npm.modules) {
+      if (loadedPackageNames.has(mod.package)) continue;
+      loadedModules.push(mod);
+      loadedPackageNames.add(mod.package);
+    }
+    for (const [name, directory] of npm.directories.entries()) {
+      if (!packageDirectories.has(name)) packageDirectories.set(name, directory);
+    }
+  } catch (error) {
+    diagnostics.push({
+      id: "package.json",
+      package: "package.json",
+      path: "package.json",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  // 3. User-authored local components under `<project>/components/` (`local/<id>`).
   if (rootInfo !== undefined && rootInfo.isDirectory()) {
     const entries = (await readdir(componentsRoot, { withFileTypes: true }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -868,6 +472,7 @@ async function scanAndLoadComponents(options: {
 
     for (const entry of entries) {
       if (entry.name.startsWith(".") || entry.name.startsWith("_")) continue;
+      if (entry.isDirectory() && entry.name === "library") continue;
       if (entry.isFile()) {
         if (entry.name.endsWith(".d.ts")) continue;
         const ext = extname(entry.name);
@@ -879,7 +484,7 @@ async function scanAndLoadComponents(options: {
           diagnostics.push({ id, package: packageName, path: relativePath, message: `Invalid local component filename ${entry.name}.` });
           continue;
         }
-        if (seenIds.has(id)) {
+        if (seenIds.has(id) || loadedPackageNames.has(packageName)) {
           diagnostics.push({ id, package: packageName, path: relativePath, message: `Duplicate local component id ${id}.` });
           continue;
         }
@@ -887,12 +492,14 @@ async function scanAndLoadComponents(options: {
         try {
           const { module } = await compileCodeComponent({
             root: options.root,
-            id,
+            cacheSubpath: id,
+            packageName,
             entryFile: join(componentsRoot, entry.name),
             bridge: options.bridge,
             generation: options.generation,
           });
-          localModules.push(module);
+          loadedModules.push(module);
+          loadedPackageNames.add(packageName);
           const dir = realpathSync(componentsRoot);
           packageDirectories.set(packageName, dir);
           localRecords.push({ id, package: packageName, path: relativePath, directory: dir, sourceKind: "file" });
@@ -916,26 +523,27 @@ async function scanAndLoadComponents(options: {
           diagnostics.push({ id, package: packageName, path: relativePath, message: `Invalid local component directory ${id}.` });
           continue;
         }
-        if (seenIds.has(id)) {
+        if (seenIds.has(id) || loadedPackageNames.has(packageName)) {
           diagnostics.push({ id, package: packageName, path: relativePath, message: `Duplicate local component id ${id}.` });
           continue;
         }
         seenIds.add(id);
 
         const codeEntry = entryBasenames.map(name => join(dirPath, name)).find(candidate => existsSync(candidate));
-        const declarativePath = join(dirPath, "component.json");
         try {
           if (codeEntry !== undefined) {
             const browserEntry = browserEntryBasenames.map(name => join(dirPath, name)).find(candidate => existsSync(candidate));
             const { module, clientBundlePath } = await compileCodeComponent({
               root: options.root,
-              id,
+              cacheSubpath: id,
+              packageName,
               entryFile: codeEntry,
               ...(browserEntry === undefined ? {} : { browserEntryFile: browserEntry }),
               bridge: options.bridge,
               generation: options.generation,
             });
-            localModules.push(module);
+            loadedModules.push(module);
+            loadedPackageNames.add(packageName);
             const dir = realpathSync(dirPath);
             packageDirectories.set(packageName, dir);
             localRecords.push({
@@ -946,19 +554,12 @@ async function scanAndLoadComponents(options: {
               sourceKind: "directory",
               ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
             });
-          } else if (existsSync(declarativePath)) {
-            const parsed: unknown = JSON.parse(await readFile(declarativePath, "utf8"));
-            const module = buildDeclarativeModule(id, dirPath, parsed);
-            localModules.push(module);
-            const dir = realpathSync(dirPath);
-            packageDirectories.set(packageName, dir);
-            localRecords.push({ id, package: packageName, path: `${relativePath}/component.json`, directory: dir, sourceKind: "declarative" });
           } else {
             diagnostics.push({
               id,
               package: packageName,
               path: relativePath,
-              message: `Component directory ${relativePath} requires index.{ts,tsx,js,mjs} or component.json.`,
+              message: `Component directory ${relativePath} requires index.{ts,tsx,js,mjs}.`,
             });
           }
         } catch (error) {
@@ -973,12 +574,7 @@ async function scanAndLoadComponents(options: {
     }
   }
 
-  const environment = createProjectPackageEnvironment(
-    options.manifest,
-    selectedModules,
-    options.bundled.map(entry => entry.module),
-    localModules,
-  );
+  const environment = createProjectPackageEnvironment(options.manifest, loadedModules);
   return { environment, diagnostics, localRecords, packageDirectories };
 }
 
@@ -990,24 +586,19 @@ export async function openNodeProjectComponentService(
   options: OpenNodeProjectComponentServiceOptions,
 ): Promise<NodeProjectComponentService> {
   const root = realpathSync(resolve(options.root));
-  const bundled = options.bundled ?? [];
   const bridge = {
-    ...discoverDefaultModuleBridge(),
+    ...discoverDefaultHypitModuleBridge(),
     ...(options.moduleBridge ?? {}),
   };
   const initial = await scanAndLoadComponents({
     root,
     manifest: options.manifest,
-    bundled,
-    packageLocator: options.packageLocator,
     bridge,
     generation: 0,
   });
   return new NodeProjectComponentServiceImpl({
     root,
     manifest: structuredClone(options.manifest),
-    bundled,
-    packageLocator: options.packageLocator,
     bridge,
     initialEnvironment: initial.environment,
     initialDiagnostics: initial.diagnostics,

@@ -1,4 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
@@ -263,7 +264,7 @@ export function ExportVideo({
         destination: targetDestination,
         renderer,
         profile: {
-          picture: { width, height, frameRate, background: "#000000", quality },
+          picture: { width, height, frameRate, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality },
           audio: { channels: 2, sampleRate: 48000 },
         },
       })));

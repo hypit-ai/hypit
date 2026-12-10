@@ -16,12 +16,14 @@ import type {
   ResolvedProjectAsset,
 } from "./types.js";
 import type { ProjectMediaProxies } from "./proxies.js";
+import type { ProjectMediaRenditions } from "./renditions.js";
 import type { ProjectMediaViews } from "./views.js";
 
 /** One open lifetime for the unified Project Asset collection in a ProjectHost. */
 export class ProjectAssetService {
   readonly views: ProjectMediaViews | undefined = undefined;
   readonly proxies: ProjectMediaProxies | undefined = undefined;
+  readonly renditions: ProjectMediaRenditions | undefined = undefined;
   readonly #adapter: ProjectAssetCollectionAdapter;
   readonly #listeners = new Set<ProjectAssetServiceListener>();
   readonly #libraryListeners = new Set<(revision: string) => void>();
@@ -229,6 +231,7 @@ export class ProjectAssetService {
     this.#listeners.clear();
     this.#libraryListeners.clear();
     await this.views?.close();
+    await this.renditions?.close();
     await this.proxies?.close();
   }
 }

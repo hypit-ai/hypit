@@ -34,7 +34,7 @@ export function useEditorPosition(session: NleStudioOpenProjection | undefined, 
     const frame = navigationFrame.current;
     navigationFrame.current = undefined;
     if (frame !== undefined) at = studioFrameTime(frame, session.timeline.scene.editRate);
-    const end = studioFrameTime(session.timeline.scene.programmeEndFrame, session.timeline.scene.editRate);
+    const end = studioFrameTime(Math.max(session.timeline.scene.programmeEndFrame, session.timeline.scene.editEndFrame), session.timeline.scene.editRate);
     if (compareExactTemporalValues(at, exactTemporalZero()) < 0) at = exactTemporalZero();
     if (compareExactTemporalValues(at, end) > 0) at = end;
     restoreRef.current({ at,

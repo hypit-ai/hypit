@@ -13,7 +13,7 @@ import type {
   NleTransitionInspectorScene,
 } from "../surface/index.js";
 import type { HtmlDeliveryProfile, HtmlVideoCapabilities, HtmlVideoExecutionProgress, HtmlVideoExecutionReport, HtmlVideoRenderer } from "@hypit/picture-program/video";
-import type { PicturePreviewRate } from "@hypit/media";
+import type { PicturePreviewRate, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
 import type {
   NleAdjustTrackRole,
   NleAudioSend,
@@ -153,8 +153,9 @@ export type NleStudioProgrammeSample = readonly [
 ];
 
 export type NleStudioProgrammeSourceRendition = {
-  readonly url?: string;
-  readonly native: boolean;
+  readonly url: string;
+  readonly transport: VideoRenditionTransport;
+  readonly interpretation: VideoPictureInterpretation;
 };
 
 export type NleStudioProgrammePresentation = {
@@ -163,7 +164,6 @@ export type NleStudioProgrammePresentation = {
   readonly fps: number;
   readonly density: number;
   readonly draft: boolean;
-  readonly nativeSources: readonly string[];
   readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
   readonly lookAhead: number;
   readonly samples: readonly NleStudioProgrammeSample[];
@@ -1009,7 +1009,16 @@ export type NleStudioSegmentCacheEvent = {
   readonly segments: NleStudioRenderSegmentsProjection;
 };
 
-export type NleStudioEvent = NleStudioProjectionEvent | NleStudioActionEvent | NleStudioSegmentCacheEvent;
+export type NleStudioFeedbackEvent = {
+  readonly scope: "feedback";
+  readonly kind: "feedback.changed";
+};
+
+export type NleStudioEvent =
+  | NleStudioProjectionEvent
+  | NleStudioActionEvent
+  | NleStudioSegmentCacheEvent
+  | NleStudioFeedbackEvent;
 export type NleStudioEventListener = (event: NleStudioEvent) => void;
 
 export type NleStudioErrorResponse = {

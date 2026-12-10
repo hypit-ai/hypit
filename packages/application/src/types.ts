@@ -323,10 +323,12 @@ export type ApplicationProjection = {
   }[];
 };
 
-export const globalLibraryCatalogFormat = "hypit.global-library.v1" as const;
+export const globalLibraryCatalogFormat = "hypit.global-library" as const;
 
 export const globalLibraryCardCategories = [
+  "asset",
   "audio",
+  "audio-effect",
   "text",
   "subtitle",
   "sticker",
@@ -394,12 +396,9 @@ export type GlobalLibraryProcessControlTime =
       readonly controlDuration?: GlobalLibraryExactTime;
     };
 
-export type GlobalLibraryVisualPreview = {
+export type GlobalLibraryCardPreview = {
   readonly poster?: string;
   readonly motion?: string;
-};
-
-export type GlobalLibraryAssetPreview = GlobalLibraryVisualPreview & {
   readonly audio?: string;
 };
 
@@ -410,6 +409,24 @@ export type GlobalLibraryPackageEntry = {
   readonly sha256?: string;
   readonly bytes?: number;
   readonly minEngineVersion?: string;
+};
+
+/** Pure machine-fact asset distribution entry (zero localization, zero shelf metadata). */
+export type GlobalLibraryAssetObject = {
+  readonly kind: GlobalLibraryAssetKind;
+  readonly name: string;
+  readonly url: string;
+  readonly mediaType?: string;
+  readonly bytes?: number;
+  readonly sha256?: string;
+  readonly durationSeconds?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly fps?: number;
+  readonly alpha?: boolean;
+  readonly bpm?: number;
+  readonly loopable?: boolean;
+  readonly license?: string;
 };
 
 export type GlobalLibrarySubcategoryEntry = {
@@ -428,72 +445,72 @@ export type GlobalLibraryCardOverrides = {
   readonly assets?: Readonly<Record<string, string>>;
 };
 
-export type GlobalLibraryCardEntry = {
+type GlobalLibraryCardBase = {
   readonly id: string;
-  readonly package: string;
-  readonly offering: string;
-  readonly kind: "component" | "process" | "adjust" | "transition";
-  readonly medium?: "picture" | "audio";
   readonly category: GlobalLibraryCardCategory;
   readonly subcategories?: readonly string[];
   readonly title: GlobalLibraryLocalizedText;
   readonly description?: GlobalLibraryLocalizedText;
   readonly tags?: readonly string[];
-  readonly preview?: GlobalLibraryVisualPreview;
+  readonly preview?: GlobalLibraryCardPreview;
+};
+
+export type GlobalLibraryPackageCardEntry = GlobalLibraryCardBase & {
+  readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly package: string;
+  readonly offering: string;
+  readonly medium?: "picture" | "audio";
   readonly overrides?: GlobalLibraryCardOverrides;
 };
 
-export type GlobalLibraryAssetFile = {
-  readonly name: string;
-  readonly url: string;
-  readonly mediaType?: string;
-  readonly bytes?: number;
-  readonly sha256?: string;
+export type GlobalLibraryAssetCardEntry = GlobalLibraryCardBase & {
+  readonly kind: "asset";
+  readonly asset: string;
 };
 
-export type GlobalLibraryAssetEntry = {
-  readonly id: string;
-  readonly kind: GlobalLibraryAssetKind;
-  readonly subcategories?: readonly string[];
-  readonly title: GlobalLibraryLocalizedText;
-  readonly description?: GlobalLibraryLocalizedText;
-  readonly tags?: readonly string[];
-  readonly preview?: GlobalLibraryAssetPreview;
-  readonly file: GlobalLibraryAssetFile;
-  readonly durationSeconds?: number;
-};
+export type GlobalLibraryCardEntry = GlobalLibraryPackageCardEntry | GlobalLibraryAssetCardEntry;
 
 export type GlobalLibraryCatalogIndex = {
   readonly format: typeof globalLibraryCatalogFormat;
   readonly updatedAt?: string;
   readonly packages: Readonly<Record<string, GlobalLibraryPackageEntry>>;
+  readonly assets: Readonly<Record<string, GlobalLibraryAssetObject>>;
   readonly subcategories: Readonly<Partial<Record<GlobalLibraryCardCategory, readonly GlobalLibrarySubcategoryEntry[]>>>;
   readonly cards: readonly GlobalLibraryCardEntry[];
-  readonly assets: readonly GlobalLibraryAssetEntry[];
 };
 
 export type GlobalLibraryProjectedPackage = GlobalLibraryPackageEntry & {
   readonly resident: boolean;
 };
 
-export type GlobalLibraryProjectedCard = GlobalLibraryCardEntry & {
+export type GlobalLibraryProjectedAsset = GlobalLibraryAssetObject & {
+  readonly resident: boolean;
+  readonly localPath?: string;
+};
+
+export type GlobalLibraryProjectedPackageCard = GlobalLibraryPackageCardEntry & {
   readonly version: string;
   readonly bundled?: boolean;
   readonly resident: boolean;
 };
 
-export type GlobalLibraryProjectedAsset = GlobalLibraryAssetEntry & {
+export type GlobalLibraryProjectedAssetCard = GlobalLibraryAssetCardEntry & {
+  readonly assetKind: GlobalLibraryAssetKind;
   readonly resident: boolean;
-  readonly localPath?: string;
+  readonly durationSeconds?: number;
+  readonly width?: number;
+  readonly height?: number;
 };
+
+export type GlobalLibraryProjectedCard = GlobalLibraryProjectedPackageCard | GlobalLibraryProjectedAssetCard;
 
 export type GlobalLibraryProjection = {
   readonly source: "snapshot" | "cache" | "remote";
   readonly updatedAt?: string;
   readonly packages: Readonly<Record<string, GlobalLibraryProjectedPackage>>;
+  readonly assets: Readonly<Record<string, GlobalLibraryProjectedAsset>>;
   readonly subcategories: Readonly<Partial<Record<GlobalLibraryCardCategory, readonly GlobalLibrarySubcategoryEntry[]>>>;
   readonly cards: readonly GlobalLibraryProjectedCard[];
-  readonly assets: readonly GlobalLibraryProjectedAsset[];
 };
 
 export function resolveGlobalLibraryText(

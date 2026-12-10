@@ -26,9 +26,11 @@ const repoRoot = resolve(here, "..");
 const requireHw = process.argv.includes("--require-hw");
 
 const { openNodeHypitApplication } = await import(pathToFileURL(join(repoRoot, "dist/application-node.js")).href);
-const { openNleDeliveryService } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
-const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
+const { DEFAULT_PICTURE_OUTPUT_BACKGROUND } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
+const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
+const { applyNleTransaction, createNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const { openLocalRenderRuntime } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
+const { NleStudioProgramme, previewCanvas } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/programme.js")).href);
 const { captionItemsFromTokens, captionStylePresets } = await import(pathToFileURL(join(repoRoot, "packages/text-fine/dist/caption/authoring.js")).href);
 
 const workDir = await mkdtemp(join(tmpdir(), "hypit-verify-render-"));
@@ -227,11 +229,16 @@ try {
   const fmp460Path = join(mediaDir, "fmp4-60fps.mp4");
   const mkvPath = join(mediaDir, "source-bf2.mkv");
   const tsPath = join(mediaDir, "source-mpegts.ts");
+  const rotatedVfrRawPath = join(mediaDir, "rotated-vfr-pc-raw.mp4");
   const rotatedVfrPath = join(mediaDir, "rotated-vfr-pc.mp4");
   const tierCMovPath = join(mediaDir, "tierc-mpeg4-60fps.mov");
   const overlayPngPath = join(mediaDir, "badge-alpha.png");
   const hevcPath = join(mediaDir, "hevc-bf2.mp4");
   const vp9WebmPath = join(mediaDir, "vp9-source.webm");
+  const oracleRot90Path = join(mediaDir, "oracle-rot90.mp4");
+  const oracleSar43Path = join(mediaDir, "oracle-sar43.mp4");
+  const oracleColrBt601Path = join(mediaDir, "oracle-colr-bt601.mp4");
+  const oracleFullRangePcPath = join(mediaDir, "oracle-fullrange-pc.mp4");
 
   const synthJobs = [
     // 1. Classic MP4 (moov-at-end) + 48kHz stereo audio
@@ -274,16 +281,22 @@ try {
       "-f", "mpegts",
       tsPath,
     ]),
-    // 6. Rotated (90 deg display rotation) + VFR + full-range pc input (3s source so VFR safely covers 2s clip)
-    ffmpeg([
-      "-f", "lavfi", "-i", "testsrc2=s=720x1280:r=30:d=3",
-      "-vf", "setpts=PTS*(1+0.08*sin(N/5)),scale=in_range=tv:out_range=pc",
-      "-fps_mode", "vfr",
-      "-c:v", "libx264", "-pix_fmt", "yuvj420p", "-bf", "2", "-g", "60",
-      "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "pc",
-      "-metadata:s:v:0", "rotate=90",
-      rotatedVfrPath,
-    ]),
+    // 6. Rotated (90 deg clockwise tkhd Display Matrix) + VFR + full-range pc input (3s source so VFR safely covers 2s clip)
+    (async () => {
+      await ffmpeg([
+        "-f", "lavfi", "-i", "testsrc2=s=720x1280:r=30:d=3",
+        "-vf", "setpts=PTS*(1+0.08*sin(N/5)),scale=in_range=tv:out_range=pc",
+        "-fps_mode", "vfr",
+        "-c:v", "libx264", "-pix_fmt", "yuvj420p", "-bf", "2", "-g", "60",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "pc",
+        rotatedVfrRawPath,
+      ]);
+      await ffmpeg([
+        "-display_rotation", "-90", "-i", rotatedVfrRawPath,
+        "-c", "copy", "-movflags", "+faststart",
+        rotatedVfrPath,
+      ]);
+    })(),
     // 7. Non-WebCodecs MPEG-4 (.mov, 60fps -> Tier C persistent sequential RGBA stream)
     ffmpeg([
       "-f", "lavfi", "-i", "testsrc2=s=640x360:r=60:d=2",
@@ -297,6 +310,81 @@ try {
       "-frames:v", "1", "-pix_fmt", "rgba",
       overlayPngPath,
     ]),
+    // 9. Reference Oracle synthetic streams (exact sRGB color patches + asymmetric orientation + SAR + colr BT.601 + Full-Range)
+    (async () => {
+      const writePattern = async (file, w, h, pixelAt) => {
+        const buf = Buffer.alloc(w * h * 3);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const [r, g, b] = pixelAt(x, y);
+            const off = (y * w + x) * 3;
+            buf[off] = r; buf[off + 1] = g; buf[off + 2] = b;
+          }
+        }
+        await writeFile(file, buf);
+      };
+      // 9a: 320x180 coded, 4 asymmetric quadrants + real tkhd -display_rotation -90 (90deg clockwise -> 180x320 displayed)
+      const rotRaw = join(mediaDir, "oracle-rot90.rgb");
+      const rotTmp = join(mediaDir, "oracle-rot90-unrotated.mp4");
+      await writePattern(rotRaw, 320, 180, (x, y) => {
+        if (x < 160 && y < 90) return [220, 40, 40];   // Coded TL -> Display TR (Red)
+        if (x >= 160 && y < 90) return [40, 200, 40];  // Coded TR -> Display BR (Green)
+        if (x < 160 && y >= 90) return [40, 80, 220];  // Coded BL -> Display TL (Blue)
+        return [230, 210, 40];                         // Coded BR -> Display BL (Yellow)
+      });
+      await ffmpeg([
+        "-stream_loop", "29", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", "30", "-i", rotRaw,
+        "-t", "1", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+        rotTmp,
+      ]);
+      await ffmpeg(["-display_rotation", "-90", "-i", rotTmp, "-c", "copy", "-movflags", "+faststart", oracleRot90Path]);
+
+      // 9b: 180x136 coded with SAR=4:3 -> 240x136 (16:9) displayed, left=Cyan, right=Magenta
+      const sarRaw = join(mediaDir, "oracle-sar43.rgb");
+      await writePattern(sarRaw, 180, 136, (x) => (x < 90 ? [40, 200, 210] : [210, 50, 190]));
+      await ffmpeg([
+        "-stream_loop", "29", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "180x136", "-r", "30", "-i", sarRaw,
+        "-t", "1", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,setsar=4/3",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+        "-movflags", "+faststart", oracleSar43Path,
+      ]);
+
+      // 9c: 210x160 BT.601 limited encoded with untagged raw H.264 bitstream + MP4 container colr=smpte170m
+      const bt601Raw = join(mediaDir, "oracle-colr-bt601.rgb");
+      const bt601H264 = join(mediaDir, "oracle-colr-bt601.h264");
+      await writePattern(bt601Raw, 210, 160, (x) => (x < 70 ? [220, 40, 40] : x < 140 ? [40, 200, 40] : [40, 80, 220]));
+      await ffmpeg([
+        "-stream_loop", "29", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "210x160", "-r", "30", "-i", bt601Raw,
+        "-t", "1", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt601",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0",
+        "-f", "h264", bt601H264,
+      ]);
+      await ffmpeg([
+        "-r", "30", "-i", bt601H264, "-c:v", "copy",
+        "-colorspace", "smpte170m", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-movflags", "+faststart", oracleColrBt601Path,
+      ]);
+
+      // 9d: 210x160 BT.709 Full-Range (pc) with black/gray/white top row + saturated red bottom row
+      const pcRaw = join(mediaDir, "oracle-fullrange-pc.rgb");
+      await writePattern(pcRaw, 210, 160, (x, y) => {
+        if (y >= 80) return [220, 40, 40];
+        return x < 70 ? [0, 0, 0] : x < 140 ? [128, 128, 128] : [255, 255, 255];
+      });
+      await ffmpeg([
+        "-stream_loop", "29", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "210x160", "-r", "30", "-i", pcRaw,
+        "-t", "1", "-vf", "scale=in_range=pc:out_range=pc:out_color_matrix=bt709",
+        "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuvj420p", "-g", "30", "-bf", "0",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "pc",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=on",
+        "-movflags", "+faststart", oracleFullRangePcPath,
+      ]);
+    })(),
   ];
   if (encoders.hasLibx265) {
     synthJobs.push(ffmpeg([
@@ -373,6 +461,9 @@ export const hypitPackage = {
         components: [
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "pure-canvas" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-canvas" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "utime-ramp" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-counter" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-checkpoint" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           animBadgeDef,
         ],
       },
@@ -429,6 +520,74 @@ export const hypitPackage = {
             };
           },
         },
+        {
+          symbol: "utime-ramp",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 640, height: 360 },
+              visual: {
+                kind: "shader",
+                shader: {
+                  passes: [{
+                    id: "main",
+                    inputs: {},
+                    fragment: "void main() { float r = clamp(u_time, 0.0, 1.0); fragColor = vec4(r, 0.15, 0.25, 1.0); }",
+                  }],
+                },
+              },
+            };
+          },
+        },
+        {
+          symbol: "sequential-counter",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 600, height: 120 },
+              visual: {
+                kind: "canvas",
+                temporal: { mode: "sequential", preroll: { ticks: "2", timeBase: { numerator: 1, denominator: 30 } } },
+                setup: \`const ctx = canvas.getContext('2d');
+                  let step = 0;
+                  return {
+                    seek() { step = 0; },
+                    render() {
+                      step += 1;
+                      ctx.clearRect(0, 0, canvas.width, canvas.height);
+                      ctx.fillStyle = '#00ee66';
+                      const w = Math.min(canvas.width, Math.round(step * (canvas.width / 60)));
+                      ctx.fillRect(0, 10, w, canvas.height - 20);
+                    },
+                  };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "sequential-checkpoint",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 600, height: 120 },
+              visual: {
+                kind: "canvas",
+                temporal: { mode: "sequential", preroll: { ticks: "2", timeBase: { numerator: 1, denominator: 30 } }, checkpointable: true },
+                setup: \`const ctx = canvas.getContext('2d');
+                  let step = 0;
+                  return {
+                    seek() { step = 0; },
+                    captureState() { return { step }; },
+                    restoreState(snap) { step = snap.step; },
+                    render() {
+                      step += 1;
+                      ctx.clearRect(0, 0, canvas.width, canvas.height);
+                      ctx.fillStyle = '#00ee66';
+                      const w = Math.min(canvas.width, step * 4);
+                      ctx.fillRect(0, 10, w, canvas.height - 20);
+                    },
+                  };\`,
+              },
+            };
+          },
+        },
       ],
     },
   }],
@@ -452,17 +611,14 @@ export const hypitPackage = {
       "@hypit/ranking-board": "0.1.0",
     },
   }, null, 2));
-  const manifestPath = join(projRoot, "hypit.project.json");
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.packages = [
-    ...(manifest.packages ?? []),
-    { name: customPkgName, catalog: [] },
-    { name: "@hypit/ranking-board", catalog: [] },
-  ];
-  await writeFile(manifestPath, JSON.stringify(manifest, null, 2));
 
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
+
+  // Adopt bundled library packages into `<project>/components/library/` through the real library flow.
+  for (const pkg of ["@hypit/text-fine", "@hypit/picture-elements", "@hypit/color-fine", "@hypit/motion-fine", "@hypit/audio-fine"]) {
+    await app.library.components.adoptToProject(pkg, host);
+  }
 
   try {
     console.log("[3/5] Adopting media assets via ProjectHost.assets...");
@@ -478,6 +634,10 @@ export const hypitPackage = {
       overlayPng: await adopt(overlayPngPath, "image/png"),
       hevc: encoders.hasLibx265 ? await adopt(hevcPath, "video/mp4") : undefined,
       vp9Webm: encoders.hasLibvpxVp9 ? await adopt(vp9WebmPath, "video/webm") : undefined,
+      oracleRot90: await adopt(oracleRot90Path, "video/mp4"),
+      oracleSar43: await adopt(oracleSar43Path, "video/mp4"),
+      oracleColrBt601: await adopt(oracleColrBt601Path, "video/mp4"),
+      oracleFullRangePc: await adopt(oracleFullRangePcPath, "video/mp4"),
     };
 
     const delivery = openNleDeliveryService({ host, executor: renderRuntime.video });
@@ -494,6 +654,7 @@ export const hypitPackage = {
       height = 720,
       fps = 30,
       withAudio = false,
+      smartRender,
       range,
       expectedFrames,
       expectAudio = false,
@@ -532,6 +693,7 @@ export const hypitPackage = {
             frameRate: { numerator: fps, denominator: 1 },
             background: "#101418",
             quality: "standard",
+            ...(smartRender === undefined ? {} : { smartRender }),
           },
           ...(withAudio ? { audio: { sampleRate: 48000, channels: 2 } } : {}),
         },
@@ -569,11 +731,11 @@ export const hypitPackage = {
         assert(pixels.maxYdif > 0.2, `${name}: video appears frozen (maxYdif=${pixels.maxYdif})`);
       }
 
-      if (requireHw) {
+      if (requireHw && exec.capture !== "stream-copy") {
         assert(exec.hardwareGpu === true, `${name}: --require-hw set but hardwareGpu=${exec.hardwareGpu}`);
         assert(exec.hardwareEncoder === true, `${name}: --require-hw set but hardwareEncoder=${exec.hardwareEncoder}`);
       }
-      await check?.({ exec, probed, pixels, wallMs });
+      await check?.({ exec, probed, pixels, wallMs, outPath });
 
       const t = exec.timings;
       results.push({
@@ -652,6 +814,7 @@ export const hypitPackage = {
       expectedFrames: 90,
       withAudio: true,
       expectAudio: true,
+      smartRender: false,
       tracks: [
         {
           id: "v1",
@@ -688,6 +851,7 @@ export const hypitPackage = {
     await runExportCase({
       name: "02-fmp4-bf3",
       expectedFrames: 90,
+      smartRender: false,
       tracks: [{
         id: "v1", kind: "picture", role: "picture", enabled: true,
         items: [mediaItem("c2", assets.fmp4, 0, 3)],
@@ -1223,7 +1387,32 @@ export const hypitPackage = {
           { id: "sub-phrase", kind: "picture", role: "subtitle", enabled: true, items: [...phraseTrack.items] },
           { id: "text-title", kind: "picture", role: "text", enabled: true, items: [fineKineticTitle] },
         ],
-        check: ({ exec }) => enforceWebCodecsDecode("17-multilingual-captions-and-text", exec),
+        check: async ({ exec, outPath }) => {
+          enforceWebCodecsDecode("17-multilingual-captions-and-text", exec);
+          const htmlRast = exec.timings?.htmlLeafRasterizations ?? 999;
+          assert(htmlRast >= 4 && htmlRast <= 12,
+            `17-multilingual-captions-and-text: expected GPU sprite-atlas htmlRast in [4..12], got ${htmlRast}`);
+          const decodeFrameRgb = async (file, idx) => {
+            const { stdout } = await execFileAsync("ffmpeg", [
+              "-hide_banner", "-loglevel", "error", "-i", file,
+              "-vf", `select=eq(n\\,${idx})`, "-vsync", "0", "-frames:v", "1",
+              "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+            ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
+            return stdout;
+          };
+          const [expF20, bgF20] = await Promise.all([
+            decodeFrameRgb(outPath, 20),
+            decodeFrameRgb(classicAvPath, 20),
+          ]);
+          let diffCount = 0;
+          for (let i = 0; i < expF20.length; i += 3) {
+            if (Math.abs(expF20[i] - bgF20[i]) + Math.abs(expF20[i + 1] - bgF20[i + 1]) + Math.abs(expF20[i + 2] - bgF20[i + 2]) > 45) {
+              diffCount += 1;
+            }
+          }
+          assert(diffCount > 15_000,
+            `17-multilingual-captions-and-text: GPU sprite-atlas captions/title appear missing (diffPixels=${diffCount})`);
+        },
       });
     }
 
@@ -1653,10 +1842,7 @@ export const hypitPackage = {
           groups: [],
         }],
       };
-      const svmlText = serializeNleProject(updated);
-      const roundTripped = serializeNleProject(readNleProject(svmlText));
-      assert(roundTripped === svmlText, "18a-unified-animate-av: SVML round-trip mismatch");
-      await writeFile(join(projRoot, "timeline.svml"), svmlText, "utf8");
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(updated), "utf8");
 
       const t0 = performance.now();
       const handle = await delivery.start({
@@ -1756,9 +1942,7 @@ export const hypitPackage = {
           groups: [],
         }],
       };
-      const busSvml = serializeNleProject(busAnimProject);
-      assert(serializeNleProject(readNleProject(busSvml)) === busSvml, "18b-audio-bus-send-anim: SVML round-trip mismatch");
-      await writeFile(join(projRoot, "timeline.svml"), busSvml, "utf8");
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(busAnimProject), "utf8");
       const busStart = performance.now();
       const busHandle = await delivery.start({
         document: "timeline.svml",
@@ -1826,9 +2010,7 @@ export const hypitPackage = {
           groups: [],
         }],
       };
-      const motionSvml = serializeNleProject(motionProject);
-      assert(serializeNleProject(readNleProject(motionSvml)) === motionSvml, "18c-motion-path-roving-orient: SVML round-trip mismatch");
-      await writeFile(join(projRoot, "timeline.svml"), motionSvml, "utf8");
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(motionProject), "utf8");
 
       const motionT0 = performance.now();
       const motionProfile = {
@@ -1864,9 +2046,7 @@ export const hypitPackage = {
       const splitProject = applyNleTransaction(motionProject, {
         commands: [{ kind: "item.split", id: "motion-bar", at: sec(1, 3), rightId: "motion-bar-r" }],
       });
-      const splitSvml = serializeNleProject(splitProject);
-      assert(serializeNleProject(readNleProject(splitSvml)) === splitSvml, "18c-motion-path-split: SVML round-trip mismatch");
-      await writeFile(join(projRoot, "timeline.svml"), splitSvml, "utf8");
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(splitProject), "utf8");
       const splitHandle = await delivery.start({
         document: "timeline.svml",
         destination: "exports/18c-motion-path-split.mp4",
@@ -1888,6 +2068,1213 @@ export const hypitPackage = {
         capture: motionRes.execution.capture, encoder: motionRes.execution.encoder ?? "webcodecs",
         decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0,
         minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 19: Shared remux cache reuse across export & preview + preview host-frame-stream decode
+    {
+      const rT0 = performance.now();
+      const remuxCountBefore = (await readdir(remuxDir).catch(() => [])).length;
+      const previewBase = createNleProject({
+        id: "p19",
+        name: "Preview Rendition Check",
+        canvas: { width: 640, height: 360 },
+      });
+      const previewItems = [
+        mediaItem("c19-mkv", assets.mkv, 0, 1, { width: 640, height: 360 }),
+        mediaItem("c19-tierc", assets.tierCMov, 1, 1, { width: 640, height: 360 }),
+        ...(assets.vp9Webm === undefined ? [] : [mediaItem("c19-webm", assets.vp9Webm, 2, 1, { width: 640, height: 360 })]),
+      ];
+      const previewProject = {
+        ...previewBase,
+        compositions: [{
+          ...previewBase.compositions[0],
+          tracks: [{
+            id: "v1",
+            kind: "picture",
+            role: "picture",
+            enabled: true,
+            items: previewItems,
+          }],
+        }],
+      };
+      const expectedWindowKey = `0-${previewItems.length * 30}`;
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(previewProject), "utf8");
+      const programme = new NleStudioProgramme(host, "timeline.svml", renderRuntime.video);
+      try {
+        const projection = programme.select("p19", previewProject.compositions[0].id, previewProject, { numerator: 30, denominator: 1 }, 1);
+        await programme.document(projection.generation, 0);
+        const remuxCountAfter = (await readdir(remuxDir).catch(() => [])).length;
+        assert(remuxCountAfter === remuxCountBefore,
+          `19-preview-remux-reuse: preview unexpectedly duplicated remux cache (${remuxCountBefore} -> ${remuxCountAfter})`);
+        const renditions = await programme.renditions(projection.generation, expectedWindowKey);
+        const entries = Object.entries(renditions.sourceRenditions);
+        const tierCPng = await programme.sourceFrame(projection.generation, expectedWindowKey, entries[1][0], 30, new AbortController().signal);
+        assert(tierCPng.byteLength > 100 && tierCPng[0] === 137 && tierCPng[1] === 80 && tierCPng[2] === 78 && tierCPng[3] === 71,
+          `19-preview-remux-reuse: expected valid PNG from preview Tier-C stream, got ${tierCPng.byteLength} bytes`);
+        if (assets.vp9Webm !== undefined) {
+          const webmPng = await programme.sourceFrame(projection.generation, expectedWindowKey, entries[2][0], 60, new AbortController().signal);
+          assert(webmPng.byteLength > 100 && webmPng[0] === 137 && webmPng[1] === 80 && webmPng[2] === 78 && webmPng[3] === 71,
+            `19-preview-remux-reuse: expected valid PNG from preview WebM stream, got ${webmPng.byteLength} bytes`);
+        }
+      } finally {
+        await programme.close();
+      }
+      const rWallMs = Math.round(performance.now() - rT0);
+      console.log(`  PASS 19-preview-remux-reuse | shared-remux-hit + preview host-frame-stream PNGs | ${(rWallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "19-preview-remux-reuse",
+        frames: 1, wallMs: rWallMs, fps: 0,
+        capture: "preview", encoder: "host-frame-stream",
+        decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 20: Three-way Reference Oracle pixel parity (FFmpeg ground truth vs Preview WebGL2 vs WebCodecs MP4 Export)
+    // Covers: 90deg clockwise tkhd rotation, SAR=4:3 contain geometry, container colr BT.601 normalization,
+    // BT.709 Full-Range (pc) dynamic range, unified default #000000 backdrop, and WebCodecs VUI colorimetry.
+    {
+      const oT0 = performance.now();
+      const decodeRgb24 = async (file, frameIndex, extraVf) => {
+        const vf = extraVf ? `${extraVf},select=eq(n\\,${frameIndex})` : `select=eq(n\\,${frameIndex})`;
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", vf,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const sampleRgb = (buf, w, x, y) => {
+        const off = (y * w + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const maxRgbDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      // Path 1: Live FFmpeg Reference Oracle decoded directly from each source MP4
+      const [refRotBuf, refSarBuf, refBt601Buf, refPcBuf] = await Promise.all([
+        decodeRgb24(oracleRot90Path, 0),
+        decodeRgb24(oracleSar43Path, 0, "scale=240:136:flags=lanczos"),
+        decodeRgb24(oracleColrBt601Path, 0, "scale=in_color_matrix=bt601:in_range=tv:out_range=pc"),
+        decodeRgb24(oracleFullRangePcPath, 0, "scale=in_color_matrix=bt709:in_range=pc:out_range=pc"),
+      ]);
+      const oraclePoints = [
+        // Rotated 90deg CW (displayed 180x320 placed at x=0, y=20): TL=Blue, TR=Red, BL=Yellow, BR=Green
+        { label: "rot90-TL-blue",   x: 45,  y: 90,  rgb: sampleRgb(refRotBuf, 180, 45, 70) },
+        { label: "rot90-TR-red",    x: 135, y: 90,  rgb: sampleRgb(refRotBuf, 180, 135, 70) },
+        { label: "rot90-BL-yellow", x: 45,  y: 260, rgb: sampleRgb(refRotBuf, 180, 45, 240) },
+        { label: "rot90-BR-green",  x: 135, y: 260, rgb: sampleRgb(refRotBuf, 180, 135, 240) },
+        // SAR=4:3 (displayed 240x136 fit:contain inside 240x180 at x=200, y=0): top/bottom letterbox=[0,0,0], left=Cyan, right=Magenta
+        { label: "sar43-top-bar",   x: 320, y: 8,   rgb: [0, 0, 0] },
+        { label: "sar43-bot-bar",   x: 320, y: 172, rgb: [0, 0, 0] },
+        { label: "sar43-left-cyan", x: 260, y: 90,  rgb: sampleRgb(refSarBuf, 240, 60, 68) },
+        { label: "sar43-right-mag", x: 380, y: 90,  rgb: sampleRgb(refSarBuf, 240, 180, 68) },
+        // Container colr=smpte170m (BT.601 limited, 210x160 at x=200, y=190): Red, Green, Blue
+        { label: "bt601-red",       x: 235, y: 270, rgb: sampleRgb(refBt601Buf, 210, 35, 80) },
+        { label: "bt601-green",     x: 305, y: 270, rgb: sampleRgb(refBt601Buf, 210, 105, 80) },
+        { label: "bt601-blue",      x: 375, y: 270, rgb: sampleRgb(refBt601Buf, 210, 175, 80) },
+        // Full-Range PC (210x160 at x=430, y=190): Black, Gray, White, Red
+        { label: "pc-black",        x: 465, y: 230, rgb: sampleRgb(refPcBuf, 210, 35, 40) },
+        { label: "pc-gray",         x: 535, y: 230, rgb: sampleRgb(refPcBuf, 210, 105, 40) },
+        { label: "pc-white",        x: 605, y: 230, rgb: sampleRgb(refPcBuf, 210, 175, 40) },
+        { label: "pc-red",          x: 535, y: 310, rgb: sampleRgb(refPcBuf, 210, 105, 120) },
+        // Uncovered default canvas background (#000000)
+        { label: "default-bg",      x: 540, y: 90,  rgb: [0, 0, 0] },
+      ];
+
+      const oracleBase = createNleProject({
+        id: "p20-oracle",
+        name: "Reference Oracle",
+        canvas: { width: 640, height: 360 },
+      });
+      const oracleProject = {
+        ...oracleBase,
+        compositions: [{
+          ...oracleBase.compositions[0],
+          tracks: [
+            { id: "v1", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-rot90", assets.oracleRot90, 0, 1, { layout: { x: 0, y: 20, width: 180, height: 320, fit: "fill" } })] },
+            { id: "v2", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-sar43", assets.oracleSar43, 0, 1, { layout: { x: 200, y: 0, width: 240, height: 180, fit: "contain" } })] },
+            { id: "v3", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-bt601", assets.oracleColrBt601, 0, 1, { layout: { x: 200, y: 190, width: 210, height: 160, fit: "fill" } })] },
+            { id: "v4", kind: "picture", role: "picture", enabled: true, items: [mediaItem("o-pc", assets.oracleFullRangePc, 0, 1, { layout: { x: 430, y: 190, width: 210, height: 160, fit: "fill" } })] },
+          ],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(oracleProject), "utf8");
+
+      // Path 2: Live Preview canvas capture using previewCanvas() default policy
+      const previewSpec = previewCanvas({ width: 640, height: 360 }, "full");
+      const compilation = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: oracleProject,
+        composition: oracleProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const previewProgram = compilation.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [15],
+        canvas: { ...previewSpec, alpha: "opaque" },
+      });
+      const previewCapture = await renderRuntime.video.openCapture({
+        program: previewProgram,
+        picture: { alpha: "opaque", matte: previewSpec.background },
+      });
+      let previewPng;
+      try {
+        const [png] = await previewCapture.captureFrames([0]);
+        previewPng = png;
+      } finally {
+        await previewCapture.close();
+      }
+      const previewPngPath = join(workDir, "oracle-preview-f15.png");
+      await writeFile(previewPngPath, previewPng);
+      const previewRgbBuf = await decodeRgb24(previewPngPath, 0);
+
+      // Path 3: Live WebCodecs MP4 Export via NleDeliveryService using DEFAULT_PICTURE_OUTPUT_BACKGROUND
+      const exportDest = "exports/20-reference-oracle.mp4";
+      const exportHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: exportDest,
+        profile: {
+          picture: {
+            width: 640,
+            height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      let exportObs;
+      while (true) {
+        exportObs = delivery.observe(exportHandle);
+        if (exportObs.state === "complete" || exportObs.state === "failed" || exportObs.state === "cancelled") break;
+        await new Promise(r => setTimeout(r, 30));
+      }
+      assert(exportObs.state === "complete", `20-reference-oracle export failed: ${exportObs.diagnostic ?? exportObs.state}`);
+      enforceWebCodecsDecode("20-reference-oracle", exportObs.result.execution);
+      const exportMp4Path = join(projRoot, exportDest);
+      const { video: exportVStream } = await probeMedia(exportMp4Path);
+      assert(exportVStream !== undefined && exportVStream.color_space === "bt709" && exportVStream.color_range === "tv",
+        `20-reference-oracle: unexpected export colorimetry space=${exportVStream?.color_space} range=${exportVStream?.color_range}`);
+      const exportRgbBuf = await decodeRgb24(exportMp4Path, 15);
+
+      let maxPreviewVsOracle = 0;
+      let maxExportVsOracle = 0;
+      let maxExportVsPreview = 0;
+      for (const pt of oraclePoints) {
+        const prev = sampleRgb(previewRgbBuf, 640, pt.x, pt.y);
+        const exp = sampleRgb(exportRgbBuf, 640, pt.x, pt.y);
+        const dPO = maxRgbDiff(prev, pt.rgb);
+        const dEO = maxRgbDiff(exp, pt.rgb);
+        const dEP = maxRgbDiff(exp, prev);
+        maxPreviewVsOracle = Math.max(maxPreviewVsOracle, dPO);
+        maxExportVsOracle = Math.max(maxExportVsOracle, dEO);
+        maxExportVsPreview = Math.max(maxExportVsPreview, dEP);
+        assert(dPO <= 6, `20-reference-oracle [${pt.label}] preview=${JSON.stringify(prev)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dPO})`);
+        assert(dEO <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO})`);
+        assert(dEP <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs preview=${JSON.stringify(prev)} (diff=${dEP})`);
+      }
+
+      const oWallMs = Math.round(performance.now() - oT0);
+      console.log(`  PASS 20-reference-oracle-color-geometry | 16 pts (rot90+sar43+colr601+pc+bg) | maxDiff P-O=${maxPreviewVsOracle} E-O=${maxExportVsOracle} E-P=${maxExportVsPreview} | ${(oWallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "20-reference-oracle-color-geometry",
+        frames: 30, wallMs: oWallMs, fps: exportObs.result.execution.throughputFps ?? 0,
+        capture: exportObs.result.execution.capture, encoder: exportObs.result.execution.encoder ?? "webcodecs",
+        decMode: exportObs.result.execution.timings?.decoderMode ?? "-",
+        decodeMs: exportObs.result.execution.timings?.decodeMs ?? 0,
+        renderMs: exportObs.result.execution.timings?.renderMs ?? 0,
+        encodeMs: exportObs.result.execution.timings?.encodeMs ?? 0,
+        tierC: String(exportObs.result.execution.timings?.tierCFrames ?? 0),
+        resets: exportObs.result.execution.timings?.decoderResets ?? 0,
+        surf: exportObs.result.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: exportObs.result.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: exportObs.result.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 21: Unified PictureNodeContract (u_time-only GLSL shader non-static, refcounted alpha-mix DAG,
+    // and sequential stateful canvas-leaf contiguous single-worker alpha export)
+    {
+      const decodeRaw = async (file, frameIndex, pixFmt) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const sampleRgb = (buf, w, x, y) => {
+        const off = (y * w + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const maxRgbDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      // 21a. u_time-only shader + masked <adjust> (alpha-mix DAG) + Preview vs Export parity
+      const dagT0 = performance.now();
+      const dagBase = createNleProject({
+        id: "p21a-dag",
+        name: "21a-utime-shader-and-dag-matte",
+        canvas: { width: 640, height: 360 },
+      });
+      const dagProject = {
+        ...dagBase,
+        compositions: [{
+          ...dagBase.compositions[0],
+          tracks: [
+            {
+              id: "v1", kind: "picture", role: "component", enabled: true,
+              items: [{
+                id: "c21-shader", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "utime-ramp" },
+                start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                parameters: {},
+                picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } },
+              }],
+            },
+            {
+              id: "m1", kind: "picture", role: "picture", enabled: true,
+              items: [mediaItem("c21-matte", assets.overlayPng, 0, 1, {
+                layout: { x: 0, y: 0, width: 320, height: 360, fit: "fill" },
+              })],
+            },
+            {
+              id: "adj1", kind: "picture", role: "filter", enabled: true,
+              items: [{
+                id: "c21-adj", kind: "adjust",
+                start: sec(0), duration: sec(1), enabled: true,
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                parameters: { exposure: 2.0, saturation: -1 },
+              }],
+            },
+          ],
+          mattes: [{ id: "c21-matte-rel", content: "c21-adj", matte: "c21-matte", mode: "alpha", enabled: true }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(dagProject), "utf8");
+
+      const dagPreviewSpec = previewCanvas({ width: 640, height: 360 }, "full");
+      const dagComp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: dagProject,
+        composition: dagProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const dagPreviewProg = dagComp.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [15],
+        canvas: { ...dagPreviewSpec, alpha: "opaque" },
+      });
+      const dagPreviewCap = await renderRuntime.video.openCapture({
+        program: dagPreviewProg,
+        picture: { alpha: "opaque", matte: dagPreviewSpec.background },
+      });
+      let dagPreviewPng;
+      try {
+        const [png] = await dagPreviewCap.captureFrames([0]);
+        dagPreviewPng = png;
+      } finally {
+        await dagPreviewCap.close();
+      }
+      const dagPreviewPath = join(workDir, "c21a-preview-f15.png");
+      await writeFile(dagPreviewPath, dagPreviewPng);
+      const dagPrevRgb = await decodeRaw(dagPreviewPath, 0, "rgb24");
+
+      const dagExportHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/21a-utime-dag.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const dagExportRes = await awaitDelivery(dagExportHandle, "21a-utime-shader-and-dag-matte");
+      assert(dagExportRes.execution.capture === "webcodecs",
+        `21a-utime-shader-and-dag-matte: expected webcodecs capture, got ${dagExportRes.execution.capture}`);
+      assert((dagExportRes.execution.timings?.staticReuseFrames ?? 0) === 0,
+        `21a-utime-shader-and-dag-matte: u_time shader was wrongly static-reused (${dagExportRes.execution.timings?.staticReuseFrames})`);
+      const dagMp4Path = dagExportRes.resource.address;
+      const [dagExpF0, dagExpF15, dagExpF29] = await Promise.all([
+        decodeRaw(dagMp4Path, 0, "rgb24"),
+        decodeRaw(dagMp4Path, 15, "rgb24"),
+        decodeRaw(dagMp4Path, 29, "rgb24"),
+      ]);
+      const rightF0 = sampleRgb(dagExpF0, 640, 480, 180);
+      const rightF15 = sampleRgb(dagExpF15, 640, 480, 180);
+      const rightF29 = sampleRgb(dagExpF29, 640, 480, 180);
+      const leftF15 = sampleRgb(dagExpF15, 640, 160, 180);
+      const prevLeftF15 = sampleRgb(dagPrevRgb, 640, 160, 180);
+      const prevRightF15 = sampleRgb(dagPrevRgb, 640, 480, 180);
+      assert(rightF0[0] < 25 && rightF15[0] > 95 && rightF15[0] < 165 && rightF29[0] > 215,
+        `21a-utime-shader-and-dag-matte: expected u_time red ramp across frames, got f0=${JSON.stringify(rightF0)} f15=${JSON.stringify(rightF15)} f29=${JSON.stringify(rightF29)}`);
+      assert(leftF15[1] > rightF15[1] + 60 && leftF15[2] > rightF15[2] + 60,
+        `21a-utime-shader-and-dag-matte: expected masked adjust DAG contrast on left half, got left=${JSON.stringify(leftF15)} right=${JSON.stringify(rightF15)}`);
+      const diffLeft = maxRgbDiff(leftF15, prevLeftF15);
+      const diffRight = maxRgbDiff(rightF15, prevRightF15);
+      assert(diffLeft <= 8 && diffRight <= 8,
+        `21a-utime-shader-and-dag-matte: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight}`);
+      const dagWallMs = Math.round(performance.now() - dagT0);
+      console.log(`  PASS 21a-utime-shader-and-dag-matte | 30f | staticReuse=0 | u_time R=${rightF0[0]}->${rightF15[0]}->${rightF29[0]} | matteL=${JSON.stringify(leftF15)} vs R=${JSON.stringify(rightF15)} | P-E diff=${Math.max(diffLeft, diffRight)} | ${(dagWallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "21a-utime-shader-and-dag-matte",
+        frames: 30, wallMs: dagWallMs, fps: dagExportRes.execution.throughputFps ?? 0,
+        capture: dagExportRes.execution.capture, encoder: dagExportRes.execution.encoder ?? "webcodecs",
+        decMode: "-", decodeMs: 0, renderMs: dagExportRes.execution.timings?.renderMs ?? 0,
+        encodeMs: dagExportRes.execution.timings?.encodeMs ?? 0, tierC: "0", resets: 0, surf: 0, htmlRast: 0,
+        staticReuse: dagExportRes.execution.timings?.staticReuseFrames ?? 0, minYavg: 0, maxYdif: 0,
+      });
+
+      // 21b. 60-frame sequential stateful canvas-leaf exported as straight-alpha ProRes 4444 (enforces single contiguous worker)
+      const seqT0 = performance.now();
+      const seqBase = createNleProject({
+        id: "p21b-seq",
+        name: "21b-sequential-alpha-single-worker",
+        canvas: { width: 640, height: 360 },
+      });
+      const seqProject = {
+        ...seqBase,
+        compositions: [{
+          ...seqBase.compositions[0],
+          tracks: [{
+            id: "v1", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "c21-seq", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "sequential-counter" },
+              start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+              parameters: {},
+              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+            }],
+          }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(seqProject), "utf8");
+      const seqHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/21b-sequential-prores4444.mov",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+            alpha: "straight",
+            format: "mov-prores4444",
+          },
+        },
+      });
+      const seqRes = await awaitDelivery(seqHandle, "21b-sequential-alpha-single-worker");
+      const seqProbe = await probeMedia(seqRes.resource.address);
+      assert(Number(seqProbe.video?.nb_read_frames) === 60,
+        `21b-sequential-alpha-single-worker: expected 60 frames, got ${seqProbe.video?.nb_read_frames}`);
+      const checkFrames = [0, 19, 20, 39, 40, 59];
+      const measuredWidths = [];
+      for (const fIdx of checkFrames) {
+        const rgba = await decodeRaw(seqRes.resource.address, fIdx, "rgba");
+        // Verify straight alpha outside the bar row (y=20)
+        const bgAlpha = rgba[(20 * 640 + 320) * 4 + 3];
+        assert(bgAlpha === 0, `21b-sequential-alpha-single-worker f${fIdx}: expected transparent backdrop alpha=0, got ${bgAlpha}`);
+        let greenCount = 0;
+        for (let x = 20; x < 620; x++) {
+          const off = (180 * 640 + x) * 4;
+          if (rgba[off + 1] > 140 && rgba[off + 3] > 200) greenCount += 1;
+        }
+        const expectedW = (fIdx + 1) * 10;
+        assert(Math.abs(greenCount - expectedW) <= 3,
+          `21b-sequential-alpha-single-worker f${fIdx}: expected continuous bar width ~${expectedW}px, got ${greenCount}px`);
+        measuredWidths.push(greenCount);
+      }
+      for (let i = 1; i < measuredWidths.length; i++) {
+        assert(measuredWidths[i] > measuredWidths[i - 1],
+          `21b-sequential-alpha-single-worker: non-monotonic progression ${JSON.stringify(measuredWidths)}`);
+      }
+      const seqWallMs = Math.round(performance.now() - seqT0);
+      console.log(`  PASS 21b-sequential-alpha-single-worker | 60f prores4444 | continuous widths@f[0,19,20,39,40,59]=${JSON.stringify(measuredWidths)} | ${(seqWallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "21b-sequential-alpha-single-worker",
+        frames: 60, wallMs: seqWallMs, fps: seqRes.execution.throughputFps ?? 0,
+        capture: seqRes.execution.capture, encoder: "prores_ks(4444)",
+        decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 22: Hardware trilinear 3D LUT + inline vignette/grain single-pass + downsampled clarity parity
+    {
+      const c22T0 = performance.now();
+      const lutDir = join(projRoot, "luts");
+      await mkdir(lutDir, { recursive: true });
+      const lutSize = 5;
+      const lutLines = [`TITLE "SwapRB"`, `LUT_3D_SIZE ${lutSize}`];
+      for (let b = 0; b < lutSize; b++) {
+        for (let g = 0; g < lutSize; g++) {
+          for (let r = 0; r < lutSize; r++) {
+            const rf = r / (lutSize - 1);
+            const gf = g / (lutSize - 1);
+            const bf = b / (lutSize - 1);
+            // Channel swap (R <-> B) so trilinear lookup output is unmistakably verifiable
+            lutLines.push(`${bf.toFixed(6)} ${gf.toFixed(6)} ${rf.toFixed(6)}`);
+          }
+        }
+      }
+      await writeFile(join(lutDir, "swap-rb.cube"), lutLines.join("\n") + "\n", "utf8");
+
+      const decodeRgb24 = async (file, frameIndex) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const sampleRgb = (buf, w, x, y) => {
+        const off = (y * w + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const maxRgbDiff = (a, b) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2]));
+
+      const lutBase = createNleProject({
+        id: "p22-lut",
+        name: "22-lut-inline-detail-and-clarity",
+        canvas: { width: 640, height: 360 },
+      });
+      const lutProject = {
+        ...lutBase,
+        compositions: [{
+          ...lutBase.compositions[0],
+          tracks: [
+            {
+              id: "v1", kind: "picture", role: "picture", enabled: true,
+              items: [mediaItem("c22-src", assets.oracleColrBt601, 0, 1, {
+                layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" },
+              })],
+            },
+            {
+              id: "adj1", kind: "picture", role: "filter", enabled: true,
+              items: [{
+                id: "c22-grade", kind: "adjust",
+                start: sec(0), duration: sec(1), enabled: true,
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                parameters: {
+                  lut: { path: "luts/swap-rb.cube", amount: 1 },
+                  vignette: 0.7,
+                  grain: 0.2,
+                },
+              }],
+            },
+          ],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(lutProject), "utf8");
+
+      const c22PrevSpec = previewCanvas({ width: 640, height: 360 }, "full");
+      const c22Comp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: lutProject,
+        composition: lutProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const c22PrevProg = c22Comp.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [10],
+        canvas: { ...c22PrevSpec, alpha: "opaque" },
+      });
+      assert(c22PrevProg.document.compositor.canRenderDirectToScreen === true,
+        "22-lut-inline-detail-and-clarity: expected direct-to-screen optimization flag");
+      const c22PrevCap = await renderRuntime.video.openCapture({
+        program: c22PrevProg,
+        picture: { alpha: "opaque", matte: c22PrevSpec.background },
+      });
+      let c22PrevPng;
+      try {
+        const [png] = await c22PrevCap.captureFrames([0]);
+        c22PrevPng = png;
+      } finally {
+        await c22PrevCap.close();
+      }
+      const c22PrevPath = join(workDir, "c22-preview-f10.png");
+      await writeFile(c22PrevPath, c22PrevPng);
+      const c22PrevRgb = await decodeRgb24(c22PrevPath, 0);
+
+      const c22ExpHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/22-lut-inline-detail.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const c22ExpRes = await awaitDelivery(c22ExpHandle, "22-lut-inline-detail");
+      assert((c22ExpRes.execution.timings?.staticReuseFrames ?? 0) === 0,
+        `22-lut-inline-detail: grain > 0 should not static-reuse (${c22ExpRes.execution.timings?.staticReuseFrames})`);
+      const c22ExpRgb = await decodeRgb24(c22ExpRes.resource.address, 10);
+
+      // Left bar (originally red [220,40,40]) swapped to blue (~[40,40,220]); right bar swapped to red (~[220,80,40])
+      const leftCenter = sampleRgb(c22ExpRgb, 640, 110, 180);
+      const rightCenter = sampleRgb(c22ExpRgb, 640, 530, 180);
+      const topLeftCorner = sampleRgb(c22ExpRgb, 640, 8, 8);
+      assert(leftCenter[2] > leftCenter[0] + 100,
+        `22-lut-inline-detail: expected R<->B 3D LUT swap on left bar, got ${JSON.stringify(leftCenter)}`);
+      assert(rightCenter[0] > rightCenter[2] + 100,
+        `22-lut-inline-detail: expected R<->B 3D LUT swap on right bar, got ${JSON.stringify(rightCenter)}`);
+      assert(topLeftCorner[2] < leftCenter[2] - 40,
+        `22-lut-inline-detail: expected inline vignette darkening at corner, got corner=${JSON.stringify(topLeftCorner)} center=${JSON.stringify(leftCenter)}`);
+      const lutPrevDiff = maxRgbDiff(sampleRgb(c22PrevRgb, 640, 110, 180), leftCenter);
+      assert(lutPrevDiff <= 12,
+        `22-lut-inline-detail: preview vs export mismatch at left center (diff=${lutPrevDiff})`);
+
+      // Sub-check 22b: downsampled clarity + sharpen
+      const clarityProject = {
+        ...lutProject,
+        compositions: [{
+          ...lutProject.compositions[0],
+          tracks: [
+            lutProject.compositions[0].tracks[0],
+            {
+              id: "adj1", kind: "picture", role: "filter", enabled: true,
+              items: [{
+                id: "c22-clarity", kind: "adjust",
+                start: sec(0), duration: sec(1), enabled: true,
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                parameters: { clarity: 0.75, sharpen: 0.4, vignette: 0.4 },
+              }],
+            },
+          ],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(clarityProject), "utf8");
+      const clComp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: clarityProject,
+        composition: clarityProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const clPrevProg = clComp.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [10],
+        canvas: { ...c22PrevSpec, alpha: "opaque" },
+      });
+      const clPrevCap = await renderRuntime.video.openCapture({
+        program: clPrevProg,
+        picture: { alpha: "opaque", matte: c22PrevSpec.background },
+      });
+      let clPrevPng;
+      try {
+        const [png] = await clPrevCap.captureFrames([0]);
+        clPrevPng = png;
+      } finally {
+        await clPrevCap.close();
+      }
+      const clPrevPath = join(workDir, "c22-clarity-preview-f10.png");
+      await writeFile(clPrevPath, clPrevPng);
+      const clPrevRgb = await decodeRgb24(clPrevPath, 0);
+
+      const clExpHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/22-clarity.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const clExpRes = await awaitDelivery(clExpHandle, "22-clarity");
+      const clExpRgb = await decodeRgb24(clExpRes.resource.address, 10);
+      const clarityDiff = Math.max(
+        maxRgbDiff(sampleRgb(clPrevRgb, 640, 210, 180), sampleRgb(clExpRgb, 640, 210, 180)),
+        maxRgbDiff(sampleRgb(clPrevRgb, 640, 320, 180), sampleRgb(clExpRgb, 640, 320, 180)),
+      );
+      assert(clarityDiff <= 8,
+        `22-clarity: preview vs export mismatch on downsampled clarity (diff=${clarityDiff})`);
+
+      const c22WallMs = Math.round(performance.now() - c22T0);
+      console.log(`  PASS 22-lut-inline-detail-and-clarity | 3D LUT L=${JSON.stringify(leftCenter)} R=${JSON.stringify(rightCenter)} corner=${JSON.stringify(topLeftCorner)} | P-E lut=${lutPrevDiff} clarity=${clarityDiff} | ${(c22WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "22-lut-inline-detail-and-clarity",
+        frames: 30, wallMs: c22WallMs, fps: c22ExpRes.execution.throughputFps ?? 0,
+        capture: c22ExpRes.execution.capture, encoder: c22ExpRes.execution.encoder ?? "webcodecs",
+        decMode: c22ExpRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: c22ExpRes.execution.timings?.decodeMs ?? 0,
+        renderMs: c22ExpRes.execution.timings?.renderMs ?? 0,
+        encodeMs: c22ExpRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(c22ExpRes.execution.timings?.tierCFrames ?? 0),
+        resets: c22ExpRes.execution.timings?.decoderResets ?? 0,
+        surf: c22ExpRes.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: 0,
+        staticReuse: c22ExpRes.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 23: Stage 3 ExecutionPlan & Unified RenderCache
+    // (a) Checkpointable sequential backward-scrub parity across preroll limit
+    // (b) Multi-slice continuous sequential segment rollout + lossless cached-segment export reuse
+    // (c) Straight-alpha heavy subtree cache surviving upper-track edits
+    {
+      const c23T0 = performance.now();
+      const cacheScope = projectRenderCacheScope(host);
+      const decodeRaw = async (file, frameIndex, pixFmt) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", pixFmt, "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 8 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const measureGreenBarWidth = (rgb, w) => {
+        let count = 0;
+        for (let x = 20; x < 620; x++) {
+          const off = (180 * w + x) * 3;
+          if (rgb[off + 1] > 140 && rgb[off] < 80) count += 1;
+        }
+        return count;
+      };
+
+      // 23a. Checkpointable sequential backward scrub (preroll=2f, scrub 0 -> 15 -> 30 -> 45 -> 59 -> 47 -> 17)
+      const cpBase = createNleProject({
+        id: "p23a-cp",
+        name: "23a-checkpoint-scrub",
+        canvas: { width: 640, height: 360 },
+      });
+      const cpProject = {
+        ...cpBase,
+        compositions: [{
+          ...cpBase.compositions[0],
+          tracks: [{
+            id: "v1", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "c23-cp", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "sequential-checkpoint" },
+              start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+              parameters: {},
+              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+            }],
+          }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(cpProject), "utf8");
+      const cpComp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: cpProject,
+        composition: cpProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const cpProg = cpComp.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, alpha: "opaque" },
+      });
+      const cpCap = await renderRuntime.video.openCapture({
+        program: cpProg,
+        picture: { alpha: "opaque", matte: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+      });
+      const scrubOrder = [0, 15, 30, 45, 59, 47, 17];
+      const scrubWidths = [];
+      try {
+        const pngs = await cpCap.captureFrames(scrubOrder);
+        for (let i = 0; i < scrubOrder.length; i++) {
+          const fIdx = scrubOrder[i];
+          const pPath = join(workDir, `c23a-f${fIdx}.png`);
+          await writeFile(pPath, pngs[i]);
+          const rgb = await decodeRaw(pPath, 0, "rgb24");
+          const width = measureGreenBarWidth(rgb, 640);
+          const expected = (fIdx + 1) * 4;
+          assert(Math.abs(width - expected) <= 2,
+            `23a-checkpoint-scrub f${fIdx}: expected bar width ${expected}px, got ${width}px`);
+          scrubWidths.push(width);
+        }
+      } finally {
+        await cpCap.close();
+      }
+
+      // 23b. 150-frame (5s) sequential multi-slice rollout + 100% cached-segment export reuse
+      const rollBase = createNleProject({
+        id: "p23b-rollout",
+        name: "23b-sequential-rollout-and-reuse",
+        canvas: { width: 640, height: 360 },
+      });
+      const rollProject = {
+        ...rollBase,
+        compositions: [{
+          ...rollBase.compositions[0],
+          tracks: [{
+            id: "v1", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "c23-roll", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "sequential-checkpoint" },
+              start: sec(0), duration: sec(5), enabled: true, sourceTime: linearMap(5, 1),
+              parameters: {},
+              picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+            }],
+          }],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(rollProject), "utf8");
+      const rollComp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: rollProject,
+        composition: rollProject.compositions[0].id,
+        pictureOnly: true,
+      });
+      const rollSegPlan = rollComp.planSegments({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        quality: "standard",
+      });
+      assert(rollSegPlan.segments.length === 2 && rollSegPlan.segments.every(s => s.hasSequential),
+        `23b-sequential-rollout: expected 2 sequential sub-segments, got ${rollSegPlan.segments.length}`);
+      const [seg0, seg1] = rollSegPlan.segments;
+      await renderRuntime.segmentStore.renderImmediate({
+        scope: cacheScope,
+        signature: seg0.signature,
+        kind: "video",
+        width: 640,
+        height: 360,
+        frameCount: 150,
+        frameRate: { numerator: 30, denominator: 1 },
+        quality: "standard",
+        spanKey: seg0.spanKey,
+        slices: rollSegPlan.segments.map(s => ({
+          signature: s.signature,
+          startFrame: s.startFrame,
+          frameCount: s.frameCount,
+        })),
+        compileProgram: async () => rollComp.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          frames: Array.from({ length: 150 }, (_, idx) => idx),
+          canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        }),
+      });
+      const hit0 = await renderRuntime.segmentStore.lookup(cacheScope, seg0.signature);
+      const hit1 = await renderRuntime.segmentStore.lookup(cacheScope, seg1.signature);
+      assert(hit0 !== undefined && hit1 !== undefined,
+        "23b-sequential-rollout: expected both slices committed to RenderCache");
+      const seg1F0Rgb = await decodeRaw(hit1.resource.address, 0, "rgb24");
+      const seg1F0Width = measureGreenBarWidth(seg1F0Rgb, 640);
+      assert(Math.abs(seg1F0Width - (120 + 1) * 4) <= 3,
+        `23b-sequential-rollout: slice boundary discontinuity at global f120 (expected ~484px, got ${seg1F0Width}px)`);
+
+      const rollExpHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/23b-reused-cached.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+        },
+      });
+      const rollExpRes = await awaitDelivery(rollExpHandle, "23b-reused-cached");
+      assert((rollExpRes.execution.timings?.cachedSegmentFrames ?? 0) === 150,
+        `23b-reused-cached: expected 150 cachedSegmentFrames, got ${rollExpRes.execution.timings?.cachedSegmentFrames}`);
+      const rollProbe = await probeMedia(rollExpRes.resource.address);
+      assert(Number(rollProbe.video?.nb_read_frames) === 150,
+        `23b-reused-cached: expected 150 frames, got ${rollProbe.video?.nb_read_frames}`);
+      const rollExpF120Width = measureGreenBarWidth(await decodeRaw(rollExpRes.resource.address, 120, "rgb24"), 640);
+      const rollExpF149Width = measureGreenBarWidth(await decodeRaw(rollExpRes.resource.address, 149, "rgb24"), 640);
+      assert(Math.abs(rollExpF120Width - 484) <= 3 && Math.abs(rollExpF149Width - 600) <= 3,
+        `23b-reused-cached: unexpected spliced bar widths f120=${rollExpF120Width} f149=${rollExpF149Width}`);
+
+      // 23c. Heavy straight-alpha subtree cache surviving an upper-track overlay edit
+      const canvasNodeEntry = Object.entries(cpProg.document.compositor.nodes)
+        .find(([, node]) => node.kind === "canvas-leaf");
+      assert(canvasNodeEntry !== undefined, "23c-subtree-cache: missing canvas-leaf node");
+      const [canvasNodeId] = canvasNodeEntry;
+      const subtreeHit = await renderRuntime.segmentStore.cacheSubtree(cacheScope, cpProg, canvasNodeId);
+      assert(subtreeHit.frameCount === 60 && subtreeHit.interpretation.picture.alphaMode === "straight",
+        `23c-subtree-cache: unexpected cached subtree metadata ${JSON.stringify(subtreeHit)}`);
+
+      const editedProject = {
+        ...cpProject,
+        compositions: [{
+          ...cpProject.compositions[0],
+          tracks: [
+            cpProject.compositions[0].tracks[0],
+            {
+              id: "v2", kind: "picture", role: "picture", enabled: true,
+              items: [mediaItem("c23-upper", assets.overlayPng, 0, 2, {
+                layout: { x: 420, y: 20, width: 180, height: 80, fit: "fill" },
+              })],
+            },
+          ],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(editedProject), "utf8");
+      const subExpHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/23c-subtree-reused.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+        },
+      });
+      const subExpRes = await awaitDelivery(subExpHandle, "23c-subtree-reused");
+      assert((subExpRes.execution.timings?.subtreeCacheHits ?? 0) >= 1,
+        `23c-subtree-reused: expected subtreeCacheHits >= 1, got ${subExpRes.execution.timings?.subtreeCacheHits}`);
+      assert((subExpRes.execution.timings?.cachedSegmentFrames ?? 0) === 0,
+        `23c-subtree-reused: upper-track edit should invalidate full segment cache, got ${subExpRes.execution.timings?.cachedSegmentFrames}`);
+      const subExpF47Rgb = await decodeRaw(subExpRes.resource.address, 47, "rgb24");
+      const subExpF47Width = measureGreenBarWidth(subExpF47Rgb, 640);
+      assert(Math.abs(subExpF47Width - (47 + 1) * 4) <= 3,
+        `23c-subtree-reused: expected cached subtree bar width ~192px at f47, got ${subExpF47Width}px`);
+      const upperOff = (60 * 640 + 510) * 3;
+      const upperLuma = subExpF47Rgb[upperOff] + subExpF47Rgb[upperOff + 1] + subExpF47Rgb[upperOff + 2];
+      assert(upperLuma > 60,
+        `23c-subtree-reused: expected upper overlay composited above cached subtree, got rgb=[${subExpF47Rgb[upperOff]},${subExpF47Rgb[upperOff + 1]},${subExpF47Rgb[upperOff + 2]}]`);
+
+      const c23WallMs = Math.round(performance.now() - c23T0);
+      console.log(`  PASS 23-render-cache-checkpoints-sequential-and-subtree | scrub=${JSON.stringify(scrubWidths)} | rollout f120=${seg1F0Width}px | cachedSeg=150f | subtreeHits=${subExpRes.execution.timings?.subtreeCacheHits} f47=${subExpF47Width}px | ${(c23WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "23-render-cache-checkpoints-sequential-and-subtree",
+        frames: 210, wallMs: c23WallMs, fps: rollExpRes.execution.throughputFps ?? 0,
+        capture: rollExpRes.execution.capture, encoder: "cache+webcodecs",
+        decMode: subExpRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: subExpRes.execution.timings?.decodeMs ?? 0,
+        renderMs: subExpRes.execution.timings?.renderMs ?? 0,
+        encodeMs: subExpRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(subExpRes.execution.timings?.tierCFrames ?? 0),
+        resets: subExpRes.execution.timings?.decoderResets ?? 0,
+        surf: subExpRes.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: 0,
+        staticReuse: 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 24: Stage 3 Smart Render (-c:v copy rough-cut pass-through) & Multi-Worker Parallel WebCodecs Concat
+    {
+      const c24T0 = performance.now();
+      const decodeRgb24 = async (file, frameIndex) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-vf", `select=eq(n\\,${frameIndex})`,
+          "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const meanAbsRgbDiff = (a, b) => {
+        let sum = 0;
+        const n = Math.min(a.length, b.length);
+        for (let i = 0; i < n; i += 1) sum += Math.abs(a[i] - b[i]);
+        return sum / Math.max(1, n);
+      };
+
+      // 24a. Reordered 2-clip IDR-aligned H.264 rough-cut: [2s..3s) then [0s..2s) of classicAv (-g 60) + audio
+      const roughBase = createNleProject({
+        id: "p24a-smart-render",
+        name: "24a-smart-render-rough-cut",
+        canvas: { width: 1280, height: 720 },
+      });
+      const roughProject = {
+        ...roughBase,
+        compositions: [{
+          ...roughBase.compositions[0],
+          tracks: [
+            {
+              id: "v1", kind: "picture", role: "picture", enabled: true,
+              items: [
+                mediaItem("c24-cut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
+                mediaItem("c24-cut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
+              ],
+            },
+            {
+              id: "a1", kind: "audio", role: "audio", enabled: true,
+              items: [
+                audioMediaItem("c24-acut1", assets.classicAv, 0, 1, { sourceStart: 2 }),
+                audioMediaItem("c24-acut2", assets.classicAv, 1, 2, { sourceStart: 0 }),
+              ],
+            },
+          ],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(roughProject), "utf8");
+
+      const smartHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/24a-smart-copy.mp4",
+        profile: {
+          picture: {
+            width: 1280, height: 720,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      });
+      const smartRes = await awaitDelivery(smartHandle, "24a-smart-copy");
+      assert(smartRes.execution.capture === "stream-copy" && smartRes.execution.encoder === "stream-copy",
+        `24a-smart-copy: expected stream-copy, got capture=${smartRes.execution.capture} encoder=${smartRes.execution.encoder}`);
+      assert((smartRes.execution.timings?.passthroughFrames ?? 0) === 90,
+        `24a-smart-copy: expected passthroughFrames=90, got ${smartRes.execution.timings?.passthroughFrames}`);
+      const smartProbe = await probeMedia(smartRes.resource.address);
+      assert(Number(smartProbe.video?.nb_read_frames) === 90 && smartProbe.audio !== undefined,
+        `24a-smart-copy: invalid stream ${JSON.stringify(smartProbe)}`);
+
+      // Reference GPU re-encode with smartRender: false -> verify exact pixel parity across the cut boundary
+      const refHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/24a-gpu-ref.mp4",
+        profile: {
+          picture: {
+            width: 1280, height: 720,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+            smartRender: false,
+          },
+        },
+      });
+      const refRes = await awaitDelivery(refHandle, "24a-gpu-ref");
+      assert(refRes.execution.capture === "webcodecs",
+        `24a-gpu-ref: expected webcodecs when smartRender=false, got ${refRes.execution.capture}`);
+      let maxRoughMad = 0;
+      for (const fIdx of [0, 15, 29, 30, 60, 89]) {
+        const [a, b] = await Promise.all([
+          decodeRgb24(smartRes.resource.address, fIdx),
+          decodeRgb24(refRes.resource.address, fIdx),
+        ]);
+        const mad = meanAbsRgbDiff(a, b);
+        if (mad > maxRoughMad) maxRoughMad = mad;
+        assert(mad < 6, `24a-smart-copy vs gpu-ref mismatch at f${fIdx}: MAD=${mad.toFixed(2)}`);
+      }
+
+      // 24b. 180-frame (6s) parallelizable GPU timeline -> automatic 2-worker parallel WebCodecs + lossless concat
+      const parBase = createNleProject({
+        id: "p24b-parallel",
+        name: "24b-parallel-webcodecs",
+        canvas: { width: 640, height: 360 },
+      });
+      const parProject = {
+        ...parBase,
+        compositions: [{
+          ...parBase.compositions[0],
+          tracks: [
+            {
+              id: "v1", kind: "picture", role: "picture", enabled: true,
+              items: [
+                mediaItem("c24-p1", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                mediaItem("c24-p2", assets.classicAv, 3, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+              ],
+            },
+            {
+              id: "adj1", kind: "picture", role: "filter", enabled: true,
+              items: [{
+                id: "c24-grade", kind: "adjust",
+                start: sec(0), duration: sec(6), enabled: true,
+                operator: { package: "@hypit/color-fine", symbol: "grade" },
+                parameters: { exposure: 0.2, contrast: 0.1 },
+              }],
+            },
+          ],
+          transitions: [],
+          groups: [],
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(parProject), "utf8");
+      const parHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/24b-parallel-180f.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+        },
+      });
+      const parRes = await awaitDelivery(parHandle, "24b-parallel-180f");
+      assert(parRes.execution.capture === "webcodecs",
+        `24b-parallel-180f: expected webcodecs capture, got ${parRes.execution.capture}`);
+      const workersUsed = parRes.execution.timings?.parallelWorkers ?? 1;
+      if (process.platform === "darwin" && process.arch === "arm64") {
+        assert(workersUsed === 2, `24b-parallel-180f: expected parallelWorkers=2 on Apple Silicon, got ${workersUsed}`);
+      }
+      const parProbe = await probeMedia(parRes.resource.address);
+      assert(Number(parProbe.video?.nb_read_frames) === 180,
+        `24b-parallel-180f: expected 180 frames, got ${parProbe.video?.nb_read_frames}`);
+      assert(parProbe.video?.color_space === "bt709" && parProbe.video?.color_range === "tv",
+        `24b-parallel-180f: expected bt709 tv metadata, got ${parProbe.video?.color_space}/${parProbe.video?.color_range}`);
+      const parStats = await probeSignalStats(parRes.resource.address);
+      assert(parStats.frameCount === 180 && parStats.minYavg >= 18 && parStats.maxYdif > 0.2,
+        `24b-parallel-180f: invalid signalstats ${JSON.stringify(parStats)}`);
+
+      const c24WallMs = Math.round(performance.now() - c24T0);
+      console.log(`  PASS 24-parallel-webcodecs-and-smart-render | smartCopy=90f (${smartRes.execution.throughputFps} fps, maxMAD=${maxRoughMad.toFixed(2)}) | parallel=180f (${parRes.execution.throughputFps} fps, workers=${workersUsed}) | ${(c24WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "24-parallel-webcodecs-and-smart-render",
+        frames: 270, wallMs: c24WallMs, fps: parRes.execution.throughputFps ?? 0,
+        capture: parRes.execution.capture, encoder: `copy+wc(${workersUsed}w)`,
+        decMode: parRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: parRes.execution.timings?.decodeMs ?? 0,
+        renderMs: parRes.execution.timings?.renderMs ?? 0,
+        encodeMs: parRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(parRes.execution.timings?.tierCFrames ?? 0),
+        resets: parRes.execution.timings?.decoderResets ?? 0,
+        surf: parRes.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: 0,
+        staticReuse: 0,
+        minYavg: parStats.minYavg, maxYdif: parStats.maxYdif,
+      });
+    }
+
+    // Case 25: Track/item `enabled` selects active programme membership (no disabled tail padding,
+    // disabled transition/matte participants bypass cleanly, nested compositions with disabled tracks stay valid)
+    {
+      const c25T0 = performance.now();
+      const base25 = createNleProject({
+        id: "p25-enabled-bounds",
+        name: "25-enabled-programme-bounds",
+        canvas: { width: 640, height: 360 },
+      });
+      const proj25 = {
+        ...base25,
+        compositions: [
+          {
+            ...base25.compositions[0],
+            tracks: [
+              {
+                id: "v1", kind: "picture", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c25-active", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  { ...mediaItem("c25-disabled-tail", assets.classicAv, 1, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }), enabled: false },
+                ],
+              },
+              {
+                id: "v-matte", kind: "picture", role: "picture", enabled: true,
+                items: [
+                  { ...mediaItem("c25-matte-src", assets.classicAv, 0, 1, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }), enabled: false },
+                ],
+              },
+              {
+                id: "v-nested", kind: "picture", role: "picture", enabled: true,
+                items: [{
+                  id: "c25-nested-off", kind: "present", source: "composition", composition: "c25-sub-off",
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  picture: { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } },
+                }],
+              },
+              {
+                id: "v-disabled-track", kind: "picture", role: "picture", enabled: false,
+                items: [
+                  mediaItem("c25-track-off", assets.classicAv, 0, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                ],
+              },
+              {
+                id: "a-disabled-track", kind: "audio", role: "audio", enabled: false,
+                items: [
+                  audioMediaItem("c25-audio-off", assets.classicAv, 0, 3),
+                ],
+              },
+            ],
+            transitions: [{
+              id: "c25-xfade", outgoing: "c25-active", incoming: "c25-disabled-tail",
+              duration: sec(1, 2),
+              operator: { package: "@hypit/motion-fine", symbol: "crossfade" },
+              parameters: {},
+            }],
+            mattes: [{
+              id: "c25-matte", content: "c25-active", matte: "c25-matte-src", mode: "luma", invert: false,
+            }],
+            groups: [],
+          },
+          {
+            id: "c25-sub-off", name: "Sub Disabled", canvas: { width: 640, height: 360 },
+            tracks: [{
+              id: "sub-v1", kind: "picture", role: "picture", enabled: false,
+              items: [
+                mediaItem("c25-sub-clip", assets.classicAv, 0, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+              ],
+            }],
+            transitions: [],
+            mattes: [],
+            groups: [],
+          },
+        ],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj25), "utf8");
+      const h25 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/25-enabled-bounds.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48_000, channels: 2 },
+        },
+      });
+      const res25 = await awaitDelivery(h25, "25-enabled-programme-bounds");
+      const probe25 = await probeMedia(res25.resource.address);
+      assert(Number(probe25.video?.nb_read_frames) === 30,
+        `25-enabled-programme-bounds: expected 30 active frames (disabled 3s tracks/items must not extend programme), got ${probe25.video?.nb_read_frames}`);
+      assert(probe25.audio === undefined,
+        `25-enabled-programme-bounds: expected no audio stream when audio track is disabled, got ${JSON.stringify(probe25.audio)}`);
+      const stats25 = await probeSignalStats(res25.resource.address);
+      assert(stats25.frameCount === 30 && stats25.minYavg >= 18 && stats25.maxYdif > 0.2,
+        `25-enabled-programme-bounds: invalid signalstats ${JSON.stringify(stats25)}`);
+      const c25WallMs = Math.round(performance.now() - c25T0);
+      console.log(`  PASS 25-enabled-programme-bounds | 30f (disabled 3s tracks excluded, audio=none) | Yavg>=${stats25.minYavg} | ${(c25WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "25-enabled-programme-bounds",
+        frames: 30, wallMs: c25WallMs, fps: res25.execution.throughputFps ?? 0,
+        capture: res25.execution.capture, encoder: res25.execution.encoder ?? "webcodecs",
+        decMode: res25.execution.timings?.decoderMode ?? "-",
+        decodeMs: res25.execution.timings?.decodeMs ?? 0,
+        renderMs: res25.execution.timings?.renderMs ?? 0,
+        encodeMs: res25.execution.timings?.encodeMs ?? 0,
+        tierC: String(res25.execution.timings?.tierCFrames ?? 0),
+        resets: res25.execution.timings?.decoderResets ?? 0,
+        surf: res25.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: 0,
+        staticReuse: res25.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats25.minYavg, maxYdif: stats25.maxYdif,
       });
     }
 

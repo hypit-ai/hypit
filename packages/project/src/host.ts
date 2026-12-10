@@ -16,6 +16,7 @@ export type ProjectHostContext = {
   readonly resources: ProjectResourceGateway;
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
+  readonly notifyFeedbackChanged?: () => void;
 };
 
 export type ProjectExecutionDiscovery = (known: ReadonlySet<string>, signal: AbortSignal) => Promise<{
@@ -41,7 +42,8 @@ export type ProjectHostEvent =
   | { readonly kind: "media.library"; readonly revision: string; readonly invalidated: readonly ["media-library"] }
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
   | { readonly kind: "manifest.changed"; readonly manifest: ProjectManifest; readonly invalidated: readonly ["manifest"] }
-  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] };
+  | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
+  | { readonly kind: "feedback.changed"; readonly invalidated: readonly ["feedback"] };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 
@@ -198,6 +200,11 @@ export class ProjectHost {
     return this.#executionClients.get(environment);
   }
 
+  notifyFeedbackChanged(): void {
+    if (this.#closePromise !== undefined) return;
+    this.#emit({ kind: "feedback.changed", invalidated: ["feedback"] });
+  }
+
   #emit(event: ProjectHostEvent): void {
     for (const listener of this.#listeners) {
       try { listener(structuredClone(event)); } catch { /* Observers cannot veto a Project change. */ }
@@ -216,6 +223,7 @@ export class ProjectHost {
       this.components?.close();
       this.resources.close();
       await this.assets.views?.close().catch((error) => failures.push(error));
+      await this.assets.renditions?.close().catch((error) => failures.push(error));
       await this.assets.proxies?.close().catch((error) => failures.push(error));
       this.assets.close();
       await this.#refreshingExecution?.catch(() => undefined);

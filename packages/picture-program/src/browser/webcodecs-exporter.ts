@@ -1,3 +1,5 @@
+import type { PictureOutputColorimetry } from "../types.js";
+
 export type WebCodecsExportRequest = {
   readonly startFrame: number;
   readonly endFrameExclusive: number;
@@ -29,6 +31,7 @@ export type WebCodecsExportResult = {
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
   readonly timings: WebCodecsExportTimings;
+  readonly colorimetry?: PictureOutputColorimetry;
   readonly encoderFallback?: string;
 };
 
@@ -43,9 +46,10 @@ export type WebCodecsExportDeps = {
   readonly renderFrameToCanvas: (
     frame: number,
     signal: AbortSignal,
+    nextPrefetchFrame?: number,
   ) => Promise<WebCodecsFrameRenderResult>;
+  readonly clearPrefetch?: () => void;
   readonly getStaticSignature: (frame: number) => string | null;
-  readonly hasDynamicVisualAt: (frame: number) => boolean;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {
     readonly decoderResets: number;
@@ -151,6 +155,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     let failure: unknown = null;
     let encodedCount = 0;
     let lastChunkTimestamp: number | null = null;
+    let observedColorimetry: PictureOutputColorimetry | undefined;
     let bytesWritten = 0;
     let inFlightUploadBytes = 0;
     let uploadChain: Promise<void> = Promise.resolve();
@@ -202,8 +207,24 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     };
 
     const encoder = new VideoEncoder({
-      output(chunk) {
+      output(chunk, metadata) {
         if (failure !== null) return;
+        if (observedColorimetry === undefined) {
+          const cs = metadata?.decoderConfig?.colorSpace;
+          if (cs !== undefined && cs !== null) {
+            const rawMatrix = cs.matrix;
+            const matrix: "bt709" | "bt601" =
+              rawMatrix === "smpte170m" || rawMatrix === "bt470bg" ? "bt601" : "bt709";
+            const range: "limited" | "full" = cs.fullRange === true ? "full" : "limited";
+            observedColorimetry = {
+              primaries: "bt709",
+              transfer: "bt709",
+              matrix,
+              range,
+              bitDepth: 8,
+            };
+          }
+        }
         // Guard against true B-frame reordering (non-monotonic timestamps), while tolerating
         // Windows MediaFoundation 100ns timestamp rounding (~few microseconds).
         if (lastChunkTimestamp !== null && chunk.timestamp <= lastChunkTimestamp) {
@@ -289,18 +310,22 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
         const frame = input.startFrame + ordinal;
         const staticKey = deps.getStaticSignature(frame);
-        const dynamic = deps.hasDynamicVisualAt(frame);
         let canvas: HTMLCanvasElement;
-        if (staticKey !== null && !dynamic && staticKey === lastStaticKey && lastCanvas !== null) {
+        if (staticKey !== null && staticKey === lastStaticKey && lastCanvas !== null) {
           canvas = lastCanvas;
           staticReuseFrames += 1;
         } else {
-          const rendered = await deps.renderFrameToCanvas(frame, signal);
+          const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
+          const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
+          const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+            ? nextFrame
+            : undefined;
+          const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
           canvas = rendered.canvas;
           totalDecodeMs += rendered.decodeMs;
           totalRenderMs += rendered.renderMs;
           if (rendered.tierCUsed) tierCFrames += 1;
-          lastStaticKey = !dynamic ? staticKey : null;
+          lastStaticKey = staticKey;
           lastCanvas = canvas;
         }
         if (failure !== null) throw failure;
@@ -338,6 +363,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         codec: selected.config.codec,
         hardwareEncoder: selected.hardware,
         bytesWritten,
+        ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
         timings: {
           decodeMs: Number((totalDecodeMs / totalFrames).toFixed(2)),
           renderMs: Number((totalRenderMs / totalFrames).toFixed(2)),
@@ -355,6 +381,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         },
       };
     } finally {
+      deps.clearPrefetch?.();
       signal.removeEventListener("abort", abortListener);
       encoder.removeEventListener("dequeue", notify);
       try {

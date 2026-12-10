@@ -30,8 +30,7 @@ import type {
 import {
   connectStudioEvents,
   editMediaLibrary,
-  ejectComponentToProject,
-  ensureGlobalLibraryAsset,
+  ensureGlobalLibraryPackage,
   prepareGlobalLibraryCard,
   importMedia,
   editMediaAsset,
@@ -51,9 +50,8 @@ import {
   saveSession,
   setPreviewTier as reportPreviewTier,
   studioProjectId,
-  resolveLibraryText,
-  type StudioGlobalLibraryAsset,
-  type StudioGlobalLibraryCard,
+  type StudioGlobalLibraryAssetCard,
+  type StudioGlobalLibraryPackageCard,
   type StudioGlobalLibraryProjection,
 } from "./api.js";
 import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
@@ -75,8 +73,21 @@ import { usePreviewQuality } from "./preview-quality.js";
 import { NleDraftClient } from "./draft-client.js";
 import { InspectorDraftContext } from "./draft-context.js";
 type CanvasInputPlacement = { readonly items: readonly string[]; readonly layout: import("@hypit/nle").NlePictureLayout };
+import type { FeedbackComment, FeedbackMark } from "@hypit/project/comments";
 import { studioFramePosition, studioFrameTime, studioPositionTime, studioGridPosition } from "@hypit/nle/session/shared";
 import { ReviewPanel, useReviewComments } from "./ReviewPanel.js";
+import { ReviewOverlay } from "./ReviewOverlay.js";
+import {
+  DEFAULT_REVIEW_MARK_COLOR,
+  indexReviewComments,
+  initialReviewState,
+  resolveMarkColor,
+  withOptionalMarkColor,
+  type IndexedReviewComment,
+  type ReviewAnnotationTool,
+  type ReviewFilter,
+  type ReviewInteractionState,
+} from "./review-model.js";
 
 import { PreviewMonitor } from "./PreviewMonitor.js";
 import { PictureAlignment } from "./PictureAlignment.js";
@@ -176,16 +187,11 @@ export type StudioProps = {
   readonly active?: boolean;
 };
 
-function LiveReviewPanel({ playheadClock, review, anchorFor, capture, jump, hasProgramme }: {
+function LiveReviewPanel({ playheadClock, ...rest }: Omit<Parameters<typeof ReviewPanel>[0], "currentFrame"> & {
   readonly playheadClock: PlayheadClock;
-  readonly review: ReturnType<typeof useReviewComments>;
-  readonly anchorFor: (frame: number) => Parameters<typeof ReviewPanel>[0]["at"];
-  readonly capture: () => Parameters<typeof ReviewPanel>[0]["at"];
-  readonly jump: Parameters<typeof ReviewPanel>[0]["jump"];
-  readonly hasProgramme: boolean;
 }) {
   const liveFrame = usePlayheadFrame(playheadClock);
-  return <ReviewPanel review={review} at={anchorFor(liveFrame)} capture={capture} jump={jump} hasProgramme={hasProgramme}/>;
+  return <ReviewPanel {...rest} currentFrame={Math.round(liveFrame)}/>;
 }
 
 export function Studio({ mode = "timeline", onModeChange, active = true }: StudioProps = {}) {
@@ -365,7 +371,24 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     if (next !== undefined) setGlobalLibrary(next);
   }, []);
   const reviewing = mode === "comments";
-  const review = useReviewComments(reviewing ? session?.timeline.scene.composition : undefined);
+  const activeReviewComposition = session?.timeline.scene.composition;
+  const review = useReviewComments(reviewing ? activeReviewComposition : undefined);
+  const reviewRefreshRef = useRef(review.refresh);
+  reviewRefreshRef.current = review.refresh;
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const [reviewState, setReviewState] = useState<ReviewInteractionState>(initialReviewState);
+  const [reviewColor, setReviewColor] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem("hypit:nle:review-color");
+      if (saved !== null && /^#[0-9a-f]{6}$/i.test(saved)) return saved.toLowerCase();
+    } catch { /* Preference can remain session-local. */ }
+    return DEFAULT_REVIEW_MARK_COLOR;
+  });
+  const reviewComposerRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    setReviewFilter("all");
+    setReviewState(initialReviewState);
+  }, [activeReviewComposition, reviewing]);
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
@@ -410,6 +433,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const picture = session?.preview.state === "available" ? session.preview.programme : undefined;
   const composition = session?.canvas.composition;
   const playbackEnd = session?.timeline.scene.programmeEndFrame ?? 0;
+  const editEnd = Math.max(playbackEnd, session?.timeline.scene.editEndFrame ?? 0);
+  const inActiveProgramme = playbackEnd > 0 && (frame < playbackEnd || (frame === playbackEnd && editEnd === playbackEnd));
   const previewFrame = Math.min(Math.floor(frame), Math.max(0, playbackEnd - 1));
   const editRate = session?.timeline.scene.editRate;
   const canPreview = source === undefined && session !== undefined;
@@ -544,7 +569,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       const previousRate = previous.editRate.numerator / previous.editRate.denominator;
       const nextRate = timeline.editRate.numerator / timeline.editRate.denominator;
       const position = previousRate === nextRate ? frameRef.current : frameRef.current * nextRate / previousRate;
-      const clamped = Math.min(timeline.programmeEndFrame, position);
+      const editMaximum = Math.max(timeline.programmeEndFrame, timeline.editEndFrame);
+      const clamped = Math.min(editMaximum, position);
       if (clamped !== frameRef.current) setFrame(clamped, clamped === position ? playheadTime.current : studioPositionTime(clamped, timeline.editRate));
     }
     sessionRef.current = next;
@@ -710,6 +736,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       ready: () => { setFailure(undefined); open = true; schedule(); },
       change: event => {
         if (event.scope === "action") return;
+        if (event.scope === "feedback") {
+          void reviewRefreshRef.current();
+          return;
+        }
         if (event.scope === "segment-cache") {
           setRenderSegments(event.segments);
           return;
@@ -851,9 +881,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     return () => window.removeEventListener("keydown", key);
   }, []);
 
-  const activeItems = useMemo(() => new Set(session?.timeline.scene.tracks.flatMap(track => track.items)
-    .filter(item => previewFrame >= item.startFrame && previewFrame < item.startFrame + item.durationFrames && item.enabled)
-    .map(item => item.id) ?? []), [previewFrame, session]);
+  const activeItems = useMemo(() => {
+    if (!inActiveProgramme) return new Set<string>();
+    return new Set(session?.timeline.scene.tracks.flatMap(track => track.enabled ? track.items : [])
+      .filter(item => previewFrame >= item.startFrame && previewFrame < item.startFrame + item.durationFrames && item.enabled)
+      .map(item => item.id) ?? []);
+  }, [inActiveProgramme, previewFrame, session]);
 
   if (session === undefined) return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
   const scene = session.timeline.scene;
@@ -972,8 +1005,18 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string) => {
     const targets = targetItem !== undefined ? [targetItem] : processTargets("picture", selection).map(item => item.id);
     void perform(async () => {
-      const current = sessionRef.current;
+      let current = sessionRef.current;
       if (current === undefined) return;
+      const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
+      if (!hasColorFine) {
+        const projectId = studioProjectId();
+        if (projectId !== undefined) {
+          await ensureGlobalLibraryPackage({ projectId, package: "@hypit/color-fine" });
+          await refreshGlobalLibrary();
+          current = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
+          storeSession(current);
+        }
+      }
       const rev = current.status.projectRevision;
       let targetId: string | undefined;
       let nextRevision = rev;
@@ -1020,7 +1063,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     });
   };
 
-  const prepareAndActivateGlobalCard = (card: StudioGlobalLibraryCard, drop?: MediaDrop) => {
+  const prepareAndActivateGlobalCard = (card: StudioGlobalLibraryPackageCard, drop?: MediaDrop) => {
     const key = card.id;
     const projectId = studioProjectId();
     setEnsuringKey(key);
@@ -1029,10 +1072,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         const prepared = await prepareGlobalLibraryCard({
           cardId: card.id,
           ...(projectId === undefined ? {} : { projectId }),
+          locale,
         });
         await refreshGlobalLibrary();
         const current = sessionRef.current;
-        if (current === undefined) return;
+        if (current === undefined || prepared.kind === "asset") return;
         const invalidated: NleStudioInvalidation[] = prepared.adoptedAssets.length > 0
           ? ["catalog", "media", "media-library"]
           : ["catalog"];
@@ -1048,44 +1092,32 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     });
   };
 
-  const ensureAndPlaceGlobalAsset = (asset: StudioGlobalLibraryAsset) => {
-    const key = `asset:${asset.id}`;
+  const ensureAndPlaceGlobalAsset = (card: StudioGlobalLibraryAssetCard) => {
+    const key = card.id;
     const projectId = studioProjectId();
     setEnsuringKey(key);
     void perform(async () => {
       try {
-        const ensured = await ensureGlobalLibraryAsset({
+        const prepared = await prepareGlobalLibraryCard({
+          cardId: card.id,
           ...(projectId === undefined ? {} : { projectId }),
-          assetId: asset.id,
+          locale,
         });
         await refreshGlobalLibrary();
         const current = sessionRef.current;
-        if (current === undefined) return;
+        if (current === undefined || prepared.kind !== "asset") return;
         const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["media", "media-library"] });
         storeSession(refreshed);
-        if (ensured.adoptedPath !== undefined && asset.kind === "audio") {
+        if (prepared.adoptedPath !== undefined && card.assetKind === "audio") {
           const at: MediaPlacementAt = {
             composition: refreshed.timeline.scene.composition,
             expectedProjectRevision: refreshed.status.projectRevision,
             at: editTime(Math.max(0, frameRef.current)),
           };
-          await acceptMediaPlacement(await placeMediaOnNewTracks([ensured.adoptedPath], at));
+          await acceptMediaPlacement(await placeMediaOnNewTracks([prepared.adoptedPath], at));
         }
       } finally {
         setEnsuringKey(prev => prev === key ? undefined : prev);
-      }
-    });
-  };
-
-  const ejectOfficialPackage = (packageName: string) => {
-    const projectId = studioProjectId();
-    if (projectId === undefined) return;
-    void perform(async () => {
-      await ejectComponentToProject({ projectId, package: packageName });
-      const current = sessionRef.current;
-      if (current !== undefined) {
-        const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
-        storeSession(refreshed);
       }
     });
   };
@@ -1345,7 +1377,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     assets !== undefined && Object.values(assets).some(ref => !ref.startsWith("assets/"));
   const activateCatalogEntry = (entry: StudioCatalogActivation, drop?: MediaDrop) => {
     if (entry.cardId !== undefined && cardNeedsAssetPreparation(entry.assetsOverride)) {
-      const matchedCard = (globalLibrary?.cards ?? []).find(card => card.id === entry.cardId);
+      const matchedCard = (globalLibrary?.cards ?? []).find(
+        (card): card is StudioGlobalLibraryPackageCard => card.kind !== "asset" && card.id === entry.cardId,
+      );
       if (matchedCard !== undefined) {
         prepareAndActivateGlobalCard(matchedCard, drop);
         return;
@@ -1355,14 +1389,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const previewAsset = (entry: NleStudioMediaEntry) => { stopPlayback(); setSourceId(entry.id); };
   const revealProgrammeFrame = (value: number) => {
-    const target = Math.max(0, Math.min(playbackEnd, value));
+    const target = Math.max(0, Math.min(editEnd, value));
     setFrame(target); setTimelineReveal({ frame: target });
   };
   const seekProgramme = (value: number, reveal = true) => {
     setPlaying(false);
     showProgramme();
     if (reveal) revealProgrammeFrame(value);
-    else setFrame(Math.max(0, Math.min(playbackEnd, value)));
+    else setFrame(Math.max(0, Math.min(editEnd, value)));
   };
   const changeReviewMode = (next: boolean) => {
     if (next === reviewing) return;
@@ -1371,15 +1405,356 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const reviewFrame = (at: Parameters<typeof studioFramePosition>[0]) => Math.max(0,
     Math.min(Math.max(0, playbackEnd - 1), Math.round(studioFramePosition(at, scene.editRate))));
-  const reviewFrames = [...new Set(review.comments.map(comment => reviewFrame(comment.at)))].sort((a, b) => a - b);
-  const reviewPrevious = reviewFrames.findLast(value => value < frame);
-  const reviewNext = reviewFrames.find(value => value > frame);
   const commentAnchor = (at: number) => studioFrameTime(Math.max(0,
     Math.min(Math.round(at), Math.max(0, playbackEnd - 1))), scene.editRate);
+
+  const indexedReviewComments = indexReviewComments(review.comments, reviewFrame);
+  const visibleReviewComments = indexedReviewComments.filter(
+    ({ comment }) => reviewFilter === "all" || comment.resolved === (reviewFilter === "done"),
+  );
+
+  const activeReviewTool: ReviewAnnotationTool = reviewState.kind === "review" ? "select" : reviewState.tool;
+  const activeReviewColor = reviewState.kind !== "review"
+    && reviewState.selectedMark !== undefined
+    && reviewState.marks[reviewState.selectedMark] !== undefined
+    ? resolveMarkColor(reviewState.marks[reviewState.selectedMark]!)
+    : reviewColor;
+  const activeReviewSelectedId = reviewState.kind === "review"
+    ? reviewState.selectedId
+    : reviewState.kind === "edit"
+      ? reviewState.target.id
+      : undefined;
+  const activeReviewHoveredId = reviewState.kind === "review" ? reviewState.hoveredId : undefined;
+  const activeReviewMarksCount = reviewState.kind === "review" ? 0 : reviewState.marks.length;
+  const activeReviewDraftAnchorFrame = reviewState.kind === "compose"
+    ? reviewState.anchorFrame
+    : reviewState.kind === "edit"
+      ? reviewState.targetFrame
+      : undefined;
+
+  const roundedPlayheadFrame = Math.round(frame);
+  const selectedVisibleIndex = activeReviewSelectedId === undefined
+    ? -1
+    : visibleReviewComments.findIndex(entry => entry.comment.id === activeReviewSelectedId);
+  const effectiveReviewIndex = selectedVisibleIndex >= 0
+    && visibleReviewComments[selectedVisibleIndex]!.frame === roundedPlayheadFrame
+    ? selectedVisibleIndex
+    : visibleReviewComments.findIndex(entry => entry.frame === roundedPlayheadFrame);
+
+  const previousReviewEntry = (() => {
+    if (visibleReviewComments.length === 0) return undefined;
+    if (effectiveReviewIndex >= 0) {
+      return effectiveReviewIndex > 0 ? visibleReviewComments[effectiveReviewIndex - 1] : undefined;
+    }
+    return visibleReviewComments.findLast(entry => entry.frame < roundedPlayheadFrame);
+  })();
+  const nextReviewEntry = (() => {
+    if (visibleReviewComments.length === 0) return undefined;
+    if (effectiveReviewIndex >= 0) {
+      return effectiveReviewIndex < visibleReviewComments.length - 1
+        ? visibleReviewComments[effectiveReviewIndex + 1]
+        : undefined;
+    }
+    return visibleReviewComments.find(entry => entry.frame > roundedPlayheadFrame);
+  })();
+
+  const seekReviewPlayhead = (targetFrame: number) => {
+    seekProgramme(targetFrame);
+    const roundedTarget = Math.round(Math.max(0, Math.min(playbackEnd, targetFrame)));
+    setReviewState(current => {
+      if (current.kind !== "review" || current.selectedId === undefined) return current;
+      const selected = indexedReviewComments.find(entry => entry.comment.id === current.selectedId);
+      if (selected !== undefined && selected.frame === roundedTarget) return current;
+      return { ...current, selectedId: undefined };
+    });
+  };
+
+  const handleSelectReviewComment = (entry: IndexedReviewComment) => {
+    seekProgramme(entry.frame);
+    setReviewState(current => {
+      if (current.kind === "edit") return current;
+      if (current.kind === "compose" && (current.text.length > 0 || current.marks.length > 0)) {
+        // Keep active draft safe while letting user inspect the clicked frame.
+        return current;
+      }
+      return { kind: "review", selectedId: entry.comment.id, hoveredId: undefined };
+    });
+  };
+
+  const handleHoverReviewComment = (id: string | undefined) => {
+    setReviewState(current => (current.kind === "review" && current.hoveredId !== id
+      ? { ...current, hoveredId: id }
+      : current));
+  };
+
+  const handleSelectReviewColor = (nextColor: string) => {
+    const normalized = nextColor.trim().toLowerCase();
+    setReviewColor(normalized);
+    try { localStorage.setItem("hypit:nle:review-color", normalized); } catch { /* Preference can remain session-local. */ }
+    setReviewState(current => {
+      if (current.kind === "review" || current.selectedMark === undefined) return current;
+      const targetMark = current.marks[current.selectedMark];
+      if (targetMark === undefined) return current;
+      const updated = withOptionalMarkColor(targetMark, normalized);
+      return {
+        ...current,
+        marks: current.marks.map((entry, i) => (i === current.selectedMark ? updated : entry)),
+      };
+    });
+  };
+
+  const handleSelectReviewTool = (next: ReviewAnnotationTool) => {
+    if (next !== "select") {
+      setPlaying(false);
+      if (reviewState.kind === "edit") seekProgramme(reviewState.targetFrame);
+    }
+    setReviewState(current => {
+      if (current.kind === "edit") {
+        return { ...current, tool: next };
+      }
+      if (current.kind === "compose") {
+        if (next === "select" && current.text.length === 0 && current.marks.length === 0) {
+          return initialReviewState;
+        }
+        return { ...current, tool: next };
+      }
+      if (next === "select") return current;
+      const anchor = commentAnchor(frameRef.current);
+      return {
+        kind: "compose",
+        anchor,
+        anchorFrame: reviewFrame(anchor),
+        tool: next,
+        marks: [],
+        selectedMark: undefined,
+        hoveredMark: undefined,
+        text: "",
+      };
+    });
+  };
+
+  const handleChangeDraftText = (text: string) => {
+    if (reviewState.kind === "review" && text.length > 0) stopPlayback();
+    setReviewState(current => {
+      if (current.kind === "edit") return current;
+      if (current.kind === "review") {
+        if (text.length === 0) return current;
+        const anchor = commentAnchor(frameRef.current);
+        return {
+          kind: "compose",
+          anchor,
+          anchorFrame: reviewFrame(anchor),
+          tool: "select",
+          marks: [],
+          selectedMark: undefined,
+          hoveredMark: undefined,
+          text,
+        };
+      }
+      if (text.length === 0 && current.marks.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, text };
+    });
+  };
+
+  const handleCreateReviewMark = (mark: FeedbackMark) => {
+    setPlaying(false);
+    setReviewState(current => {
+      if (current.kind === "edit") {
+        const marks = [...current.marks, mark];
+        return { ...current, marks, selectedMark: marks.length - 1 };
+      }
+      if (current.kind === "compose") {
+        // If no marks existed yet, follow the frame the user is actively drawing on.
+        const anchor = current.marks.length === 0 ? commentAnchor(frameRef.current) : current.anchor;
+        const anchorFrame = current.marks.length === 0 ? reviewFrame(anchor) : current.anchorFrame;
+        const marks = [...current.marks, mark];
+        return { ...current, anchor, anchorFrame, marks, selectedMark: marks.length - 1 };
+      }
+      const anchor = commentAnchor(frameRef.current);
+      return {
+        kind: "compose",
+        anchor,
+        anchorFrame: reviewFrame(anchor),
+        tool: "select",
+        marks: [mark],
+        selectedMark: 0,
+        hoveredMark: undefined,
+        text: "",
+      };
+    });
+  };
+
+  const handleUpdateReviewMark = (index: number, mark: FeedbackMark) => {
+    setReviewState(current => {
+      if (current.kind === "review") return current;
+      return { ...current, marks: current.marks.map((entry, i) => (i === index ? mark : entry)) };
+    });
+  };
+
+  const handleDeleteReviewMark = (index: number) => {
+    setReviewState(current => {
+      if (current.kind === "review") return current;
+      const marks = current.marks.filter((_, i) => i !== index);
+      const selectedMark = current.selectedMark === undefined
+        ? undefined
+        : current.selectedMark === index
+          ? undefined
+          : current.selectedMark > index
+            ? current.selectedMark - 1
+            : current.selectedMark;
+      const hoveredMark = current.hoveredMark === undefined
+        ? undefined
+        : current.hoveredMark === index
+          ? undefined
+          : current.hoveredMark > index
+            ? current.hoveredMark - 1
+            : current.hoveredMark;
+      if (current.kind === "compose" && marks.length === 0 && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks, selectedMark, hoveredMark };
+    });
+  };
+
+  const handleUndoReviewMark = () => {
+    setReviewState(current => {
+      if (current.kind === "review" || current.marks.length === 0) return current;
+      const marks = current.marks.slice(0, -1);
+      const selectedMark = current.selectedMark !== undefined && current.selectedMark >= marks.length
+        ? (marks.length > 0 ? marks.length - 1 : undefined)
+        : current.selectedMark;
+      if (current.kind === "compose" && marks.length === 0 && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks, selectedMark, hoveredMark: undefined };
+    });
+  };
+
+  const handleClearReviewMarks = () => {
+    setReviewState(current => {
+      if (current.kind === "review") return current;
+      if (current.kind === "compose" && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks: [], selectedMark: undefined, hoveredMark: undefined };
+    });
+  };
+
+  const handleSelectReviewMark = (index: number | undefined) => {
+    setReviewState(current => (current.kind === "review" ? current : { ...current, selectedMark: index }));
+  };
+
+  const handleHoverReviewMark = (index: number | undefined) => {
+    setReviewState(current => (current.kind === "review" || current.hoveredMark === index
+      ? current
+      : { ...current, hoveredMark: index }));
+  };
+
+  const handleJumpToReviewAnchor = () => {
+    if (reviewState.kind === "compose") seekProgramme(reviewState.anchorFrame);
+    else if (reviewState.kind === "edit") seekProgramme(reviewState.targetFrame);
+  };
+
+  const handleMoveReviewAnchorToCurrentFrame = () => {
+    setReviewState(current => {
+      if (current.kind !== "compose") return current;
+      const anchor = commentAnchor(frameRef.current);
+      const anchorFrame = reviewFrame(anchor);
+      const marks = anchorFrame === current.anchorFrame ? current.marks : [];
+      return { ...current, anchor, anchorFrame, marks, selectedMark: undefined, hoveredMark: undefined };
+    });
+  };
+
+  const handleSubmitCompose = () => {
+    if (reviewState.kind !== "compose" || !review.loaded || review.busy || playbackEnd <= 0) return;
+    if (reviewState.text.trim().length === 0 && reviewState.marks.length === 0) return;
+    const { anchor, text, marks } = reviewState;
+    void review.edit({
+      kind: "add",
+      at: anchor,
+      text,
+      ...(marks.length > 0 ? { marks } : {}),
+    }).then(ok => {
+      if (ok) setReviewState(initialReviewState);
+    });
+  };
+
+  const handleCancelCompose = () => {
+    setReviewState(initialReviewState);
+  };
+
+  const handleStartReviewEdit = (entry: IndexedReviewComment) => {
+    setPlaying(false);
+    seekProgramme(entry.frame);
+    setReviewState({
+      kind: "edit",
+      target: entry.comment,
+      targetFrame: entry.frame,
+      tool: "select",
+      marks: entry.comment.marks ?? [],
+      selectedMark: undefined,
+      hoveredMark: undefined,
+      text: entry.comment.text,
+    });
+  };
+
+  const handleSaveReviewEdit = () => {
+    if (reviewState.kind !== "edit" || review.busy) return;
+    if (reviewState.text.trim().length === 0 && reviewState.marks.length === 0) return;
+    const { target, text, marks } = reviewState;
+    void review.edit({
+      kind: "update",
+      before: target,
+      text,
+      resolved: target.resolved,
+      marks,
+    }).then(ok => {
+      if (ok) setReviewState({ kind: "review", selectedId: target.id, hoveredId: undefined });
+    });
+  };
+
+  const handleCancelReviewEdit = () => {
+    setReviewState(current => (current.kind === "edit"
+      ? { kind: "review", selectedId: current.target.id, hoveredId: undefined }
+      : initialReviewState));
+  };
+
+  const handleToggleReviewResolved = (comment: FeedbackComment) => {
+    void review.edit({
+      kind: "update",
+      before: comment,
+      text: comment.text,
+      resolved: !comment.resolved,
+    });
+  };
+
+  const handleDeleteReviewComment = (comment: FeedbackComment) => {
+    void review.edit({ kind: "remove", before: comment }).then(ok => {
+      if (!ok) return;
+      setReviewState(current => {
+        if (current.kind === "review" && current.selectedId === comment.id) {
+          return { ...current, selectedId: undefined };
+        }
+        if (current.kind === "edit" && current.target.id === comment.id) {
+          return initialReviewState;
+        }
+        return current;
+      });
+    });
+  };
+
+  const handleLocateInTimeline = (entry: IndexedReviewComment) => {
+    seekProgramme(entry.frame, true);
+    changeReviewMode(false);
+  };
   const selectTimeline = (ids: readonly string[]) => { showProgramme(); select(ids); };
   dropAsset.current = drop => {
-    const matchedCard = (globalLibrary?.cards ?? []).find(card =>
-      `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id);
+    const matchedCard = (globalLibrary?.cards ?? []).find(
+      (card): card is StudioGlobalLibraryPackageCard =>
+        card.kind !== "asset" && `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id,
+    );
     if (matchedCard !== undefined) {
       const base = session.catalog.entries.find(item => item.package === matchedCard.package && item.offering === matchedCard.offering);
       if (base === undefined || cardNeedsAssetPreparation(matchedCard.overrides?.assets)) {
@@ -1461,8 +1836,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         history.current[direction === "undo" ? "redo" : "undo"].push(entry);
         const position = direction === "undo" ? entry.before : entry.after;
         const current = sessionRef.current!.timeline.scene;
-        const target = Math.min(studioFramePosition(position.at, current.editRate), current.programmeEndFrame);
-        setFrame(target, target === current.programmeEndFrame ? studioFrameTime(target, current.editRate) : position.at);
+        const editMaximum = Math.max(current.programmeEndFrame, current.editEndFrame);
+        const target = Math.min(studioFramePosition(position.at, current.editRate), editMaximum);
+        setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
         select(editableSelection(current, position.selection));
         if (position.transition && current.transitions.some(value => value.id === position.transition)) selectTransition(position.transition);
       }
@@ -1486,7 +1862,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       || document.querySelector("[role=menu],[role=dialog],[role=listbox]")) return;
     if (event.key === "Escape") {
       if (event.repeat) return;
-      if (reviewing) { event.preventDefault(); changeReviewMode(false); return; }
+      if (reviewing) {
+        event.preventDefault();
+        if (activeReviewTool !== "select") { handleSelectReviewTool("select"); return; }
+        if (reviewState.kind !== "review" && reviewState.selectedMark !== undefined) {
+          handleSelectReviewMark(undefined);
+          return;
+        }
+        if (reviewState.kind === "edit") { handleCancelReviewEdit(); return; }
+        if (reviewState.kind === "compose") {
+          if (reviewState.text.length === 0 && reviewState.marks.length === 0) {
+            handleCancelCompose();
+          }
+          return;
+        }
+        if (reviewState.selectedId !== undefined) {
+          setReviewState(initialReviewState);
+          return;
+        }
+        changeReviewMode(false);
+        return;
+      }
       if (source !== undefined) { event.preventDefault(); showProgramme(); return; }
       if (previewExpanded) { event.preventDefault(); setPreviewExpanded(false); return; }
       if (selection.length > 0 || activeTransition !== undefined || selectedAudioTrack !== undefined) {
@@ -1500,7 +1896,21 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     }
     if (source !== undefined || (event.target as Element | null)?.closest("input,.library-grid")) return;
     if (event.metaKey || event.ctrlKey) {
-      if (reviewing) return;
+      if (reviewing) {
+        if (!event.altKey && !event.repeat && event.code === "KeyZ" && reviewState.kind !== "review" && reviewState.marks.length > 0) {
+          event.preventDefault();
+          handleUndoReviewMark();
+        } else if (!event.altKey && !event.repeat && event.key === "Enter") {
+          if (reviewState.kind === "compose") {
+            event.preventDefault();
+            handleSubmitCompose();
+          } else if (reviewState.kind === "edit") {
+            event.preventDefault();
+            handleSaveReviewEdit();
+          }
+        }
+        return;
+      }
       if (event.altKey || event.repeat) return;
       if (event.code === "KeyS") event.preventDefault();
       if (editingDisabled) return;
@@ -1521,6 +1931,18 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       return;
     }
     if (event.altKey) return;
+    if (reviewing && !event.repeat && !(event.target as Element | null)?.closest("button")) {
+      if (event.code === "KeyV") { event.preventDefault(); handleSelectReviewTool("select"); return; }
+      if (event.code === "KeyB" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "path" ? "select" : "path"); return; }
+      if (event.code === "KeyR" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "box" ? "select" : "box"); return; }
+      if (event.code === "KeyA" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "arrow" ? "select" : "arrow"); return; }
+      if (event.code === "KeyT" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "text" ? "select" : "text"); return; }
+      if ((event.code === "KeyC" || (event.key === "Enter" && reviewState.kind === "compose")) && reviewState.kind !== "edit" && playbackEnd > 0) {
+        event.preventDefault();
+        reviewComposerRef.current?.focus({ preventScroll: true });
+        return;
+      }
+    }
     if (event.code === "Space" && !(event.target as Element | null)?.closest("button")) {
       event.preventDefault(); if (!event.repeat) togglePlayback();
     }
@@ -1528,20 +1950,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       event.preventDefault();
       setPlaying(false);
       const current = frameRef.current;
-      const maximum = playbackEnd;
+      const maximum = reviewing ? playbackEnd : editEnd;
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
         if (reviewing) {
-          const target = event.key === "ArrowUp" ? reviewPrevious : reviewNext;
-          if (target !== undefined) seekProgramme(target);
+          const target = event.key === "ArrowUp" ? previousReviewEntry : nextReviewEntry;
+          if (target !== undefined) handleSelectReviewComment(target);
           return;
         }
         const edges = scene.tracks.flatMap(track => track.items.flatMap(item => [item.startFrame, item.startFrame + item.durationFrames]))
           .sort((left, right) => left - right);
         revealProgrammeFrame(event.key === "ArrowUp" ? edges.findLast(value => value < current) ?? 0 : edges.find(value => value > current) ?? maximum);
       } else {
-        revealProgrammeFrame(event.key === "Home" ? 0 : event.key === "End" ? maximum
-          : Math.max(0, Math.min(maximum, (event.key === "ArrowRight" ? Math.floor(current) : Math.ceil(current)) + (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 10 : 1))));
+        const target = event.key === "Home" ? 0 : event.key === "End" ? maximum
+          : Math.max(0, Math.min(maximum, (event.key === "ArrowRight" ? Math.floor(current) : Math.ceil(current)) + (event.key === "ArrowRight" ? 1 : -1) * (event.shiftKey ? 10 : 1)));
+        if (reviewing) seekReviewPlayhead(target);
+        else revealProgrammeFrame(target);
       }
+    }
+    if (reviewing && (event.key === "Delete" || event.key === "Backspace") && reviewState.kind !== "review" && reviewState.selectedMark !== undefined) {
+      event.preventDefault();
+      handleDeleteReviewMark(reviewState.selectedMark);
+      return;
     }
     if (!reviewing && !editingDisabled && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition)) {
       event.preventDefault(); removeSelection();
@@ -1783,7 +2212,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           onActivate={activateCatalogEntry}
           onEnsureGlobalComponent={prepareAndActivateGlobalCard}
           onEnsureGlobalAsset={ensureAndPlaceGlobalAsset}
-          onEjectComponent={studioProjectId() !== undefined ? ejectOfficialPackage : undefined}
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
           onBeginMediaDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "media", entry }, onClick)}
           onBeginPresetDrag={(event, entry) => assetDrag.start(event, { kind: "catalog", entry }, () => activateCatalogEntry(entry))}/></motion.div></AnimatePresence></aside>
@@ -1795,18 +2223,54 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           onPrerenderSegments={programme.prerenderHeavySegments} onClearSegmentCache={programme.clearSegmentCache}
           progress={playbackProgress}
           {...(reviewing ? { review: {
-            previous: reviewPrevious === undefined ? undefined : () => seekProgramme(reviewPrevious),
-            next: reviewNext === undefined ? undefined : () => seekProgramme(reviewNext),
+            compositions: session.timeline.compositions.map(comp => ({
+              id: comp.id,
+              name: comp.name,
+              isRoot: comp.id === session.project.rootComposition,
+            })),
+            activeComposition: scene.composition,
+            onSelectComposition: target => navigate({ ...operationContext, kind: "composition.select", target }),
+            comments: visibleReviewComments,
+            selectedCommentId: activeReviewSelectedId,
+            hoveredCommentId: activeReviewHoveredId,
+            onSelectComment: handleSelectReviewComment,
+            onHoverComment: handleHoverReviewComment,
+            activeTool: activeReviewTool,
+            onSelectTool: handleSelectReviewTool,
+            activeColor: activeReviewColor,
+            onSelectColor: handleSelectReviewColor,
+            activeMarksCount: activeReviewMarksCount,
+            onUndoMark: handleUndoReviewMark,
+            onClearMarks: handleClearReviewMarks,
+            draftAnchorFrame: activeReviewDraftAnchorFrame,
+            stepper: {
+              currentIndex: effectiveReviewIndex,
+              total: visibleReviewComments.length,
+              canPrevious: previousReviewEntry !== undefined,
+              canNext: nextReviewEntry !== undefined,
+              previous: () => { if (previousReviewEntry !== undefined) handleSelectReviewComment(previousReviewEntry); },
+              next: () => { if (nextReviewEntry !== undefined) handleSelectReviewComment(nextReviewEntry); },
+            },
+            disabled: playbackEnd <= 0 || review.busy,
           } } : {})}
           programme={{ playheadClock, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
-            toggle: togglePlayback, seek: value => seekProgramme(studioGridPosition(value, scene.editRate, frameGrid)),
-            step: delta => seekProgramme(delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta) }}>
+            toggle: togglePlayback,
+            seek: value => {
+              const target = studioGridPosition(value, scene.editRate, frameGrid);
+              if (reviewing) seekReviewPlayhead(target);
+              else seekProgramme(target);
+            },
+            step: delta => {
+              const target = delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta;
+              if (reviewing) seekReviewPlayhead(target);
+              else seekProgramme(target);
+            } }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
             {programme.documents.map(entry => <iframe key={`${entry.generation}:${programme.mountRevision}`} title={t("studio.programmePreview")} sandbox="allow-scripts" tabIndex={-1}
               className="studio-programme-preview" src={entry.document}
-              data-active={visibleGeneration !== undefined}
+              data-active={visibleGeneration !== undefined && inActiveProgramme}
               onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
-            {!reviewing && visibleGeneration === undefined
+            {!reviewing && inActiveProgramme && visibleGeneration === undefined
               && session.canvas.layers.filter(layer => layer.enabled && layer.trackEnabled && activeItems.has(layer.id) && layer.layout !== undefined)
                 .map(layer => {
                   const layout = layer.layout!, canvas = session.canvas.canvas, media = mediaForItem(layer.id);
@@ -1832,19 +2296,73 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
                 )}
               </div>
             )}
-            {reviewing && <button type="button" className="nle-review-picture-toggle" disabled={!canPlayProgramme && !playing}
-              aria-label={playing ? t("studio.clickToPause") : t("studio.clickToPlay")} onClick={togglePlayback}/>}
+            {reviewing && <ReviewOverlay
+              playheadClock={playheadClock}
+              fps={fps}
+              end={playbackEnd}
+              playing={playing}
+              canPlay={canPlayProgramme}
+              disabled={playbackEnd <= 0 || review.busy}
+              state={reviewState}
+              activeColor={activeReviewColor}
+              comments={visibleReviewComments}
+              editingNumber={reviewState.kind === "edit"
+                ? indexedReviewComments.find(entry => entry.comment.id === reviewState.target.id)?.number
+                : undefined}
+              onSelectComment={handleSelectReviewComment}
+              onHoverComment={handleHoverReviewComment}
+              onSelectMark={handleSelectReviewMark}
+              onHoverMark={handleHoverReviewMark}
+              onCreateMark={handleCreateReviewMark}
+              onUpdateMark={handleUpdateReviewMark}
+              onDeleteMark={handleDeleteReviewMark}
+              onTogglePlayback={togglePlayback}
+              onBeginDraw={() => setPlaying(false)}
+              onJumpToAnchor={handleJumpToReviewAnchor}
+              onMoveAnchorToCurrentFrame={handleMoveReviewAnchorToCurrentFrame}
+              onSaveEdit={handleSaveReviewEdit}
+              onCancelEdit={handleCancelReviewEdit}
+            />}
             {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
-              disabled={editingDisabled || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
+              disabled={editingDisabled || !inActiveProgramme || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
               scope={`${scene.composition}:${editVersion}:${previewFrame}`} sourceExtent={programme.sourceExtent}
               onGesture={setCanvasDragging} onDraft={drawCanvasDraft} onCommit={commitCanvasDraft}/>}
           </div>
         </PreviewMonitor>
         <PanelResizeHandle side="properties" label={reviewing ? t("resize.commentsPanel") : t("resize.propertiesPanel")} width={panelWidths.properties} onResize={width => resizePanel("properties", width)}/>
         <aside className="nle-properties" aria-label={reviewing ? t("studio.commentsPanel") : t("studio.propertiesPanel")}>
-          {reviewing ? <LiveReviewPanel key={scene.composition} playheadClock={playheadClock} review={review} anchorFor={commentAnchor}
-            capture={() => { stopPlayback(); return commentAnchor(frameRef.current); }}
-            jump={at => seekProgramme(reviewFrame(at))} hasProgramme={playbackEnd > 0}/>
+          {reviewing ? <LiveReviewPanel
+            key={scene.composition}
+            playheadClock={playheadClock}
+            review={review}
+            indexedComments={indexedReviewComments}
+            visibleComments={visibleReviewComments}
+            fps={fps}
+            endFrame={playbackEnd}
+            hasProgramme={playbackEnd > 0}
+            filter={reviewFilter}
+            onFilterChange={setReviewFilter}
+            state={reviewState}
+            composerRef={reviewComposerRef}
+            onSelectComment={handleSelectReviewComment}
+            onHoverComment={handleHoverReviewComment}
+            onLocateInTimeline={handleLocateInTimeline}
+            onToggleResolved={handleToggleReviewResolved}
+            onDeleteComment={handleDeleteReviewComment}
+            onStartEdit={handleStartReviewEdit}
+            onChangeDraftText={handleChangeDraftText}
+            onSubmitCompose={handleSubmitCompose}
+            onCancelCompose={handleCancelCompose}
+            onJumpToAnchor={handleJumpToReviewAnchor}
+            onMoveAnchorToCurrentFrame={handleMoveReviewAnchorToCurrentFrame}
+            onToggleAnnotateFromComposer={() => handleSelectReviewTool(activeReviewTool === "select" ? "path" : "select")}
+            onHoverMark={handleHoverReviewMark}
+            onDeleteMark={handleDeleteReviewMark}
+            onClearMarks={handleClearReviewMarks}
+            onChangeEditText={next => setReviewState(current => (current.kind === "edit" ? { ...current, text: next } : current))}
+            onSaveEdit={handleSaveReviewEdit}
+            onCancelEdit={handleCancelReviewEdit}
+          />
             : <InspectorTabs key={JSON.stringify([scene.composition, inspectorPages[0].id, inspectorTarget])}
               pages={inspectorPages}
               requestedTab={inspectorTabRequest?.target === inspectorTarget ? inspectorTabRequest : undefined}

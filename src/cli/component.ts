@@ -8,7 +8,6 @@ type ComponentOptions = {
   readonly project?: string;
   readonly role?: string;
   readonly scope?: string;
-  readonly as?: string;
 };
 
 type ComponentOffering = {
@@ -76,35 +75,12 @@ export async function componentCommand(
   if (action === "inspect" && !subject) {
     throw new CliUsageError("component inspect requires a <package#symbol> or local component slug.");
   }
-  if (action === "eject" && !subject) {
-    throw new CliUsageError("component eject requires a <package> or <package#symbol>.");
-  }
   if (options.scope !== undefined && options.scope !== "all" && options.scope !== "local" && options.scope !== "official") {
     throw new CliUsageError("component list --scope must be all, local, or official.");
   }
 
   const projectId = await resolveProjectId(host, options.project, signal);
   const encodedId = encodeURIComponent(projectId);
-
-  if (action === "eject") {
-    const packageName = subject!.includes("#") ? subject!.slice(0, subject!.indexOf("#")) : subject!;
-    const result = await host.request<{
-      readonly id: string;
-      readonly package: string;
-      readonly directory: string;
-    }>(`/api/projects/${encodedId}/components/eject`, {
-      method: "POST",
-      body: {
-        package: packageName,
-        ...(options.as === undefined ? {} : { slug: options.as }),
-      },
-      signal,
-    });
-    return {
-      value: result,
-      text: `Ejected ${packageName} -> ${result.package}\n${result.directory}`,
-    };
-  }
 
   const params = new URLSearchParams();
   if (action === "check") params.set("refresh", "1");

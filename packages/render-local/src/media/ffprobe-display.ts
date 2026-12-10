@@ -26,7 +26,10 @@ export function ffprobeDisplayRotation(
 ): 0 | 90 | 180 | 270 {
   const sideData = stream.side_data_list?.map(object)
     .find((item) => item?.side_data_type === "Display Matrix");
-  const raw = numeric(sideData?.rotation) ?? numeric(stream.tags?.rotate) ?? 0;
+  // FFmpeg's Display Matrix side data reports counter-clockwise degrees (`av_display_rotation_get`),
+  // while `rotationDegrees` and stream `tags.rotate` use clockwise display degrees.
+  const matrixRotation = numeric(sideData?.rotation);
+  const raw = matrixRotation !== undefined ? -matrixRotation : (numeric(stream.tags?.rotate) ?? 0);
   const normalized = ((raw % 360) + 360) % 360;
   for (const quarter of [0, 90, 180, 270] as const) {
     if (Math.abs(normalized - quarter) < 1e-6) return quarter;

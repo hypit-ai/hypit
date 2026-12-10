@@ -1,6 +1,6 @@
 {
-  "format": "hypit.global-library.v1",
-  "updatedAt": "2026-12-09T00:00:00Z",
+  "format": "hypit.global-library",
+  "updatedAt": "2026-12-10T00:00:00Z",
   "packages": {
     "@hypit/text-fine": {
       "version": "0.1.0",
@@ -23,8 +23,63 @@
       "bundled": true
     }
   },
+  "assets": {},
   "subcategories": {
+    "asset": [
+      {
+        "id": "video",
+        "label": {
+          "en": "Video",
+          "zh-CN": "视频",
+          "zh-TW": "影片",
+          "ja": "動画",
+          "ko": "비디오"
+        }
+      },
+      {
+        "id": "image",
+        "label": {
+          "en": "Image",
+          "zh-CN": "图片",
+          "zh-TW": "圖片",
+          "ja": "画像",
+          "ko": "이미지"
+        }
+      },
+      {
+        "id": "font",
+        "label": {
+          "en": "Font",
+          "zh-CN": "字体",
+          "zh-TW": "字體",
+          "ja": "フォント",
+          "ko": "글꼴"
+        }
+      }
+    ],
     "audio": [
+      {
+        "id": "bgm",
+        "label": {
+          "en": "Music",
+          "zh-CN": "配乐",
+          "zh-TW": "配樂",
+          "ja": "BGM",
+          "ko": "배경음악"
+        }
+      },
+      {
+        "id": "sfx",
+        "label": {
+          "en": "Sound Effects",
+          "zh-CN": "音效",
+          "zh-TW": "音效",
+          "ja": "効果音",
+          "ko": "효과음"
+        }
+      }
+    ],
+    "audio-effect": [
       {
         "id": "tone",
         "label": {
@@ -663,7 +718,7 @@
       "offering": "audio-gain",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Gain",
@@ -678,7 +733,7 @@
       "offering": "audio-highpass",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Low Cut",
@@ -693,7 +748,7 @@
       "offering": "audio-lowpass",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Muffled",
@@ -708,7 +763,7 @@
       "offering": "audio-telephone",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Telephone",
@@ -723,7 +778,7 @@
       "offering": "audio-eq-vocal",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Vocal Clarity EQ",
@@ -738,7 +793,7 @@
       "offering": "audio-eq-bgm-pocket",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "BGM Vocal Pocket",
@@ -753,7 +808,7 @@
       "offering": "audio-eq-warm",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
         "en": "Warm Podcast EQ",
@@ -768,7 +823,7 @@
       "offering": "audio-duck",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
         "en": "Sidechain Duck",
@@ -783,7 +838,7 @@
       "offering": "audio-compressor-vocal",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
         "en": "Vocal Compressor",
@@ -798,7 +853,7 @@
       "offering": "audio-compressor-glue",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
         "en": "Bus Glue Compressor",
@@ -813,7 +868,7 @@
       "offering": "audio-limiter-master",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
         "en": "Master Limiter (-1 dB)",
@@ -828,7 +883,7 @@
       "offering": "audio-loudness-web",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
         "en": "Web Loudness (-14 LUFS)",
@@ -843,7 +898,7 @@
       "offering": "audio-reverb-room",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
         "en": "Room Reverb",
@@ -858,7 +913,7 @@
       "offering": "audio-reverb-aux",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
         "en": "Aux Reverb (100% Wet)",
@@ -873,7 +928,7 @@
       "offering": "audio-denoise-voice",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
         "en": "Voice Denoise",
@@ -888,7 +943,7 @@
       "offering": "audio-denoise-gate",
       "kind": "process",
       "medium": "audio",
-      "category": "audio",
+      "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
         "en": "Noise Gate",
@@ -897,6 +952,5 @@
       },
       "tags": ["audio", "gate", "denoise", "noise", "clean", "噪声门", "底噪", "降噪"]
     }
-  ],
-  "assets": []
+  ]
 }

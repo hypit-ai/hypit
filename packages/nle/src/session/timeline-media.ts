@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { ProjectMediaCatalog } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, isNleVisualComponentTrackRole, nleCompositionDuration, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, selectNleCompositionOutputs,
+import { acceptsNleMediaTrackRole, isNleVisualComponentTrackRole, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, resolveNleCompositionSignals, selectNleCompositionOutputs,
   type NleComposition, type NlePresentItem, type NleProject } from "../index.js";
 import { compareExactTemporalValues, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
@@ -53,12 +53,12 @@ export function timelinePreviewSources(
       if (item.kind !== "present") continue;
       if (item.source === "composition") {
         const child = children.get(item.composition)!;
-        const duration = nleCompositionDuration(project, child);
-        if (duration.ticks === "0") continue;
+        const { programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, child);
+        if (programmeEnd.ticks === "0") continue;
         const target = { kind: "composition", composition: child.id } as const;
         const version = versions.get(child.id) ?? renderedPreviewVersion(options.revision, catalog.generation, options.fileGeneration, target);
         versions.set(child.id, version);
-        const clock = { duration, sourceTime: sourceClock(item, duration) };
+        const clock = { duration: sourceEnd, sourceTime: sourceClock(item, sourceEnd) };
         const picture = options.renderedPicture && item.picture !== undefined
           ? { target, version, ...clock, displayAspectRatio: child.canvas.width / child.canvas.height } : undefined;
         const audio = options.renderedAudio && item.audio !== undefined && hasAudio(child)

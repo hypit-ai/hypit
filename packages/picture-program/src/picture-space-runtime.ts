@@ -62,11 +62,6 @@ function pictureBounds(id){
   const {element,geometry:g}=record;
   let rect;
   if(!inFrame(spans(element),pictureGeometryFrame))rect=emptyPicture();
-  else if(element.dataset.hypitSnapshot){
-    const snapshot=document.getElementById(element.dataset.hypitSnapshot);
-    const mix=pictureGeometry.get(snapshot.parentElement.closest('canvas[data-hypit-drawable]').id);
-    rect=pictureBounds(mix.geometry.inputs[0]);
-  }
   else if(g.kind==='leaf')rect=g.reference;
   else if(g.kind==='crop')rect=intersectPicture(pictureBounds(g.input),g.rect);
   else if(g.kind==='map')rect=projectPicture(pictureBounds(g.input),g.matrix);
@@ -100,51 +95,6 @@ function pictureMagnification(rect,m){
   const dx=derivative(m[0],m[0],m[4],m[12],m[3]),dy=derivative(m[4],m[0],m[4],m[12],m[7]);
   const ex=derivative(m[1],m[1],m[5],m[13],m[3]),ey=derivative(m[5],m[1],m[5],m[13],m[7]);
   return Math.max(1,Math.sqrt(Math.max(dx*dx+ex*ex,dy*dy+ey*ey)+Math.abs(dx*dy+ex*ey)));
-}
-function preparePictureGeometry(frame,canvases){
-  pictureGeometryFrame=frame;pictureSupport=new Map();
-  for(const canvas of canvases){
-    const record=pictureGeometry.get(canvas.id);if(!record)continue;
-    let rect=pictureBounds(canvas.id),density=Number(canvas.dataset.hypitDensity)||1;
-    for(let parent=canvas.parentElement;parent;parent=parent.parentElement){
-      const ancestor=pictureGeometry.get(parent.id);
-      if(ancestor?.geometry.kind==='effect'&&ancestor.state?.transform){
-        const input=unionPicture(ancestor.geometry.inputs.map(pictureBounds));
-        density*=pictureMagnification(input,ancestor.state.transform);
-      }
-    }
-    if(rect.width<=0||rect.height<=0){
-      canvas.hypitRasterRegion=emptyPicture();
-      canvas.style.left='0px';canvas.style.top='0px';canvas.style.width='0px';canvas.style.height='0px';
-      if(canvas.dataset.hypitDrawable==='alpha-mix'){
-        const snapshot=canvas.children[0].querySelector('canvas[data-hypit-drawable="snapshot"]');
-        snapshot.hypitRasterRegion=emptyPicture();
-        snapshot.style.cssText='position:absolute;left:0px;top:0px;width:0px;height:0px';
-      }
-      continue;
-    }
-    const x=Math.floor(rect.x*density)/density,y=Math.floor(rect.y*density)/density;
-    const width=Math.max(1,Math.ceil((rect.x+rect.width-x)*density)),height=Math.max(1,Math.ceil((rect.y+rect.height-y)*density));
-    if(width>16384||height>16384||width*height>67108864)throw new Error('Picture raster exceeds the local renderer capacity. Reduce effect extent or output scale.');
-    const size={x,y,width:width/density,height:height/density};
-    canvas.hypitRasterRegion=size;
-    canvas.style.left=x+'px';canvas.style.top=y+'px';canvas.style.width=size.width+'px';canvas.style.height=size.height+'px';
-    if(canvas.width!==width)canvas.width=width;if(canvas.height!==height)canvas.height=height;
-    for(const wrapper of canvas.children){
-      wrapper.style.width=size.width+'px';wrapper.style.height=size.height+'px';
-      const origin=wrapper.querySelector(':scope > [data-hypit-raster-origin]');
-      if(origin)origin.style.transform='translate('+(-x)+'px,'+(-y)+'px)';
-    }
-    // The mix's shared snapshot is captured in the exact same coordinate window.
-    if(canvas.dataset.hypitDrawable==='alpha-mix'){
-      const snapshot=canvas.children[0].querySelector('canvas[data-hypit-drawable="snapshot"]');
-      snapshot.hypitRasterRegion=size;
-      if(snapshot.width!==width)snapshot.width=width;if(snapshot.height!==height)snapshot.height=height;
-      snapshot.style.cssText='position:absolute;left:'+x+'px;top:'+y+'px;width:'+size.width+'px;height:'+size.height+'px';
-      const wrapper=snapshot.children[0];wrapper.style.width=size.width+'px';wrapper.style.height=size.height+'px';
-      wrapper.firstElementChild.style.transform='translate('+(-x)+'px,'+(-y)+'px)';
-    }
-  }
 }
 refreshPictureGeometry();
 `;

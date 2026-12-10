@@ -174,6 +174,28 @@ export function computeH264TargetBitrate(
   return Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[quality] * scaleFactor)));
 }
 
+/**
+ * Determine the safe concurrent WebCodecs hardware encoder worker budget for this host:
+ * - Apple Silicon (darwin/arm64): 2 concurrent hardware VideoToolbox encoders;
+ * - NVIDIA NVENC (win32/linux): capped strictly at <= 2 concurrent sessions;
+ * - Intel iGPU / software / unknown: 1 (single warm worker avoids contention).
+ */
+export function parallelWebCodecsBudget(options: {
+  readonly requested?: number | "auto";
+  readonly gpuRenderer?: string;
+} = {}): number {
+  if (typeof options.requested === "number" && Number.isFinite(options.requested)) {
+    return Math.max(1, Math.min(4, Math.floor(options.requested)));
+  }
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    return 2;
+  }
+  if (options.gpuRenderer !== undefined && /(nvidia|geforce|rtx|quadro)/iu.test(options.gpuRenderer)) {
+    return 2;
+  }
+  return 1;
+}
+
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
 export function buildLocalH264EncoderArgs(input: {
   readonly encoder: HtmlVideoEncoder;

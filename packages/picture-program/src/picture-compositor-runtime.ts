@@ -45,6 +45,38 @@ void main() {
   gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+const videoNormFragmentSource = `
+precision highp float;
+uniform sampler2D u_tex;
+uniform int u_rot;
+uniform int u_useColorRemap;
+uniform mat3 u_colorMatrix;
+uniform vec3 u_colorOffset;
+uniform int u_forceOpaque;
+in vec2 v_uv;
+out vec4 fragColor;
+void main() {
+  vec2 uv = v_uv;
+  if (u_rot == 90) uv = vec2(v_uv.y, 1.0 - v_uv.x);
+  else if (u_rot == 180) uv = vec2(1.0 - v_uv.x, 1.0 - v_uv.y);
+  else if (u_rot == 270) uv = vec2(1.0 - v_uv.y, v_uv.x);
+  vec4 px = texture(u_tex, uv);
+  if (u_forceOpaque != 0) {
+    vec3 rgb = px.rgb;
+    if (u_useColorRemap != 0) {
+      rgb = clamp(u_colorMatrix * rgb + u_colorOffset, 0.0, 1.0);
+    }
+    fragColor = vec4(rgb, 1.0);
+  } else {
+    float a = px.a;
+    vec3 straight = a > 1e-6 ? clamp(px.rgb / a, 0.0, 1.0) : vec3(0.0);
+    if (u_useColorRemap != 0) {
+      straight = clamp(u_colorMatrix * straight + u_colorOffset, 0.0, 1.0);
+    }
+    fragColor = vec4(straight * a, a);
+  }
+}`;
+
 const blendFragmentSource = `
 precision highp float;
 uniform sampler2D u_dst;
@@ -145,20 +177,30 @@ uniform vec3 gains;
 uniform float contrast;
 uniform float pivot;
 uniform float saturation;
+uniform bool useInlineDetail;
+uniform float vignetteAmount;
+uniform float vignetteTarget;
+uniform float grainAmount;
+uniform float grainScale;
+uniform uint grainSeed;
+uniform vec4 detailRegion;
+uniform vec4 detailReference;
 out vec4 color;
 ${rgbCorrectionShader}
 
 vec3 sampleLut(vec3 rgb) {
-  ivec3 limit = textureSize(lut, 0) - 1;
-  vec3 p = clamp((rgb - minimum) / (maximum - minimum), 0.0, 1.0) * vec3(limit);
-  ivec3 a = ivec3(p);
-  ivec3 b = min(a + 1, limit);
-  vec3 t = fract(p);
-  vec3 x00 = mix(texelFetch(lut, a, 0).rgb, texelFetch(lut, ivec3(b.x, a.yz), 0).rgb, t.x);
-  vec3 x10 = mix(texelFetch(lut, ivec3(a.x, b.y, a.z), 0).rgb, texelFetch(lut, ivec3(b.xy, a.z), 0).rgb, t.x);
-  vec3 x01 = mix(texelFetch(lut, ivec3(a.xy, b.z), 0).rgb, texelFetch(lut, ivec3(b.x, a.y, b.z), 0).rgb, t.x);
-  vec3 x11 = mix(texelFetch(lut, ivec3(a.x, b.yz), 0).rgb, texelFetch(lut, b, 0).rgb, t.x);
-  return mix(mix(x00, x10, t.y), mix(x01, x11, t.y), t.z);
+  vec3 size = vec3(textureSize(lut, 0));
+  vec3 p = clamp((rgb - minimum) / (maximum - minimum), 0.0, 1.0);
+  vec3 uvw = (p * (size - 1.0) + 0.5) / size;
+  return texture(lut, uvw).rgb;
+}
+
+float hashGrainInline(uint x, uint seed) {
+  uint h = x * 0x1f123bb5u ^ seed;
+  h = (h ^ (h >> 16u)) * 0x7feb352du;
+  h = (h ^ (h >> 15u)) * 0x846ca68bu;
+  h = h ^ (h >> 16u);
+  return (float(h) / 4294967295.0) * 2.0 - 1.0;
 }
 
 vec3 transferLinear(vec3 rgb) {
@@ -176,6 +218,21 @@ void main() {
   vec3 straight = clamp(px.rgb / px.a, 0.0, 1.0);
   vec3 rgb = useCorrection ? correctSrgb(straight) : (useLinear ? transferLinear(straight) : straight);
   if (amount > 0.0) rgb = mix(rgb, sampleLut(rgb), amount);
+  if (useInlineDetail) {
+    ivec2 texSize = textureSize(picture, 0);
+    vec2 sigPos = detailRegion.xy + (vec2(pos) + 0.5) * (detailRegion.zw / vec2(texSize));
+    if (vignetteAmount > 0.0) {
+      vec2 norm = 2.0 * (sigPos - detailReference.xy) / detailReference.zw - 1.0;
+      float dist = length(norm) * 0.7071067811865476;
+      float blend = vignetteAmount * smoothstep(0.4, 1.0, dist);
+      rgb = mix(rgb, vec3(vignetteTarget), blend);
+    }
+    if (grainAmount > 0.0) {
+      uint rowSeed = grainSeed ^ (uint(int(floor(sigPos.y * grainScale))) * 0x94d049bbu);
+      float noise = grainAmount * hashGrainInline(uint(int(floor(sigPos.x * grainScale))), rowSeed);
+      rgb += vec3(noise);
+    }
+  }
   color = vec4(clamp(rgb, 0.0, 1.0) * px.a, px.a);
 }`;
 
@@ -238,7 +295,7 @@ void main() {
   if (sharpen != 0.0 || clarity != 0.0) {
     float y = luma(rgb);
     vec4 fb = texelFetch(fineBlur, pos, 0);
-    vec4 cb = texelFetch(coarseBlur, pos, 0);
+    vec4 cb = texture(coarseBlur, (vec2(pos) + 0.5) / vec2(texSize));
     vec3 fineRgb = fb.a > 1e-6 ? fb.rgb / fb.a : rgb;
     vec3 coarseRgb = cb.a > 1e-6 ? cb.rgb / cb.a : rgb;
     float edge = sharpen == 0.0 ? 0.0 : sharpen * (y - luma(fineRgb));
@@ -825,6 +882,35 @@ function createPictureCompositor(canvas, epoch = 0) {
   if (!gl) throw new Error('WebGL2 is required for Picture compositing.');
   if (gl.isContextLost()) throw createContextLostError('init');
   gl.getExtension('KHR_parallel_shader_compile');
+  const hasFloatLinear = Boolean(gl.getExtension('OES_texture_float_linear'));
+  const f32HalfScratch = new Float32Array(1);
+  const u32HalfScratch = new Uint32Array(f32HalfScratch.buffer);
+  function floatToHalf(val) {
+    f32HalfScratch[0] = val;
+    const x = u32HalfScratch[0];
+    const sign = (x >> 16) & 0x8000;
+    const exp = ((x >> 23) & 0xff) - 112;
+    let mant = x & 0x007fffff;
+    if (exp <= 0) {
+      if (exp < -10) return sign;
+      mant = (mant | 0x00800000) >> (1 - exp);
+      return sign | ((mant + 0x00001000) >> 13);
+    }
+    if (exp >= 31) return sign | 0x7c00;
+    return sign | (exp << 10) | ((mant + 0x00001000) >> 13);
+  }
+  function packLutRgba16f(rgb) {
+    const texels = Math.floor(rgb.length / 3);
+    const out = new Uint16Array(texels * 4);
+    for (let i = 0; i < texels; i++) {
+      const s = i * 3, d = i * 4;
+      out[d] = floatToHalf(rgb[s]);
+      out[d + 1] = floatToHalf(rgb[s + 1]);
+      out[d + 2] = floatToHalf(rgb[s + 2]);
+      out[d + 3] = 0x3c00;
+    }
+    return out;
+  }
 
   let disposed = false;
   function isAlive() {
@@ -897,6 +983,7 @@ function createPictureCompositor(canvas, epoch = 0) {
   }
 
   const blitProg = compileProgram('#version 300 es\n' + ${JSON.stringify(blitVertexSource)}, '#version 300 es\n' + ${JSON.stringify(blitFragmentSource)}, 'blit');
+  const videoNormProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(videoNormFragmentSource)}, 'video-norm');
   const blendProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(blendFragmentSource)}, 'blend');
   const matteProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(matteFragmentSource)}, 'matte');
   const alphaMixProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(alphaMixFragmentSource)}, 'alpha-mix');
@@ -906,10 +993,14 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   const loc = (p, names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
   const blitLoc = loc(blitProg, ['u_mvp', 'u_quadRect', 'u_uvRect', 'u_tex', 'u_opacity', 'u_useClip', 'u_clipRect']);
+  const videoNormLoc = loc(videoNormProg, ['u_tex', 'u_rot', 'u_useColorRemap', 'u_colorMatrix', 'u_colorOffset', 'u_forceOpaque']);
   const blendLoc = loc(blendProg, ['u_dst', 'u_src', 'u_mode', 'u_opacity']);
   const matteLoc = loc(matteProg, ['u_content', 'u_matte', 'u_mode', 'u_invert']);
   const alphaMixLoc = loc(alphaMixProg, ['u_content', 'u_effect', 'u_matte', 'u_mode', 'u_invert']);
-  const rgbLoc = loc(rgbProg, ['picture', 'lut', 'minimum', 'maximum', 'amount', 'useLinear', 'gains', 'contrast', 'pivot', 'saturation']);
+  const rgbLoc = loc(rgbProg, [
+    'picture', 'lut', 'minimum', 'maximum', 'amount', 'useLinear', 'gains', 'contrast', 'pivot', 'saturation',
+    'useInlineDetail', 'vignetteAmount', 'vignetteTarget', 'grainAmount', 'grainScale', 'grainSeed', 'detailRegion', 'detailReference',
+  ]);
   const blurLoc = loc(blurProg, ['sourceTex', 'texelStep']);
   const detailLoc = loc(detailProg, ['picture', 'fineBlur', 'coarseBlur', 'sharpen', 'clarity', 'vignetteAmount', 'vignetteTarget', 'grainAmount', 'grainScale', 'grainSeed', 'region', 'reference']);
 
@@ -918,6 +1009,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     gl.texParameteri(target, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(target, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (target === gl.TEXTURE_3D) gl.texParameteri(target, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
   };
 
   gl.useProgram(rgbProg);
@@ -926,8 +1018,12 @@ function createPictureCompositor(canvas, epoch = 0) {
   const emptyLut = gl.createTexture();
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_3D, emptyLut);
-  setTexParams(gl.TEXTURE_3D, gl.NEAREST);
-  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, 1, 1, 1, 0, gl.RGB, gl.FLOAT, null);
+  setTexParams(gl.TEXTURE_3D, gl.LINEAR);
+  if (hasFloatLinear) {
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, 1, 1, 1, 0, gl.RGB, gl.FLOAT, null);
+  } else {
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, 1, 1, 1, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  }
   const bindCorrection = createCorrectionTextures(gl, rgbProg);
   const lutTexCache = new Map();
 
@@ -959,7 +1055,12 @@ function createPictureCompositor(canvas, epoch = 0) {
     return { fbo, tex, width: w, height: h, region, pooled: true };
   }
   function releaseSurface(surface) {
-    if (!surface || !surface.pooled) return;
+    if (!surface) return;
+    if (typeof surface.__consumeDag === 'function') {
+      surface.__consumeDag();
+      return;
+    }
+    if (!surface.pooled) return;
     while (fboLru.length >= fboPoolMax) {
       const oldest = fboLru.shift();
       const oldKey = oldest.width + 'x' + oldest.height;
@@ -991,9 +1092,45 @@ function createPictureCompositor(canvas, epoch = 0) {
   let leafTextureBytes = 0;
   const maxLeafTextureBytes = 64 * 1024 * 1024;
   const maxLeafTextureCount = 48;
+  const spriteAtlasCache = new Map(); // nodeId -> { key, pages: [{ tex, width, height, pixelW, pixelH }], items: Map<id, { pageIndex, cell, rect, pad }> }
   const canvasTextures = new Map();
+  const canvasCheckpoints = new Map(); // checkpointKey -> Map<frame, { timeSec, snapshot }>
+  const maxCheckpointsPerNode = 64;
   const customPrograms = new Map();
   const evaluatorCache = new Map();
+
+  function cloneCheckpointSnapshot(value) {
+    try { return structuredClone(value); } catch { return value; }
+  }
+  function findNearestCheckpoint(cpKey, targetSec) {
+    const store = canvasCheckpoints.get(cpKey);
+    if (!store || store.size === 0) return null;
+    let best = null;
+    for (const entry of store.values()) {
+      if (entry.timeSec <= targetSec + 1e-6 && (best === null || entry.timeSec > best.timeSec)) {
+        best = entry;
+      }
+    }
+    return best;
+  }
+  function saveCheckpoint(cpKey, frameIdx, timeSec, snapshot) {
+    let store = canvasCheckpoints.get(cpKey);
+    if (!store) {
+      store = new Map();
+      canvasCheckpoints.set(cpKey, store);
+    }
+    store.delete(frameIdx);
+    store.set(frameIdx, { frame: frameIdx, timeSec, snapshot: cloneCheckpointSnapshot(snapshot) });
+    while (store.size > maxCheckpointsPerNode) {
+      // Retain frame 0 origin checkpoint whenever possible; evict oldest non-zero checkpoint first.
+      let evictKey;
+      for (const k of store.keys()) {
+        if (k !== 0) { evictKey = k; break; }
+      }
+      if (evictKey === undefined) evictKey = store.keys().next().value;
+      store.delete(evictKey);
+    }
+  }
 
   function touchLeafCache(key, minW = 0, minH = 0) {
     const entry = leafTextureLru.get(key);
@@ -1082,7 +1219,7 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   function staticSignatureAt(frame) {
     const seg = segmentAt(frame);
-    return seg && seg.static ? seg.signature : null;
+    return seg && seg.temporal === 'static' ? seg.signature : null;
   }
 
   function isOpaqueVideoSource(source) {
@@ -1127,13 +1264,91 @@ function createPictureCompositor(canvas, epoch = 0) {
     return { fbo: null, tex: entry.tex, width: entry.width, height: entry.height, region: node.reference, pooled: false };
   }
 
+  const videoColorRemapCache = new Map();
+  function yuvColorParams(matrix, fullRange) {
+    const kr = matrix === 'bt601' ? 0.299 : 0.2126;
+    const kb = matrix === 'bt601' ? 0.114 : 0.0722;
+    const kg = 1 - kr - kb;
+    const sY = fullRange ? 1 : 219 / 255;
+    const oY = fullRange ? 0 : 16 / 255;
+    const sC = fullRange ? 1 : 224 / 255;
+    const oC = 128 / 255;
+    return { kr, kg, kb, sY, oY, sC, oC };
+  }
+  function computeVideoColorRemap(srcColorSpace, expectedPicture) {
+    if (!expectedPicture || expectedPicture.colorMatrix === 'rgb') return null;
+    const expectedMatrix = expectedPicture.colorMatrix === 'bt601' ? 'bt601' : 'bt709';
+    const rawMat = srcColorSpace?.matrix;
+    const actualMatrix = (rawMat === 'smpte170m' || rawMat === 'bt470bg') ? 'bt601' : (rawMat === 'rgb' ? 'rgb' : 'bt709');
+    if (actualMatrix === 'rgb' || actualMatrix === expectedMatrix) return null;
+    const full = expectedPicture.colorRange === 'full';
+    const key = actualMatrix + '->' + expectedMatrix + ':' + (full ? '1' : '0');
+    let cached = videoColorRemapCache.get(key);
+    if (cached) return cached;
+    const a = yuvColorParams(actualMatrix, full);
+    const e = yuvColorParams(expectedMatrix, full);
+    const aCb = 2 * (1 - a.kb), aCr = 2 * (1 - a.kr);
+    const AM = [
+      [a.sY * a.kr, a.sY * a.kg, a.sY * a.kb],
+      [-a.sC * a.kr / aCb, -a.sC * a.kg / aCb, a.sC * (1 - a.kb) / aCb],
+      [a.sC * (1 - a.kr) / aCr, -a.sC * a.kg / aCr, -a.sC * a.kb / aCr],
+    ];
+    const Ab = [a.oY, a.oC, a.oC];
+    const invSY = 1 / e.sY, invSC = 1 / e.sC;
+    const rCr = 2 * (1 - e.kr), bCb = 2 * (1 - e.kb);
+    const gCb = -2 * e.kb * (1 - e.kb) / e.kg, gCr = -2 * e.kr * (1 - e.kr) / e.kg;
+    const EM = [
+      [invSY, 0, rCr * invSC],
+      [invSY, gCb * invSC, gCr * invSC],
+      [invSY, bCb * invSC, 0],
+    ];
+    const Eb = [
+      -(EM[0][0] * e.oY + EM[0][1] * e.oC + EM[0][2] * e.oC),
+      -(EM[1][0] * e.oY + EM[1][1] * e.oC + EM[1][2] * e.oC),
+      -(EM[2][0] * e.oY + EM[2][1] * e.oC + EM[2][2] * e.oC),
+    ];
+    const M = [0, 1, 2].map(r => [0, 1, 2].map(c => EM[r][0] * AM[0][c] + EM[r][1] * AM[1][c] + EM[r][2] * AM[2][c]));
+    // Column-major packing for GLSL mat3 uniformMatrix3fv(..., false, ...).
+    const matrix = new Float32Array([
+      M[0][0], M[1][0], M[2][0],
+      M[0][1], M[1][1], M[2][1],
+      M[0][2], M[1][2], M[2][2],
+    ]);
+    const offset = new Float32Array([
+      EM[0][0] * Ab[0] + EM[0][1] * Ab[1] + EM[0][2] * Ab[2] + Eb[0],
+      EM[1][0] * Ab[0] + EM[1][1] * Ab[1] + EM[1][2] * Ab[2] + Eb[1],
+      EM[2][0] * Ab[0] + EM[2][1] * Ab[1] + EM[2][2] * Ab[2] + Eb[2],
+    ]);
+    cached = { matrix, offset };
+    videoColorRemapCache.set(key, cached);
+    return cached;
+  }
+
+  function videoNormalizationPlan(videoEntry, src) {
+    if (videoEntry.currentFrameOrigin !== 'coded') return null;
+    const interp = videoEntry.activeInterpretation ?? videoEntry.interpretation;
+    if (!interp) return null;
+    const rot = interp.rotationDegrees || 0;
+    const sar = interp.sampleAspectRatio;
+    const nonSquareSar = Boolean(sar && sar.numerator > 0 && sar.denominator > 0 && sar.numerator !== sar.denominator);
+    const colorRemap = computeVideoColorRemap(src.colorSpace, interp.picture);
+    const forceOpaque = interp.picture?.alphaMode === 'opaque';
+    if (rot === 0 && !nonSquareSar && colorRemap === null) return null;
+    return { rot, sar, nonSquareSar, colorRemap, forceOpaque };
+  }
+
   function getVideoSurface(nodeId, node) {
     const videoEntry = videosById.get(node.sourceId);
     if (!videoEntry) return null;
     const src = videoEntry.currentFrameSource;
     if (!src) return null;
-    const w = src.displayWidth || src.codedWidth || src.videoWidth || src.naturalWidth || src.width || 0;
-    const h = src.displayHeight || src.codedHeight || src.videoHeight || src.naturalHeight || src.height || 0;
+    const isCoded = videoEntry.currentFrameOrigin === 'coded';
+    const w = isCoded
+      ? (src.visibleRect?.width || src.codedWidth || src.displayWidth || src.width || 0)
+      : (src.displayWidth || src.codedWidth || src.naturalWidth || src.width || 0);
+    const h = isCoded
+      ? (src.visibleRect?.height || src.codedHeight || src.displayHeight || src.height || 0)
+      : (src.displayHeight || src.codedHeight || src.naturalHeight || src.height || 0);
     if (w <= 0 || h <= 0) return null;
     let entry = videoTextures.get(node.sourceId);
     const opaque = isOpaqueVideoSource(src);
@@ -1148,7 +1363,36 @@ function createPictureCompositor(canvas, epoch = 0) {
       entry.width = w;
       entry.height = h;
     }
-    return { fbo: null, tex: entry.tex, width: w, height: h, region: node.reference, pooled: false };
+    const norm = videoNormalizationPlan(videoEntry, src);
+    if (norm === null) {
+      return { fbo: null, tex: entry.tex, width: w, height: h, region: node.reference, pooled: false };
+    }
+    const sarRatio = norm.nonSquareSar ? (norm.sar.numerator / norm.sar.denominator) : 1;
+    const rawW = w * sarRatio;
+    const rawH = h;
+    const rotated = norm.rot === 90 || norm.rot === 270;
+    const outW = Math.max(1, Math.min(maxTexSize, Math.round(rotated ? rawH : rawW)));
+    const outH = Math.max(1, Math.min(maxTexSize, Math.round(rotated ? rawW : rawH)));
+    const out = acquireSurface(outW, outH, node.reference);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+    gl.viewport(0, 0, out.width, out.height);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.useProgram(videoNormProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+    gl.uniform1i(videoNormLoc.u_tex, 0);
+    gl.uniform1i(videoNormLoc.u_rot, norm.rot);
+    if (norm.colorRemap !== null) {
+      gl.uniform1i(videoNormLoc.u_useColorRemap, 1);
+      gl.uniformMatrix3fv(videoNormLoc.u_colorMatrix, false, norm.colorRemap.matrix);
+      gl.uniform3fv(videoNormLoc.u_colorOffset, norm.colorRemap.offset);
+    } else {
+      gl.uniform1i(videoNormLoc.u_useColorRemap, 0);
+    }
+    gl.uniform1i(videoNormLoc.u_forceOpaque, norm.forceOpaque ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return out;
   }
 
   // HTML Leaf Rasterizer (SVG foreignObject -> WebGL2 texture, cached by markup+size)
@@ -1575,10 +1819,12 @@ function createPictureCompositor(canvas, epoch = 0) {
       + '<style><![CDATA[' + safeCss + ']]></style>'
       + xhtml
       + '</div></foreignObject></svg>';
-    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + svg.replace(/[%#\r\n]/g, ch =>
+      ch === '%' ? '%25' : ch === '#' ? '%23' : ch === '\r' ? '%0D' : '%0A'
+    );
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.src = svgUrl;
+    img.src = svgDataUrl;
     await waitForFrame(img.decode(), signal);
     signal?.throwIfAborted();
     assertAlive('rasterize-upload');
@@ -1588,6 +1834,264 @@ function createPictureCompositor(canvas, epoch = 0) {
     statHtmlLeafRasterizations += 1;
     putLeafCache(cacheKey, nodeId, tex, pw, ph);
     return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
+  }
+
+  function deleteSpriteAtlas(nodeId) {
+    const existing = spriteAtlasCache.get(nodeId);
+    if (!existing) return;
+    for (const page of existing.pages) gl.deleteTexture(page.tex);
+    spriteAtlasCache.delete(nodeId);
+  }
+
+  function spriteAffineMat4(spec, ox, oy) {
+    const tx = spec.tx || 0, ty = spec.ty || 0;
+    const sx = spec.sx ?? 1, sy = spec.sy ?? 1;
+    const rot = (spec.rotateDeg || 0) * Math.PI / 180;
+    const kx = spec.skewXDeg ? Math.tan(spec.skewXDeg * Math.PI / 180) : 0;
+    const ky = spec.skewYDeg ? Math.tan(spec.skewYDeg * Math.PI / 180) : 0;
+    if (tx === 0 && ty === 0 && sx === 1 && sy === 1 && rot === 0 && kx === 0 && ky === 0) return mat4Identity();
+    const cos = Math.cos(rot), sin = Math.sin(rot);
+    const a = sx * (cos - sin * ky);
+    const b = sy * (sin + cos * ky);
+    const c = sx * (cos * kx - sin);
+    const d = sy * (sin * kx + cos);
+    const e = ox + tx - (a * ox + c * oy);
+    const f = oy + ty - (b * ox + d * oy);
+    return [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, e, f, 0, 1];
+  }
+
+  function uniquifySvgIds(rootEl, suffix) {
+    const idNodes = rootEl.querySelectorAll('[id]');
+    if (idNodes.length === 0) return;
+    const map = new Map();
+    for (const n of idNodes) {
+      const oldId = n.getAttribute('id');
+      if (!oldId) continue;
+      const nextId = oldId + suffix;
+      map.set(oldId, nextId);
+      n.setAttribute('id', nextId);
+    }
+    if (map.size === 0) return;
+    const rewriteRef = (value) => value.replace(/url\(#([^)]+)\)/g, (m, id) => (map.has(id) ? 'url(#' + map.get(id) + ')' : m));
+    for (const n of rootEl.querySelectorAll('*')) {
+      for (const attr of Array.from(n.attributes)) {
+        if (attr.value.includes('url(#')) {
+          n.setAttribute(attr.name, rewriteRef(attr.value));
+        } else if ((attr.name === 'href' || attr.name === 'xlink:href') && attr.value.startsWith('#')) {
+          const mapped = map.get(attr.value.slice(1));
+          if (mapped) n.setAttribute(attr.name, '#' + mapped);
+        }
+      }
+    }
+  }
+
+  async function ensureSpriteAtlas(nodeId, node, leaf, density, signal) {
+    const el = document.getElementById(nodeId);
+    if (!el) return null;
+    const plan = leaf.atlas();
+    if (!plan || !Array.isArray(plan.items) || plan.items.length === 0) return null;
+    const fontKey = fontCatalogMeta();
+    const rawLeafCss = state.document.styles[nodeId] || '';
+    const refW = node.reference.width, refH = node.reference.height;
+    const qDensity = Math.max(0.1, Math.min(4, Math.round(density * 100) / 100));
+    const atlasKey = plan.key + '|' + refW + 'x' + refH + '|' + qDensity + '|' + fontKey + '|' + rawLeafCss;
+    const existing = spriteAtlasCache.get(nodeId);
+    if (existing && existing.key === atlasKey) return existing;
+
+    const fontCss = await getInlinedFontCssForLeaf(el, rawLeafCss, signal);
+    const inlinedLeafCss = await inlineCssUrls(rawLeafCss, signal);
+    // Rewrite leaf @scope (#nodeId) to match every isolated cell root cleanly without duplicate XML ids.
+    const scopedCss = inlinedLeafCss.replaceAll('@scope (#' + nodeId + ')', '@scope ([data-hypit-atlas-root])')
+      .replaceAll('#' + nodeId, '[data-hypit-atlas-root]');
+    const safeCss = ('*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}' + fontCss + '\n' + scopedCss).replaceAll(']]>', ']]]]><![CDATA[>');
+
+    // Shelf-pack all sprite cells into one (or more, if > maxTexSize) atlas page(s).
+    const gutter = 2;
+    const maxLogicalDim = Math.max(256, Math.floor(Math.min(maxTexSize, 4096) / qDensity));
+    const pages = [];
+    const itemsMap = new Map();
+    let curPage = null;
+    const openPage = () => {
+      curPage = { width: 0, height: 0, shelfX: gutter, shelfY: gutter, shelfH: 0, entries: [] };
+      pages.push(curPage);
+    };
+    openPage();
+
+    for (let idx = 0; idx < plan.items.length; idx++) {
+      const item = plan.items[idx];
+      const padL = Math.max(0, Math.ceil(item.pad?.left ?? 0));
+      const padT = Math.max(0, Math.ceil(item.pad?.top ?? 0));
+      const padR = Math.max(0, Math.ceil(item.pad?.right ?? 0));
+      const padB = Math.max(0, Math.ceil(item.pad?.bottom ?? 0));
+      const rx = item.rect.x, ry = item.rect.y;
+      const rw = Math.max(1, item.rect.width), rh = Math.max(1, item.rect.height);
+      const cellW = Math.min(maxLogicalDim - gutter * 2, Math.max(1, Math.ceil(rw + padL + padR)));
+      const cellH = Math.min(maxLogicalDim - gutter * 2, Math.max(1, Math.ceil(rh + padT + padB)));
+      if (curPage.shelfX + cellW + gutter > maxLogicalDim) {
+        curPage.shelfY += curPage.shelfH + gutter;
+        curPage.shelfX = gutter;
+        curPage.shelfH = 0;
+      }
+      if (curPage.shelfY + cellH + gutter > maxLogicalDim && curPage.entries.length > 0) {
+        openPage();
+      }
+      const cell = { x: curPage.shelfX, y: curPage.shelfY, w: cellW, h: cellH };
+      curPage.shelfX += cellW + gutter;
+      if (cellH > curPage.shelfH) curPage.shelfH = cellH;
+      curPage.width = Math.max(curPage.width, curPage.shelfX);
+      curPage.height = Math.max(curPage.height, curPage.shelfY + curPage.shelfH + gutter);
+      const pad = { left: padL, top: padT, right: padR, bottom: padB };
+      const entry = { item, idx, cell, rect: { x: rx, y: ry, width: rw, height: rh }, pad, pageIndex: pages.length - 1 };
+      curPage.entries.push(entry);
+      itemsMap.set(item.id, entry);
+    }
+
+    const builtPages = [];
+    try {
+      for (const page of pages) {
+        signal?.throwIfAborted();
+        const pageW = Math.max(2, Math.ceil(page.width));
+        const pageH = Math.max(2, Math.ceil(page.height));
+        let pw = Math.max(1, Math.round(pageW * qDensity));
+        let ph = Math.max(1, Math.round(pageH * qDensity));
+        if (pw > maxTexSize || ph > maxTexSize) {
+          const k = Math.min(maxTexSize / pw, maxTexSize / ph);
+          pw = Math.max(1, Math.floor(pw * k));
+          ph = Math.max(1, Math.floor(ph * k));
+        }
+        let body = '';
+        for (const entry of page.entries) {
+          const clone = el.cloneNode(true);
+          clone.removeAttribute('id');
+          clone.setAttribute('data-hypit-atlas-root', '');
+          clone.style.display = '';
+          clone.style.visibility = 'visible';
+          clone.style.position = 'relative';
+          clone.style.left = '0';
+          clone.style.top = '0';
+          clone.style.width = refW + 'px';
+          clone.style.height = refH + 'px';
+          clone.style.transform = '';
+          clone.style.opacity = '1';
+          if (typeof entry.item.isolate === 'function') entry.item.isolate(clone);
+          uniquifySvgIds(clone, '-s' + entry.idx);
+          const xhtml = xmlSerializer.serializeToString(clone);
+          const offX = (entry.pad.left - entry.rect.x).toFixed(3);
+          const offY = (entry.pad.top - entry.rect.y).toFixed(3);
+          body += '<div style="position:absolute;left:' + entry.cell.x + 'px;top:' + entry.cell.y + 'px;width:' + entry.cell.w + 'px;height:' + entry.cell.h + 'px;overflow:hidden">'
+            + '<div style="position:absolute;left:' + offX + 'px;top:' + offY + 'px;width:' + refW + 'px;height:' + refH + 'px">'
+            + xhtml + '</div></div>';
+        }
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + pageW + ' ' + pageH + '">'
+          + '<foreignObject x="0" y="0" width="' + pageW + '" height="' + pageH + '">'
+          + '<div xmlns="http://www.w3.org/1999/xhtml" style="width:' + pageW + 'px;height:' + pageH + 'px;margin:0;position:relative;overflow:hidden">'
+          + '<style><![CDATA[' + safeCss + ']]></style>'
+          + body
+          + '</div></foreignObject></svg>';
+        const svgDataUrl = 'data:image/svg+xml;charset=utf-8,' + svg.replace(/[%#\r\n]/g, ch =>
+          ch === '%' ? '%25' : ch === '#' ? '%23' : ch === '\r' ? '%0D' : '%0A'
+        );
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.src = svgDataUrl;
+        await waitForFrame(img.decode(), signal);
+        signal?.throwIfAborted();
+        assertAlive('sprite-atlas-upload');
+        const tex = gl.createTexture();
+        if (!tex) throw createContextLostError('sprite-atlas-tex');
+        uploadDomTexture(tex, img);
+        statHtmlLeafRasterizations += 1;
+        builtPages.push({ tex, width: pageW, height: pageH, pixelW: pw, pixelH: ph });
+      }
+    } catch (err) {
+      for (const p of builtPages) gl.deleteTexture(p.tex);
+      throw err;
+    }
+
+    deleteSpriteAtlas(nodeId);
+    const built = { key: atlasKey, pages: builtPages, items: itemsMap };
+    spriteAtlasCache.set(nodeId, built);
+    return built;
+  }
+
+  async function renderHtmlSpriteLeaf(nodeId, node, leaf, density, signal) {
+    const active = leaf.activeSprites;
+    if (!active) return null;
+    const atlas = await ensureSpriteAtlas(nodeId, node, leaf, density, signal);
+    if (!atlas) return null;
+    const refW = node.reference.width, refH = node.reference.height;
+    const padL = Math.max(0, Math.ceil(node.outset?.left ?? 0));
+    const padR = Math.max(0, Math.ceil(node.outset?.right ?? 0));
+    const padT = Math.max(0, Math.ceil(node.outset?.top ?? 0));
+    const padB = Math.max(0, Math.ceil(node.outset?.bottom ?? 0));
+    const totalW = refW + padL + padR;
+    const totalH = refH + padT + padB;
+    const region = (padL || padR || padT || padB)
+      ? { x: node.reference.x - padL, y: node.reference.y - padT, width: totalW, height: totalH }
+      : node.reference;
+    let pw = Math.max(1, Math.round(totalW * density));
+    let ph = Math.max(1, Math.round(totalH * density));
+    if (pw > maxTexSize || ph > maxTexSize) {
+      const k = Math.min(maxTexSize / pw, maxTexSize / ph);
+      pw = Math.max(1, Math.floor(pw * k));
+      ph = Math.max(1, Math.floor(ph * k));
+    }
+    const commands = Array.isArray(active) ? active : (active.sprites ?? []);
+    const rootOpacity = Array.isArray(active) ? 1 : (active.opacity ?? 1);
+    const rootMat = (!Array.isArray(active) && active.transform)
+      ? spriteAffineMat4(
+          active.transform,
+          node.reference.x + (active.transform.originX ?? refW / 2),
+          node.reference.y + (active.transform.originY ?? refH / 2),
+        )
+      : mat4Identity();
+
+    const surf = acquireSurface(pw, ph, region);
+    try {
+      clearTarget(surf.fbo, pw, ph, [0, 0, 0, 0]);
+      if (rootOpacity > 1e-5) {
+        for (const cmd of commands) {
+          const op = (cmd.opacity ?? 1) * rootOpacity;
+          if (op <= 1e-5) continue;
+          const entry = atlas.items.get(cmd.id);
+          if (!entry) continue;
+          const page = atlas.pages[entry.pageIndex];
+          const r = entry.rect;
+          const pad = entry.pad;
+          const quadRect = {
+            x: node.reference.x + r.x - pad.left,
+            y: node.reference.y + r.y - pad.top,
+            width: r.width + pad.left + pad.right,
+            height: r.height + pad.top + pad.bottom,
+          };
+          const uvRect = [
+            entry.cell.x / page.width,
+            entry.cell.y / page.height,
+            (entry.cell.x + entry.cell.w) / page.width,
+            (entry.cell.y + entry.cell.h) / page.height,
+          ];
+          const ox = node.reference.x + r.x + (cmd.originX ?? r.width / 2);
+          const oy = node.reference.y + r.y + (cmd.originY ?? r.height / 2);
+          const localMat = spriteAffineMat4(cmd, ox, oy);
+          const worldMat = mat4Multiply(rootMat, localMat);
+          let spriteClip = null;
+          if (cmd.clipInset) {
+            const [ct, cr, cb, cl] = cmd.clipInset;
+            const x0 = node.reference.x + r.x + cl * r.width - (cl <= 1e-6 ? pad.left : 0);
+            const y0 = node.reference.y + r.y + ct * r.height - (ct <= 1e-6 ? pad.top : 0);
+            const x1 = node.reference.x + r.x + (1 - cr) * r.width + (cr <= 1e-6 ? pad.right : 0);
+            const y1 = node.reference.y + r.y + (1 - cb) * r.height + (cb <= 1e-6 ? pad.bottom : 0);
+            if (x1 <= x0 || y1 <= y0) continue;
+            spriteClip = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+          }
+          drawQuad(surf.fbo, region, pw, ph, page.tex, quadRect, worldMat, op, spriteClip, false, undefined, uvRect);
+        }
+      }
+      return surf;
+    } catch (err) {
+      releaseSurface(surf);
+      throw err;
+    }
   }
 
   function exactTimeFromSeconds(sec) {
@@ -1626,7 +2130,10 @@ function createPictureCompositor(canvas, epoch = 0) {
     const temporal = leaf.temporal ?? node.temporal ?? { mode: 'pure' };
     const hasLiveInputs = Boolean(resolvedInputs && resolvedInputs.size > 0);
     const cacheKey = timeKey + '|' + pw + 'x' + ph;
-    if (!hasLiveInputs && temporal.mode === 'pure' && cached && cached.key === cacheKey) {
+    if (!hasLiveInputs && cached && cached.key === cacheKey && (
+      temporal.mode === 'pure'
+      || (temporal.mode === 'sequential' && leaf.lastTimeSec !== undefined && Math.abs(tSec - leaf.lastTimeSec) <= 1e-6)
+    )) {
       return { fbo: null, tex: cached.tex, width: pw, height: ph, region: node.reference, pooled: false };
     }
     const c = leaf.canvas;
@@ -1641,6 +2148,9 @@ function createPictureCompositor(canvas, epoch = 0) {
       param: (name, fallback) => evalAnimatedParamOn(leaf, name, programmeFrameAt(df), fallback),
       paramTangent: (name) => evalAnimatedParamTangentOn(leaf, name, programmeFrameAt(df)),
     };
+    const canCheckpoint = typeof leaf.captureState === 'function' && typeof leaf.restoreState === 'function';
+    const cpKey = state.document.compositor?.subtreeSignatures?.[nodeId] ?? nodeId;
+    const cpInterval = Math.max(1, Math.round((state.frameRate.numerator / state.frameRate.denominator) / 2));
     try {
       if (temporal.mode === 'seekable') {
         if (leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5) {
@@ -1649,15 +2159,40 @@ function createPictureCompositor(canvas, epoch = 0) {
         leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
       } else if (temporal.mode === 'sequential') {
         const needsPreroll = leaf.lastTimeSec === undefined || tSec < leaf.lastTimeSec - 1e-6 || tSec - leaf.lastTimeSec > dt * 1.5;
+        let fullHistoryValid = !needsPreroll || leaf.lastTimeSec === undefined && tSec <= 1e-6;
         if (needsPreroll) {
-          const prerollSec = Math.max(0, seconds(temporal.preroll));
-          const startSec = Math.max(0, tSec - prerollSec);
-          leaf.seek?.(exactTimeFromSeconds(startSec));
-          const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
-          for (let i = 0; i < steps; i++) {
-            signal?.throwIfAborted();
-            leaf.render(exactTimeFromSeconds(startSec + i * dt), effectiveDensity, renderCtx);
+          const restored = canCheckpoint ? findNearestCheckpoint(cpKey, tSec) : null;
+          if (restored !== null) {
+            fullHistoryValid = true;
+            leaf.restoreState(cloneCheckpointSnapshot(restored.snapshot));
+            const steps = dt > 0 ? Math.min(600, Math.max(0, Math.round((tSec - restored.timeSec) / dt))) : 0;
+            for (let i = 0; i < steps; i++) {
+              signal?.throwIfAborted();
+              const stepFrame = restored.frame + i;
+              const stepSec = restored.timeSec + i * dt;
+              if (i > 0 && stepFrame % cpInterval === 0) {
+                saveCheckpoint(cpKey, stepFrame, stepSec, leaf.captureState());
+              }
+              leaf.render(exactTimeFromSeconds(stepSec), effectiveDensity, renderCtx);
+            }
+          } else {
+            const prerollSec = Math.max(0, seconds(temporal.preroll));
+            const startSec = Math.max(0, tSec - prerollSec);
+            fullHistoryValid = startSec <= 1e-6;
+            leaf.seek?.(exactTimeFromSeconds(startSec));
+            const steps = dt > 0 ? Math.min(600, Math.floor((tSec - startSec) / dt)) : 0;
+            for (let i = 0; i < steps; i++) {
+              signal?.throwIfAborted();
+              const stepSec = startSec + i * dt;
+              if (canCheckpoint && fullHistoryValid && (i === 0 || i % cpInterval === 0)) {
+                saveCheckpoint(cpKey, i, stepSec, leaf.captureState());
+              }
+              leaf.render(exactTimeFromSeconds(stepSec), effectiveDensity, renderCtx);
+            }
           }
+        }
+        if (canCheckpoint && fullHistoryValid && (df === 0 || df % cpInterval === 0)) {
+          saveCheckpoint(cpKey, df, tSec, leaf.captureState());
         }
         signal?.throwIfAborted();
         leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
@@ -1757,7 +2292,7 @@ function createPictureCompositor(canvas, epoch = 0) {
   }
 
   // Drawing primitives
-  function drawQuad(targetFbo, targetRegion, targetW, targetH, tex, quadRect, worldMatrix, opacity, clipRect, toScreen, blendMode) {
+  function drawQuad(targetFbo, targetRegion, targetW, targetH, tex, quadRect, worldMatrix, opacity, clipRect, toScreen, blendMode, uvRect) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo);
     gl.viewport(0, 0, targetW, targetH);
     gl.useProgram(blitProg);
@@ -1765,7 +2300,8 @@ function createPictureCompositor(canvas, epoch = 0) {
     const mvp = mat4Multiply(ortho, worldMatrix);
     gl.uniformMatrix4fv(blitLoc.u_mvp, false, mvp);
     gl.uniform4f(blitLoc.u_quadRect, quadRect.x, quadRect.y, quadRect.width, quadRect.height);
-    gl.uniform4f(blitLoc.u_uvRect, 0, 0, 1, 1);
+    if (uvRect) gl.uniform4f(blitLoc.u_uvRect, uvRect[0], uvRect[1], uvRect[2], uvRect[3]);
+    else gl.uniform4f(blitLoc.u_uvRect, 0, 0, 1, 1);
     gl.uniform1f(blitLoc.u_opacity, opacity);
     if (clipRect) {
       gl.uniform1i(blitLoc.u_useClip, 1);
@@ -1836,8 +2372,12 @@ function createPictureCompositor(canvas, epoch = 0) {
       if (!lutTex) {
         lutTex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_3D, lutTex);
-        setTexParams(gl.TEXTURE_3D, gl.NEAREST);
-        gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, table.size, table.size, table.size, 0, gl.RGB, gl.FLOAT, table.rgb);
+        setTexParams(gl.TEXTURE_3D, gl.LINEAR);
+        if (hasFloatLinear) {
+          gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGB32F, table.size, table.size, table.size, 0, gl.RGB, gl.FLOAT, table.rgb);
+        } else {
+          gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, table.size, table.size, table.size, 0, gl.RGBA, gl.HALF_FLOAT, packLutRgba16f(table.rgb));
+        }
         lutTexCache.set(table, lutTex);
       } else gl.bindTexture(gl.TEXTURE_3D, lutTex);
       gl.uniform3fv(rgbLoc.minimum, table.minimum);
@@ -1845,6 +2385,9 @@ function createPictureCompositor(canvas, epoch = 0) {
     } else {
       gl.bindTexture(gl.TEXTURE_3D, emptyLut);
     }
+    const sharpen = detail?.sharpen ?? 0, clarity = detail?.clarity ?? 0;
+    const vignette = detail?.vignette ?? 0, grain = detail?.grain ?? 0;
+    const inlineDetail = sharpen === 0 && clarity === 0 && (vignette !== 0 || grain !== 0);
     gl.uniform1i(rgbLoc.useLinear, linear ? 1 : 0);
     if (linear) {
       gl.uniform3fv(rgbLoc.gains, linear.gains);
@@ -1853,40 +2396,63 @@ function createPictureCompositor(canvas, epoch = 0) {
       gl.uniform1f(rgbLoc.saturation, linear.saturation);
     }
     gl.uniform1f(rgbLoc.amount, hasValidLut ? amount : 0);
+    gl.uniform1i(rgbLoc.useInlineDetail, inlineDetail ? 1 : 0);
+    if (inlineDetail) {
+      gl.uniform1f(rgbLoc.vignetteAmount, 0.75 * Math.abs(vignette));
+      gl.uniform1f(rgbLoc.vignetteTarget, vignette < 0 ? 1.0 : 0.0);
+      gl.uniform1f(rgbLoc.grainAmount, (16 / 255) * grain);
+      gl.uniform1f(rgbLoc.grainScale, 1080 / Math.min(reference.width, reference.height));
+      gl.uniform1ui(rgbLoc.grainSeed, Math.imul((grain ? grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0);
+      gl.uniform4f(rgbLoc.detailRegion, region.x, region.y, region.width, region.height);
+      gl.uniform4f(rgbLoc.detailReference, reference.x, reference.y, reference.width, reference.height);
+    }
     bindCorrection(prepared);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    if (!detail || ((detail.sharpen ?? 0) === 0 && (detail.clarity ?? 0) === 0 && (detail.vignette ?? 0) === 0 && (detail.grain ?? 0) === 0)) {
+    if (sharpen === 0 && clarity === 0) {
       releaseSurface(inputSurf);
       return graded;
     }
 
-    const sharpen = detail.sharpen ?? 0, clarity = detail.clarity ?? 0;
-    const vignette = detail.vignette ?? 0, grain = detail.grain ?? 0;
     const sx = width / region.width, sy = height / region.height;
     const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
 
-    const runBlur = (srcTex, radius) => {
-      const tmp = acquireSurface(width, height, region);
-      const dst = acquireSurface(width, height, region);
+    const runBlur = (srcTex, radius, scale = 1) => {
+      const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
+      const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
+      const effRadius = radius * (bw / width);
+      let inputTex = srcTex;
+      let downSurf = null;
+      if (bw !== width || bh !== height) {
+        downSurf = acquireSurface(bw, bh, region);
+        clearTarget(downSurf.fbo, bw, bh, [0, 0, 0, 0]);
+        drawQuad(downSurf.fbo, region, bw, bh, srcTex, region, mat4Identity(), 1, null, false);
+        inputTex = downSurf.tex;
+      }
+      const tmp = acquireSurface(bw, bh, region);
+      const dst = acquireSurface(bw, bh, region);
+      gl.disable(gl.BLEND);
+      gl.disable(gl.SCISSOR_TEST);
       gl.useProgram(blurProg);
       gl.uniform1i(blurLoc.sourceTex, 0);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, srcTex);
+      gl.bindTexture(gl.TEXTURE_2D, inputTex);
       gl.bindFramebuffer(gl.FRAMEBUFFER, tmp.fbo);
-      gl.viewport(0, 0, width, height);
-      gl.uniform2f(blurLoc.texelStep, radius / width, 0);
+      gl.viewport(0, 0, bw, bh);
+      gl.uniform2f(blurLoc.texelStep, effRadius / bw, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindTexture(gl.TEXTURE_2D, tmp.tex);
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
-      gl.uniform2f(blurLoc.texelStep, 0, radius / height);
+      gl.uniform2f(blurLoc.texelStep, 0, effRadius / bh);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       releaseSurface(tmp);
+      if (downSurf) releaseSurface(downSurf);
       return dst;
     };
 
-    const fineSurf = sharpen !== 0 ? runBlur(graded.tex, fineRadius) : null;
-    const coarseSurf = clarity !== 0 ? runBlur(graded.tex, fineRadius * 4) : null;
+    const coarseScale = (width >= 320 && height >= 180) ? (fineRadius * 4 >= 6 ? 0.25 : 0.5) : 1;
+    const fineSurf = sharpen !== 0 ? runBlur(graded.tex, fineRadius, 1) : null;
+    const coarseSurf = clarity !== 0 ? runBlur(graded.tex, fineRadius * 4, coarseScale) : null;
     const out = acquireSurface(width, height, region);
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, width, height);
@@ -1904,12 +2470,21 @@ function createPictureCompositor(canvas, epoch = 0) {
     gl.uniform4f(detailLoc.region, region.x, region.y, region.width, region.height);
     gl.uniform4f(detailLoc.reference, reference.x, reference.y, reference.width, reference.height);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    unbindTextureUnits(3);
 
     releaseSurface(inputSurf);
     releaseSurface(graded);
     if (fineSurf) releaseSurface(fineSurf);
     if (coarseSurf) releaseSurface(coarseSurf);
     return out;
+  }
+
+  function unbindTextureUnits(count) {
+    for (let u = 0; u < count; u++) {
+      gl.activeTexture(gl.TEXTURE0 + u);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   function applyUniform(entry, name, value) {
@@ -1972,6 +2547,23 @@ function createPictureCompositor(canvas, epoch = 0) {
     }));
   }
 
+  function compositorChildIds(node) {
+    if (!node) return [];
+    switch (node.kind) {
+      case 'box': return node.children;
+      case 'crop':
+      case 'remap':
+      case 'rgb-transfer':
+      case 'spatial':
+      case 'temporal': return [node.input];
+      case 'alpha-mask': return [node.content, node.matte];
+      case 'alpha-mix': return [node.content, node.effect, node.matte];
+      case 'shader': return Object.values(node.inputs);
+      case 'canvas-leaf': return node.inputs ? Object.values(node.inputs) : [];
+      default: return [];
+    }
+  }
+
   async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null) {
     assertAlive('renderFrame-enter');
     const comp = state.document.compositor;
@@ -1994,7 +2586,60 @@ function createPictureCompositor(canvas, epoch = 0) {
     const timeSecAt = f => pFrameAt(f) * state.frameRate.denominator / state.frameRate.numerator;
     const evalCache = new Map();
     const supportCache = new Map();
-    const activeSnapshots = new Map();
+    const dagCountsByFrame = new Map();
+    const dagSurfaceCache = new Map();
+
+    function dagUseCountsFor(df) {
+      let counts = dagCountsByFrame.get(df);
+      if (counts) return counts;
+      counts = new Map();
+      const expanded = new Set();
+      const visit = id => {
+        const node = comp.nodes[id];
+        if (!node || !isNodeActive(id, df)) return;
+        counts.set(id, (counts.get(id) || 0) + 1);
+        if (expanded.has(id)) return;
+        expanded.add(id);
+        for (const childId of compositorChildIds(node)) visit(childId);
+      };
+      visit(comp.root);
+      dagCountsByFrame.set(df, counts);
+      return counts;
+    }
+
+    async function acquireSharedSurface(nodeId, density, f) {
+      const df = nearestDiscrete(f);
+      const useCount = dagUseCountsFor(df).get(nodeId) || 1;
+      const key = nodeId + '@' + f + '@' + Math.round(density * 1000);
+      let entry = dagSurfaceCache.get(key);
+      if (!entry) {
+        const surf = await evalToSurface(nodeId, density, null, f, true);
+        if (!surf) return null;
+        entry = { key, surf, remaining: useCount, released: false };
+        dagSurfaceCache.set(key, entry);
+      }
+      return entry;
+    }
+
+    function consumeDagEntry(entry) {
+      if (!entry || entry.released) return;
+      entry.remaining -= 1;
+      if (entry.remaining <= 0) {
+        entry.released = true;
+        dagSurfaceCache.delete(entry.key);
+        releaseSurface(entry.surf);
+      }
+    }
+
+    function releaseDagCache() {
+      for (const entry of dagSurfaceCache.values()) {
+        if (!entry.released) {
+          entry.released = true;
+          releaseSurface(entry.surf);
+        }
+      }
+      dagSurfaceCache.clear();
+    }
 
     function evalDynamic(nodeId, node, f = frame) {
       const cacheKey = f === frame ? nodeId : nodeId + '@' + f;
@@ -2037,9 +2682,6 @@ function createPictureCompositor(canvas, epoch = 0) {
         rect = node.reference;
       } else if (node.kind === 'html-leaf') {
         rect = node.outset ? rectExpand(node.reference, node.outset) : node.reference;
-      } else if (node.kind === 'raster-reference') {
-        const mix = comp.nodes[node.snapshot];
-        rect = mix && mix.kind === 'alpha-mix' ? nodeSupport(mix.content, f) : rectEmpty();
       } else if (node.kind === 'crop') {
         rect = rectIntersect(nodeSupport(node.input, f), node.rect);
       } else if (node.kind === 'remap') {
@@ -2108,7 +2750,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       return { region: { x, y, width: w / d, height: h / d }, width: w, height: h };
     }
 
-    async function evalToSurface(nodeId, density, requestedRegion, f = frame) {
+    async function evalToSurface(nodeId, density, requestedRegion, f = frame, bypassShared = false) {
       signal?.throwIfAborted();
       const node = comp.nodes[nodeId];
       const df = nearestDiscrete(f);
@@ -2117,6 +2759,20 @@ function createPictureCompositor(canvas, epoch = 0) {
       if (sup.width <= 0 || sup.height <= 0) return null;
       const target = requestedRegion ? rectIntersect(sup, requestedRegion) : sup;
       if (target.width <= 0 || target.height <= 0) return null;
+      if (!bypassShared && (dagUseCountsFor(df).get(nodeId) || 0) > 1) {
+        const entry = await acquireSharedSurface(nodeId, density, f);
+        if (!entry) return null;
+        let consumed = false;
+        return {
+          ...entry.surf,
+          pooled: false,
+          __consumeDag() {
+            if (consumed) return;
+            consumed = true;
+            consumeDagEntry(entry);
+          },
+        };
+      }
 
       async function resolveCanvasInputSource(childId, inputKey, inputDensity, sampleFrame) {
         let curId = childId;
@@ -2137,8 +2793,10 @@ function createPictureCompositor(canvas, epoch = 0) {
           const videoEntry = videosById.get(curNode.sourceId);
           const src = videoEntry?.currentFrameSource ?? null;
           if (!src) return null;
-          if (src.kind === 'rgba' && src.pixels instanceof Uint8Array) return rgbaToCanvas(inputKey, src);
-          return src;
+          if (videoNormalizationPlan(videoEntry, src) === null) {
+            if (src.kind === 'rgba' && src.pixels instanceof Uint8Array) return rgbaToCanvas(inputKey, src);
+            return src;
+          }
         }
         const surf = await evalToSurface(childId, inputDensity, null, sampleFrame);
         if (!surf) return null;
@@ -2162,7 +2820,6 @@ function createPictureCompositor(canvas, epoch = 0) {
         }
         return renderCanvasLeaf(nodeId, node, f, density, signal, resolvedInputs);
       }
-      if (node.kind === 'raster-reference') return activeSnapshots.get(node.snapshot) ?? null;
       if (node.kind === 'temporal') {
         const schedule = temporalSampleSchedule(node, f);
         const q = quantizeRegion(target, density);
@@ -2189,6 +2846,11 @@ function createPictureCompositor(canvas, epoch = 0) {
         }
       }
       if (node.kind === 'html-leaf') {
+        const leaf = rendersById.get(nodeId);
+        if (leaf && leaf.activeSprites !== null && typeof leaf.atlas === 'function') {
+          const spriteSurf = await renderHtmlSpriteLeaf(nodeId, node, leaf, density, signal);
+          if (spriteSurf !== null) return spriteSurf;
+        }
         return await rasterizeHtmlLeaf(nodeId, node, density, signal);
       }
       if (node.kind === 'rgb-transfer') {
@@ -2223,6 +2885,7 @@ function createPictureCompositor(canvas, epoch = 0) {
           gl.uniform1i(matteLoc.u_mode, node.mode === 'luma' ? 1 : 0);
           gl.uniform1i(matteLoc.u_invert, node.invert ? 1 : 0);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
+          unbindTextureUnits(2);
           return out;
         } finally {
           releaseSurface(contentSurf);
@@ -2237,7 +2900,6 @@ function createPictureCompositor(canvas, epoch = 0) {
         try {
           clearTarget(contentSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
           await renderIntoTarget(node.content, contentSurf.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
-          activeSnapshots.set(nodeId, { ...contentSurf, pooled: false });
           effectSurf = acquireSurface(q.width, q.height, q.region);
           matteSurf = acquireSurface(q.width, q.height, q.region);
           clearTarget(effectSurf.fbo, q.width, q.height, [0, 0, 0, 0]);
@@ -2255,9 +2917,9 @@ function createPictureCompositor(canvas, epoch = 0) {
           gl.uniform1i(alphaMixLoc.u_mode, node.mode === 'luma' ? 1 : 0);
           gl.uniform1i(alphaMixLoc.u_invert, node.invert ? 1 : 0);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
+          unbindTextureUnits(3);
           return out;
         } finally {
-          activeSnapshots.delete(nodeId);
           releaseSurface(contentSurf);
           if (effectSurf) releaseSurface(effectSurf);
           if (matteSurf) releaseSurface(matteSurf);
@@ -2334,6 +2996,7 @@ function createPictureCompositor(canvas, epoch = 0) {
               for (const [name, value] of Object.entries(ev.uniforms)) applyUniform(entry, name, value);
             }
             gl.drawArrays(gl.TRIANGLES, 0, 3);
+            if (unit > 0) unbindTextureUnits(unit);
             if (node.passes.length > 1) gl.flush();
             buffers.set(pass.id, outSurf);
             ownedBuffers.push(outSurf);
@@ -2353,7 +3016,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       const out = acquireSurface(q.width, q.height, q.region);
       try {
         clearTarget(out.fbo, q.width, q.height, [0, 0, 0, 0]);
-        await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f);
+        await renderIntoTarget(nodeId, out.fbo, q.region, q.width, q.height, mat4Identity(), 1, null, density, false, f, true);
         return out;
       } catch (err) {
         releaseSurface(out);
@@ -2361,7 +3024,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       }
     }
 
-    async function renderIntoTarget(nodeId, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, toScreen, f = frame) {
+    async function renderIntoTarget(nodeId, targetFbo, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, toScreen, f = frame, bypassShared = false) {
       signal?.throwIfAborted();
       if (opacity <= 0) return;
       const node = comp.nodes[nodeId];
@@ -2374,6 +3037,17 @@ function createPictureCompositor(canvas, epoch = 0) {
       const worldSup = projectPicture(sup, worldMatrix);
       const visibleWorld = rectIntersect(worldSup, targetRegion);
       if (visibleWorld.width <= 0 || visibleWorld.height <= 0) return;
+
+      if (!bypassShared && node.kind !== 'shader' && (dagUseCountsFor(df).get(nodeId) || 0) > 1) {
+        const entry = await acquireSharedSurface(nodeId, density, f);
+        if (!entry) return;
+        try {
+          drawQuad(targetFbo, targetRegion, targetW, targetH, entry.surf.tex, entry.surf.region, worldMatrix, opacity, clipRect, toScreen);
+        } finally {
+          consumeDagEntry(entry);
+        }
+        return;
+      }
 
       if (node.kind === 'box') {
         const boxOpacity = node.opacity ?? 1;
@@ -2414,6 +3088,7 @@ function createPictureCompositor(canvas, epoch = 0) {
             gl.uniform1i(blendLoc.u_mode, BLEND_MODES[blendMode] ?? 0);
             gl.uniform1f(blendLoc.u_opacity, opacity * boxOpacity);
             gl.drawArrays(gl.TRIANGLES, 0, 3);
+            unbindTextureUnits(2);
           } finally {
             releaseSurface(layer);
             releaseSurface(backdrop);
@@ -2575,7 +3250,7 @@ function createPictureCompositor(canvas, epoch = 0) {
         return;
       }
 
-      // Leaf or rasterizing node (image, video, html-leaf, canvas-leaf, temporal, rgb-transfer, alpha-mask, alpha-mix, raster-reference)
+      // Leaf or rasterizing node (image, video, html-leaf, canvas-leaf, temporal, rgb-transfer, alpha-mask, alpha-mix)
       let requestedRegion = null;
       if (isAxisAligned2d(worldMatrix)) {
         requestedRegion = unmapAxisAlignedRect(targetRegion, worldMatrix);
@@ -2592,30 +3267,44 @@ function createPictureCompositor(canvas, epoch = 0) {
       }
     }
 
-    // Compose the whole frame offscreen at requested outputDensity, then present it with one synchronous blit.
+    // Compose directly to the presentation framebuffer when the compiled DAG requires no backdrop blend
+    // and no async HTML leaf rasterization; otherwise compose offscreen and blit synchronously.
     const bgRgba = overrideBgRgba ?? (alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background));
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
-    if (overrideTargetSurf !== null) {
-      clearTarget(overrideTargetSurf.fbo, pixelW, pixelH, bgRgba);
-      await renderIntoTarget(comp.root, overrideTargetSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
-      signal?.throwIfAborted();
-      assertAlive('renderFrame-override-commit');
-      return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
-    }
-    const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
     try {
-      clearTarget(rootSurf.fbo, pixelW, pixelH, bgRgba);
-      await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
-      signal?.throwIfAborted();
-      assertAlive('renderFrame-post-render');
-      if (presentToScreen) {
+      if (overrideTargetSurf !== null) {
+        clearTarget(overrideTargetSurf.fbo, pixelW, pixelH, bgRgba);
+        await renderIntoTarget(comp.root, overrideTargetSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
+        signal?.throwIfAborted();
+        assertAlive('renderFrame-override-commit');
+        return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
+      }
+      if (presentToScreen && comp.canRenderDirectToScreen === true) {
         if (canvas.width !== pixelW) canvas.width = pixelW;
         if (canvas.height !== pixelH) canvas.height = pixelH;
-        clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
-        drawQuad(null, canvasRegion, pixelW, pixelH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+        clearTarget(null, pixelW, pixelH, bgRgba);
+        await renderIntoTarget(comp.root, null, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, true);
+        signal?.throwIfAborted();
+        assertAlive('renderFrame-direct-commit');
+      } else {
+        const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
+        try {
+          clearTarget(rootSurf.fbo, pixelW, pixelH, bgRgba);
+          await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
+          signal?.throwIfAborted();
+          assertAlive('renderFrame-post-render');
+          if (presentToScreen) {
+            if (canvas.width !== pixelW) canvas.width = pixelW;
+            if (canvas.height !== pixelH) canvas.height = pixelH;
+            clearTarget(null, pixelW, pixelH, [0, 0, 0, 0]);
+            drawQuad(null, canvasRegion, pixelW, pixelH, rootSurf.tex, canvasRegion, mat4Identity(), 1, null, true);
+          }
+        } finally {
+          releaseSurface(rootSurf);
+        }
       }
     } finally {
-      releaseSurface(rootSurf);
+      releaseDagCache();
     }
     gl.flush();
     assertAlive('renderFrame-commit');
@@ -2630,6 +3319,7 @@ function createPictureCompositor(canvas, epoch = 0) {
         leafTextureLru.delete(key);
       }
     }
+    deleteSpriteAtlas(nodeId);
     const canvasEntry = canvasTextures.get(nodeId);
     if (canvasEntry) { gl.deleteTexture(canvasEntry.tex); canvasTextures.delete(nodeId); }
     const img = imageTextures.get(nodeId);
@@ -2642,9 +3332,11 @@ function createPictureCompositor(canvas, epoch = 0) {
     for (const entry of leafTextureLru.values()) gl.deleteTexture(entry.tex);
     leafTextureLru.clear();
     leafTextureBytes = 0;
+    for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
     svgPadCache.clear();
     for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
     canvasTextures.clear();
+    canvasCheckpoints.clear();
   }
 
   function clearTables() {
@@ -2661,7 +3353,12 @@ function createPictureCompositor(canvas, epoch = 0) {
         leafTextureLru.delete(key);
       }
     }
+    for (const id of [...spriteAtlasCache.keys()]) if (!liveNodeIds.has(id)) deleteSpriteAtlas(id);
     for (const [id, entry] of canvasTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); canvasTextures.delete(id); }
+    const liveSigs = new Set(Object.values(state.document.compositor?.subtreeSignatures ?? {}));
+    for (const key of canvasCheckpoints.keys()) {
+      if (!liveNodeIds.has(key) && !liveSigs.has(key)) canvasCheckpoints.delete(key);
+    }
     for (const [id, entry] of imageTextures) if (!liveNodeIds.has(id)) { gl.deleteTexture(entry.tex); imageTextures.delete(id); }
     for (const [id, entry] of videoTextures) if (!liveSourceIds.has(id)) { gl.deleteTexture(entry.tex); videoTextures.delete(id); }
     for (const id of svgPadCache.keys()) if (!liveNodeIds.has(id)) svgPadCache.delete(id);
@@ -2675,6 +3372,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     if (canDelete) {
       if (externalTex) gl.deleteTexture(externalTex);
       for (const entry of leafTextureLru.values()) gl.deleteTexture(entry.tex);
+      for (const entry of spriteAtlasCache.values()) for (const page of entry.pages) gl.deleteTexture(page.tex);
       for (const entry of canvasTextures.values()) gl.deleteTexture(entry.tex);
       for (const entry of imageTextures.values()) gl.deleteTexture(entry.tex);
       for (const entry of videoTextures.values()) gl.deleteTexture(entry.tex);
@@ -2683,7 +3381,7 @@ function createPictureCompositor(canvas, epoch = 0) {
       for (const entry of customPrograms.values()) gl.deleteProgram(entry.program);
       if (canvasSurfaceFbo) gl.deleteFramebuffer(canvasSurfaceFbo);
       if (emptyLut) gl.deleteTexture(emptyLut);
-      for (const p of [blitProg, blendProg, matteProg, alphaMixProg, rgbProg, blurProg, detailProg]) {
+      for (const p of [blitProg, videoNormProg, blendProg, matteProg, alphaMixProg, rgbProg, blurProg, detailProg]) {
         if (p) gl.deleteProgram(p);
       }
       bindCorrection.clear();
@@ -2693,7 +3391,9 @@ function createPictureCompositor(canvas, epoch = 0) {
     externalTexH = 0;
     leafTextureLru.clear();
     leafTextureBytes = 0;
+    spriteAtlasCache.clear();
     canvasTextures.clear();
+    canvasCheckpoints.clear();
     imageTextures.clear();
     videoTextures.clear();
     lutTexCache.clear();

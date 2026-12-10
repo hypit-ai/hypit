@@ -1,7 +1,7 @@
 import type { NlePictureLayout, NleProcessControlTime } from "@hypit/nle";
 import type { NleStudioCatalogEntry } from "@hypit/nle/session/protocol";
 import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
-import { resolveLibraryText, type StudioGlobalLibraryCard } from "./api.js";
+import { resolveLibraryText, type StudioGlobalLibraryPackageCard } from "./api.js";
 
 export type StudioCatalogTab =
   | "text"
@@ -41,7 +41,7 @@ export type StudioCatalogActivation = NleStudioCatalogEntry & {
 
 export function cardToActivation(
   entry: NleStudioCatalogEntry,
-  card: StudioGlobalLibraryCard,
+  card: StudioGlobalLibraryPackageCard,
   locale?: string,
   resolvedAssetsOverride?: Readonly<Record<string, string>>,
 ): StudioCatalogActivation {

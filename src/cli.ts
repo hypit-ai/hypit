@@ -41,9 +41,8 @@ const usage = `Usage: hypit <command> [options]
   component list [--project <directory>] [--role <role>] [--scope all|local|official]
   component inspect <package#symbol> [--project <directory>]
   component check [<slug>] [--project <directory>]
-  component eject <package[#symbol]> [--as <slug>] [--project <directory>]
   comments list [--status open|resolved|all] [--document <file.svml>] [--composition <id>] [--project <directory>]
-  comments add --at <seconds> --text <message> [--document <file.svml>] [--composition <id>] [--project <directory>]
+  comments add --at <seconds> [--text <message>] [--path <x1,y1;x2,y2;...>] [--box <x,y,w,h>] [--arrow <x1,y1,x2,y2>] [--note <x,y,text>] [--color <#rrggbb>] [--document <file.svml>] [--composition <id>] [--project <directory>]
   comments resolve|reopen|remove <comment-id> [--text <message>] [--project <directory>]
   auth status|login|logout [--environment <id>]
   execution start|status
@@ -110,14 +109,13 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "auth" && action === "login" ? { manual: { type: "boolean" }, "no-open": { type: "boolean" } } as const : {}),
     ...(group === "nle" || group === "canvas" || group === "asset" || group === "component" || group === "comments" || (group === "execution" && action === "run") ? { project: { type: "string" } } as const : {}),
     ...(group === "comments" && action === "list" ? { status: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
-    ...(group === "comments" && action === "add" ? { at: { type: "string" }, text: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
+    ...(group === "comments" && action === "add" ? { at: { type: "string" }, text: { type: "string" }, path: { type: "string" }, box: { type: "string" }, arrow: { type: "string" }, note: { type: "string" }, color: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
     ...(group === "comments" && (action === "resolve" || action === "reopen") ? { text: { type: "string" } } as const : {}),
     ...(group === "asset" && action === "list" ? { kind: { type: "string" } } as const : {}),
     ...(group === "asset" && action === "import" ? {
       to: { type: "string" }, name: { type: "string" }, folder: { type: "string" }, link: { type: "boolean" },
     } as const : {}),
     ...(group === "component" && action === "list" ? { role: { type: "string" }, scope: { type: "string" } } as const : {}),
-    ...(group === "component" && action === "eject" ? { as: { type: "string" } } as const : {}),
     ...(group === "execution" && ["quote", "submit", "run"].includes(action) ? {
       endpoint: { type: "string" }, input: { type: "string" }, resources: { type: "string" },
     } as const : {}),
@@ -188,7 +186,7 @@ async function command(args: string[]): Promise<void> {
     project: ["list", "create", "init", "inspect"],
     library: ["list", "install"],
     asset: ["list", "inspect", "import"],
-    component: ["list", "inspect", "check", "eject"],
+    component: ["list", "inspect", "check"],
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
@@ -580,12 +578,10 @@ async function command(args: string[]): Promise<void> {
     } else if (group === "component") {
       const role = text("role");
       const scope = text("scope");
-      const as = text("as");
       output(await componentCommand(host, action, subject, {
         ...project,
         ...(role === undefined ? {} : { role }),
         ...(scope === undefined ? {} : { scope }),
-        ...(as === undefined ? {} : { as }),
       }, signal));
     } else if (group === "comments") {
       const status = text("status");
@@ -593,6 +589,11 @@ async function command(args: string[]): Promise<void> {
       const composition = text("composition");
       const at = text("at");
       const message = text("text");
+      const pathMark = text("path");
+      const box = text("box");
+      const arrow = text("arrow");
+      const note = text("note");
+      const color = text("color");
       output(await commentsCommand(host, action, subject, {
         ...project,
         ...(status === undefined ? {} : { status }),
@@ -600,6 +601,11 @@ async function command(args: string[]): Promise<void> {
         ...(composition === undefined ? {} : { composition }),
         ...(at === undefined ? {} : { at }),
         ...(message === undefined ? {} : { text: message }),
+        ...(pathMark === undefined ? {} : { path: pathMark }),
+        ...(box === undefined ? {} : { box }),
+        ...(arrow === undefined ? {} : { arrow }),
+        ...(note === undefined ? {} : { note }),
+        ...(color === undefined ? {} : { color }),
       }, signal));
     } else if (group === "library") {
       const kind = text("kind");

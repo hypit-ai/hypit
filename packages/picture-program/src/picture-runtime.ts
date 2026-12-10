@@ -89,17 +89,21 @@ const prepareRender=entry=>{
         let setup=setupFactories.get(setups[entry.setup]);
         if(setup===undefined){setup=new Function('canvas','data','context',setups[entry.setup]);setupFactories.set(setups[entry.setup],setup);}
         const handle=setup(canvas,structuredClone(entry.data),Object.freeze({...canvasBaseContext,prepared}));
-        let renderFn,seekFn;
+        let renderFn,seekFn,captureStateFn,restoreStateFn;
         if(typeof handle==='function'){renderFn=handle;}
         else if(handle&&typeof handle==='object'&&typeof handle.render==='function'){
           renderFn=handle.render.bind(handle);
           if(typeof handle.seek==='function')seekFn=handle.seek.bind(handle);
+          if(typeof handle.captureState==='function')captureStateFn=handle.captureState.bind(handle);
+          if(typeof handle.restoreState==='function')restoreStateFn=handle.restoreState.bind(handle);
           if(typeof handle.dispose==='function')releases.push(()=>handle.dispose());
         }else{
-          throw new Error('Canvas visual setup must return a render function or { render, seek?, dispose? }.');
+          throw new Error('Canvas visual setup must return a render function or { render, seek?, captureState?, restoreState?, dispose? }.');
         }
         runtime.render=renderFn;
         runtime.seek=seekFn;
+        runtime.captureState=captureStateFn;
+        runtime.restoreState=restoreStateFn;
         runtime.ready=true;
         runtime.state='ready';
       };
@@ -120,7 +124,35 @@ const prepareRender=entry=>{
       }
       return runtime;
     }
+    const measureLocalRects=(elements)=>{
+      const list=[...elements];
+      const out=new Map();
+      if(list.length===0)return out;
+      let m=new DOMMatrix();
+      let cur=root;
+      while(cur&&cur!==document.body&&cur!==document.documentElement){
+        const t=getComputedStyle(cur).transform;
+        if(t&&t!=='none')m=new DOMMatrix(t).multiply(m);
+        cur=cur.parentElement;
+      }
+      const inv=new DOMMatrix([m.a,m.b,m.c,m.d,0,0]).inverse();
+      const prevTransform=root.style.transform;
+      const computedRoot=getComputedStyle(root).transform;
+      const appliedInv=Number.isFinite(inv.a)&&(Math.abs(m.a-1)>1e-5||Math.abs(m.b)>1e-5||Math.abs(m.c)>1e-5||Math.abs(m.d-1)>1e-5);
+      if(appliedInv)root.style.transform=(computedRoot==='none'?'':computedRoot+' ')+inv.toString();
+      try{
+        const base=root.getBoundingClientRect();
+        for(const el of list){
+          const r=el.getBoundingClientRect();
+          out.set(el,{x:r.left-base.left,y:r.top-base.top,width:r.width,height:r.height});
+        }
+      }finally{
+        if(appliedInv)root.style.transform=prevTransform;
+      }
+      return out;
+    };
     Object.defineProperties(context,{
+      measureLocalRects:{value:measureLocalRects},
       param:{value:(name,frame,fallback)=>evalAnimatedParamOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame,fallback)},
       paramTangent:{value:(name,frame)=>evalAnimatedParamTangentOn(runtime,name,frame===undefined?(runtime.currentFrame??0):frame)},
       ...(entry.sourceTimes===undefined?{
@@ -137,9 +169,21 @@ const prepareRender=entry=>{
     });
     let setup=setupFactories.get(setups[entry.setup]);
     if(setup===undefined){setup=new Function('root','data','context',setups[entry.setup]);setupFactories.set(setups[entry.setup],setup);}
-    const render=setup(root,structuredClone(entry.data),context);
-    if(typeof render!=='function')throw new Error('HTML visual setup must return a render function.');
-    return Object.assign(runtime,{root,render,dispose,ready:true,state:'ready',readyPromise:Promise.resolve()});
+    const handle=setup(root,structuredClone(entry.data),context);
+    let renderFn,atlasFn,drawFn;
+    if(typeof handle==='function'){renderFn=handle;}
+    else if(handle&&typeof handle==='object'&&typeof handle.render==='function'){
+      renderFn=handle.render.bind(handle);
+      if(typeof handle.atlas==='function')atlasFn=handle.atlas.bind(handle);
+      if(typeof handle.draw==='function')drawFn=handle.draw.bind(handle);
+      if(typeof handle.dispose==='function')releases.push(()=>handle.dispose());
+    }else{
+      throw new Error('HTML visual setup must return a render function or { render, atlas?, draw?, dispose? }.');
+    }
+    return Object.assign(runtime,{
+      root,render:renderFn,atlas:atlasFn,draw:drawFn,activeSprites:null,
+      dispose,ready:true,state:'ready',readyPromise:Promise.resolve()
+    });
   }catch(error){
     dispose();
     failures.push(error);
@@ -147,78 +191,93 @@ const prepareRender=entry=>{
   }
 };
 function createVideo(plan){
-  const element=document.querySelector('[data-hypit-video-source="'+plan.id+'"]');
-  const image=document.createElement('img');
-  image.crossOrigin='anonymous';
-  image.dataset.hypitSourceFrameImage=plan.id;
-  return {...plan,element,image,currentFrameSource:null};
+  return {
+    ...plan,
+    currentFrameSource:null,
+    currentFrameOrigin:'normalized',
+    activeInterpretation:plan.interpretation,
+    hostStreamForcedUrl:undefined,
+    preparedUrl:undefined,
+  };
 }
 let videos=sourcePlans.map(createVideo);
 let videosById=new Map(videos.map(entry=>[entry.id,entry]));
 const selected=(element,selection)=>{if(selection===undefined)return true;const values=spans(element.closest('[data-hypit-element-id]')||element);return values.some(left=>selection.some(right=>left.start<right.endFrameExclusive&&right.startFrame<left.end));};
-const activate=selection=>{for(const element of document.querySelectorAll('[data-hypit-artifact-src]')){if(!selected(element,selection)||preparedSourceFrameBase!==undefined&&element.hasAttribute('data-hypit-video-source'))continue;element.src=element.dataset.hypitArtifactSrc;element.removeAttribute('data-hypit-artifact-src');}};
+const activate=selection=>{for(const element of document.querySelectorAll('[data-hypit-artifact-src]')){if(!selected(element,selection))continue;element.src=element.dataset.hypitArtifactSrc;element.removeAttribute('data-hypit-artifact-src');}};
 let captureSequentialMode=false;
-async function drawSourceFrame(entry,frame,signal){
+let fontsDirty=true;
+async function ensureFontsReady(signal){
+  if(!fontsDirty)return;
+  await waitForFrame(document.fonts.ready,signal);
+  fontsDirty=false;
+}
+function effectiveVideoRendition(entry,options){
+  const override=options?.sourceRenditions?.[entry.id];
+  if(override!==undefined){
+    return {
+      url:override.url||entry.url,
+      transport:override.transport||entry.transport,
+      interpretation:override.interpretation||entry.interpretation,
+    };
+  }
+  return {
+    url:entry.url,
+    transport:entry.transport,
+    interpretation:entry.interpretation,
+  };
+}
+async function readVideoFrame(entry,frame,mode,options,signal){
   signal.throwIfAborted();
   const sample=entry.frames[frame];
-  if(sample==null){
-    entry.currentFrameSource=null;
-    if(entry.preparedObjectUrl){entry.image.removeAttribute('src');URL.revokeObjectURL(entry.preparedObjectUrl);entry.preparedObjectUrl=undefined;entry.preparedUrl=undefined;}
-    return undefined;
-  }
-  const directUrl=entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src');
-  if(videoPool.supported&&directUrl){
-    const acquired=await videoPool.decodeAtTime(directUrl,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,captureSequentialMode?'sequential':'scrub');
+  if(sample==null)return undefined;
+  const rendition=effectiveVideoRendition(entry,options);
+  if(rendition.transport==='container-stream'&&videoPool.supported&&rendition.url&&entry.hostStreamForcedUrl!==rendition.url){
+    const acquired=await videoPool.decodeAtTime(rendition.url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,mode);
     if(acquired!==null){
-      entry.currentFrameSource=acquired.frame;
-      return ()=>{
-        if(entry.currentFrameSource===acquired.frame)entry.currentFrameSource=null;
-        acquired.release();
-      };
+      return {entry,source:acquired.frame,origin:'coded',interpretation:rendition.interpretation,release:acquired.release,tierC:false};
     }
+    entry.hostStreamForcedUrl=rendition.url;
   }
-  if(preparedSourceFrameBase===undefined){
-    if(entry.element.hasAttribute('src'))await seekVideo(entry.element,seconds(sample.position),signal);
-    entry.currentFrameSource=entry.element;
-    return undefined;
+  if(preparedSourceFrameBase!==undefined){
+    const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.rgba';
+    if(entry.preparedUrl===url&&entry.currentFrameSource&&entry.currentFrameSource.kind==='rgba'){
+      return {entry,source:entry.currentFrameSource,origin:'normalized',interpretation:rendition.interpretation,preparedUrl:url,tierC:true};
+    }
+    const response=await fetch(url,{signal});
+    if(!response.ok)throw new Error('Cannot prepare source frame '+entry.id+' at '+frame+'.');
+    const width=Number(response.headers.get('x-hypit-width'));
+    const height=Number(response.headers.get('x-hypit-height'));
+    if(!Number.isSafeInteger(width)||width<=0||!Number.isSafeInteger(height)||height<=0){
+      throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' is missing dimensions.');
+    }
+    const pixels=new Uint8Array(await response.arrayBuffer());
+    signal.throwIfAborted();
+    if(pixels.byteLength!==width*height*4){
+      throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' byte length mismatch.');
+    }
+    return {entry,source:{kind:'rgba',width,height,pixels},origin:'normalized',interpretation:rendition.interpretation,preparedUrl:url,tierC:true};
   }
-  const url=preparedSourceFrameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.rgba';
-  if(entry.preparedUrl===url&&entry.currentFrameSource&&entry.currentFrameSource.kind==='rgba'){
-    return undefined;
+  if(options?.frameBase){
+    const frameUrl=options.frameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';
+    const cached=getCachedSourceFrame(frameUrl);
+    if(cached)return {entry,source:cached,origin:'normalized',interpretation:rendition.interpretation,tierC:false};
+    const response=await fetch(frameUrl,{signal});
+    if(!response.ok)throw new Error('Cannot read preview source '+entry.id+' at frame '+frame+'.');
+    const source=await createImageBitmap(await response.blob());
+    signal.throwIfAborted();
+    putCachedSourceFrame(frameUrl,source);
+    return {entry,source,origin:'normalized',interpretation:rendition.interpretation,tierC:false};
   }
-  const response=await fetch(url,{signal});
-  if(!response.ok)throw new Error('Cannot prepare source frame '+entry.id+' at '+frame+'.');
-  const width=Number(response.headers.get('x-hypit-width'));
-  const height=Number(response.headers.get('x-hypit-height'));
-  if(!Number.isSafeInteger(width)||width<=0||!Number.isSafeInteger(height)||height<=0){
-    throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' is missing dimensions.');
-  }
-  const pixels=new Uint8Array(await response.arrayBuffer());
-  signal.throwIfAborted();
-  if(pixels.byteLength!==width*height*4){
-    throw new Error('Prepared raw source frame '+entry.id+' at '+frame+' byte length mismatch.');
-  }
-  entry.preparedUrl=url;
-  entry.currentFrameSource={kind:'rgba',width,height,pixels};
-  lastCaptureTierCUsed=true;
-  return undefined;
+  throw new Error('Video source '+entry.id+' requires host-frame-stream transport, which is unavailable.');
 }
-let lastCaptureTierCUsed=false;
 async function prepare(selection){
   const firstFrame=selection?.[0]?.startFrame??0;
   showFrame(firstFrame);
   activate(selection);
-  const liveVideos=preparedSourceFrameBase===undefined?videos.filter(({element})=>element.hasAttribute('src')):[];
   await Promise.all([...document.images].filter(image=>image.hasAttribute('src')).map(image=>image.complete?Promise.resolve():image.decode()));
-  await Promise.all(liveVideos.map(({element})=>element.readyState>=2?Promise.resolve():new Promise((resolve,reject)=>{
-    const ready=()=>{if(element.readyState<2)return;cleanup();resolve()};
-    const failed=()=>{cleanup();reject(new Error('Cannot decode '+element.src))};
-    const cleanup=()=>{element.removeEventListener('loadeddata',ready);element.removeEventListener('error',failed)};
-    element.addEventListener('loadeddata',ready);
-    element.addEventListener('error',failed,{once:true});
-  })));
   document.documentElement.getBoundingClientRect();
   await document.fonts.ready;
+  fontsDirty=false;
   for(const face of document.fonts)if(face.status==='error')throw new Error('Cannot load font '+face.family);
   if(selection===undefined||selection.length>0){
     const active=activeRenders(firstFrame);
@@ -245,7 +304,17 @@ function renderEntry(entry,frame){
   entry.currentFrame=programmeFrameAt(frame);
   if(entry.sourceTimes===undefined){const value=entry.render(programmeFrameAt(frame));const geometry=pictureGeometry.get(entry.id);if(geometry?.geometry.kind==='effect'&&geometry.geometry.spatial==='render'){applySpatialState(geometry,value);pictureBounds(entry.id);}return;}
   const sourceTime=entry.sourceTimes[frame];
-  if(sourceTime!==undefined)entry.render(readTime(sourceTime));
+  if(sourceTime===undefined)return;
+  const frozenTime=readTime(sourceTime);
+  if(typeof entry.draw==='function'&&typeof entry.atlas==='function'){
+    const sprites=entry.draw(frozenTime);
+    if(sprites!==null){
+      entry.activeSprites=sprites;
+      return;
+    }
+    entry.activeSprites=null;
+  }
+  entry.render(frozenTime);
 }
 function waitForFrame(value,signal){
   return new Promise((resolve,reject)=>{
@@ -330,7 +399,7 @@ function decodeImages(frame,signal){
     if(!element.hasAttribute('src')&&!element.dataset.hypitArtifactSrc)continue;
     if(inFrame(spans(element.closest('[data-hypit-element-id]')||element),frame))enqueue(element);
   }
-  return pending.length?Promise.all(pending):Promise.resolve();
+  return pending.length?Promise.all(pending):null;
 }
 function warmUpcomingImages(frame,horizon){
   const end=Math.min(state.frameCount,frame+horizon+1);
@@ -342,68 +411,6 @@ function warmUpcomingImages(frame,horizon){
       void element.decode().catch(()=>{});
     }
   }
-}
-function seekVideo(element,time,signal){
-  return new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>finish(new Error('Media seek timed out.')),1500);
-    let target;
-    let didSeek=false;
-    const finish=error=>{
-      clearTimeout(timer);
-      element.removeEventListener('loadedmetadata',start);
-      element.removeEventListener('loadeddata',onLoadedData);
-      element.removeEventListener('seeked',onSeeked);
-      element.removeEventListener('error',failed);
-      signal.removeEventListener('abort',abort);
-      if(error)reject(error); else resolve();
-    };
-    const abort=()=>finish(signal.reason);
-    const failed=()=>finish(new Error('Cannot decode preview media.'));
-    const onSeeked=()=>{
-      if(didSeek&&!element.seeking&&element.readyState>=2)finish();
-    };
-    const onLoadedData=()=>{
-      if(target!==undefined&&!element.seeking&&element.readyState>=2&&(!didSeek||Math.abs(element.currentTime-target)<=.05))finish();
-    };
-    const start=()=>{
-      const dur=Number.isFinite(element.duration)&&element.duration>0?element.duration:Infinity;
-      target=Math.max(0,Math.min(time,Number.isFinite(dur)?Math.max(0,dur-.001):time));
-      if(!Number.isFinite(target)){failed();return;}
-      if(!element.seeking&&element.readyState>=2&&Math.abs(element.currentTime-target)<=.008){
-        finish();
-        return;
-      }
-      try{
-        didSeek=true;
-        element.currentTime=target;
-      }catch(error){finish(error);return;}
-      if(!element.seeking&&element.readyState>=2)finish();
-    };
-    signal.addEventListener('abort',abort,{once:true});
-    element.addEventListener('loadedmetadata',start);
-    element.addEventListener('loadeddata',onLoadedData);
-    element.addEventListener('seeked',onSeeked);
-    element.addEventListener('error',failed);
-    if(signal.aborted)abort();
-    else if(element.error)failed();
-    else if(element.readyState>=1)start();
-  });
-}
-function renditionUrl(entry,options){
-  return options?.sourceRenditions?.[entry.id]?.url ?? entry.element.dataset.hypitArtifactSrc;
-}
-function isNativeSource(entry,options){
-  const rendition=options?.sourceRenditions?.[entry.id];
-  if(rendition!==undefined)return rendition.native===true;
-  return options.nativeSources.includes(entry.id);
-}
-function startDecoder(entry,options){
-  const url=renditionUrl(entry,options);
-  if(entry.element.hasAttribute('src')&&entry.activeSrc===url)return;
-  entry.activeSrc=url;
-  entry.nativeFailed=false;
-  entry.liveFrame=undefined;
-  entry.element.src=url;
 }
 const sourceFrameCache=new Map();
 let sourceFrameCacheBytes=0;
@@ -433,57 +440,6 @@ function putCachedSourceFrame(url,bitmap){
     oldEntry.bitmap.close();
   }
 }
-async function prepareSeekSource(entry,frame,options,signal){
-  const sample=entry.frames[frame];
-  if(sample===null)return;
-  const url=renditionUrl(entry,options);
-  if(entry.activeSrc!==undefined&&entry.activeSrc!==url){
-    entry.nativeFailed=false;
-    entry.liveFrame=undefined;
-  }
-  if(videoPool.supported&&url){
-    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,'scrub');
-    if(acquired!==null){
-      return {entry,video:false,source:acquired.frame,release:acquired.release};
-    }
-  }
-  if(isNativeSource(entry,options)&&sample.side==='after'&&!entry.nativeFailed){
-    startDecoder(entry,options);
-    try{
-      await seekVideo(entry.element,seconds(sample.position),signal);
-      entry.nativeFailures=0;
-      return {entry,video:false,source:entry.element};
-    }catch(error){
-      signal.throwIfAborted();
-      entry.nativeFailures=(entry.nativeFailures??0)+1;
-      if(entry.element.error||entry.nativeFailures>=2){
-        entry.nativeFailed=true;
-        releaseDecoder(entry);
-      }
-    }
-  }
-  if(!options.frameBase)return {entry,video:false,source:null};
-  const frameUrl=options.frameBase+'/'+encodeURIComponent(entry.id)+'/'+frame+'.png';
-  const cached=getCachedSourceFrame(frameUrl);
-  if(cached)return {entry,video:false,source:cached};
-  const response=await fetch(frameUrl,{signal});
-  if(!response.ok)throw new Error('Cannot read preview source '+entry.id+' at frame '+frame+'.');
-  const source=await createImageBitmap(await response.blob());
-  putCachedSourceFrame(frameUrl,source);
-  return {entry,video:false,source};
-}
-// Keep a few previously visible decoders warm for repeated seeks across cuts.
-const idleDecoders=new Set();
-const idleDecoderLimit=4;
-function releaseDecoder(entry){
-  idleDecoders.delete(entry);
-  entry.warming?.controller.abort();
-  entry.warming=undefined;
-  entry.activeSrc=undefined;
-  if(!entry.element.hasAttribute('src'))return;
-  entry.element.removeAttribute('src');
-  entry.element.load();
-}
 function warmDecoder(frame,options){
   const horizon=Math.max(options.lookAhead||0,60);
   warmUpcomingImages(frame,Math.max(horizon,90));
@@ -499,91 +455,10 @@ function warmDecoder(frame,options){
   }
   upcoming.sort((a,b)=>a.nextFrame-b.nextFrame);
   for(const item of upcoming.slice(0,3)){
-    const url=renditionUrl(item.entry,options);
-    if(videoPool.supported&&url)videoPool.prefetch(url);
-  }
-  for(const entry of videos){
-    if(entry.frames[frame]!==null){
-      idleDecoders.delete(entry);
-      continue;
+    const rendition=effectiveVideoRendition(item.entry,options);
+    if(rendition.transport==='container-stream'&&videoPool.supported&&rendition.url&&item.entry.hostStreamForcedUrl!==rendition.url){
+      videoPool.prefetch(rendition.url);
     }
-    if(!entry.element.paused)pauseVideo(entry);
-    if(entry.element.hasAttribute('src')){
-      entry.warming?.controller.abort();
-      entry.warming=undefined;
-      idleDecoders.add(entry);
-    }
-  }
-  while(idleDecoders.size>idleDecoderLimit)releaseDecoder(idleDecoders.values().next().value);
-}
-function pauseVideo(entry){
-  entry.element.pause();
-  entry.liveFrame=undefined;
-  entry.playStarting=0;
-}
-async function preparePlayingSource(entry,frame,options,signal){
-  const sample=entry.frames[frame];
-  const url=renditionUrl(entry,options);
-  if(entry.activeSrc!==undefined&&entry.activeSrc!==url){
-    entry.nativeFailed=false;
-    entry.nativeFailures=0;
-    entry.liveFrame=undefined;
-    entry.playStarting=0;
-    entry.warming?.controller.abort();
-    entry.warming=undefined;
-  }
-  // Primary unified path: exact hardware WebCodecs VideoDecoder (zero HTML <video> playbackRate drift).
-  if(videoPool.supported&&url){
-    const acquired=await videoPool.decodeAtTime(url,seconds(sample.position),sample.side,entry.reconstruction??'sided',signal,entry.id,'sequential');
-    if(acquired!==null){
-      return {entry,video:false,source:acquired.frame,release:acquired.release};
-    }
-  }
-  const next=entry.frames[frame+1];
-  const rate=sample?.side==='after'&&next?.side==='after'
-    ? (seconds(next.position)-seconds(sample.position))*(state.frameRate.numerator/state.frameRate.denominator) : 0;
-  const native=isNativeSource(entry,options)&&!entry.nativeFailed;
-  if(rate>=.25&&rate<=4&&native){
-    const element=entry.element;
-    startDecoder(entry,options);
-    const time=seconds(sample.position);
-    try{
-      if(element.seeking||element.readyState<2||Math.abs(element.currentTime-time)>.15){
-        await seekVideo(element,time,signal);
-      }
-      signal.throwIfAborted();
-      entry.nativeFailures=0;
-      return {entry,video:true,rate,frame};
-    }catch{
-      signal.throwIfAborted();
-      if(element.readyState>=2)return {entry,video:true,rate,frame};
-      return {entry,video:false,source:null};
-    }
-  }
-  if(native&&entry.element.readyState>=2)return {entry,video:false,source:entry.element};
-  return {entry,video:false,source:null};
-}
-function showPlayingSource(value){
-  if(!value.video){
-    if(value.source!==null)value.entry.currentFrameSource=value.source;
-    return;
-  }
-  const {entry,frame,rate}=value;
-  const element=entry.element;
-  entry.currentFrameSource=element;
-  if(Math.abs(element.playbackRate-rate)>.0001)element.playbackRate=rate;
-  entry.liveFrame=frame;
-  if(element.paused){
-    const now=performance.now();
-    if(!(entry.playStarting>0&&(now-entry.playStarting)<450)){
-      entry.playStarting=now;
-      void element.play().then(()=>{entry.playStarting=0;}).catch(()=>{
-        entry.playStarting=0;
-        if(entry.liveFrame!==undefined)entry.nativeFailed=true;
-      });
-    }
-  }else{
-    entry.playStarting=0;
   }
 }
 function disposeCanvasLeaves(){
@@ -617,19 +492,29 @@ async function presentFrame(frame,options,signal,playing){
   try{
     const prepared=[];
     try{
-      const results=await Promise.allSettled([
-        decodeImages(frame,signal),
-        ...videos.map(async entry=>{
-          if(entry.frames[frame]===null){entry.currentFrameSource=null;return;}
-          const value=await (playing ? preparePlayingSource(entry,frame,options,signal) : prepareSeekSource(entry,frame,options,signal));
+      const imgWait=decodeImages(frame,signal);
+      const tasks=[];
+      if(imgWait)tasks.push(imgWait);
+      for(const entry of videos){
+        if(entry.frames[frame]==null){entry.currentFrameSource=null;entry.preparedUrl=undefined;continue;}
+        tasks.push((async()=>{
+          const value=await readVideoFrame(entry,frame,playing?'sequential':'scrub',options,signal);
           if(value)prepared.push(value);
-        })
-      ]);
-      signal.throwIfAborted();
-      const failed=results.find(result=>result.status==='rejected');
-      if(failed)throw failed.reason;
+        })());
+      }
+      if(tasks.length>0){
+        const results=await Promise.allSettled(tasks);
+        signal.throwIfAborted();
+        const failed=results.find(result=>result.status==='rejected');
+        if(failed)throw failed.reason;
+      }
       showFrame(frame);
-      for(const value of prepared)showPlayingSource(value);
+      for(const value of prepared){
+        value.entry.currentFrameSource=value.source;
+        value.entry.currentFrameOrigin=value.origin;
+        value.entry.activeInterpretation=value.interpretation;
+        if(value.preparedUrl!==undefined)value.entry.preparedUrl=value.preparedUrl;
+      }
       const activeEntries=activeRenders(frame);
       if(!playing){
         const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
@@ -638,8 +523,13 @@ async function presentFrame(frame,options,signal,playing){
       }
       for(const entry of activeEntries)renderEntry(entry,frame);
       warmDecoder(frame,options);
-      await waitForFrame(Promise.all(frameEvents(frame,signal)),signal);
-      await Promise.all([decodeImages(frame,signal),document.fonts.ready]);
+      const evts=frameEvents(frame,signal);
+      if(evts.length>0)await waitForFrame(Promise.all(evts),signal);
+      if(activeEntries.length>0){
+        const postImg=decodeImages(frame,signal);
+        if(postImg)await waitForFrame(postImg,signal);
+      }
+      if(fontsDirty)await ensureFontsReady(signal);
       signal.throwIfAborted();
       checkVisual();
       const rendered=await comp.renderFrame(frame,signal,density,null,true);
@@ -676,7 +566,7 @@ function installStyles(){
   for(const [id,css] of Object.entries(state.document.styles)){
     let element=document.getElementById('style-'+id);
     if(!element){element=document.createElement('style');element.id='style-'+id;element.dataset.hypitStyle=id;document.head.append(element);}
-    if(element.textContent!==css)element.textContent=css;
+    if(element.textContent!==css){element.textContent=css;if(css.includes('@font-face'))fontsDirty=true;}
   }
 }
 installStyles();
@@ -685,6 +575,7 @@ function applyProgramUpdate(update){
   if(update.baseRevision!==installedRevision||!Number.isSafeInteger(update.revision)||update.revision<=installedRevision)
     throw new Error('HTML Program update base does not match installed revision '+installedRevision+'.');
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
+  clearCapturePrefetch();
   const previousTransforms=state.document.transforms;
   const transforms={...previousTransforms,...update.transforms.upsert};
   for(const id of update.transforms.remove)delete transforms[id];
@@ -777,17 +668,19 @@ function applyProgramUpdate(update){
   if(update.document.lutTables!==undefined){gpuDevice.getCurrentCompositor()?.clearTables();lutTables=structuredClone(state.document.lutTables);}
   videos=sourcePlans.map(plan=>{
     const old=oldVideos.get(plan.id);
-    if(old&&old.element===document.querySelector('[data-hypit-video-source="'+plan.id+'"]')){oldVideos.delete(plan.id);if(!same(old.frames,plan.frames))old.preparedUrl=undefined;return Object.assign(old,plan);}
+    if(old){
+      oldVideos.delete(plan.id);
+      const changed=old.url!==plan.url||old.transport!==plan.transport;
+      if(changed||!same(old.frames,plan.frames))old.preparedUrl=undefined;
+      if(changed)old.hostStreamForcedUrl=undefined;
+      return Object.assign(old,plan,{activeInterpretation:plan.interpretation});
+    }
     return createVideo(plan);
   });
   videosById=new Map(videos.map(entry=>[entry.id,entry]));
-  const liveVideoUrls=new Set(videos.map(entry=>entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src')).filter(Boolean));
+  const liveVideoUrls=new Set(videos.filter(entry=>entry.transport==='container-stream').map(entry=>entry.url).filter(Boolean));
   for(const entry of oldVideos.values()){
-    pauseVideo(entry);
-    releaseDecoder(entry);
-    const oldUrl=entry.element?.dataset?.hypitArtifactSrc||entry.element?.getAttribute?.('src');
-    if(oldUrl&&!liveVideoUrls.has(oldUrl))videoPool.releaseUrl(oldUrl);
-    if(entry.preparedObjectUrl)URL.revokeObjectURL(entry.preparedObjectUrl);
+    if(entry.url&&!liveVideoUrls.has(entry.url))videoPool.releaseUrl(entry.url);
   }
   if(liveVideoUrls.size===0)videoPool.clear();
   installStyles();
@@ -807,33 +700,119 @@ function applyProgramUpdate(update){
   return {revision:installedRevision};
 }
 let captureController;
+let prefetchedCapture=null;
+function releaseVideoBatch(batch){
+  if(!batch)return;
+  for(const value of batch.values){
+    if(value&&value.release){
+      if(value.entry.currentFrameSource===value.source)value.entry.currentFrameSource=null;
+      try{value.release();}catch{}
+    }
+  }
+}
+function clearCapturePrefetch(){
+  const pending=prefetchedCapture;
+  prefetchedCapture=null;
+  if(!pending)return;
+  pending.controller.abort();
+  void pending.promise.then(releaseVideoBatch,()=>{});
+}
+function decodeVideosBatch(frame,signal){
+  if(videos.length===0)return Promise.resolve({values:[],tierCUsed:false});
+  const mode=captureSequentialMode?'sequential':'scrub';
+  return Promise.allSettled(videos.map(entry=>readVideoFrame(entry,frame,mode,undefined,signal))).then(results=>{
+    const values=[];
+    let tierCUsed=false;
+    let firstError=null;
+    for(const res of results){
+      if(res.status==='fulfilled'){
+        if(res.value){
+          values.push(res.value);
+          if(res.value.tierC)tierCUsed=true;
+        }
+      }else if(firstError===null){
+        firstError=res.reason;
+      }
+    }
+    if(firstError!==null){
+      releaseVideoBatch({values});
+      throw firstError;
+    }
+    return {values,tierCUsed};
+  });
+}
+function startCapturePrefetch(frame,signal){
+  if(videos.length===0||frame<0||frame>=state.frameCount)return;
+  if(prefetchedCapture&&prefetchedCapture.frame===frame)return;
+  clearCapturePrefetch();
+  const controller=new AbortController();
+  const onParentAbort=()=>controller.abort(signal.reason);
+  if(signal.aborted){controller.abort(signal.reason);return;}
+  signal.addEventListener('abort',onParentAbort,{once:true});
+  const promise=decodeVideosBatch(frame,controller.signal).finally(()=>{
+    signal.removeEventListener('abort',onParentAbort);
+  });
+  // Suppress unhandled rejection if discarded before consumption.
+  promise.catch(()=>{});
+  prefetchedCapture={frame,controller,promise};
+}
 async function prepareFrameForCapture(frame,signal){
   showFrame(frame);
   signal.throwIfAborted();
-  await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
+  const preImg=decodeImages(frame,signal);
+  if(preImg)await waitForFrame(preImg,signal);
+  if(fontsDirty)await ensureFontsReady(signal);
   signal.throwIfAborted();
   const activeEntries=activeRenders(frame);
   const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
   if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
   signal.throwIfAborted();
   for(const entry of activeEntries)renderEntry(entry,frame);
-  const releases=[];
-  const results=await Promise.allSettled([
-    ...frameEvents(frame,signal).map(value=>waitForFrame(value,signal)),
-    ...videos.map(async entry=>{
-      const release=await drawSourceFrame(entry,frame,signal);
-      if(release)releases.push(release);
-    })
-  ]);
-  const releaseAll=()=>{for(const fn of releases.splice(0)){try{fn();}catch{}}};
+  let videoPromise;
+  if(prefetchedCapture&&prefetchedCapture.frame===frame){
+    const hit=prefetchedCapture;
+    prefetchedCapture=null;
+    videoPromise=waitForFrame(hit.promise,signal);
+  }else{
+    if(prefetchedCapture)clearCapturePrefetch();
+    videoPromise=decodeVideosBatch(frame,signal);
+  }
+  const evts=frameEvents(frame,signal);
+  const evtPromises=evts.map(value=>waitForFrame(value,signal));
+  let batch;
+  if(evtPromises.length>0){
+    const [videoRes,...evtRes]=await Promise.allSettled([videoPromise,...evtPromises]);
+    if(videoRes.status==='rejected')throw videoRes.reason;
+    batch=videoRes.value;
+    const evtFail=evtRes.find(r=>r.status==='rejected');
+    if(evtFail){releaseVideoBatch(batch);throw evtFail.reason;}
+  }else{
+    batch=await videoPromise;
+  }
+  const releaseAll=()=>releaseVideoBatch(batch);
   try{
     signal.throwIfAborted();
-    const failed=results.find(result=>result.status==='rejected');
-    if(failed)throw failed.reason;
-    await waitForFrame(Promise.all([decodeImages(frame,signal),document.fonts.ready]),signal);
+    const byEntry=new Map(batch.values.map(v=>[v.entry,v]));
+    for(const entry of videos){
+      const val=byEntry.get(entry);
+      if(val){
+        entry.currentFrameSource=val.source;
+        entry.currentFrameOrigin=val.origin;
+        entry.activeInterpretation=val.interpretation;
+        if(val.preparedUrl!==undefined)entry.preparedUrl=val.preparedUrl;
+      }else{
+        entry.currentFrameSource=null;
+        entry.preparedUrl=undefined;
+      }
+    }
+    if(activeEntries.length>0){
+      const postImg=decodeImages(frame,signal);
+      if(postImg)await waitForFrame(postImg,signal);
+    }
+    if(fontsDirty)await ensureFontsReady(signal);
     signal.throwIfAborted();
     checkVisual();
-    return releaseAll;
+    return {release:releaseAll,tierCUsed:batch.tierCUsed};
   }catch(error){
     releaseAll();
     throw error;
@@ -856,26 +835,23 @@ async function renderCompositorFrameForCapture(frame,signal,density,presentToScr
   }
 }
 const webcodecsExporter=(${createWebCodecsExporter.toString()})({
-  async renderFrameToCanvas(frame,signal){
-    lastCaptureTierCUsed=false;
+  async renderFrameToCanvas(frame,signal,nextPrefetchFrame){
     const decodeStart=performance.now();
-    const release=await prepareFrameForCapture(frame,signal);
+    const prepared=await prepareFrameForCapture(frame,signal);
     const decodeMs=performance.now()-decodeStart;
-    const tierCUsed=lastCaptureTierCUsed;
+    if(nextPrefetchFrame!==undefined)startCapturePrefetch(nextPrefetchFrame,signal);
     try{
       const renderStart=performance.now();
       await renderCompositorFrameForCapture(frame,signal,1,true);
       const renderMs=performance.now()-renderStart;
-      return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed};
+      return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
     }finally{
-      release();
+      prepared.release();
     }
   },
+  clearPrefetch(){clearCapturePrefetch();},
   getStaticSignature(frame){
     try{return getCompositor().staticSignatureAt(frame);}catch{return null;}
-  },
-  hasDynamicVisualAt(frame){
-    return activeRenders(frame).length>0||videos.some(entry=>entry.frames[frame]!=null);
   },
   resetDecodeStats(){videoPool.resetStats();},
   getDecodeStats(){return videoPool.getStats();},
@@ -895,7 +871,6 @@ window.__hypitFrameProgram={
   getDeviceError(){return gpuDevice.getError();},
   onDeviceState(listener){return gpuDevice.subscribe(listener);},
   recoverDevice(){return gpuDevice.recover();},
-  pausePlayback(){for(const entry of videos)pauseVideo(entry);},
   warmFrame(frame,options){
     if(!Number.isSafeInteger(frame)||frame<0||frame>=state.frameCount)return;
     warmDecoder(Math.max(0,frame-1),options);
@@ -914,7 +889,7 @@ window.__hypitFrameProgram={
     const signal=controller.signal;
     let release;
     try{
-      release=await prepareFrameForCapture(frame,signal);
+      release=(await prepareFrameForCapture(frame,signal)).release;
       await renderCompositorFrameForCapture(frame,signal,options?.density??1,undefined);
     }catch(error){
       if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'applyFrame');
@@ -935,6 +910,7 @@ window.__hypitFrameProgram={
       if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportWebCodecs');
       throw error;
     }finally{
+      clearCapturePrefetch();
       captureSequentialMode=false;
       if(captureController===controller)captureController=undefined;
     }

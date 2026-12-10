@@ -1,4 +1,4 @@
-import { assertNpmPackageName, assertProjectIdentity, assertProjectManifest, isLocalComponentPackage } from "./manifest.js";
+import { assertNpmPackageName, assertProjectIdentity, assertProjectManifest } from "./manifest.js";
 import { assertProjectRelativePath } from "./document-registry.js";
 import { isValidLocaleTag, resolvePackageMessage } from "./localization.js";
 import type {
@@ -107,77 +107,23 @@ export class ProjectPackageEnvironment {
   constructor(
     manifest: ProjectManifest,
     modules: readonly HypitPackageModule[],
-    bundled: readonly HypitPackageModule[] = [],
-    localModules: readonly HypitPackageModule[] = [],
   ) {
     assertProjectManifest(manifest);
-    const selected = new Map(manifest.packages.map((selection) => [selection.name, selection]));
-    const includeStandard = manifest.standardLibrary !== "none";
-    const bundledModules: HypitPackageModule[] = [];
-    if (includeStandard) {
-      for (const module of bundled) {
-        assertPackageModule(module);
-        if (selected.has(module.package)) continue;
-        assert(!this.#modules.has(module.package), `Bundled Standard Library repeats ${module.package}.`);
-        this.#modules.set(module.package, module);
-        bundledModules.push(module);
-      }
-    }
+    const activeModules: HypitPackageModule[] = [];
     for (const module of modules) {
       assertPackageModule(module);
-      assert(selected.has(module.package), `Hypit package ${module.package} is not activated by the Project manifest.`);
       assert(!this.#modules.has(module.package), `Project Package Environment repeats ${module.package}.`);
       this.#modules.set(module.package, module);
+      activeModules.push(module);
     }
-    for (const selection of manifest.packages) {
-      assert(this.#modules.has(selection.name),
-        `Project manifest requires installed package ${selection.name}, but its Hypit module is unavailable.`);
-    }
-    const activeLocalModules: HypitPackageModule[] = [];
-    for (const module of localModules) {
-      assertPackageModule(module);
-      assert(isLocalComponentPackage(module.package),
-        `Local component package ${module.package} must use the local/<id> namespace.`);
-      assert(!this.#modules.has(module.package), `Project Package Environment repeats local component ${module.package}.`);
-      this.#modules.set(module.package, module);
-      activeLocalModules.push(module);
-    }
-    this.#contributions = [
-      ...bundledModules.flatMap((module) =>
-        module.contributions.map((entry) => ({
-          package: module.package,
-          kind: entry.kind,
-          value: entry.value,
-        }))),
-      ...manifest.packages.flatMap((selection) =>
-        this.#modules.get(selection.name)!.contributions.map((entry) => ({
-          package: selection.name,
-          kind: entry.kind,
-          value: entry.value,
-        }))),
-      ...activeLocalModules.flatMap((module) =>
-        module.contributions.map((entry) => ({
-          package: module.package,
-          kind: entry.kind,
-          value: entry.value,
-        }))),
-    ];
-    this.#catalog = [
-      ...bundledModules.flatMap((module) =>
-        module.catalog.map((offering) => ({ package: module.package, ...offering }))),
-      ...manifest.packages.flatMap((selection) => {
-        const module = this.#modules.get(selection.name)!;
-        const offerings = new Map(module.catalog.map((entry) => [entry.id, entry]));
-        return selection.catalog.map((id) => {
-          const offering = offerings.get(id);
-          assert(offering !== undefined,
-            `Project manifest selects missing catalog offering ${selection.name}#${id}.`);
-          return { package: selection.name, ...offering };
-        });
-      }),
-      ...activeLocalModules.flatMap((module) =>
-        module.catalog.map((offering) => ({ package: module.package, ...offering }))),
-    ];
+    this.#contributions = activeModules.flatMap((module) =>
+      module.contributions.map((entry) => ({
+        package: module.package,
+        kind: entry.kind,
+        value: entry.value,
+      })));
+    this.#catalog = activeModules.flatMap((module) =>
+      module.catalog.map((offering) => ({ package: module.package, ...offering })));
   }
 
   packages(): readonly string[] {
@@ -210,8 +156,6 @@ export class ProjectPackageEnvironment {
 export function createProjectPackageEnvironment(
   manifest: ProjectManifest,
   modules: readonly HypitPackageModule[],
-  bundled: readonly HypitPackageModule[] = [],
-  localModules: readonly HypitPackageModule[] = [],
 ): ProjectPackageEnvironment {
-  return new ProjectPackageEnvironment(manifest, modules, bundled, localModules);
+  return new ProjectPackageEnvironment(manifest, modules);
 }

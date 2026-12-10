@@ -560,10 +560,8 @@ export class ApplicationHost {
     if (trimmed.length === 0) throw new Error("Project name must be non-empty text.");
     const lease = await this.openProject({ id });
     try {
-      const updated = await lease.host.updateManifest(current => createProjectManifest({
+      const updated = await lease.host.updateManifest(() => createProjectManifest({
         name: trimmed,
-        ...(current.standardLibrary === undefined ? {} : { standardLibrary: current.standardLibrary }),
-        packages: current.packages,
       }));
       await this.#state.upsertProject({
         root: lease.host.boundary.root,
@@ -606,9 +604,6 @@ export class ApplicationHost {
           name: identified.boundary.manifest.name,
           lastOpenedAt: new Date().toISOString(),
         });
-        if (this.library !== undefined && identified.boundary.manifest.packages.length > 0) {
-          await this.library.components.ensureProjectPackages(identified.boundary.manifest, identified.boundary.root);
-        }
         const clients = await this.execution.openProjectClients(identified.boundary);
         let host: ProjectHost;
         try {

@@ -1,5 +1,11 @@
 import type { AudioProgram } from "../audio/index.js";
-import type { HtmlFrameRequest, HtmlRasterRequest, HtmlVisual } from "../index.js";
+import type {
+  CachedSubtreeReplacement,
+  HtmlFrameRequest,
+  HtmlRasterRequest,
+  HtmlVisual,
+  PictureOutputColorimetry,
+} from "../index.js";
 import type { MediaResource } from "@hypit/media";
 import type { TemporalRange } from "@hypit/temporal/algebra";
 
@@ -18,6 +24,8 @@ export type HtmlVideoDeliveryProfile = {
     readonly alpha?: "opaque" | "straight";
     /** Container and video codec. Defaults to "mp4" (H.264 + AAC). */
     readonly format?: HtmlVideoFormat;
+    /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
+    readonly smartRender?: boolean;
   };
   readonly audio?: { readonly sampleRate: number; readonly channels: 1 | 2 };
 };
@@ -43,11 +51,24 @@ export type HtmlDeliveryProfile =
   | HtmlAudioDeliveryProfile
   | HtmlAudioStemsDeliveryProfile;
 
+export type HtmlVideoDeliveryCacheHint = {
+  readonly scope: string;
+  readonly segments: readonly {
+    readonly startFrame: number;
+    readonly endFrameExclusive: number;
+    readonly signature: string;
+  }[];
+};
+
 export type HtmlVideoDeliveryPlan = {
   readonly visual: HtmlRasterRequest;
   readonly format?: HtmlVideoFormat;
   readonly audio?: AudioProgram;
   readonly range?: TemporalRange;
+  /** Optional host RenderCache scope and content-addressed segment signatures for delivery reuse. */
+  readonly cache?: HtmlVideoDeliveryCacheHint;
+  /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans. */
+  readonly smartRender?: boolean;
 };
 
 export type HtmlAudioDeliveryPlan = {
@@ -101,10 +122,11 @@ export interface HtmlSourceFrames {
 
 export type HtmlVideoRenderer = "chromium";
 
-export type HtmlVideoCaptureMode = "webcodecs" | "frame-buffer" | "audio-only";
+export type HtmlVideoCaptureMode = "webcodecs" | "frame-buffer" | "audio-only" | "stream-copy";
 
 export type HtmlVideoEncoder =
   | "webcodecs"
+  | "stream-copy"
   | "h264_videotoolbox"
   | "h264_nvenc"
   | "h264_amf"
@@ -146,6 +168,10 @@ export type HtmlVideoExecutionTimings = {
   readonly peakSurfaces?: number;
   readonly tierCSpawns?: number;
   readonly htmlLeafRasterizations?: number;
+  readonly cachedSegmentFrames?: number;
+  readonly subtreeCacheHits?: number;
+  readonly passthroughFrames?: number;
+  readonly parallelWorkers?: number;
 };
 
 export type HtmlVideoExecutionReport = {
@@ -214,7 +240,16 @@ export type HtmlRenderSegmentArtifact = {
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: HtmlRasterRequest["quality"];
   readonly encoder?: HtmlVideoEncoder;
+  readonly codec?: string;
+  readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
+};
+
+export type HtmlRenderSegmentSlice = {
+  readonly signature: string;
+  /** Local frame offset within the contiguous compiled span program. */
+  readonly startFrame: number;
+  readonly frameCount: number;
 };
 
 export type HtmlRenderSegmentJob = {
@@ -230,6 +265,11 @@ export type HtmlRenderSegmentJob = {
   readonly quality: HtmlRasterRequest["quality"];
   /** Optional span identity so consecutive sequential sub-segments retain live component instances. */
   readonly spanKey?: string;
+  /**
+   * Optional contiguous sub-slices emitted in one unbroken rollout pass (used for long `sequential` spans
+   * so stateful simulations advance continuously across slice boundaries without cold-start discontinuity).
+   */
+  readonly slices?: readonly HtmlRenderSegmentSlice[];
   /** Lazy program producer invoked only when the job is actually scheduled to execute. */
   readonly compileProgram: (signal: AbortSignal) => Promise<HtmlFrameRequest["program"]>;
 };
@@ -248,6 +288,15 @@ export type HtmlRenderSegmentEvent = {
  */
 export interface HtmlRenderSegmentStore {
   lookup(scope: string, signature: string): Promise<HtmlRenderSegmentArtifact | undefined>;
+  /** Look up a cached straight-alpha heavy subtree artifact by content-addressed `subtreeSignature`. */
+  lookupSubtree?(scope: string, subtreeSignature: string): Promise<CachedSubtreeReplacement | undefined>;
+  /** Render and persist a straight-alpha heavy subtree artifact for graph-level reuse across preview and export. */
+  cacheSubtree?(
+    scope: string,
+    program: HtmlFrameRequest["program"],
+    nodeId: string,
+    signal?: AbortSignal,
+  ): Promise<CachedSubtreeReplacement>;
   /** Acquire the shared top-priority export lock on the host hardware gate (preempts background work). */
   beginExport?(): () => void;
   /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */

@@ -426,12 +426,12 @@ export function compilePicture(
       };
     };
     const clockKey = JSON.stringify(positions, (_key,value:unknown) => typeof value === "bigint" ? value.toString() : value);
-    const build = (nodeId: string, density: number, snapshots?: ReadonlyMap<string, string>,
+    const build = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
       coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
       const key = `${scope}/${branch}/${nodeId}`;
-      const context = JSON.stringify([density, [...(snapshots ?? [])], coverage, clockKey]);
+      const context = JSON.stringify([density, [...(sharedNodes ?? [])], coverage, clockKey]);
       return sampling.sample(program, nodeId, key, context, () => {
-        const element = buildNode(nodeId, density, snapshots, coverage, branch);
+        const element = buildNode(nodeId, density, sharedNodes, coverage, branch);
         const node = graph.nodes[nodeId]!, region = localDomains.get(nodeId)!.region;
         const reference = { x: 0, y: 0, width: region.width, height: region.height };
         let geometry: HtmlPictureGeometry = { kind: "leaf", reference };
@@ -465,7 +465,7 @@ export function compilePicture(
         return { ...element, geometry };
       });
     };
-    const buildNode = (nodeId: string, density: number, snapshots?: ReadonlyMap<string, string>,
+    const buildNode = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
       coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
       const node = graph.nodes[nodeId]!;
       const domain = localDomains.get(nodeId)!;
@@ -477,7 +477,7 @@ export function compilePicture(
       // Expanding the complete input under every timed branch multiplies the scene at each Adjust.
       const visible = node.kind === "restrict" ? intersectSpans(coverage, spansForRange(node.range)) : coverage;
       if (visible.length === 0) return { kind: "box", id: elementId, spans: [], style: [], children: [] };
-      const child = (input: string, scale = density) => build(input, scale, snapshots, visible, node.kind === "restrict" ? `${branch}/${nodeId}` : branch);
+      const child = (input: string, scale = density) => build(input, scale, sharedNodes, visible, node.kind === "restrict" ? `${branch}/${nodeId}` : branch);
       const raster = () => {
         const size = { width: domain.region.width, height: domain.region.height };
         return {
@@ -485,8 +485,10 @@ export function compilePicture(
           raster: { width: Math.max(1, Math.round(size.width * density)), height: Math.max(1, Math.round(size.height * density)) },
         };
       };
-      const snapshot = snapshots?.get(nodeId);
-      if (snapshot !== undefined) return { ...raster(), kind: "raster-reference", snapshot };
+      const sharedTarget = sharedNodes?.get(nodeId);
+      if (sharedTarget !== undefined) {
+        return { kind: "ref", id: elementId, target: sharedTarget, spans: visible, style: domainStyle(domain) };
+      }
       const part = graph.placements?.[nodeId];
       if (part?.kind === "bounds") notify?.(part, elementId);
       if (node.kind === "transparent") return { kind: "box", id: elementId, spans: [], style: domainStyle(domain), children: [] };
@@ -636,7 +638,7 @@ export function compilePicture(
         };
       }
       if (node.kind === "alpha-mask") return {
-        ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, snapshots, visible, roleId("matte")),
+        ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, sharedNodes, visible, roleId("matte")),
         ...(node.mode === undefined ? {} : { mode: node.mode }),
         ...(node.invert ? { invert: true } : {}),
       };
@@ -655,7 +657,7 @@ export function compilePicture(
         const spans = intersectSpans(visible, node.ranges.flatMap(spansForRange).sort((left, right) => left.startFrame - right.startFrame));
         const content = child(node.input);
         if (spans.length === 0) return content;
-        const effectInputs = new Map(snapshots).set(node.input, elementId);
+        const effectInputs = new Map(sharedNodes).set(node.input, content.id);
         const windowed = (role: string, element: HtmlPictureElement): HtmlPictureElement => ({
           kind: "box", id: roleId(role), spans, style: domainStyle(domain), children: [element],
           geometry: { kind: "union", reference: { ...domain.region, x: 0, y: 0 }, inputs: [element.id] },
@@ -663,7 +665,7 @@ export function compilePicture(
         return {
           ...raster(), kind: "alpha-mix", content,
           effect: windowed("effect-window", build(node.effect, density, effectInputs, spans, roleId("effect"))),
-          matte: windowed("matte-window", build(node.matte, density, snapshots, spans, roleId("matte"))),
+          matte: windowed("matte-window", build(node.matte, density, sharedNodes, spans, roleId("matte"))),
           ...(node.mode === undefined ? {} : { mode: node.mode }),
           ...(node.invert ? { invert: true } : {}),
         };

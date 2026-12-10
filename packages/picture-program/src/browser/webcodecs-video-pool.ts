@@ -571,8 +571,32 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       readonly description: Uint8Array | null;
       readonly codedWidth: number;
       readonly codedHeight: number;
+      readonly colorSpace: VideoColorSpaceInit | null;
       readonly elstMediaTime: number | null;
       readonly elstEmptyShiftMovieTicks: number;
+    };
+
+    const parseColrBox = (ca: number, cb: number): VideoColorSpaceInit | null => {
+      if (ca + 10 > cb) return null;
+      const colorType = readBoxType(view, ca);
+      if (colorType !== "nclx" && colorType !== "nclc") return null;
+      const primCode = view.getUint16(ca + 4);
+      const trcCode = view.getUint16(ca + 6);
+      const matCode = view.getUint16(ca + 8);
+      const primaries: VideoColorPrimaries | undefined =
+        primCode === 1 ? "bt709" : primCode === 5 ? "bt470bg" : primCode === 6 ? "smpte170m" : undefined;
+      const transfer: VideoTransferCharacteristics | undefined =
+        trcCode === 1 ? "bt709" : trcCode === 6 ? "smpte170m" : trcCode === 13 ? "iec61966-2-1" : undefined;
+      const matrix: VideoMatrixCoefficients | undefined =
+        matCode === 0 ? "rgb" : matCode === 1 ? "bt709" : matCode === 5 ? "bt470bg" : matCode === 6 ? "smpte170m" : undefined;
+      const fullRange = colorType === "nclx" && ca + 11 <= cb ? (view.getUint8(ca + 10) & 0x80) !== 0 : undefined;
+      if (primaries === undefined && transfer === undefined && matrix === undefined && fullRange === undefined) return null;
+      return {
+        ...(primaries === undefined ? {} : { primaries }),
+        ...(transfer === undefined ? {} : { transfer }),
+        ...(matrix === undefined ? {} : { matrix }),
+        ...(fullRange === undefined ? {} : { fullRange }),
+      };
     };
 
     let candidate: ParsedCandidate | null = null;
@@ -586,6 +610,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       let description: Uint8Array | null = null;
       let codedWidth = 0;
       let codedHeight = 0;
+      let colorSpace: VideoColorSpaceInit | null = null;
       let elstMediaTime: number | null = null;
       let elstEmptyShiftMovieTicks = 0;
 
@@ -618,6 +643,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                         const desc = bytes.slice(ca, cb);
                         description = desc;
                         codec = `avc1.${hex2(desc[1] ?? 0)}${hex2(desc[2] ?? 0)}${hex2(desc[3] ?? 0)}`;
+                      } else if (cType === "colr" && colorSpace === null) {
+                        colorSpace = parseColrBox(ca, cb);
                       }
                     });
                   }
@@ -632,6 +659,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                         const desc = bytes.slice(ca, cb);
                         description = desc;
                         codec = parseHevcCodecString(eType, desc);
+                      } else if (cType === "colr" && colorSpace === null) {
+                        colorSpace = parseColrBox(ca, cb);
                       }
                     });
                   }
@@ -645,6 +674,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                       if (cType === "vpcC" && ca + 8 <= cb) {
                         const desc = bytes.slice(ca, cb);
                         codec = parseVp9CodecString(desc);
+                      } else if (cType === "colr" && colorSpace === null) {
+                        colorSpace = parseColrBox(ca, cb);
                       }
                     });
                   }
@@ -658,6 +689,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
                       if (cType === "av1C" && ca + 4 <= cb) {
                         const desc = bytes.slice(ca, cb);
                         codec = parseAv1CodecString(desc);
+                      } else if (cType === "colr" && colorSpace === null) {
+                        colorSpace = parseColrBox(ca, cb);
                       }
                     });
                   }
@@ -768,6 +801,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             description,
             codedWidth,
             codedHeight,
+            colorSpace,
             elstMediaTime,
             elstEmptyShiftMovieTicks,
           };
@@ -856,6 +890,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         ...(description !== null ? { description } : {}),
         ...(codedWidth > 0 ? { codedWidth } : {}),
         ...(codedHeight > 0 ? { codedHeight } : {}),
+        ...(colorSpace !== null ? { colorSpace } : {}),
         optimizeForLatency: !hasBFrames,
       };
       candidate = { config: baseConfig, samples, presentOrder, hasBFrames, reorderDepth, durationUs };
@@ -923,6 +958,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           ...(hdr.description !== null ? { description: hdr.description } : {}),
           ...(hdr.codedWidth > 0 ? { codedWidth: hdr.codedWidth } : {}),
           ...(hdr.codedHeight > 0 ? { codedHeight: hdr.codedHeight } : {}),
+          ...(hdr.colorSpace !== null ? { colorSpace: hdr.colorSpace } : {}),
           optimizeForLatency: !hasBFrames,
         };
         candidate = { config: baseConfig, samples, presentOrder, hasBFrames, reorderDepth, durationUs };

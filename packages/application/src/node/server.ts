@@ -1038,8 +1038,6 @@ export class NodeApplicationServer {
           id: projectId,
           name: lease.host.boundary.manifest.name,
           root: lease.host.boundary.root,
-          standardLibrary: lease.host.boundary.manifest.standardLibrary ?? "default",
-          manifestPackages: lease.host.boundary.manifest.packages,
           packages: projection.packages,
           catalog: projection.catalog,
           canonicalFiles: projection.canonicalFiles,
@@ -1209,35 +1207,6 @@ export class NodeApplicationServer {
       return true;
     }
 
-    if (namespace === "components" && rest === "/eject" && request.method === "POST") {
-      if (!this.#authorized(request, trustedSocket)) {
-        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
-        return true;
-      }
-      const library = this.application.library;
-      if (library === undefined) {
-        fail(response, "unavailable", "library-unavailable", "Global Library is unavailable on this Host.");
-        return true;
-      }
-      const body = record(await jsonBody(request), "Component eject request");
-      if (typeof body.package !== "string" || body.package.trim().length === 0) {
-        throw new Error("Component eject requires a package name.");
-      }
-      const slug = typeof body.slug === "string" && body.slug.trim().length > 0 ? body.slug.trim() : undefined;
-      const lease = await this.application.openProject({ id: projectId });
-      try {
-        const result = await library.components.ejectToProject({
-          project: lease.host,
-          package: body.package.trim(),
-          ...(slug === undefined ? {} : { slug }),
-        });
-        sendJson(response, 200, result);
-      } finally {
-        await lease.close().catch(() => undefined);
-      }
-      return true;
-    }
-
     return false;
   }
 
@@ -1327,12 +1296,16 @@ export class NodeApplicationServer {
         throw new Error("Global Library prepare-card requires a non-empty cardId.");
       }
       const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
+      const locale = typeof body.locale === "string" && body.locale.trim().length > 0
+        ? body.locale.trim()
+        : this.application.settings().locale;
       if (projectId !== undefined) {
         const lease = await this.application.openProject({ id: projectId });
         try {
           const prepared = await library.prepareCard({
             cardId: body.cardId.trim(),
             project: lease.host,
+            ...(locale === undefined ? {} : { locale }),
           });
           sendJson(response, 200, prepared);
         } finally {
@@ -1340,7 +1313,10 @@ export class NodeApplicationServer {
         }
         return true;
       }
-      const prepared = await library.prepareCard({ cardId: body.cardId.trim() });
+      const prepared = await library.prepareCard({
+        cardId: body.cardId.trim(),
+        ...(locale === undefined ? {} : { locale }),
+      });
       sendJson(response, 200, prepared);
       return true;
     }
@@ -1349,10 +1325,17 @@ export class NodeApplicationServer {
       const projectId = typeof body.projectId === "string" && body.projectId.trim().length > 0 ? body.projectId.trim() : undefined;
       if (typeof body.assetId === "string" && body.assetId.trim().length > 0) {
         const assetId = body.assetId.trim();
+        const displayName = typeof body.displayName === "string" && body.displayName.trim().length > 0
+          ? body.displayName.trim()
+          : undefined;
         if (projectId !== undefined) {
           const lease = await this.application.openProject({ id: projectId });
           try {
-            const adopted = await library.assets.adoptToProject(assetId, lease.host);
+            const adopted = await library.assets.adoptToProject(
+              assetId,
+              lease.host,
+              displayName === undefined ? undefined : { displayName },
+            );
             sendJson(response, 200, adopted);
           } finally {
             await lease.close().catch(() => undefined);
@@ -1366,28 +1349,19 @@ export class NodeApplicationServer {
       if (typeof body.package !== "string" || body.package.trim().length === 0) {
         throw new Error("Global Library ensure requires package or assetId.");
       }
+      const packageName = body.package.trim();
       const version = typeof body.version === "string" && body.version.trim().length > 0 ? body.version.trim() : undefined;
-      const offering = typeof body.offering === "string" && body.offering.trim().length > 0 ? body.offering.trim() : undefined;
       if (projectId !== undefined) {
         const lease = await this.application.openProject({ id: projectId });
         try {
-          const result = await library.components.ensurePackage({
-            package: body.package.trim(),
-            ...(version === undefined ? {} : { version }),
-            ...(offering === undefined ? {} : { offering }),
-            project: lease.host,
-          });
+          const result = await library.components.adoptToProject(packageName, lease.host, version);
           sendJson(response, 200, result);
         } finally {
           await lease.close().catch(() => undefined);
         }
         return true;
       }
-      const result = await library.components.ensurePackage({
-        package: body.package.trim(),
-        ...(version === undefined ? {} : { version }),
-        ...(offering === undefined ? {} : { offering }),
-      });
+      const result = await library.components.ensure(packageName, version);
       sendJson(response, 200, result);
       return true;
     }

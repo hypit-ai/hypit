@@ -15,20 +15,9 @@ export type ProjectCanonicalFiles = {
   readonly comments: boolean;
 };
 
-export type ProjectStandardLibrarySelection = "default" | "none";
-
-export type ProjectPackageSelection = {
-  readonly name: string;
-  /** Exact version pin for Official Global Library packages resolved from `<data-root>/library/`. */
-  readonly version?: string;
-  readonly catalog: readonly string[];
-};
-
 export type ProjectManifest = {
   readonly format: typeof projectManifestFormat;
   readonly name: string;
-  readonly standardLibrary?: ProjectStandardLibrarySelection;
-  readonly packages: readonly ProjectPackageSelection[];
 };
 
 export type HypitPackageContribution = {

@@ -5,6 +5,7 @@ import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promise
 import { extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { promisify } from "node:util";
+import { isRemuxableVideoContainer, type MediaResource } from "@hypit/media";
 import type { HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "@hypit/picture-program";
 import { indexLocalVideoFrames, localPictureDecodeFilters, localPictureDecoderInputArgs, localVideoFrameOrdinal, planLocalVideoFrameSeek, type LocalVideoFrameIndex } from "./media/index.js";
 import { SourceFrameStore } from "./source-frame-store.js";
@@ -209,7 +210,6 @@ function decodeFilters(source: HtmlVideoSource, format: "png" | "rgba"): string 
 
 const execFileAsync = promisify(execFile);
 
-const REMUX_CONTAINERS = new Set([".mkv", ".ts", ".mts", ".m2ts", ".flv", ".avi", ".mpg", ".mpeg"]);
 const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const inFlightRemuxes = new Map<string, Promise<string | undefined>>();
 
@@ -248,14 +248,14 @@ async function enforceRemuxCacheQuota(cacheDir: string, maxBytes = DEFAULT_REMUX
  */
 export async function maybeRemuxVideoSourceToMp4(input: {
   readonly sourcePath: string;
+  readonly mediaType?: string;
   readonly streamIndex: number;
   readonly destinationPath: string;
   readonly cacheDir?: string;
   readonly ffmpegPath: string;
   readonly signal?: AbortSignal;
 }): Promise<string | undefined> {
-  const ext = extname(input.sourcePath).toLowerCase();
-  if (!REMUX_CONTAINERS.has(ext)) return undefined;
+  if (!isRemuxableVideoContainer(input.sourcePath, input.mediaType)) return undefined;
 
   let finalPath = input.destinationPath;
   if (input.cacheDir !== undefined && input.cacheDir.trim().length > 0) {
@@ -310,6 +310,31 @@ export async function maybeRemuxVideoSourceToMp4(input: {
     return await task;
   }
   return await runRemux();
+}
+
+/** Resolve one cached lossless faststart MP4 remux for ProjectAssetService renditions. */
+export async function remuxVideoResourceToMp4(input: {
+  readonly source: MediaResource;
+  readonly streamIndex: number;
+  readonly cacheDir: string;
+  readonly ffmpegPath: string;
+  readonly signal?: AbortSignal;
+}): Promise<MediaResource | undefined> {
+  if (!isRemuxableVideoContainer(input.source.address, input.source.mediaType)) return undefined;
+  const fallbackTarget = join(input.cacheDir, `.${randomUUID()}.remux.mp4`);
+  const remuxedPath = await maybeRemuxVideoSourceToMp4({
+    sourcePath: input.source.address,
+    mediaType: input.source.mediaType,
+    streamIndex: input.streamIndex,
+    destinationPath: fallbackTarget,
+    cacheDir: input.cacheDir,
+    ffmpegPath: input.ffmpegPath,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+  if (remuxedPath === undefined) return undefined;
+  const info = await stat(remuxedPath).catch(() => undefined);
+  if (info === undefined || !info.isFile() || info.size <= 0) return undefined;
+  return { address: remuxedPath, mediaType: "video/mp4", size: info.size };
 }
 
 type FrameDecodeInput = {

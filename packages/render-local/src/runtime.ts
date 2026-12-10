@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { HardwareGate } from "./hardware-gate.js";
@@ -12,7 +13,7 @@ import {
   type LocalMediaToolchainOptions,
 } from "./media/index.js";
 import { LocalRenderSegmentStore } from "./segment-store.js";
-import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
+import { createHtmlSourceFrameIndexReader, remuxVideoResourceToMp4 } from "./source-frames.js";
 import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle, type LocalHtmlVideoTools } from "./video/index.js";
 import { LocalWarmRenderWorker } from "./warm-worker.js";
 
@@ -39,10 +40,12 @@ export class LocalRenderRuntime {
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
+  readonly remuxCacheRoot: string | undefined;
   readonly mediaProxyExecutor: {
     generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
     close(): Promise<void>;
   };
+  readonly mediaRemuxExecutor: ProjectMediaRemuxExecutor;
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #exportReleases: Array<() => void> = [];
@@ -55,10 +58,15 @@ export class LocalRenderRuntime {
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-segments"));
     const remuxCacheRoot = tools.remuxCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-remux"));
+    this.remuxCacheRoot = remuxCacheRoot;
     this.mediaProxyCacheRoot = tools.mediaProxyCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
     this.mediaProxyExecutor = {
       generate: (generation) => this.generateMediaProxy(generation),
+      close: async () => {},
+    };
+    this.mediaRemuxExecutor = {
+      remux: (request) => this.remuxVideo(request),
       close: async () => {},
     };
     const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
@@ -88,6 +96,7 @@ export class LocalRenderRuntime {
     this.video = createLocalHtmlVideoExecutor({
       ...this.tools,
       warmWorker: this.#warmWorker,
+      ...(this.segmentStore === undefined ? {} : { segmentStore: this.segmentStore }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       onExportStart: () => {
         this.#exportReleases.push(this.gate.beginExport());
@@ -124,6 +133,18 @@ export class LocalRenderRuntime {
       ...(signal === undefined ? {} : { signal }),
     };
     return inspectMediaFileForAdoption(path, mediaType, options);
+  }
+
+  async remuxVideo(request: ProjectMediaRemuxRequest) {
+    if (this.remuxCacheRoot === undefined) return undefined;
+    const media = resolveLocalMediaToolchain(this.tools);
+    return await remuxVideoResourceToMp4({
+      source: request.source,
+      streamIndex: request.streamIndex,
+      cacheDir: this.remuxCacheRoot,
+      ffmpegPath: media.ffmpegPath,
+      ...(request.signal === undefined ? {} : { signal: request.signal }),
+    });
   }
 
   async generateMediaProxy(

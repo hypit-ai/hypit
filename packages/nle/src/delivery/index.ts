@@ -11,10 +11,10 @@ export {
   type NleRenderSegmentPlan,
   type PlanNleRenderSegmentsOptions,
 } from "./segment-plan.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/picture-program/audio";
 import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest, type HtmlVisual } from "@hypit/picture-program";
-import type { ExactTemporalValue, TemporalRange } from "@hypit/temporal/algebra";
+import { exactTemporalRational, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
 import { compilePicture } from "./compiler/compile-picture.js";
 import type { NlePicturePlacementPart, NleTransitionPictureRoom } from "./compiler/types.js";
@@ -82,10 +82,11 @@ function compositionInputs(project: NleProject, entry: string, outputs: NleCompo
     if (visited.has(key)) return;
     visited.add(key);
     const composition = compositions.get(id)!;
-    const { located, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
+    const { located, pictureOrder, requiredPicture, requiredAudio } = selection?.(composition) ?? selectNleCompositionOutputs(project, composition, { picture, audio });
+    const activePicture = new Set(pictureOrder);
     for (const { item, track } of located.values()) {
       if (item.kind === "adjust") {
-        assetReferences.push(...Object.values(item.assets ?? {}));
+        if (activePicture.has(item.id)) assetReferences.push(...Object.values(item.assets ?? {}));
         continue;
       }
       if (item.kind !== "present") continue;
@@ -426,6 +427,20 @@ export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInp
   };
 }
 
+/** Content-stable host RenderCache scope identifier for a ProjectHost boundary. */
+export function projectRenderCacheScope(host: ProjectHost): string {
+  return createHash("sha256").update(host.boundary.root).digest("hex").slice(0, 16);
+}
+
+function exactStartFrameOffset(range: TemporalRange | undefined, frameRate: HtmlFrameRate): number | undefined {
+  if (range === undefined) return 0;
+  const start = exactTemporalRational(range.start);
+  const num = start.numerator * BigInt(frameRate.numerator);
+  const den = start.denominator * BigInt(frameRate.denominator);
+  if (den <= 0n || num < 0n || num % den !== 0n) return undefined;
+  return Number(num / den);
+}
+
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
   const { program } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
   function audioProgram(profile?: HtmlVideoDeliveryProfile["audio"]): AudioProgram | undefined {
@@ -471,12 +486,34 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       const visual = compilePicture(program, {
         frameRate, canvas: { width, height, background, alpha }, ...(range === undefined ? {} : { range }),
       });
+      const scope = projectRenderCacheScope(input.host);
+      let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
+      if (format === "mp4" && alpha === "opaque") {
+        const startOffset = exactStartFrameOffset(range, frameRate);
+        if (startOffset !== undefined) {
+          const segmentPlan = planNleRenderSegments(program, {
+            composition: input.composition ?? program.id,
+            frameRate,
+            canvas: { width, height, background, alpha },
+            quality,
+          });
+          cacheSegments = segmentPlan.segments
+            .filter(seg => seg.startFrame >= startOffset && seg.endFrameExclusive <= startOffset + visual.frameCount)
+            .map(seg => ({
+              startFrame: seg.startFrame - startOffset,
+              endFrameExclusive: seg.endFrameExclusive - startOffset,
+              signature: seg.signature,
+            }));
+        }
+      }
       return {
         visual: {
           program: visual,
           picture: alpha === "straight" ? { alpha: "straight" } : { alpha: "opaque", matte: background },
           quality,
         },
+        cache: { scope, segments: cacheSegments },
+        ...(profile.picture.smartRender === undefined ? {} : { smartRender: profile.picture.smartRender }),
         ...(format === "mp4" ? {} : { format }),
         ...(audio === undefined ? {} : { audio }),
         ...(range === undefined ? {} : { range }),

@@ -6,6 +6,8 @@ import {
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
+  joinPictureTemporalMode,
+  shaderUsesTimeUniforms,
   type HtmlPictureAnimatedTrack,
   type HtmlPictureBlendMode,
   type HtmlPictureShaderProgram,
@@ -13,8 +15,11 @@ import {
   type HtmlPictureTemporalProgram,
   type PictureCompositorDocument,
   type PictureCompositorNode,
+  type PictureNodeContract,
+  type PictureNodeTemporalMode,
 } from "./gpu-compositor.js";
 import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
+import { optimizePictureGraph } from "./optimize-graph.js";
 import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
 import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
@@ -77,7 +82,11 @@ export type HtmlPictureElement =
       readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     })
-  | (HtmlRasterExtent & { readonly kind: "raster-reference"; readonly snapshot: string })
+  | (HtmlPictureElementBase & {
+      /** Explicit DAG edge pointing to an already-defined Picture element in the same program. */
+      readonly kind: "ref";
+      readonly target: string;
+    })
   | (HtmlPictureElementBase & {
       readonly kind: "spatial";
       readonly content: HtmlPictureElement;
@@ -149,8 +158,8 @@ export type HtmlPictureSegment = {
   readonly endFrameExclusive: number;
   /** Frame-rate-independent deterministic signature of the active subtree and parameters in this segment. */
   readonly signature: string;
-  /** True when every active node in this segment is time-invariant (all frames collapse to one cached surface). */
-  readonly static: boolean;
+  /** Authoritative temporal execution class across all active nodes in this segment. */
+  readonly temporal: PictureNodeTemporalMode;
 };
 
 export type HtmlDocumentNode = { readonly html: string; readonly children: readonly string[] };
@@ -210,7 +219,12 @@ function motionFingerprint(
 ): { readonly constant: boolean; readonly key: unknown } {
   const progSec = (frame: number) => (outputFrames === null ? frame : outputFrames[frame]!) * frameRate.denominator / frameRate.numerator;
   const first = readAt(startFrame);
-  if (first == null) return { constant: true, key: null };
+  if (first == null) {
+    for (let f = startFrame + 1; f < endFrameExclusive; f++) {
+      if (readAt(f) != null) return { constant: false, key: ["partial-null", f] };
+    }
+    return { constant: true, key: null };
+  }
   const s0 = exactTimeSec(first);
   const t0 = progSec(startFrame);
   const lastFrame = endFrameExclusive - 1;
@@ -224,15 +238,25 @@ function motionFingerprint(
   const intercept = s0 - slope * t0;
   let constant = Math.abs(s1 - s0) <= 1e-6;
   let linear = true;
-  const midFrame = (startFrame + lastFrame) >> 1;
-  if (midFrame > startFrame && midFrame < lastFrame) {
-    const mid = readAt(midFrame);
-    if (mid == null) { linear = false; constant = false; }
-    else {
-      const sm = exactTimeSec(mid);
-      const expected = intercept + slope * progSec(midFrame);
-      if (Math.abs(sm - expected) > 1e-3) linear = false;
-      if (Math.abs(sm - s0) > 1e-6) constant = false;
+  if (constant) {
+    for (let f = startFrame + 1; f < lastFrame; f++) {
+      const v = readAt(f);
+      if (v == null || Math.abs(exactTimeSec(v) - s0) > 1e-6) {
+        constant = false;
+        linear = false;
+        break;
+      }
+    }
+  } else {
+    const midFrame = (startFrame + lastFrame) >> 1;
+    if (midFrame > startFrame && midFrame < lastFrame) {
+      const mid = readAt(midFrame);
+      if (mid == null) { linear = false; }
+      else {
+        const sm = exactTimeSec(mid);
+        const expected = intercept + slope * progSec(midFrame);
+        if (Math.abs(sm - expected) > 1e-3) linear = false;
+      }
     }
   }
   if (constant) return { constant: true, key: ["const", Math.round(s0 * 1e4)] };
@@ -292,29 +316,39 @@ export function computeHtmlPictureSegments(input: {
     const startFrame = cuts[i]!;
     const endFrameExclusive = cuts[i + 1]!;
     if (endFrameExclusive <= startFrame) continue;
-    let isStatic = true;
+    let temporal: PictureNodeTemporalMode = "static";
     const activeParts: unknown[] = [];
+    const visited = new Set<string>();
 
     const visit = (nodeId: string): void => {
       if (!isActiveAt(nodeId, startFrame)) return;
       const node = doc.compositor.nodes[nodeId];
       if (node === undefined) return;
+      if (visited.has(nodeId)) {
+        activeParts.push(["dag-ref", nodeId]);
+        return;
+      }
+      visited.add(nodeId);
       if (node.kind === "box") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["box", nodeId, node.opacity, node.blendMode]);
         for (const childId of node.children) visit(childId);
         return;
       }
       if (node.kind === "crop") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["crop", nodeId, node.rect]);
         visit(node.input);
         return;
       }
       if (node.kind === "remap") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["remap", nodeId, node.matrix]);
         visit(node.input);
         return;
       }
       if (node.kind === "image") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["image", nodeId, node.reference, artifactByUrl.get(node.url) ?? node.url]);
         return;
       }
@@ -322,7 +356,7 @@ export function computeHtmlPictureSegments(input: {
         const src = videoById.get(node.sourceId);
         const motion = src === undefined ? { constant: true, key: null }
           : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => src.sourceFrames[f]?.position);
-        if (!motion.constant) isStatic = false;
+        temporal = joinPictureTemporalMode(temporal, motion.constant ? "static" : "pure");
         activeParts.push([
           "video", nodeId, node.reference,
           src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
@@ -333,18 +367,25 @@ export function computeHtmlPictureSegments(input: {
       if (node.kind === "html-leaf") {
         const entry = entryById.get(nodeId);
         let motionKey: unknown = null;
-        if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
-          isStatic = false;
-        }
-        if (node.hasSetup) {
-          if (entry?.sourceTimes !== undefined) {
-            const motion = motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
-            if (!motion.constant) isStatic = false;
-            motionKey = motion.key;
+        let nodeTemporal: PictureNodeTemporalMode = node.contract.temporal;
+        if (nodeTemporal !== "sequential") {
+          const hasAnimated = node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0;
+          const hasControls = entry?.controls !== undefined && Object.keys(entry.controls).length > 0;
+          if (hasAnimated || hasControls) {
+            nodeTemporal = "pure";
+          } else if (node.hasSetup) {
+            if (entry?.sourceTimes !== undefined) {
+              const motion = motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
+              nodeTemporal = motion.constant ? "static" : "pure";
+              motionKey = motion.key;
+            } else {
+              nodeTemporal = "pure";
+            }
           } else {
-            isStatic = false;
+            nodeTemporal = "static";
           }
         }
+        temporal = joinPictureTemporalMode(temporal, nodeTemporal);
         const entryResources = entry === undefined ? undefined
           : Object.fromEntries(Object.entries(entry.resources).map(([k, u]) => [k, artifactByUrl.get(u) ?? u]));
         const controlKeys = entry?.controls === undefined ? undefined
@@ -360,7 +401,7 @@ export function computeHtmlPictureSegments(input: {
         return;
       }
       if (node.kind === "canvas-leaf") {
-        isStatic = false;
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         const entry = entryById.get(nodeId);
         const motion = entry?.sourceTimes === undefined ? { constant: false, key: "programme" }
           : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => entry.sourceTimes![f]);
@@ -382,8 +423,8 @@ export function computeHtmlPictureSegments(input: {
         return;
       }
       if (node.kind === "rgb-transfer") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         const transfer = doc.transfers[node.transfer];
-        if (node.evaluate !== undefined || node.animatedParams !== undefined || (transfer?.detail?.grain ?? 0) > 0) isStatic = false;
         const controlKeys = node.controls === undefined ? undefined
           : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
@@ -398,7 +439,7 @@ export function computeHtmlPictureSegments(input: {
         return;
       }
       if (node.kind === "spatial") {
-        if (node.evaluate !== undefined || node.animatedParams !== undefined) isStatic = false;
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         const controlKeys = node.controls === undefined ? undefined
           : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
@@ -412,11 +453,8 @@ export function computeHtmlPictureSegments(input: {
         return;
       }
       if (node.kind === "shader") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         const passSources = node.passes.map(p => doc.compositor.shaders[p.shader] ?? "");
-        if (node.evaluate !== undefined || node.uniformBindings !== undefined || node.animatedParams !== undefined
-          || passSources.some(s => s.includes("u_source_time") || s.includes("u_frame"))) {
-          isStatic = false;
-        }
         const controlKeys = node.controls === undefined ? undefined
           : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
             k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
@@ -433,37 +471,35 @@ export function computeHtmlPictureSegments(input: {
         return;
       }
       if (node.kind === "temporal") {
-        isStatic = false;
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         const shutterSec = Math.round((node.shutter * frameRate.denominator / frameRate.numerator) * 1e5);
         activeParts.push(["temporal", nodeId, node.reference, node.samples, shutterSec, node.anchor, node.weights, node.decay, node.mode]);
         visit(node.input);
         return;
       }
       if (node.kind === "alpha-mask") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["alpha-mask", nodeId, node.reference, node.mode, node.invert]);
         visit(node.content);
         visit(node.matte);
         return;
       }
       if (node.kind === "alpha-mix") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
         activeParts.push(["alpha-mix", nodeId, node.reference, node.mode, node.invert]);
         visit(node.content);
         visit(node.effect);
         visit(node.matte);
-        return;
-      }
-      if (node.kind === "raster-reference") {
-        activeParts.push(["raster-reference", nodeId, node.snapshot]);
       }
     };
 
     visit(doc.compositor.root);
     const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, sharedFontStyles, activeParts]));
     const prev = segments.at(-1);
-    if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.static === isStatic) {
+    if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.temporal === temporal) {
       segments[segments.length - 1] = { ...prev, endFrameExclusive };
     } else {
-      segments.push({ startFrame, endFrameExclusive, signature, static: isStatic });
+      segments.push({ startFrame, endFrameExclusive, signature, temporal });
     }
   }
   return segments;
@@ -608,6 +644,10 @@ function collectArtifacts(root: HtmlPictureElement): {
 
 /** Compile an already-lowered Picture tree to one stable, frame-addressed GPU compositor + HTML leaf document. */
 export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlProgram {
+  return compileHtmlPictureProgramInternal(input, true);
+}
+
+function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optimize: boolean): HtmlProgram {
   assert(input.id.length > 0, "HTML Picture Programme id is empty.");
   assert(Number.isSafeInteger(input.frameRate.numerator) && input.frameRate.numerator > 0
     && Number.isSafeInteger(input.frameRate.denominator) && input.frameRate.denominator > 0,
@@ -631,6 +671,8 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         `HTML Picture ${id} Control ${name} has the wrong length.`);
     }
   };
+  const definedElementIds = new Set<string>();
+  const rawRefs = new Map<string, { readonly target: string; readonly spans: readonly HtmlFrameSpan[] }>();
   const validate = (element: HtmlPictureElement): void => {
     if (element.geometry !== undefined) assertHtmlPictureGeometry(element.geometry);
     if (element.transform !== undefined) cssStyle([{ name: "transform", value: element.transform }], `HTML Picture ${element.id}`);
@@ -642,13 +684,20 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       `HTML Picture ${element.id} spans are invalid.`);
       previousEnd = span.endFrameExclusive;
     }
+    if (element.kind === "ref") {
+      assert(typeof element.target === "string" && element.target.length > 0 && element.target !== element.id,
+        `HTML Picture DAG ref ${element.id} has an invalid target.`);
+      rawRefs.set(element.id, { target: element.target, spans: element.spans });
+      return;
+    }
+    definedElementIds.add(element.id);
     if (element.kind === "box") element.children.forEach(validate);
-    else if (element.kind === "alpha-mask" || element.kind === "alpha-mix" || element.kind === "rgb-transfer" || element.kind === "raster-reference") {
+    else if (element.kind === "alpha-mask" || element.kind === "alpha-mix" || element.kind === "rgb-transfer") {
       const { size, raster } = element;
       assert([size.width, size.height].every(value => Number.isFinite(value) && value > 0)
         && [raster.width, raster.height].every(value => Number.isSafeInteger(value) && value > 0),
       `HTML Picture ${element.id} raster extent is invalid.`);
-      if ("content" in element) validate(element.content);
+      validate(element.content);
       if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
       if (element.kind === "alpha-mix") validate(element.effect);
       if (element.kind === "rgb-transfer") {
@@ -708,12 +757,44 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     }
   };
   validate(input.root);
+  const refTargets = new Map<string, string>();
+  const extraSpansByTarget = new Map<string, HtmlFrameSpan[]>();
+  for (const [refId, info] of rawRefs) {
+    let cursor = info.target;
+    const chain = new Set<string>([refId]);
+    while (rawRefs.has(cursor)) {
+      assert(!chain.has(cursor), `HTML Picture DAG ref ${refId} forms a cycle.`);
+      chain.add(cursor);
+      cursor = rawRefs.get(cursor)!.target;
+    }
+    assert(definedElementIds.has(cursor), `HTML Picture DAG ref ${refId} points to missing target ${cursor}.`);
+    refTargets.set(refId, cursor);
+    if (info.spans.length > 0) {
+      const bucket = extraSpansByTarget.get(cursor) ?? [];
+      bucket.push(...info.spans);
+      extraSpansByTarget.set(cursor, bucket);
+    }
+  }
+  const resolveElementDomId = (id: string): string => htmlPictureElementId(refTargets.get(id) ?? id);
+  const hasEntries = (value: Readonly<Record<string, unknown>> | undefined): boolean =>
+    value !== undefined && Object.keys(value).length > 0;
+  const videoHasVaryingSamples = (frames: HtmlVideoSource["sourceFrames"]): boolean => {
+    let firstSec: number | undefined;
+    for (const sample of frames) {
+      if (sample === null) continue;
+      const t = exactTimeSec(sample.position);
+      if (firstSec === undefined) firstSec = t;
+      else if (Math.abs(t - firstSec) > 1e-6) return true;
+    }
+    return false;
+  };
   const { artifacts, ids } = collectArtifacts(input.root);
-  const artifactUrl = (resource: MediaResource): string => {
+  const artifactIdFor = (resource: MediaResource): string => {
     const id = ids.get(resourceKey(resource));
     assert(id !== undefined, `HTML Picture Programme references undeclared resource ${resource.address}.`);
-    return htmlArtifactUrl(id);
+    return id;
   };
+  const artifactUrl = (resource: MediaResource): string => htmlArtifactUrl(artifactIdFor(resource));
   const videoSources: HtmlVideoSource[] = [];
   const setups = new Map<string, number>();
   const shaders = new Map<string, number>();
@@ -751,7 +832,6 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
   const spans: Record<string, readonly HtmlFrameSpan[]> = Object.create(null);
   const compositorNodes: Record<string, PictureCompositorNode> = Object.create(null);
   const fontRules = new Set<string>();
-  const rasterSnapshots = new Map<string, string>();
   const nodes: Record<string, HtmlDocumentNode> = Object.create(null);
   const elementReference = (element: HtmlPictureElement): HtmlPictureRect => {
     if (element.geometry !== undefined) return element.geometry.reference;
@@ -763,6 +843,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     };
   };
   const render = (element: HtmlPictureElement): string => {
+    if (element.kind === "ref") return "";
     const domId = htmlPictureElementId(element.id);
     assert(nodes[domId] === undefined, `HTML Picture repeats identity ${element.id}.`);
     const html = renderNode(element);
@@ -770,17 +851,21 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     return `<template data-hypit-child="${domId}"></template>`;
   };
   const renderNode = (element: HtmlPictureElement): string => {
+    if (element.kind === "ref") return "";
     const domId = htmlPictureElementId(element.id);
     const reference = elementReference(element);
-    spans[domId] = element.spans.map((span) => ({ startFrame: span.startFrame, endFrameExclusive: span.endFrameExclusive }));
+    const mergedSpans = extraSpansByTarget.has(element.id)
+      ? mergeSpans([...element.spans, ...extraSpansByTarget.get(element.id)!])
+      : element.spans.map((span) => ({ startFrame: span.startFrame, endFrameExclusive: span.endFrameExclusive }));
+    spans[domId] = mergedSpans;
     if (element.transform !== undefined) transforms[domId] = element.transform;
     const geometry = element.geometry === undefined ? "" : ` data-hypit-geometry="${escapeHtml(JSON.stringify({ ...element.geometry,
-      ...("input" in element.geometry ? { input: htmlPictureElementId(element.geometry.input) } : {}),
-      ...("inputs" in element.geometry ? { inputs: element.geometry.inputs.map(htmlPictureElementId) } : {}),
+      ...("input" in element.geometry ? { input: resolveElementDomId(element.geometry.input) } : {}),
+      ...("inputs" in element.geometry ? { inputs: element.geometry.inputs.map(resolveElementDomId) } : {}),
     }))}"`;
     const common = `${geometry} id="${domId}" data-hypit-element-id="${escapeHtml(element.id)}" style="${escapeHtml(cssStyle(element.style, `HTML Picture ${element.id}`))}"`;
-    if (element.spans.length === 0) {
-      compositorNodes[domId] = { kind: "box", children: [], reference };
+    if (mergedSpans.length === 0) {
+      compositorNodes[domId] = { kind: "box", children: [], reference, contract: { temporal: "static" } };
       return `<div ${common}></div>`;
     }
     if (element.kind === "box") {
@@ -788,16 +873,18 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       if (element.geometry?.kind === "crop") {
         compositorNodes[domId] = {
           kind: "crop",
-          input: htmlPictureElementId(element.geometry.input),
+          input: resolveElementDomId(element.geometry.input),
           rect: element.geometry.rect,
           reference,
+          contract: { temporal: "static" },
         };
       } else if (element.geometry?.kind === "map") {
         compositorNodes[domId] = {
           kind: "remap",
-          input: htmlPictureElementId(element.geometry.input),
+          input: resolveElementDomId(element.geometry.input),
           matrix: element.geometry.matrix,
           reference,
+          contract: { temporal: "static" },
         };
       } else {
         const clip = element.style.some(item => item.name === "overflow" && item.value === "hidden");
@@ -808,8 +895,9 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         const parsed = parseTransform(rawTransform);
         compositorNodes[domId] = {
           kind: "box",
-          children: element.children.map(child => htmlPictureElementId(child.id)),
+          children: element.children.map(child => resolveElementDomId(child.id)),
           reference,
+          contract: { temporal: "static" },
           ...(clip ? { clip: true } : {}),
           ...(left !== 0 || top !== 0 ? { offset: [left, top] as const } : {}),
           ...(parsed.scale !== undefined ? { scale: parsed.scale } : {}),
@@ -820,69 +908,71 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       }
       return `<div ${common}>${childMarkup}</div>`;
     }
-    if (element.kind === "raster-reference") {
-      const snapshot = rasterSnapshots.get(element.snapshot);
-      assert(snapshot !== undefined, `HTML Picture ${element.id} references an unavailable snapshot ${element.snapshot}.`);
-      compositorNodes[domId] = { kind: "raster-reference", snapshot, reference };
-      return `<div ${common}></div>`;
-    }
     if (element.kind === "alpha-mask") {
       const content = render(element.content);
       const matte = render(element.matte);
       compositorNodes[domId] = {
         kind: "alpha-mask",
-        content: htmlPictureElementId(element.content.id),
-        matte: htmlPictureElementId(element.matte.id),
+        content: resolveElementDomId(element.content.id),
+        matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
         reference,
+        contract: { temporal: "static" },
       };
       return `<div ${common}>${content}${matte}</div>`;
     }
     if (element.kind === "alpha-mix") {
       const content = render(element.content);
-      rasterSnapshots.set(element.id, domId);
       const effect = render(element.effect);
-      rasterSnapshots.delete(element.id);
       const matte = render(element.matte);
       compositorNodes[domId] = {
         kind: "alpha-mix",
-        content: htmlPictureElementId(element.content.id),
-        effect: htmlPictureElementId(element.effect.id),
-        matte: htmlPictureElementId(element.matte.id),
+        content: resolveElementDomId(element.content.id),
+        effect: resolveElementDomId(element.effect.id),
+        matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
         reference,
+        contract: { temporal: "static" },
       };
       return `<div ${common}>${content}${effect}${matte}</div>`;
     }
     if (element.kind === "rgb-transfer") {
       const content = render(element.content);
       const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode =
+        element.evaluate !== undefined || hasEntries(element.animatedParams) || (element.transfer.detail?.grain ?? 0) > 0
+          ? "pure"
+          : "static";
       compositorNodes[domId] = {
         kind: "rgb-transfer",
-        input: htmlPictureElementId(element.content.id),
+        input: resolveElementDomId(element.content.id),
         transfer: rgbTransfers.get(element.transfer)!,
         ...(element.evaluate !== undefined ? { evaluate: intern(evaluators, element.evaluate) } : {}),
         ...(element.data !== undefined ? { data: element.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
         ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
+        contract: { temporal },
       };
       return `<div ${common}>${content}</div>`;
     }
     if (element.kind === "spatial") {
       const content = render(element.content);
       const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode =
+        element.spatial.evaluate !== undefined || hasEntries(element.spatial.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "spatial",
-        input: htmlPictureElementId(element.content.id),
+        input: resolveElementDomId(element.content.id),
         ...(element.spatial.state !== undefined ? { state: element.spatial.state } : {}),
         ...(element.spatial.evaluate !== undefined ? { evaluate: intern(evaluators, element.spatial.evaluate) } : {}),
         ...(element.spatial.data !== undefined ? { data: element.spatial.data } : {}),
         ...(controls !== undefined ? { controls } : {}),
         ...(element.spatial.animatedParams !== undefined ? { animatedParams: element.spatial.animatedParams } : {}),
         reference,
+        contract: { temporal },
       };
       return `<div ${common}>${content}</div>`;
     }
@@ -890,7 +980,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       const content = render(element.content);
       compositorNodes[domId] = {
         kind: "temporal",
-        input: htmlPictureElementId(element.content.id),
+        input: resolveElementDomId(element.content.id),
         samples: element.temporal.samples,
         shutter: element.temporal.shutter,
         ...(element.temporal.anchor !== undefined ? { anchor: element.temporal.anchor } : {}),
@@ -898,6 +988,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(element.temporal.decay !== undefined ? { decay: element.temporal.decay } : {}),
         ...(element.temporal.mode !== undefined ? { mode: element.temporal.mode } : {}),
         reference,
+        contract: { temporal: "pure" },
       };
       return `<div ${common}>${content}</div>`;
     }
@@ -906,9 +997,16 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
       const controls = internControls(element.controlPositions);
       const resources = element.dependencies === undefined || element.dependencies.length === 0 ? undefined
         : Object.fromEntries(element.dependencies.map(dependency => [dependency.id, artifactUrl(dependency.resource)]));
+      const temporal: PictureNodeTemporalMode =
+        element.shader.evaluate !== undefined
+          || hasEntries(element.shader.uniformBindings)
+          || hasEntries(element.shader.animatedParams)
+          || shaderUsesTimeUniforms(element.shader.passes)
+          ? "pure"
+          : "static";
       compositorNodes[domId] = {
         kind: "shader",
-        inputs: Object.fromEntries(element.inputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
+        inputs: Object.fromEntries(element.inputs.map(entry => [entry.name, resolveElementDomId(entry.element.id)])),
         passes: element.shader.passes.map(pass => ({
           id: pass.id,
           shader: intern(shaders, pass.fragment),
@@ -926,6 +1024,7 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(resources !== undefined ? { resources } : {}),
         ...(element.shader.spatial !== undefined ? { spatial: element.shader.spatial } : {}),
         reference,
+        contract: { temporal },
       };
       return `<div ${common}>${childMarkup}</div>`;
     }
@@ -951,11 +1050,17 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
         resources,
       });
+      const canvasContract: PictureNodeContract = {
+        temporal: element.program.temporal?.mode === "sequential" ? "sequential" : "pure",
+        ...(element.program.prepare !== undefined ? { asyncPrepare: true } : {}),
+        ...(element.program.temporal?.mode === "sequential" && element.program.temporal.checkpointable ? { checkpointable: true } : {}),
+      };
       compositorNodes[domId] = {
         kind: "canvas-leaf",
         reference,
+        contract: canvasContract,
         ...(childInputs.length > 0 ? {
-          inputs: Object.fromEntries(childInputs.map(entry => [entry.name, htmlPictureElementId(entry.element.id)])),
+          inputs: Object.fromEntries(childInputs.map(entry => [entry.name, resolveElementDomId(entry.element.id)])),
         } : {}),
         ...(controls === undefined ? {} : { controls }),
         ...(element.animatedParams === undefined ? {} : { animatedParams: element.animatedParams }),
@@ -996,9 +1101,14 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
           resources,
         });
       }
+      const htmlTemporal: PictureNodeTemporalMode =
+        element.program.temporal?.mode === "sequential"
+          ? "sequential"
+          : (element.program.setup !== undefined || hasEntries(element.animatedParams) ? "pure" : "static");
       compositorNodes[domId] = {
         kind: "html-leaf",
         reference,
+        contract: { temporal: htmlTemporal },
         hasSetup: element.program.setup !== undefined,
         ...(element.program.outset === undefined ? {} : { outset: element.program.outset }),
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
@@ -1017,13 +1127,15 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
     const cors = ' crossorigin="anonymous"';
     if (element.kind === "image") {
       const url = artifactUrl(element.resource);
-      compositorNodes[domId] = { kind: "image", url, reference };
+      compositorNodes[domId] = { kind: "image", url, reference, contract: { temporal: "static" } };
       return `<img ${common}${cors} data-hypit-artifact-src="${url}"/>`;
     }
     const sourceId = `source-${domId}`;
+    const artifactId = artifactIdFor(element.resource);
     videoSources.push({
       id: sourceId,
       elementId: domId,
+      artifactId,
       ...(element.assetPath === undefined ? {} : { assetPath: element.assetPath }),
       resource: structuredClone(element.resource),
       streamIndex: element.streamIndex,
@@ -1035,33 +1147,69 @@ export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlP
         reconstruction: structuredClone(element.reconstruction),
       }),
     });
-    compositorNodes[domId] = { kind: "video", sourceId, reference };
-    return `<span ${common} data-hypit-media-display-plane><span data-hypit-media-payload-host style="position:relative;display:block;width:100%;height:100%;object-fit:inherit;object-position:inherit"><video${cors} data-hypit-video-source="${sourceId}" data-hypit-artifact-src="${artifactUrl(element.resource)}" muted playsinline preload="auto" style="position:absolute;inset:0;width:100%;height:100%;object-fit:inherit;object-position:inherit;pointer-events:none"></video><span data-hypit-decoded-media-slot style="position:absolute;inset:0;overflow:hidden;object-fit:inherit;object-position:inherit;pointer-events:none"></span></span></span>`;
+    compositorNodes[domId] = {
+      kind: "video",
+      sourceId,
+      reference,
+      contract: { temporal: videoHasVaryingSamples(element.sourceFrames) ? "pure" : "static" },
+    };
+    return `<div ${common}></div>`;
   };
   render(input.root);
-  const rootId = htmlPictureElementId(input.root.id);
+  const rootId = resolveElementDomId(input.root.id);
   const transfers = [...rgbTransfers.keys()].map(({ lut, ...stages }) => ({
     ...stages, lut: lut === undefined ? undefined : { table: lutTables.get(lut.table)!, amount: lut.amount },
   }));
+  const initialTemporal = Object.values(compositorNodes).reduce<PictureNodeTemporalMode>(
+    (acc, node) => joinPictureTemporalMode(acc, node.contract.temporal),
+    "static",
+  );
+  const rawCompositor: PictureCompositorDocument = {
+    root: rootId,
+    nodes: compositorNodes,
+    shaders: [...shaders.keys()],
+    evaluators: [...evaluators.keys()],
+    temporal: initialTemporal,
+  };
+  const allStyles = { ...Object.fromEntries([...fontRules].map(rule => [htmlPictureElementId(rule), rule])), ...styles };
+  const packedLutTables = [...lutTables.keys()].map(packHtmlLut3d);
+  const setupList = [...setups.keys()];
+  const finalCompositor = optimize
+    ? optimizePictureGraph({
+        compositor: rawCompositor,
+        spans,
+        transfers,
+        lutTables: packedLutTables,
+        entries: programs,
+        setups: setupList,
+        htmlNodes: nodes,
+        styles: allStyles,
+        artifacts,
+        videoSources,
+      })
+    : rawCompositor;
   const baseDocument: Omit<HtmlPictureDocument, "segments"> = {
     root: rootId, nodes, spans, transforms,
-    compositor: {
-      root: rootId,
-      nodes: compositorNodes,
-      shaders: [...shaders.keys()],
-      evaluators: [...evaluators.keys()],
-    },
-    styles: { ...Object.fromEntries([...fontRules].map(rule => [htmlPictureElementId(rule), rule])), ...styles },
+    compositor: finalCompositor,
+    styles: allStyles,
     entries: programs,
-    setups: [...setups.keys()], controlPlans: [...controlPlans.keys()].map(value => JSON.parse(value)),
+    setups: setupList, controlPlans: [...controlPlans.keys()].map(value => JSON.parse(value)),
     outputFrames: input.outputFrames ?? null, outputFrameCount, drawableVisualAssets,
-    transfers, lutTables: [...lutTables.keys()].map(packHtmlLut3d),
+    transfers, lutTables: packedLutTables,
   };
   const segments = computeHtmlPictureSegments({
     frameRate: input.frameRate, frameCount: input.frameCount, canvas: input.canvas,
     document: baseDocument, artifacts, videoSources,
   });
-  const document: HtmlPictureDocument = { ...baseDocument, segments };
+  const docTemporal = segments.reduce<PictureNodeTemporalMode>(
+    (acc, seg) => joinPictureTemporalMode(acc, seg.temporal),
+    "static",
+  );
+  const document: HtmlPictureDocument = {
+    ...baseDocument,
+    compositor: { ...baseDocument.compositor, temporal: docTemporal },
+    segments,
+  };
   const program: HtmlProgram = {
     frameRate: structuredClone(input.frameRate), frameCount: input.frameCount,
     canvas: structuredClone(input.canvas), artifacts, videoSources, document,
@@ -1082,7 +1230,13 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
 
 /** Compile one element's own record; child shells remain owned by their existing records. */
 function ownElement(element: HtmlPictureElement): HtmlPictureElement {
-  const placeholder = (child: HtmlPictureElement): HtmlPictureElement => ({ kind: "box", id: child.id, spans: [], style: [], children: [] });
+  const placeholder = (child: HtmlPictureElement): HtmlPictureElement => ({
+    kind: "box",
+    id: child.kind === "ref" ? child.target : child.id,
+    spans: [],
+    style: [],
+    children: [],
+  });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
   if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
   if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
@@ -1095,6 +1249,7 @@ function ownElement(element: HtmlPictureElement): HtmlPictureElement {
 /** A bounded, session-owned record compiler. Updates carry the changed elements, not another tree diff. */
 export class HtmlPictureCompilation {
   #program: HtmlProgram;
+  #rawCompositor: PictureCompositorDocument;
   readonly #elements = new Map<string, { element: HtmlPictureElement }>();
   readonly #artifactOwners = new Map<string, Map<string, { readonly spans: readonly HtmlFrameSpan[]; readonly resource: MediaResource; readonly picture?: PictureInterpretation }>>();
   readonly #fontOwners = new Map<string, Set<string>>();
@@ -1105,12 +1260,38 @@ export class HtmlPictureCompilation {
   constructor(readonly input: HtmlPictureProgramInput, readonly maxAdditionalTables = 16) {
     assert(Number.isSafeInteger(maxAdditionalTables) && maxAdditionalTables >= 0, "HTML Picture table retention budget is invalid.");
     this.#input = input;
-    this.#program = compileHtmlPictureProgram(input);
+    const rawProgram = compileHtmlPictureProgramInternal(input, false);
+    this.#rawCompositor = rawProgram.document.compositor;
+    const optimized = optimizePictureGraph({
+      compositor: this.#rawCompositor,
+      spans: rawProgram.document.spans,
+      transfers: rawProgram.document.transfers,
+      lutTables: rawProgram.document.lutTables,
+      entries: rawProgram.document.entries,
+      setups: rawProgram.document.setups,
+      htmlNodes: rawProgram.document.nodes,
+      styles: rawProgram.document.styles,
+      artifacts: rawProgram.artifacts,
+      videoSources: rawProgram.videoSources,
+    });
+    const baseDoc: Omit<HtmlPictureDocument, "segments"> = { ...rawProgram.document, compositor: optimized };
+    const segments = computeHtmlPictureSegments({
+      frameRate: rawProgram.frameRate, frameCount: rawProgram.frameCount, canvas: rawProgram.canvas,
+      document: baseDoc, artifacts: rawProgram.artifacts, videoSources: rawProgram.videoSources,
+    });
+    const docTemporal = segments.reduce<PictureNodeTemporalMode>(
+      (acc, seg) => joinPictureTemporalMode(acc, seg.temporal),
+      "static",
+    );
+    this.#program = {
+      ...rawProgram,
+      document: { ...baseDoc, compositor: { ...optimized, temporal: docTemporal }, segments },
+    };
     this.#tableCeiling = this.#program.document.transfers.length + this.#program.document.lutTables.length + maxAdditionalTables;
     const visit = (element: HtmlPictureElement) => {
       this.#elements.set(element.id, { element });
       if (element.kind === "rgb-transfer") {
-        const compNode = this.#program.document.compositor.nodes[htmlPictureElementId(element.id)];
+        const compNode = this.#rawCompositor.nodes[htmlPictureElementId(element.id)];
         if (compNode?.kind === "rgb-transfer") {
           const users = this.#transferUsers.get(compNode.transfer) ?? new Set<string>();
           users.add(element.id);
@@ -1157,7 +1338,7 @@ export class HtmlPictureCompilation {
     if (this.#program.document.transfers.length + this.#program.document.lutTables.length > this.#tableCeiling) return this.#reset(input);
     const old = this.#program;
     let nodes = old.document.nodes, spans = old.document.spans, styles = old.document.styles, transforms = old.document.transforms;
-    let compositorNodes = old.document.compositor.nodes;
+    let compositorNodes = this.#rawCompositor.nodes;
     let entries = old.document.entries, transfers = old.document.transfers, lutTables = old.document.lutTables;
     let drawableVisualAssets = old.document.drawableVisualAssets;
     const artifacts = new Map(old.artifacts.map(value => [value.id, value]));
@@ -1193,7 +1374,7 @@ export class HtmlPictureCompilation {
           || JSON.stringify(element.shader.animatedParams) !== JSON.stringify(record.element.shader.animatedParams)
           || JSON.stringify(element.shader.uniformBindings) !== JSON.stringify(record.element.shader.uniformBindings)
           || JSON.stringify(element.shader.passes.map(p => p.fragment)) !== JSON.stringify(record.element.shader.passes.map(p => p.fragment)))) return this.#reset(input);
-      const fragment = compileHtmlPictureProgram({ ...input, root: ownElement(element) });
+      const fragment = compileHtmlPictureProgramInternal({ ...input, root: ownElement(element) }, false);
       compiled.push({ element, previous: record.element, fragment });
     }
     for (const { element, previous, fragment } of compiled) {
@@ -1210,7 +1391,7 @@ export class HtmlPictureCompilation {
           lut = { ...lut, table: index };
         }
         const transfer = { ...local, lut };
-        const priorComp = old.document.compositor.nodes[id];
+        const priorComp = this.#rawCompositor.nodes[id];
         const priorIndex = priorComp?.kind === "rgb-transfer" ? priorComp.transfer : -1;
         const users = this.#transferUsers.get(priorIndex);
         const reusable = users !== undefined && [...users].every(userId => {
@@ -1230,7 +1411,7 @@ export class HtmlPictureCompilation {
         const nextUsers = this.#transferUsers.get(index) ?? new Set<string>();
         nextUsers.add(element.id); this.#transferUsers.set(index, nextUsers);
       } else if (element.kind === "spatial" && compNode.kind === "spatial") {
-        const priorComp = old.document.compositor.nodes[id];
+        const priorComp = this.#rawCompositor.nodes[id];
         if (priorComp?.kind === "spatial") {
           compNode = {
             ...compNode,
@@ -1239,7 +1420,7 @@ export class HtmlPictureCompilation {
           };
         }
       } else if (element.kind === "shader" && compNode.kind === "shader") {
-        const priorComp = old.document.compositor.nodes[id];
+        const priorComp = this.#rawCompositor.nodes[id];
         if (priorComp?.kind === "shader") {
           compNode = {
             ...compNode,
@@ -1317,17 +1498,39 @@ export class HtmlPictureCompilation {
       }
     }
     const nextArtifacts = dirtyArtifacts.size ? [...artifacts.values()].sort((a, b) => resourceKey(a.resource).localeCompare(resourceKey(b.resource))) : old.artifacts;
+    const nextRawCompositor: PictureCompositorDocument = { ...this.#rawCompositor, nodes: compositorNodes };
+    const nextOptimizedCompositor = optimizePictureGraph({
+      compositor: nextRawCompositor,
+      spans,
+      transfers,
+      lutTables,
+      entries,
+      setups: old.document.setups,
+      htmlNodes: nodes,
+      styles,
+      artifacts: nextArtifacts,
+      videoSources: old.videoSources,
+    });
     const baseNextDocument: Omit<HtmlPictureDocument, "segments"> = {
       ...old.document, nodes, spans, styles, transforms, entries, transfers, lutTables, drawableVisualAssets,
-      compositor: { ...old.document.compositor, nodes: compositorNodes },
+      compositor: nextOptimizedCompositor,
     };
     const segments = computeHtmlPictureSegments({
       frameRate: old.frameRate, frameCount: old.frameCount, canvas: old.canvas,
       document: baseNextDocument, artifacts: nextArtifacts, videoSources: old.videoSources,
     });
+    const nextTemporal = segments.reduce<PictureNodeTemporalMode>(
+      (acc, seg) => joinPictureTemporalMode(acc, seg.temporal),
+      "static",
+    );
+    this.#rawCompositor = { ...nextRawCompositor, temporal: nextTemporal };
     this.#program = { ...old,
       artifacts: nextArtifacts,
-      document: { ...baseNextDocument, segments },
+      document: {
+        ...baseNextDocument,
+        compositor: { ...nextOptimizedCompositor, temporal: nextTemporal },
+        segments,
+      },
     };
     recordHtmlProgramSuccessor(old, this.#program);
     return this.#program;
@@ -1339,6 +1542,7 @@ export class HtmlPictureCompilation {
     for (const [id, value] of next.#artifactOwners) this.#artifactOwners.set(id, value);
     for (const [id, value] of next.#fontOwners) this.#fontOwners.set(id, value);
     for (const [id, value] of next.#transferUsers) this.#transferUsers.set(id, value);
+    this.#rawCompositor = next.#rawCompositor;
     this.#tableCeiling = next.#tableCeiling; this.#input = input; this.#program = next.program;
     return this.#program;
   }

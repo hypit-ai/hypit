@@ -10,6 +10,7 @@ import type {
 
 export type ProgrammeDriverInit = {
   readonly generation: string;
+  readonly background: string;
   readonly presentation: NleStudioProgrammePresentation;
 };
 
@@ -19,7 +20,6 @@ type UpdateRequest = Extract<ParentToProgrammeMessage, { readonly kind: "program
 type FrameProgramOptions = {
   density: number;
   draft: boolean;
-  nativeSources: readonly string[];
   sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
   lookAhead: number;
   frameBase: string;
@@ -42,7 +42,6 @@ type HypitFrameProgramApi = {
   getDeviceState?(): "idle" | "ready" | "recovering" | "failed";
   onDeviceState?(listener: (detail: DeviceStateDetail) => void): () => void;
   recoverDevice?(): boolean;
-  pausePlayback(): void;
   warmFrame?(frame: number, options: FrameProgramOptions): void;
   seekFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
   playFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
@@ -72,7 +71,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
   let options: FrameProgramOptions = {
     density: init.presentation.density,
     draft: init.presentation.draft,
-    nativeSources: init.presentation.nativeSources,
     sourceRenditions: init.presentation.sourceRenditions,
     lookAhead: init.presentation.lookAhead,
     frameBase: `./windows/${coverage.key}/source`,
@@ -128,7 +126,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
   for (const element of [document.documentElement, document.body]) {
     element.style.width = "100%";
     element.style.height = "100%";
-    element.style.background = "#050506";
+    element.style.background = init.background;
   }
   root.style.cssText += `;width:${width}px;height:${height}px;transform-origin:0 0`;
   const fit = (): void => {
@@ -164,7 +162,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
 
   player.onDeviceState?.((detail) => {
     if (detail.state === "recovering") {
-      player.pausePlayback();
       if (active?.request && active.request.kind === "programme-seek" && !active.request.internal) {
         deferredRequest = active.request;
       }
@@ -213,7 +210,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       return;
     }
     if (detail.state === "failed") {
-      player.pausePlayback();
       if (active) active.controller.abort();
       const message = detail.message ?? "Preview interrupted; click Reload preview.";
       if (deferredRequest) {
@@ -267,7 +263,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       readonly presentation: NleStudioProgrammePresentation;
     };
     signal.throwIfAborted();
-    if (target !== generation) player.pausePlayback();
     player.update(next.update);
     generation = next.generation;
     base = targetBase;
@@ -285,7 +280,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     options = {
       density: presentation.density ?? options.density,
       draft: Boolean(presentation.draft),
-      nativeSources: presentation.nativeSources,
       sourceRenditions: presentation.sourceRenditions ?? {},
       lookAhead: presentation.lookAhead,
       frameBase: `${base}windows/${coverage.key}/source`,
@@ -305,12 +299,10 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       const response = await fetch(`${base}renditions.json?window=${encodeURIComponent(coverage.key)}`);
       if (!response.ok) return;
       const next = await response.json() as {
-        readonly nativeSources?: readonly string[];
         readonly sourceRenditions?: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
       };
       options = {
         ...options,
-        nativeSources: next.nativeSources ?? options.nativeSources,
         sourceRenditions: next.sourceRenditions ?? options.sourceRenditions,
       };
     } catch { /* ignore transient rendition refresh failures */ }
@@ -361,7 +353,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       let presentedBySegment = false;
       if (seg && seg.status === "clean" && seg.url && player.supportsSegmentDecode && player.presentSegmentFrame) {
         try {
-          player.pausePlayback();
           const url = resolveSegmentUrl(seg.url);
           presentedBySegment = await player.presentSegmentFrame(
             seg.signature,
@@ -503,7 +494,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     }
     sequence = request.sequence;
     pending = request;
-    if (request.kind === "programme-seek") player.pausePlayback();
     if (
       active
       && (request.kind !== "programme-play"

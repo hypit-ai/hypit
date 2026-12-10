@@ -1,7 +1,7 @@
 import type { ProjectPackageEnvironment } from "./package-environment.js";
 import type { ProjectManifest } from "./types.js";
 
-export type ProjectComponentSourceKind = "file" | "directory" | "declarative";
+export type ProjectComponentSourceKind = "file" | "directory" | "library";
 
 export type ProjectComponentDiagnostic = {
   readonly id: string;

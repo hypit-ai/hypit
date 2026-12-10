@@ -222,6 +222,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     : placement.kind === "point" ? ":scope>[data-hypit-text-fine-point]" : ":scope";
   const css = backdrop === undefined ? placementCss : placementCss
     + `${backdropAnchor}{isolation:isolate;${placement.kind === "paragraph" ? "position:relative" : ""}}`
+    + `${backdropAnchor}[data-hypit-hide-backdrop]::before{display:none!important}`
     + `${backdropAnchor}::before{content:"";z-index:-1;${htmlTextBackdropCss({
       fill: { kind: "solid", color: backdrop.background },
       paddingPx: { top: backdrop.paddingY, right: backdrop.paddingX, bottom: backdrop.paddingY, left: backdrop.paddingX },
@@ -260,6 +261,13 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
   .map(element => [element.getAttribute('data-hypit-text-node'), element]));`);
     update.push("hypitApplyTextSequences(sourceFrame, data.sequences, sequenceElements);");
   }
+  let paintL = 4, paintR = 4, paintT = 4, paintB = 4;
+  const expandPaint = (left: number, right: number, top: number, bottom: number) => {
+    paintL = Math.max(paintL, Math.max(0, left) + 4);
+    paintR = Math.max(paintR, Math.max(0, right) + 4);
+    paintT = Math.max(paintT, Math.max(0, top) + 4);
+    paintB = Math.max(paintB, Math.max(0, bottom) + 4);
+  };
   let outLeft = 0, outRight = 0, outTop = 0, outBottom = 0;
   const expand = (left: number, right: number, top: number, bottom: number) => {
     outLeft = Math.max(outLeft, Math.max(0, left));
@@ -272,18 +280,23 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
   if (!clipped) {
     if (backdrop !== undefined) expand(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
     for (const paint of parameters.paints) {
-      if (paint.kind === "stroke") expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
-      else if (paint.kind === "shadow") {
+      if (paint.kind === "stroke") {
+        expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+        expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+      } else if (paint.kind === "shadow") {
         const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
         expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+        expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
       } else if (paint.kind === "glow") {
         const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
         expand(r, r, r, r);
+        expandPaint(r, r, r, r);
       } else if (paint.kind === "long-shadow") {
         const rad = (paint.angleDeg * Math.PI) / 180;
         const dx = Math.cos(rad) * paint.distancePx;
         const dy = Math.sin(rad) * paint.distancePx;
         expand(-dx, dx, -dy, dy);
+        expandPaint(-dx, dx, -dy, dy);
       }
     }
     for (const seq of parameters.sequences ?? []) {
@@ -302,14 +315,185 @@ const sequenceElements = new Map([...root.querySelectorAll('[data-hypit-text-kin
   const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
     ? { top: Math.ceil(outTop), right: Math.ceil(outRight), bottom: Math.ceil(outBottom), left: Math.ceil(outLeft) }
     : undefined;
+  const canUseSpriteAtlas = compiledSequences.length > 0 && placement.kind !== "path";
+  const spriteSetupTail = !canUseSpriteAtlas
+    ? `return sourceTime => { const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate; ${update.join("\n")} };`
+    : `
+const renderDom = sourceTime => {
+  const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate;
+  ${update.join("\n")}
+};
+const paintPad = data.paintPad;
+const backdropPad = data.backdropPad;
+const backdropSelector = data.backdropSelector;
+let cachedAtlas = null;
+const buildAtlas = () => {
+  if (cachedAtlas !== null) return cachedAtlas;
+  ${placement.kind === "flow" && placement.overflow === "shrink" ? "fit();" : ""}
+  const allTextEls = [...sequenceElements.values()];
+  // Reset any prior fallback inline styles before measuring static layout boxes.
+  for (const el of allTextEls) {
+    el.style.opacity = '';
+    el.style.transform = '';
+    el.style.filter = '';
+    el.style.clipPath = '';
+  }
+  const rects = context.measureLocalRects(allTextEls);
+  const items = [];
+  const claimedIds = new Set();
+  const hideBackdropIn = clone => {
+    if (!backdropSelector) return;
+    const anchor = backdropSelector === ':scope' ? clone : clone.querySelector(backdropSelector);
+    if (anchor) anchor.setAttribute('data-hypit-hide-backdrop', '');
+  };
+  if (backdropSelector) {
+    const anchorEl = backdropSelector === ':scope' ? root : root.querySelector(backdropSelector);
+    const anchorRect = anchorEl ? context.measureLocalRects([anchorEl]).get(anchorEl) : null;
+    if (anchorRect && anchorRect.width > 0 && anchorRect.height > 0) {
+      items.push({
+        id: 'backdrop',
+        rect: anchorRect,
+        pad: backdropPad,
+        isolate(clone) {
+          for (const el of clone.querySelectorAll('[data-hypit-text-kind="text"]')) el.style.visibility = 'hidden';
+        },
+      });
+    }
+  }
+  const seqBindings = [];
+  let seqIdx = 0;
+  for (const sequence of data.sequences) {
+    for (const [index, target] of sequence.targets.entries()) {
+      const order = sequence.order === 'reverse' ? sequence.targets.length - 1 - index : index;
+      const targetSet = new Set(target);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const id of target) {
+        claimedIds.add(id);
+        const el = sequenceElements.get(id);
+        const r = el ? rects.get(el) : undefined;
+        if (!r || r.width <= 0 || r.height <= 0) continue;
+        if (r.x < minX) minX = r.x;
+        if (r.y < minY) minY = r.y;
+        if (r.x + r.width > maxX) maxX = r.x + r.width;
+        if (r.y + r.height > maxY) maxY = r.y + r.height;
+      }
+      if (!Number.isFinite(minX)) continue;
+      const spriteId = 'seq-' + (seqIdx++);
+      const rect = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+      items.push({
+        id: spriteId,
+        rect,
+        pad: paintPad,
+        isolate(clone) {
+          hideBackdropIn(clone);
+          for (const el of clone.querySelectorAll('[data-hypit-text-kind="text"]')) {
+            const nid = el.getAttribute('data-hypit-text-node');
+            if (targetSet.has(nid)) {
+              el.style.visibility = 'visible';
+              el.style.opacity = '1';
+              el.style.transform = 'none';
+              el.style.filter = 'none';
+              el.style.clipPath = 'none';
+            } else {
+              el.style.visibility = 'hidden';
+            }
+          }
+        },
+      });
+      seqBindings.push({ spriteId, sequence, order });
+    }
+  }
+  const unclaimedIds = new Set([...sequenceElements.keys()].filter(id => !claimedIds.has(id)));
+  if (unclaimedIds.size > 0) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const id of unclaimedIds) {
+      const el = sequenceElements.get(id);
+      const r = el ? rects.get(el) : undefined;
+      if (!r || r.width <= 0 || r.height <= 0) continue;
+      if (r.x < minX) minX = r.x;
+      if (r.y < minY) minY = r.y;
+      if (r.x + r.width > maxX) maxX = r.x + r.width;
+      if (r.y + r.height > maxY) maxY = r.y + r.height;
+    }
+    if (Number.isFinite(minX)) {
+      items.push({
+        id: 'static',
+        rect: { x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+        pad: paintPad,
+        isolate(clone) {
+          hideBackdropIn(clone);
+          for (const el of clone.querySelectorAll('[data-hypit-text-kind="text"]')) {
+            const nid = el.getAttribute('data-hypit-text-node');
+            el.style.visibility = unclaimedIds.has(nid) ? 'visible' : 'hidden';
+          }
+        },
+      });
+    }
+  }
+  cachedAtlas = { key: 'text-fine-v1:' + items.length, items, seqBindings, hasBackdrop: items.some(i => i.id === 'backdrop'), hasStatic: items.some(i => i.id === 'static') };
+  return cachedAtlas;
+};
+const drawSprites = sourceTime => {
+  const atlas = buildAtlas();
+  if (atlas.items.length === 0) return null;
+  const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate;
+  const sprites = [];
+  if (atlas.hasBackdrop) sprites.push({ id: 'backdrop', opacity: 1 });
+  if (atlas.hasStatic) sprites.push({ id: 'static', opacity: 1 });
+  for (const { spriteId, sequence, order } of atlas.seqBindings) {
+    const relative = sourceFrame - sequence.startFrame - order * sequence.staggerFrames;
+    const total = sequence.durationFrames * sequence.cycles;
+    let progress;
+    if (relative <= 0) progress = 0;
+    else if (relative >= total) progress = 1;
+    else progress = (relative % sequence.durationFrames) / sequence.durationFrames;
+    const st = hypitTextSequenceState(sequence, progress);
+    if (st.blur > 1e-4) return null;
+    if (st.opacity <= 1e-5) continue;
+    const hasClip = st.clipTop > 0 || st.clipRight > 0 || st.clipBottom > 0 || st.clipLeft > 0;
+    sprites.push({
+      id: spriteId,
+      opacity: st.opacity,
+      tx: st.translateX,
+      ty: st.translateY,
+      sx: st.scale,
+      sy: st.scale,
+      rotateDeg: st.rotate,
+      skewXDeg: st.skewX,
+      skewYDeg: st.skewY,
+      ...(hasClip ? { clipInset: [st.clipTop / 100, st.clipRight / 100, st.clipBottom / 100, st.clipLeft / 100] } : {}),
+    });
+  }
+  return sprites;
+};
+return { render: renderDom, atlas: buildAtlas, draw: drawSprites };`;
+
+  const backdropSelector = backdrop === undefined
+    ? null
+    : placement.kind === "paragraph"
+      ? "[data-hypit-text-fine-paragraph]"
+      : placement.kind === "point"
+        ? "[data-hypit-text-fine-point]"
+        : ":scope";
+
   const visual: HtmlVisual = {
     html, css, dependencies: text.dependencies,
     ...(outset === undefined ? {} : { outset }),
     ...(update.length === 0 ? {} : {
-      data: { placement, sequences: compiledSequences, motionRate: parameters.motionRate ?? null },
+      data: {
+        placement,
+        sequences: compiledSequences,
+        motionRate: parameters.motionRate ?? null,
+        ...(canUseSpriteAtlas ? {
+          paintPad: { left: Math.ceil(paintL), top: Math.ceil(paintT), right: Math.ceil(paintR), bottom: Math.ceil(paintB) },
+          backdropPad: backdrop === undefined
+            ? { left: 0, top: 0, right: 0, bottom: 0 }
+            : { left: Math.ceil(backdrop.paddingX + 2), top: Math.ceil(backdrop.paddingY + 2), right: Math.ceil(backdrop.paddingX + 2), bottom: Math.ceil(backdrop.paddingY + 2) },
+          backdropSelector,
+        } : {}),
+      },
       setup: `${init.join("\n")}\nconst sourceRate = data.motionRate === null ? 0
-        : data.motionRate.numerator / data.motionRate.denominator;
-        return sourceTime => { const sourceFrame = Number(sourceTime.ticks) * sourceTime.timeBase.numerator / sourceTime.timeBase.denominator * sourceRate; ${update.join("\n")} };`,
+        : data.motionRate.numerator / data.motionRate.denominator;\n${spriteSetupTail}`,
     }),
   };
   return {

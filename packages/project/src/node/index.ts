@@ -1,10 +1,7 @@
 export { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
 export {
   createNodeProjectPackageResolver,
-  loadNodeProjectPackages,
-  loadNodeProjectPackageEnvironment,
-  type BundledNodeHypitPackage,
-  type NodeProjectPackageLocator,
+  loadNodeProjectNpmPackages,
 } from "./packages.js";
 export {
   openNodeProjectComponentService,

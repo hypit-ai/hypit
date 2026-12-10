@@ -15,6 +15,8 @@ import {
   type ProjectAssetKind,
   type ProjectMediaProxyOptions,
   type ProjectMediaProxies,
+  type ProjectMediaRemuxExecutor,
+  type ProjectMediaRenditions,
   type ProjectMediaViewExecutor,
   type ProjectMediaViews,
 } from "../index.js";
@@ -26,6 +28,7 @@ import {
   type NodeProjectAssetCollectionOptions,
 } from "./collection.js";
 import { NodeProjectMediaProxies } from "./proxies.js";
+import { NodeProjectMediaRenditions } from "./renditions.js";
 import { NodeProjectMediaViews } from "./views.js";
 
 /** A source a caller named that the Media Executor could not inspect as the declared media type. */
@@ -41,6 +44,7 @@ export type ProjectMediaInspector = (path: string, mediaType: string, signal?: A
 type NodeProjectAssetServiceOptions = NodeProjectAssetCollectionOptions & {
   readonly previews?: ProjectMediaViewExecutor;
   readonly proxies?: ProjectMediaProxyOptions;
+  readonly remux?: ProjectMediaRemuxExecutor;
   readonly inspect?: ProjectMediaInspector;
 };
 
@@ -124,6 +128,7 @@ async function exists(path: string): Promise<boolean> {
 export class NodeProjectAssetService extends ProjectAssetService {
   override readonly views: ProjectMediaViews | undefined;
   override readonly proxies: ProjectMediaProxies | undefined;
+  override readonly renditions: ProjectMediaRenditions;
   readonly #root: string;
   readonly #directory: string;
   readonly #inspect: ProjectMediaInspector | undefined;
@@ -137,6 +142,7 @@ export class NodeProjectAssetService extends ProjectAssetService {
       : new NodeProjectMediaViews(this, options.previews);
     this.proxies = options.proxies === undefined ? undefined
       : new NodeProjectMediaProxies(this, options.proxies);
+    this.renditions = new NodeProjectMediaRenditions(this, this.proxies, options.remux);
   }
 
   async #mediaTarget(request: AdoptProjectMediaRequest, sourceName: string): Promise<MediaAssetReference> {

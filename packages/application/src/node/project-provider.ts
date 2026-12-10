@@ -47,7 +47,7 @@ async function createBlankNodeApplicationProject(
   }
   await mkdir(target, { recursive: true });
   const root = await realpath(target);
-  const manifest = createProjectManifest({ name: options.name.trim(), standardLibrary: "default", packages: [] });
+  const manifest = createProjectManifest({ name: options.name.trim() });
   await writeNodeProjectManifest(root, manifest);
   return {
     key: root,
@@ -73,7 +73,7 @@ async function initializeNodeApplicationDirectory(
   }
   await assertNodeProjectBoundaryNotNested(root);
   const projectName = options.name?.trim() || basename(root) || "Untitled Project";
-  const manifest = createProjectManifest({ name: projectName, standardLibrary: "default", packages: [] });
+  const manifest = createProjectManifest({ name: projectName });
   await writeNodeProjectManifest(root, manifest);
   return {
     key: root,
@@ -86,13 +86,14 @@ export type NodeApplicationProjectMediaRuntime = {
   inspectMedia: NonNullable<OpenNodeProjectHostOptions["mediaInspector"]>;
   mediaProxyDirectory(projectId: string): string | undefined;
   readonly mediaProxyExecutor: NonNullable<OpenNodeProjectHostOptions["mediaProxyExecutor"]>;
+  readonly mediaRemuxExecutor?: OpenNodeProjectHostOptions["mediaRemuxExecutor"];
   openMediaViewExecutor(cacheDirectory: string): ReturnType<NonNullable<OpenNodeProjectHostOptions["mediaViewExecutor"]>>;
 };
 
 export type NodeApplicationProjectProviderOptions =
   Pick<
     OpenNodeProjectHostOptions,
-    "bundledPackages" | "packageLocator" | "componentModuleBridge" | "watchComponents"
+    "componentModuleBridge" | "watchComponents"
   >
   & {
     /** Shared host audiovisual runtime providing media probing, preview views, and proxy generation/caching. */
@@ -117,6 +118,7 @@ export function createNodeApplicationProjectProvider(
         ...(mediaRuntime === undefined ? {} : {
           mediaInspector: (path, mediaType, signal) => mediaRuntime.inspectMedia(path, mediaType, signal),
           mediaProxyExecutor: mediaRuntime.mediaProxyExecutor,
+          ...(mediaRuntime.mediaRemuxExecutor === undefined ? {} : { mediaRemuxExecutor: mediaRuntime.mediaRemuxExecutor }),
           mediaViewExecutor: directory => mediaRuntime.openMediaViewExecutor(directory),
         }),
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),

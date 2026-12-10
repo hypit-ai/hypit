@@ -1,7 +1,6 @@
-import type { ProjectHost, ProjectManifest } from "@hypit/project";
+import type { ProjectHost } from "@hypit/project";
 import type {
   GlobalLibraryProjectedAsset,
-  GlobalLibraryProjectedCard,
   GlobalLibraryProjectedPackage,
   GlobalLibraryProjection,
 } from "./types.js";
@@ -14,32 +13,18 @@ export type ApplicationLibraryChangeEvent = {
 
 export type ApplicationLibraryChangeListener = (event: ApplicationLibraryChangeEvent) => void;
 
-export type EnsureLibraryComponentInput = {
-  readonly package: string;
-  readonly version?: string;
-  readonly offering?: string;
-  /** Optional open ProjectHost to link this package into `hypit.project.json` and refresh live components. */
-  readonly project?: ProjectHost;
-};
-
 export type EnsureLibraryComponentResult = {
   readonly package: string;
   readonly version: string;
   readonly directory: string;
   readonly bundled: boolean;
   readonly downloaded: boolean;
-  readonly manifest?: ProjectManifest;
 };
 
-export type EnsureProjectPackagesResult = {
-  readonly ensured: readonly string[];
-  readonly skipped: readonly string[];
-};
-
-export type EjectComponentResult = {
-  readonly id: string;
-  readonly package: string;
-  readonly directory: string;
+export type AdoptLibraryComponentResult = EnsureLibraryComponentResult & {
+  /** Project-relative adopted directory (under `components/library/<safePkg>`). */
+  readonly adoptedPath: string;
+  readonly reused: boolean;
 };
 
 export type EnsureLibraryAssetResult = {
@@ -50,6 +35,11 @@ export type EnsureLibraryAssetResult = {
   readonly downloaded: boolean;
 };
 
+export type AdoptLibraryAssetOptions = {
+  /** Optional localized display name (for example from an AssetCard title) with collision-safe deduplication. */
+  readonly displayName?: string;
+};
+
 export type AdoptLibraryAssetResult = EnsureLibraryAssetResult & {
   readonly adoptedPath: string;
   readonly reused: boolean;
@@ -58,56 +48,70 @@ export type AdoptLibraryAssetResult = EnsureLibraryAssetResult & {
 export type PrepareLibraryCardInput = {
   readonly cardId: string;
   readonly project?: ProjectHost;
+  readonly locale?: string;
 };
 
-export type PrepareLibraryCardResult = {
+export type PrepareLibraryPackageCardResult = {
+  readonly kind: "component" | "process" | "adjust" | "transition";
   readonly cardId: string;
   readonly package: string;
   readonly offering: string;
   readonly version: string;
   readonly bundled: boolean;
   readonly downloaded: boolean;
+  readonly adoptedPath?: string;
+  readonly reused?: boolean;
   /** Map of component/operator asset slot name -> adopted project-relative path (under `assets/library/`). */
   readonly resolvedAssets: Readonly<Record<string, string>>;
   readonly adoptedAssets: readonly AdoptLibraryAssetResult[];
 };
 
+export type PrepareLibraryAssetCardResult = {
+  readonly kind: "asset";
+  readonly cardId: string;
+  readonly assetId: string;
+  readonly filename: string;
+  readonly mediaType: string;
+  readonly downloaded: boolean;
+  readonly adoptedPath?: string;
+  readonly reused?: boolean;
+};
+
+export type PrepareLibraryCardResult = PrepareLibraryPackageCardResult | PrepareLibraryAssetCardResult;
+
 export type ApplicationComponentLibraryProjection = {
   readonly source: GlobalLibraryProjection["source"];
   readonly updatedAt?: string;
   readonly packages: Readonly<Record<string, GlobalLibraryProjectedPackage>>;
-  readonly subcategories: GlobalLibraryProjection["subcategories"];
-  readonly cards: readonly GlobalLibraryProjectedCard[];
 };
 
 export type ApplicationAssetLibraryProjection = {
   readonly source: GlobalLibraryProjection["source"];
   readonly updatedAt?: string;
-  readonly assets: readonly GlobalLibraryProjectedAsset[];
+  readonly assets: Readonly<Record<string, GlobalLibraryProjectedAsset>>;
 };
 
-/** Global official/distributed component package service owned by ApplicationHost. */
+/** Global official/distributed component package cache & project adopter owned by ApplicationHost. */
 export interface ApplicationComponentLibraryService {
   observe(options?: { readonly refresh?: boolean }): Promise<ApplicationComponentLibraryProjection>;
-  ensurePackage(input: EnsureLibraryComponentInput): Promise<EnsureLibraryComponentResult>;
-  ensureProjectPackages(manifest: ProjectManifest, projectRoot?: string): Promise<EnsureProjectPackagesResult>;
-  ejectToProject(input: {
-    readonly project: ProjectHost;
-    readonly package: string;
-    readonly slug?: string;
-  }): Promise<EjectComponentResult>;
+  ensure(packageName: string, version?: string): Promise<EnsureLibraryComponentResult>;
+  adoptToProject(packageName: string, project: ProjectHost, version?: string): Promise<AdoptLibraryComponentResult>;
 }
 
-/** Global distributed asset service owned by ApplicationHost. */
+/** Global distributed asset cache & project adopter owned by ApplicationHost. */
 export interface ApplicationAssetLibraryService {
   observe(options?: { readonly refresh?: boolean }): Promise<ApplicationAssetLibraryProjection>;
   ensure(assetId: string): Promise<EnsureLibraryAssetResult>;
-  adoptToProject(assetId: string, project: ProjectHost): Promise<AdoptLibraryAssetResult>;
+  adoptToProject(
+    assetId: string,
+    project: ProjectHost,
+    options?: AdoptLibraryAssetOptions,
+  ): Promise<AdoptLibraryAssetResult>;
 }
 
 /**
  * Symmetric Global Library domain owned by ApplicationHost (strictly mirroring ProjectHost's `assets` & `components`).
- * Serves pure Hypit distribution caching plus the declarative Card Entry Protocol (`prepareCard`).
+ * Serves pure Hypit distribution caching plus idempotent project adoption (`prepareCard`), with zero project runtime coupling.
  */
 export interface ApplicationLibraryService {
   readonly components: ApplicationComponentLibraryService;

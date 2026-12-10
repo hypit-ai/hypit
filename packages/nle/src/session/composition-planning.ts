@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleCompositionSourceMap,
-  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime,
+  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime, resolveNleCompositionSignals,
   type NleAudioBus, type NleAudioTrack, type NleCommand, type NleComposition, type NleCompositionItem, type NleItem,
   type NlePictureTrack, type NlePresentItem, type NleProject, type NleTrack,
 } from "../index.js";
@@ -27,10 +27,10 @@ export function projectCompositionTabs(project: NleProject, active: string) {
     for (const parent of parents.get(id) ?? []) visit(parent);
   };
   visit(active);
-  return project.compositions.map(({ id, name, canvas, tracks }) => ({
-    id, name, canvas, referenced: parents.has(id),
-    canInsert: !blocked.has(id) && tracks.some(track => track.items.some(item =>
-      item.kind === "present" && item.enabled && (item.picture !== undefined || item.audio !== undefined))),
+  return project.compositions.map(composition => ({
+    id: composition.id, name: composition.name, canvas: composition.canvas, referenced: parents.has(composition.id),
+    canInsert: !blocked.has(composition.id)
+      && compareExactTemporalValues(nleCompositionDuration(project, composition), exactTemporalZero()) > 0,
   }));
 }
 
@@ -159,7 +159,9 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   for (const track of tracks) assertWritable(track, locks, locale);
   const adjust = items.find(item => item.kind === "adjust");
   if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "compoundAdjustScope", { name: label(adjust) }));
-  const active = items.filter((item): item is NlePresentItem => item.kind === "present" && item.enabled);
+  const active = tracks.flatMap(track => track.enabled
+    ? track.items.filter((item): item is NlePresentItem => item.kind === "present" && item.enabled)
+    : []);
   if (active.length === 0) throw new Error(nleSessionMessage(locale, "compoundNeedEnabled"));
   const index = indexNleComposition(parent);
   const requireAll = (members: readonly string[], key: NleSessionMessageKey) => {
@@ -190,7 +192,9 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   };
   const pictureTracks = tracks.filter((track): track is NlePictureTrack => track.kind === "picture");
   const audioTracks = tracks.filter((track): track is NleAudioTrack => track.kind === "audio");
-  const end = addExactTemporalValues(start, nleCompositionDuration(project, child));
+  const childDuration = nleCompositionDuration(project, child);
+  if (compare(childDuration, exactTemporalZero()) <= 0) throw new Error(nleSessionMessage(locale, "compoundNeedEnabled"));
+  const end = addExactTemporalValues(start, childDuration);
   const hasFreeSpan = (trackId: string) => {
     const full = parent.tracks.find(track => track.id === trackId)!;
     return full.items.every(item => selected.has(item.id) || compare(nleItemEnd(item), start) <= 0 || compare(end, item.start) <= 0);
@@ -316,7 +320,7 @@ export function planUniqueComposition(project: NleProject, parent: NleCompositio
 export function compositionEntry(project: NleProject, parent: NleComposition, id: string, at: ExactTemporalValue) {
   const { item } = nestedItem(parent, id);
   const source = project.compositions.find(composition => composition.id === item.composition)!;
-  const duration = nleCompositionDuration(project, source);
+  const duration = resolveNleCompositionSignals(project, source).sourceEnd;
   const zero = exactTemporalZero();
   if (compare(duration, zero) <= 0) return { composition: source.id, frame: 0 };
   const first = nleVisibleCompositionTime(item).pieces[0]?.target.start ?? zero;
@@ -340,7 +344,7 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
   if (pieces.length !== 1 || only === undefined || !("rate" in only)
     || only.wrap !== undefined || only.rate.numerator !== only.rate.denominator
     || compare(only.sourceAtStart, zero) !== 0 || compare(only.target.start, zero) !== 0
-    || compare(only.target.end, item.duration) !== 0 || compare(item.duration, nleCompositionDuration(project, source)) !== 0) {
+    || compare(only.target.end, item.duration) !== 0 || compare(item.duration, resolveNleCompositionSignals(project, source).sourceEnd) !== 0) {
     return false;
   }
   if (item.picture === undefined) return true;

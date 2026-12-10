@@ -5,32 +5,76 @@ import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { diffHtmlProgramState, compileHtmlPictureProgram, type HtmlPictureElement, type HtmlVisual, type HtmlFrameRequest, type HtmlRasterRequest, type RenderedVisual } from "@hypit/picture-program";
-import type { HtmlVideoEncoder, HtmlVideoFormat } from "@hypit/picture-program/video";
+import {
+  DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
+  diffHtmlProgramState,
+  compileHtmlPictureProgram,
+  programTemporalMode,
+  substituteCachedSubtrees,
+  type CachedSubtreeReplacement,
+  type HtmlPictureElement,
+  type HtmlVisual,
+  type HtmlFrameRequest,
+  type HtmlRasterRequest,
+  type PictureOutputColorimetry,
+  type RenderedVisual,
+} from "@hypit/picture-program";
+import type { HtmlVideoEncoder, HtmlVideoExecutionTimings, HtmlVideoFormat } from "@hypit/picture-program/video";
 import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
-import { buildLocalH264EncoderArgs, buildLocalVideoFormatEncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import {
+  concatMp4SegmentsLosslessly,
+  extractPassthroughMp4Segment,
+  planDeliveryExecution,
+  splitParallelWebCodecsChunks,
+  type DeliveryExecutionPlan,
+} from "./execution-plan.js";
+import {
+  buildLocalH264EncoderArgs,
+  buildLocalVideoFormatEncoderArgs,
+  computeH264TargetBitrate,
+  parallelWebCodecsBudget,
+  probeLocalVideoEncoder,
+  type GpuRendererInfo,
+} from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import { OrderedFrameSink } from "./ordered-frame-sink.js";
 import { PreviewSourceCache } from "./preview-sources.js";
 import { serveHtmlProgram } from "./server.js";
 import { createPreparedSourceFrames } from "./source-frames.js";
 import { stageHtmlProgram } from "./stage.js";
-import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions, StagedHtmlProgram } from "./types.js";
+import type {
+  HtmlCaptureBackend,
+  HtmlFrameCaptureWorker,
+  HtmlVisualExecutionTelemetry,
+  LocalHtmlRenderOptions,
+  StagedHtmlProgram,
+} from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
 /**
- * Losslessly mux a raw Annex-B H.264 stream from WebCodecs into a faststart BT.709 MP4 container
- * with exact rational CFR timestamps (~20-50ms, zero re-encoding).
+ * Losslessly mux a raw Annex-B H.264 stream from WebCodecs into a faststart MP4 container
+ * with exact rational CFR timestamps and VUI tags matching the encoder's observed colorimetry
+ * (~20-50ms, zero re-encoding).
  */
 export async function remuxAnnexBToMp4(input: {
   readonly h264Path: string;
   readonly destination: string;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly colorimetry?: PictureOutputColorimetry;
   readonly ffmpegPath: string;
   readonly signal?: AbortSignal;
 }): Promise<void> {
   const { numerator, denominator } = input.frameRate;
+  const colorimetry = input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY;
+  const primariesTag = "bt709";
+  const primariesCode = 1;
+  const transferTag = colorimetry.transfer === "srgb" ? "iec61966-2-1" : "bt709";
+  const transferCode = colorimetry.transfer === "srgb" ? 13 : 1;
+  const matrixTag = colorimetry.matrix === "bt601" ? "smpte170m" : "bt709";
+  const matrixCode = colorimetry.matrix === "bt601" ? 6 : 1;
+  const rangeTag = colorimetry.range === "full" ? "pc" : "tv";
+  const fullRangeFlag = colorimetry.range === "full" ? 1 : 0;
   const baseArgs = [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
     "-fflags", "+genpts",
@@ -38,16 +82,16 @@ export async function remuxAnnexBToMp4(input: {
     "-i", input.h264Path,
     "-an", "-c:v", "copy",
     "-video_track_timescale", String(numerator),
-    "-colorspace", "bt709",
-    "-color_primaries", "bt709",
-    "-color_trc", "bt709",
-    "-color_range", "tv",
+    "-colorspace", matrixTag,
+    "-color_primaries", primariesTag,
+    "-color_trc", transferTag,
+    "-color_range", rangeTag,
     "-movflags", "+faststart",
   ];
   const withVui = [
     ...baseArgs,
     "-bsf:v",
-    `h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0,setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
+    `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRangeFlag},setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
     input.destination,
   ];
   const withoutVui = [
@@ -184,14 +228,104 @@ async function staged<T>(
   }
 }
 
-async function tryZeroCopyWebCodecsExport(input: {
+type WebCodecsChunkResult = {
+  readonly rendered: RenderedVisual;
+  readonly detail: HtmlVisualExecutionTelemetry;
+  readonly colorimetry?: PictureOutputColorimetry;
+};
+
+function colorimetrySignature(value: PictureOutputColorimetry | undefined): string {
+  if (value === undefined) return "default";
+  return `${value.primaries}:${value.transfer}:${value.matrix}:${value.range}`;
+}
+
+function mergeDecoderMode(
+  a: HtmlVideoExecutionTimings["decoderMode"],
+  b: HtmlVideoExecutionTimings["decoderMode"],
+): HtmlVideoExecutionTimings["decoderMode"] {
+  if (a === undefined || a === "none") return b;
+  if (b === undefined || b === "none") return a;
+  return a === b ? a : "mixed";
+}
+
+function mergeExecutionTimings(
+  chunks: readonly { readonly frames: number; readonly timings?: HtmlVideoExecutionTimings }[],
+  extras: {
+    readonly cachedSegmentFrames?: number;
+    readonly subtreeCacheHits?: number;
+    readonly passthroughFrames?: number;
+    readonly parallelWorkers?: number;
+  },
+): HtmlVideoExecutionTimings {
+  let totalFrames = 0;
+  let decodeWeighted = 0;
+  let renderWeighted = 0;
+  let encodeWeighted = 0;
+  let tierCFrames = 0;
+  let staticReuseFrames = 0;
+  let decoderResets = 0;
+  let hasResets = false;
+  let decoderMode: HtmlVideoExecutionTimings["decoderMode"];
+  let peakSurfaces = 0;
+  let hasPeak = false;
+  let tierCSpawns = 0;
+  let htmlLeafRasterizations = 0;
+  let hasHtmlRast = false;
+
+  for (const { frames, timings } of chunks) {
+    if (timings === undefined || frames <= 0) continue;
+    totalFrames += frames;
+    decodeWeighted += timings.decodeMs * frames;
+    renderWeighted += timings.renderMs * frames;
+    encodeWeighted += timings.encodeMs * frames;
+    tierCFrames += timings.tierCFrames;
+    staticReuseFrames += timings.staticReuseFrames;
+    if (timings.decoderResets !== undefined) {
+      decoderResets += timings.decoderResets;
+      hasResets = true;
+    }
+    decoderMode = mergeDecoderMode(decoderMode, timings.decoderMode);
+    if (timings.peakSurfaces !== undefined) {
+      peakSurfaces = Math.max(peakSurfaces, timings.peakSurfaces);
+      hasPeak = true;
+    }
+    if (timings.tierCSpawns !== undefined) tierCSpawns += timings.tierCSpawns;
+    if (timings.htmlLeafRasterizations !== undefined) {
+      htmlLeafRasterizations += timings.htmlLeafRasterizations;
+      hasHtmlRast = true;
+    }
+  }
+  const denom = Math.max(1, totalFrames);
+  return {
+    decodeMs: Number((decodeWeighted / denom).toFixed(2)),
+    renderMs: Number((renderWeighted / denom).toFixed(2)),
+    encodeMs: Number((encodeWeighted / denom).toFixed(2)),
+    tierCFrames,
+    staticReuseFrames,
+    ...(hasResets ? { decoderResets } : {}),
+    ...(decoderMode === undefined ? {} : { decoderMode }),
+    ...(hasPeak ? { peakSurfaces } : {}),
+    ...(tierCSpawns > 0 ? { tierCSpawns } : {}),
+    ...(hasHtmlRast ? { htmlLeafRasterizations } : {}),
+    ...(extras.cachedSegmentFrames !== undefined && extras.cachedSegmentFrames > 0
+      ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
+    ...(extras.subtreeCacheHits !== undefined && extras.subtreeCacheHits > 0
+      ? { subtreeCacheHits: extras.subtreeCacheHits } : {}),
+    ...(extras.passthroughFrames !== undefined && extras.passthroughFrames > 0
+      ? { passthroughFrames: extras.passthroughFrames } : {}),
+    ...(extras.parallelWorkers !== undefined && extras.parallelWorkers > 1
+      ? { parallelWorkers: extras.parallelWorkers } : {}),
+  };
+}
+
+async function runWebCodecsExportChunk(input: {
   readonly worker: HtmlFrameCaptureWorker;
   readonly request: HtmlRasterRequest;
   readonly staged: StagedHtmlProgram;
   readonly destination: string;
   readonly options: LocalHtmlRenderOptions;
   readonly signal: AbortSignal;
-}): Promise<RenderedVisual> {
+}): Promise<WebCodecsChunkResult> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const frameCount = range.endFrameExclusive - range.startFrame;
   const { width, height } = input.request.program.canvas;
@@ -222,6 +356,7 @@ async function tryZeroCopyWebCodecsExport(input: {
       h264Path,
       destination: input.destination,
       frameRate: input.request.program.frameRate,
+      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
       ffmpegPath: input.options.ffmpegPath ?? "ffmpeg",
       signal: input.signal,
     });
@@ -234,7 +369,7 @@ async function tryZeroCopyWebCodecsExport(input: {
           ...summary.timings,
           ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
         };
-    input.options.onExecutionDetail?.({
+    const detail: HtmlVisualExecutionTelemetry = {
       capture: "webcodecs",
       encoder: "webcodecs",
       codec: summary.codec,
@@ -245,14 +380,18 @@ async function tryZeroCopyWebCodecsExport(input: {
         gpuRenderer: gpuInfo.renderer,
         hardwareGpu: gpuInfo.hardwareAccelerated,
       }),
-    });
+    };
     const information = await stat(input.destination);
     return {
-      resource: { address: input.destination, mediaType: "video/mp4", size: information.size },
-      frameRate: structuredClone(input.request.program.frameRate),
-      frameCount,
-      width,
-      height,
+      rendered: {
+        resource: { address: input.destination, mediaType: "video/mp4", size: information.size },
+        frameRate: structuredClone(input.request.program.frameRate),
+        frameCount,
+        width,
+        height,
+      },
+      detail,
+      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
     };
   } catch (error) {
     stream.abort();
@@ -262,6 +401,19 @@ async function tryZeroCopyWebCodecsExport(input: {
   } finally {
     await rm(h264Path, { force: true }).catch(() => undefined);
   }
+}
+
+async function tryZeroCopyWebCodecsExport(input: {
+  readonly worker: HtmlFrameCaptureWorker;
+  readonly request: HtmlRasterRequest;
+  readonly staged: StagedHtmlProgram;
+  readonly destination: string;
+  readonly options: LocalHtmlRenderOptions;
+  readonly signal: AbortSignal;
+}): Promise<RenderedVisual> {
+  const { rendered, detail } = await runWebCodecsExportChunk(input);
+  input.options.onExecutionDetail?.(detail);
+  return rendered;
 }
 
 async function runFrameBufferFallbackAttempt(input: {
@@ -330,15 +482,22 @@ async function runFrameBufferFallbackAttempt(input: {
   const abort = () => ffmpeg.kill("SIGTERM");
   signal.addEventListener("abort", abort, { once: true });
 
+  const requiresSequential = programTemporalMode(input.request.program, range) === "sequential";
   const basePlan = htmlWorkerPlan(input.options, frameCount, fps);
   const hardwareGpu = gpuInfo?.hardwareAccelerated === true;
   const gpuWorkerCap = frameCount >= 60 ? 3 : 2;
-  const effectiveLimit = hardwareGpu && input.options.workers === undefined
-    ? Math.min(basePlan.limit, gpuWorkerCap)
-    : basePlan.limit;
-  const effectiveAutomatic = hardwareGpu && input.options.workers === undefined ? false : basePlan.automatic;
+  const effectiveLimit = requiresSequential
+    ? 1
+    : (hardwareGpu && input.options.workers === undefined
+      ? Math.min(basePlan.limit, gpuWorkerCap)
+      : basePlan.limit);
+  const effectiveAutomatic = requiresSequential
+    ? false
+    : (hardwareGpu && input.options.workers === undefined ? false : basePlan.automatic);
   const concurrency = new CaptureConcurrency(effectiveLimit, effectiveAutomatic);
-  const batches = captureBatches(frameCount, fps, effectiveLimit);
+  const batches = requiresSequential
+    ? [{ startFrame: 0, endFrameExclusive: frameCount }]
+    : captureBatches(frameCount, fps, effectiveLimit);
   let nextBatch = 0;
   let complete = 0;
   let active = 0;
@@ -520,6 +679,462 @@ async function renderVisualUnified(input: {
   }
 }
 
+async function applyCachedSubtreeSubstitutions(
+  request: HtmlRasterRequest,
+  options: LocalHtmlRenderOptions,
+): Promise<{ readonly request: HtmlRasterRequest; readonly hits: number }> {
+  const store = options.segmentStore;
+  const scope = options.cache?.scope;
+  if (store?.lookupSubtree === undefined || scope === undefined) return { request, hits: 0 };
+  const sigs = request.program.document.compositor.subtreeSignatures;
+  if (sigs === undefined) return { request, hits: 0 };
+  const nodes = request.program.document.compositor.nodes;
+  const candidateSigs = new Set<string>();
+  for (const [id, sig] of Object.entries(sigs)) {
+    const node = nodes[id];
+    if (node !== undefined && node.kind !== "video" && node.kind !== "image") {
+      candidateSigs.add(sig);
+    }
+  }
+  if (candidateSigs.size === 0) return { request, hits: 0 };
+
+  const replacements = new Map<string, CachedSubtreeReplacement>();
+  await Promise.all([...candidateSigs].map(async (sig) => {
+    options.signal?.throwIfAborted();
+    const hit = await store.lookupSubtree!(scope, sig);
+    if (hit !== undefined) replacements.set(sig, hit);
+  }));
+  if (replacements.size === 0) return { request, hits: 0 };
+
+  const { program, substitutedNodeIds } = substituteCachedSubtrees(request.program, replacements);
+  if (substitutedNodeIds.length === 0) return { request, hits: 0 };
+  return {
+    request: { ...request, program },
+    hits: substitutedNodeIds.length,
+  };
+}
+
+async function executeCachedDeliveryPlan(input: {
+  readonly backend: HtmlCaptureBackend;
+  readonly request: HtmlRasterRequest;
+  readonly plan: DeliveryExecutionPlan;
+  readonly destination: string;
+  readonly options: LocalHtmlRenderOptions;
+  readonly subtreeCacheHits: number;
+  readonly signal: AbortSignal;
+}): Promise<RenderedVisual | undefined> {
+  const { plan, request, destination, options, subtreeCacheHits, signal } = input;
+  const totalFrames = plan.range.endFrameExclusive - plan.range.startFrame;
+  const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
+  const firstCached = plan.segments.find(seg => seg.kind === "cached-segment");
+  if (firstCached === undefined) return undefined;
+
+  if (plan.gpuFrames === 0) {
+    const segmentPaths = plan.segments.map(seg => {
+      if (seg.kind !== "cached-segment") throw new Error("Unexpected non-cached segment in fully cached plan.");
+      return seg.artifact.resource.address;
+    });
+    await concatMp4SegmentsLosslessly({ segmentPaths, destination, ffmpegPath, signal });
+    options.onProgress?.({ completedFrames: totalFrames, totalFrames });
+    options.onExecutionDetail?.({
+      capture: "webcodecs",
+      encoder: "webcodecs",
+      ...(plan.expectedCodec === undefined ? {} : { codec: plan.expectedCodec }),
+      hardwareEncoder: firstCached.artifact.hardwareEncoder ?? true,
+      timings: mergeExecutionTimings([], {
+        cachedSegmentFrames: plan.cachedFrames,
+        subtreeCacheHits,
+      }),
+    });
+    const info = await stat(destination);
+    return {
+      resource: { address: destination, mediaType: "video/mp4", size: info.size },
+      frameRate: structuredClone(request.program.frameRate),
+      frameCount: totalFrames,
+      width: request.program.canvas.width,
+      height: request.program.canvas.height,
+    };
+  }
+
+  // Partial cache hit: render only uncached GPU gaps via WebCodecs and splice losslessly with cached segments.
+  const tmpDir = await mkdtemp(join(tmpdir(), "hypit-exec-plan-"));
+  try {
+    const segmentPaths: string[] = [];
+    const timingChunks: { readonly frames: number; readonly timings?: HtmlVideoExecutionTimings }[] = [];
+    let completedBase = plan.cachedFrames;
+    let observedDetail: HtmlVisualExecutionTelemetry | undefined;
+    options.onProgress?.({ completedFrames: completedBase, totalFrames });
+
+    const renderGaps = async (
+      worker: HtmlFrameCaptureWorker,
+      stagedProgram: StagedHtmlProgram,
+    ): Promise<boolean> => {
+      if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
+      let chunkIdx = 0;
+      for (const seg of plan.segments) {
+        signal.throwIfAborted();
+        if (seg.kind === "cached-segment") {
+          segmentPaths.push(seg.artifact.resource.address);
+          continue;
+        }
+        if (seg.kind !== "gpu-parallel-chunk" && seg.kind !== "gpu-sequential-run") {
+          return false;
+        }
+        const chunkFrames = seg.endFrameExclusive - seg.startFrame;
+        const chunkPath = join(tmpDir, `chunk-${chunkIdx++}.mp4`);
+        const chunkResult = await runWebCodecsExportChunk({
+          worker,
+          request: {
+            ...request,
+            range: { startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive },
+          },
+          staged: stagedProgram,
+          destination: chunkPath,
+          options: {
+            ...options,
+            onProgress: (p) => {
+              options.onProgress?.({
+                completedFrames: Math.min(totalFrames, completedBase + p.completedFrames),
+                totalFrames,
+              });
+            },
+          },
+          signal,
+        });
+        // Guarantee codec & colorimetry homogeneity before lossless concat.
+        if (
+          (plan.expectedCodec !== undefined && chunkResult.detail.codec !== plan.expectedCodec)
+          || (plan.expectedColorimetry !== undefined
+            && colorimetrySignature(chunkResult.colorimetry) !== colorimetrySignature(plan.expectedColorimetry))
+        ) {
+          return false;
+        }
+        observedDetail ??= chunkResult.detail;
+        timingChunks.push({ frames: chunkFrames, ...(chunkResult.detail.timings === undefined ? {} : { timings: chunkResult.detail.timings }) });
+        segmentPaths.push(chunkPath);
+        completedBase += chunkFrames;
+        options.onProgress?.({ completedFrames: completedBase, totalFrames });
+      }
+      return true;
+    };
+
+    let homogeneous = false;
+    if (options.warmWorker !== undefined && input.backend.id === options.warmWorker.backend.id) {
+      homogeneous = await options.warmWorker.run(request.program, signal, async ({ worker, stage }) =>
+        await renderGaps(worker, stage),
+      );
+    } else {
+      const gpuSelections = plan.segments
+        .filter(seg => seg.kind === "gpu-parallel-chunk" || seg.kind === "gpu-sequential-run")
+        .map(seg => ({ startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive }));
+      homogeneous = await staged(request.program, gpuSelections, options, async (files) => {
+        const worker = await input.backend.createWorker(request, files, { ...options, signal });
+        try {
+          return await renderGaps(worker, files);
+        } finally {
+          await worker.close().catch(() => undefined);
+        }
+      });
+    }
+    if (!homogeneous) return undefined;
+
+    await concatMp4SegmentsLosslessly({ segmentPaths, destination, ffmpegPath, signal });
+    options.onExecutionDetail?.({
+      capture: "webcodecs",
+      encoder: "webcodecs",
+      ...(observedDetail?.codec !== undefined
+        ? { codec: observedDetail.codec }
+        : plan.expectedCodec !== undefined ? { codec: plan.expectedCodec } : {}),
+      hardwareEncoder: observedDetail?.hardwareEncoder ?? firstCached.artifact.hardwareEncoder ?? true,
+      ...(observedDetail?.gpuRenderer === undefined ? {} : { gpuRenderer: observedDetail.gpuRenderer }),
+      ...(observedDetail?.hardwareGpu === undefined ? {} : { hardwareGpu: observedDetail.hardwareGpu }),
+      timings: mergeExecutionTimings(timingChunks, {
+        cachedSegmentFrames: plan.cachedFrames,
+        subtreeCacheHits,
+      }),
+    });
+    const info = await stat(destination);
+    return {
+      resource: { address: destination, mediaType: "video/mp4", size: info.size },
+      frameRate: structuredClone(request.program.frameRate),
+      frameCount: totalFrames,
+      width: request.program.canvas.width,
+      height: request.program.canvas.height,
+    };
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function executePassthroughDeliveryPlan(input: {
+  readonly request: HtmlRasterRequest;
+  readonly plan: DeliveryExecutionPlan;
+  readonly destination: string;
+  readonly options: LocalHtmlRenderOptions;
+  readonly signal: AbortSignal;
+}): Promise<RenderedVisual | undefined> {
+  const { request, plan, destination, options, signal } = input;
+  const passthroughSegs = plan.segments.filter(
+    (seg): seg is Extract<typeof seg, { readonly kind: "passthrough-copy" }> => seg.kind === "passthrough-copy",
+  );
+  if (passthroughSegs.length === 0 || passthroughSegs.length !== plan.segments.length) return undefined;
+  const totalFrames = plan.range.endFrameExclusive - plan.range.startFrame;
+  const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
+
+  const tmpDir = await mkdtemp(join(tmpdir(), "hypit-passthrough-"));
+  try {
+    if (passthroughSegs.length === 1) {
+      await extractPassthroughMp4Segment({
+        segment: passthroughSegs[0]!,
+        frameRate: request.program.frameRate,
+        destination,
+        ffmpegPath,
+        signal,
+      });
+    } else {
+      const partPaths: string[] = [];
+      for (let i = 0; i < passthroughSegs.length; i += 1) {
+        signal.throwIfAborted();
+        const partPath = join(tmpDir, `copy-${i}.mp4`);
+        await extractPassthroughMp4Segment({
+          segment: passthroughSegs[i]!,
+          frameRate: request.program.frameRate,
+          destination: partPath,
+          ffmpegPath,
+          signal,
+        });
+        partPaths.push(partPath);
+      }
+      await concatMp4SegmentsLosslessly({ segmentPaths: partPaths, destination, ffmpegPath, signal });
+    }
+    options.onProgress?.({ completedFrames: totalFrames, totalFrames });
+    options.onExecutionDetail?.({
+      capture: "stream-copy",
+      encoder: "stream-copy",
+      codec: "h264",
+      hardwareEncoder: false,
+      timings: mergeExecutionTimings([], { passthroughFrames: plan.passthroughFrames }),
+    });
+    const info = await stat(destination);
+    return {
+      resource: { address: destination, mediaType: "video/mp4", size: info.size },
+      frameRate: structuredClone(request.program.frameRate),
+      frameCount: totalFrames,
+      width: request.program.canvas.width,
+      height: request.program.canvas.height,
+    };
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function executeParallelWebCodecsExport(input: {
+  readonly backend: HtmlCaptureBackend;
+  readonly request: HtmlRasterRequest;
+  readonly range: { readonly startFrame: number; readonly endFrameExclusive: number };
+  readonly workerCount: number;
+  readonly destination: string;
+  readonly options: LocalHtmlRenderOptions;
+  readonly subtreeCacheHits: number;
+  readonly signal: AbortSignal;
+}): Promise<RenderedVisual | undefined> {
+  const { backend, request, range, workerCount, destination, options, subtreeCacheHits, signal } = input;
+  const totalFrames = range.endFrameExclusive - range.startFrame;
+  const fps = request.program.frameRate.numerator / request.program.frameRate.denominator;
+  const chunks = splitParallelWebCodecsChunks(range, fps, workerCount);
+  if (chunks.length < 2) return undefined;
+
+  const tmpDir = await mkdtemp(join(tmpdir(), "hypit-parallel-wc-"));
+  const perChunkCompleted = new Array<number>(chunks.length).fill(0);
+  const reportProgress = () => {
+    const completedFrames = Math.min(totalFrames, perChunkCompleted.reduce((a, b) => a + b, 0));
+    options.onProgress?.({ completedFrames, totalFrames });
+  };
+  const canUseWarmForZero = options.warmWorker !== undefined && backend.id === options.warmWorker.backend.id;
+
+  try {
+    let chunkResults: { readonly chunk: { readonly startFrame: number; readonly endFrameExclusive: number }; readonly chunkPath: string; readonly res: WebCodecsChunkResult }[];
+
+    if (canUseWarmForZero) {
+      chunkResults = await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
+        if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
+        return await Promise.all(chunks.map(async (chunk, index) => {
+          const chunkPath = join(tmpDir, `chunk-${index}.mp4`);
+          const chunkRequest: HtmlRasterRequest = { ...request, range: chunk };
+          const chunkOptions: LocalHtmlRenderOptions = {
+            ...options,
+            onProgress: (p) => {
+              perChunkCompleted[index] = p.completedFrames;
+              reportProgress();
+            },
+          };
+          let res: WebCodecsChunkResult;
+          if (index === 0) {
+            res = await runWebCodecsExportChunk({
+              worker,
+              request: chunkRequest,
+              staged: stage,
+              destination: chunkPath,
+              options: chunkOptions,
+              signal,
+            });
+          } else if (worker.openSibling !== undefined) {
+            const sibling = await worker.openSibling({
+              url: stage.url,
+              width: request.program.canvas.width,
+              height: request.program.canvas.height,
+              selection: [chunk],
+              signal,
+            });
+            try {
+              res = await runWebCodecsExportChunk({
+                worker: sibling,
+                request: chunkRequest,
+                staged: stage,
+                destination: chunkPath,
+                options: chunkOptions,
+                signal,
+              });
+            } finally {
+              await sibling.close().catch(() => undefined);
+            }
+          } else {
+            res = await staged(request.program, [chunk], chunkOptions, async (files) => {
+              const extraWorker = await backend.createWorker(chunkRequest, files, { ...chunkOptions, signal });
+              try {
+                return await runWebCodecsExportChunk({
+                  worker: extraWorker,
+                  request: chunkRequest,
+                  staged: files,
+                  destination: chunkPath,
+                  options: chunkOptions,
+                  signal,
+                });
+              } finally {
+                await extraWorker.close().catch(() => undefined);
+              }
+            });
+          }
+          perChunkCompleted[index] = chunk.endFrameExclusive - chunk.startFrame;
+          reportProgress();
+          return { chunk, chunkPath, res };
+        }));
+      });
+    } else {
+      chunkResults = await staged(request.program, [range], options, async (files) => {
+        const primaryWorker = await backend.createWorker({ ...request, range: chunks[0]! }, files, { ...options, signal });
+        if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
+        try {
+          return await Promise.all(chunks.map(async (chunk, index) => {
+            const chunkPath = join(tmpDir, `chunk-${index}.mp4`);
+            const chunkRequest: HtmlRasterRequest = { ...request, range: chunk };
+            const chunkOptions: LocalHtmlRenderOptions = {
+              ...options,
+              onProgress: (p) => {
+                perChunkCompleted[index] = p.completedFrames;
+                reportProgress();
+              },
+            };
+            let res: WebCodecsChunkResult;
+            if (index === 0) {
+              res = await runWebCodecsExportChunk({
+                worker: primaryWorker,
+                request: chunkRequest,
+                staged: files,
+                destination: chunkPath,
+                options: chunkOptions,
+                signal,
+              });
+            } else if (primaryWorker.openSibling !== undefined) {
+              const sibling = await primaryWorker.openSibling({
+                url: files.url,
+                width: request.program.canvas.width,
+                height: request.program.canvas.height,
+                selection: [chunk],
+                signal,
+              });
+              try {
+                res = await runWebCodecsExportChunk({
+                  worker: sibling,
+                  request: chunkRequest,
+                  staged: files,
+                  destination: chunkPath,
+                  options: chunkOptions,
+                  signal,
+                });
+              } finally {
+                await sibling.close().catch(() => undefined);
+              }
+            } else {
+              const extraWorker = await backend.createWorker(chunkRequest, files, { ...chunkOptions, signal });
+              try {
+                res = await runWebCodecsExportChunk({
+                  worker: extraWorker,
+                  request: chunkRequest,
+                  staged: files,
+                  destination: chunkPath,
+                  options: chunkOptions,
+                  signal,
+                });
+              } finally {
+                await extraWorker.close().catch(() => undefined);
+              }
+            }
+            perChunkCompleted[index] = chunk.endFrameExclusive - chunk.startFrame;
+            reportProgress();
+            return { chunk, chunkPath, res };
+          }));
+        } finally {
+          await primaryWorker.close().catch(() => undefined);
+        }
+      });
+    }
+
+    // Verify all parallel chunks emitted homogeneous H.264 codec & colorimetry before lossless concat.
+    const first = chunkResults[0]!.res;
+    const expectedCodec = first.detail.codec;
+    const expectedColor = colorimetrySignature(first.colorimetry);
+    for (let i = 1; i < chunkResults.length; i += 1) {
+      const cur = chunkResults[i]!.res;
+      if (cur.detail.codec !== expectedCodec || colorimetrySignature(cur.colorimetry) !== expectedColor) {
+        return undefined;
+      }
+    }
+
+    await concatMp4SegmentsLosslessly({
+      segmentPaths: chunkResults.map(entry => entry.chunkPath),
+      destination,
+      ffmpegPath: options.ffmpegPath ?? "ffmpeg",
+      signal,
+    });
+    options.onExecutionDetail?.({
+      capture: "webcodecs",
+      encoder: "webcodecs",
+      ...(expectedCodec === undefined ? {} : { codec: expectedCodec }),
+      hardwareEncoder: first.detail.hardwareEncoder,
+      ...(first.detail.gpuRenderer === undefined ? {} : { gpuRenderer: first.detail.gpuRenderer }),
+      ...(first.detail.hardwareGpu === undefined ? {} : { hardwareGpu: first.detail.hardwareGpu }),
+      timings: mergeExecutionTimings(
+        chunkResults.map(entry => ({
+          frames: entry.chunk.endFrameExclusive - entry.chunk.startFrame,
+          ...(entry.res.detail.timings === undefined ? {} : { timings: entry.res.detail.timings }),
+        })),
+        { subtreeCacheHits, parallelWorkers: chunks.length },
+      ),
+    });
+    const info = await stat(destination);
+    return {
+      resource: { address: destination, mediaType: "video/mp4", size: info.size },
+      frameRate: structuredClone(request.program.frameRate),
+      frameCount: totalFrames,
+      width: request.program.canvas.width,
+      height: request.program.canvas.height,
+    };
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 export async function renderHtmlVisualLocally(input: {
   readonly backend: HtmlCaptureBackend;
   readonly request: HtmlRasterRequest;
@@ -527,26 +1142,145 @@ export async function renderHtmlVisualLocally(input: {
   readonly options?: LocalHtmlRenderOptions;
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const effectiveOptions: LocalHtmlRenderOptions = { ...input.options };
-  const format = effectiveOptions.format ?? "mp4";
+  const baseOptions: LocalHtmlRenderOptions = { ...input.options };
+  const format = baseOptions.format ?? "mp4";
+  const alpha = input.request.picture.alpha;
+  const controller = new AbortController();
+  const signal = baseOptions.signal === undefined
+    ? controller.signal
+    : AbortSignal.any([controller.signal, baseOptions.signal]);
+
+  // Stage 3a: Consult ExecutionPlan (Smart Render pass-through + host RenderCache segments) before launching Chromium.
+  let executionPlan: DeliveryExecutionPlan | undefined;
+  if (
+    format === "mp4"
+    && alpha !== "straight"
+    && (baseOptions.videoEncoder === undefined || baseOptions.videoEncoder === "webcodecs")
+  ) {
+    executionPlan = await planDeliveryExecution({
+      program: input.request.program,
+      range,
+      quality: input.request.quality,
+      format,
+      alpha,
+      ...(baseOptions.smartRender === undefined ? {} : { smartRender: baseOptions.smartRender }),
+      ...(baseOptions.segmentStore === undefined ? {} : { segmentStore: baseOptions.segmentStore }),
+      ...(baseOptions.cache === undefined ? {} : { cache: baseOptions.cache }),
+      ...(baseOptions.indexVideoFrames === undefined ? {} : { indexVideoFrames: baseOptions.indexVideoFrames }),
+      ...(baseOptions.ffprobePath === undefined ? {} : { ffprobePath: baseOptions.ffprobePath }),
+      signal,
+    });
+    if (executionPlan.passthroughFrames > 0 && executionPlan.gpuFrames === 0 && executionPlan.cachedFrames === 0) {
+      try {
+        const copied = await executePassthroughDeliveryPlan({
+          request: input.request,
+          plan: executionPlan,
+          destination: input.destination,
+          options: baseOptions,
+          signal,
+        });
+        if (copied !== undefined) return copied;
+      } catch (error) {
+        if (signal.aborted) throw error;
+        await rm(input.destination, { force: true }).catch(() => undefined);
+      }
+    }
+    if (executionPlan.cachedFrames > 0 && executionPlan.gpuFrames === 0) {
+      const fullCached = await executeCachedDeliveryPlan({
+        backend: input.backend,
+        request: input.request,
+        plan: executionPlan,
+        destination: input.destination,
+        options: baseOptions,
+        subtreeCacheHits: 0,
+        signal,
+      });
+      if (fullCached !== undefined) return fullCached;
+    }
+  }
+
+  // Stage 3b: Apply straight-alpha heavy subtree cache substitutions before executing GPU work.
+  const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
+    input.request,
+    baseOptions,
+  );
+  const effectiveOptions: LocalHtmlRenderOptions = subtreeCacheHits === 0
+    ? baseOptions
+    : {
+        ...baseOptions,
+        onExecutionDetail: (detail) => {
+          const mergedTimings: HtmlVideoExecutionTimings = detail.timings === undefined
+            ? mergeExecutionTimings([], { subtreeCacheHits })
+            : { ...detail.timings, subtreeCacheHits };
+          baseOptions.onExecutionDetail?.({ ...detail, timings: mergedTimings });
+        },
+      };
+
+  // Stage 3c: Execute partial cached-segment delivery plan if any segments hit.
+  if (executionPlan !== undefined && executionPlan.cachedFrames > 0) {
+    try {
+      const spliced = await executeCachedDeliveryPlan({
+        backend: input.backend,
+        request: effectiveRequest,
+        plan: executionPlan,
+        destination: input.destination,
+        options: baseOptions,
+        subtreeCacheHits,
+        signal,
+      });
+      if (spliced !== undefined) return spliced;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      await rm(input.destination, { force: true }).catch(() => undefined);
+    }
+  }
+
+  // Stage 3d: Parallel multi-worker WebCodecs export + lossless concat for long parallelizable spans.
+  const rangeFrames = range.endFrameExclusive - range.startFrame;
+  const parallelBudget = parallelWebCodecsBudget(
+    baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs },
+  );
+  const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : 180;
+  if (
+    format === "mp4"
+    && alpha !== "straight"
+    && (baseOptions.videoEncoder === undefined || baseOptions.videoEncoder === "webcodecs")
+    && parallelBudget >= 2
+    && rangeFrames >= minParallelFrames
+    && programTemporalMode(effectiveRequest.program, range) !== "sequential"
+  ) {
+    try {
+      const parallelResult = await executeParallelWebCodecsExport({
+        backend: input.backend,
+        request: effectiveRequest,
+        range,
+        workerCount: parallelBudget,
+        destination: input.destination,
+        options: baseOptions,
+        subtreeCacheHits,
+        signal,
+      });
+      if (parallelResult !== undefined) return parallelResult;
+    } catch (error) {
+      if (signal.aborted) throw error;
+      await rm(input.destination, { force: true }).catch(() => undefined);
+    }
+  }
+
   const canUseWarmWebCodecs = format === "mp4"
     && effectiveOptions.warmWorker !== undefined
     && input.backend.id === effectiveOptions.warmWorker.backend.id
-    && input.request.picture.alpha !== "straight"
+    && effectiveRequest.picture.alpha !== "straight"
     && (effectiveOptions.videoEncoder === undefined || effectiveOptions.videoEncoder === "webcodecs");
 
   let skipWebCodecsReason: string | undefined;
   if (canUseWarmWebCodecs) {
-    const controller = new AbortController();
-    const signal = effectiveOptions.signal === undefined
-      ? controller.signal
-      : AbortSignal.any([controller.signal, effectiveOptions.signal]);
     try {
-      return await effectiveOptions.warmWorker!.run(input.request.program, signal, async ({ worker, stage }) => {
+      return await effectiveOptions.warmWorker!.run(effectiveRequest.program, signal, async ({ worker, stage }) => {
         if (worker.gpuInfo !== undefined) effectiveOptions.onGpuObserved?.(worker.gpuInfo);
         return await tryZeroCopyWebCodecsExport({
           worker,
-          request: input.request,
+          request: effectiveRequest,
           staged: stage,
           destination: input.destination,
           options: effectiveOptions,
@@ -559,10 +1293,10 @@ export async function renderHtmlVisualLocally(input: {
     }
   }
 
-  return await staged(input.request.program, [range], effectiveOptions, async (files) =>
+  return await staged(effectiveRequest.program, [range], effectiveOptions, async (files) =>
     await renderVisualUnified({
       backend: input.backend,
-      request: input.request,
+      request: effectiveRequest,
       staged: files,
       destination: input.destination,
       options: effectiveOptions,
@@ -758,9 +1492,14 @@ export async function renderHtmlFramesLocally(input: {
     const controller = new AbortController();
     const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
     const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
+    const requiresSequential = programTemporalMode(input.request.program) === "sequential";
     const plan = htmlWorkerPlan(options, input.request.frames.length, fps);
-    const concurrency = new CaptureConcurrency(plan.limit, plan.automatic);
-    const batches = captureBatches(input.request.frames.length, fps, plan.limit);
+    const effectiveLimit = requiresSequential ? 1 : plan.limit;
+    const effectiveAutomatic = requiresSequential ? false : plan.automatic;
+    const concurrency = new CaptureConcurrency(effectiveLimit, effectiveAutomatic);
+    const batches = requiresSequential
+      ? [{ startFrame: 0, endFrameExclusive: input.request.frames.length }]
+      : captureBatches(input.request.frames.length, fps, effectiveLimit);
     let nextBatch = 0;
     let complete = 0;
     let active = 0;

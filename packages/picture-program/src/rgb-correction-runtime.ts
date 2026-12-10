@@ -320,7 +320,15 @@ function createCorrectionTextures(gl, program) {
 
   const bind = correction => {
     gl.uniform1i(useCorrection, correction ? 1 : 0);
-    if (!correction) return;
+    if (!correction) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, empty);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, boundary);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, emptyRanges);
+      return;
+    }
     gl.activeTexture(gl.TEXTURE2);
     let texture = textures.get(correction);
     if (!texture) {
@@ -338,8 +346,9 @@ function createCorrectionTextures(gl, program) {
       touchTexture(textures, correction, texture);
       gl.bindTexture(gl.TEXTURE_2D, texture);
     }
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, boundary);
     if ((correction.useSaturationAxis || correction.vibrance) && !boundaryReady) {
-      gl.activeTexture(gl.TEXTURE3);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, hueSamples, lightnessSamples, 0, gl.RED, gl.FLOAT, getSaturationBoundary());
       boundaryReady = true;
     }

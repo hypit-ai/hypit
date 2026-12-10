@@ -21,7 +21,8 @@ type EnsureComponentResponse = {
   readonly directory: string;
   readonly bundled: boolean;
   readonly downloaded: boolean;
-  readonly manifest?: unknown;
+  readonly adoptedPath?: string;
+  readonly reused?: boolean;
 };
 
 type EnsureAssetResponse = {
@@ -34,16 +35,30 @@ type EnsureAssetResponse = {
   readonly reused?: boolean;
 };
 
-type PrepareCardResponse = {
-  readonly cardId: string;
-  readonly package: string;
-  readonly offering: string;
-  readonly version: string;
-  readonly bundled: boolean;
-  readonly downloaded: boolean;
-  readonly resolvedAssets: Readonly<Record<string, string>>;
-  readonly adoptedAssets: readonly EnsureAssetResponse[];
-};
+type PrepareCardResponse =
+  | {
+    readonly kind: "asset";
+    readonly cardId: string;
+    readonly assetId: string;
+    readonly filename: string;
+    readonly mediaType: string;
+    readonly downloaded: boolean;
+    readonly adoptedPath?: string;
+    readonly reused?: boolean;
+  }
+  | {
+    readonly kind: "component" | "process" | "adjust" | "transition";
+    readonly cardId: string;
+    readonly package: string;
+    readonly offering: string;
+    readonly version: string;
+    readonly bundled: boolean;
+    readonly downloaded: boolean;
+    readonly adoptedPath?: string;
+    readonly reused?: boolean;
+    readonly resolvedAssets: Readonly<Record<string, string>>;
+    readonly adoptedAssets: readonly EnsureAssetResponse[];
+  };
 
 function splitPackageSpec(raw: string): {
   readonly pkg: string;
@@ -122,26 +137,32 @@ export async function libraryCommand(
       } else {
         for (const card of catalog.cards) {
           const state = card.resident ? "resident" : "remote";
-          const spec = `${card.package}@${card.version}#${card.offering}`;
           const sub = card.subcategories?.length ? `/${card.subcategories.join(",")}` : "";
           const cat = `${card.category}${sub}`;
-          const title = resolveGlobalLibraryText(card.title) || card.offering;
-          const presetTag = card.overrides !== undefined ? " [preset]" : "";
-          lines.push(`  ${card.id.padEnd(26)} ${state.padEnd(9)} ${cat.padEnd(22)} ${spec.padEnd(40)} ${title}${presetTag}`);
+          if (card.kind === "asset") {
+            const spec = `asset:${card.asset}`;
+            const title = resolveGlobalLibraryText(card.title) || card.asset;
+            lines.push(`  ${card.id.padEnd(26)} ${state.padEnd(9)} ${cat.padEnd(22)} ${spec.padEnd(40)} ${title}`);
+          } else {
+            const spec = `${card.package}@${card.version}#${card.offering}`;
+            const title = resolveGlobalLibraryText(card.title) || card.offering;
+            const presetTag = card.overrides !== undefined ? " [preset]" : "";
+            lines.push(`  ${card.id.padEnd(26)} ${state.padEnd(9)} ${cat.padEnd(22)} ${spec.padEnd(40)} ${title}${presetTag}`);
+          }
         }
       }
     }
 
     if (kind === "all" || kind === "assets") {
+      const assetEntries = Object.entries(catalog.assets);
       lines.push("");
-      lines.push(`Assets (${catalog.assets.length}):`);
-      if (catalog.assets.length === 0) {
+      lines.push(`Assets (${assetEntries.length}):`);
+      if (assetEntries.length === 0) {
         lines.push("  (none)");
       } else {
-        for (const item of catalog.assets) {
+        for (const [assetId, item] of assetEntries) {
           const state = item.resident ? "resident" : "remote";
-          const title = resolveGlobalLibraryText(item.title) || item.file.name;
-          lines.push(`  ${item.id.padEnd(30)} ${state.padEnd(9)} ${item.kind.padEnd(10)} ${item.file.name.padEnd(24)} ${title}`);
+          lines.push(`  ${assetId.padEnd(30)} ${state.padEnd(9)} ${item.kind.padEnd(10)} ${item.name.padEnd(24)} ${item.mediaType ?? ""}`);
         }
       }
     }
@@ -174,10 +195,19 @@ export async function libraryCommand(
         },
         signal,
       });
+      if (result.kind === "asset") {
+        const status = result.downloaded ? "Downloaded" : "Cached";
+        const lines = [
+          `${status} card ${result.cardId} (asset ${result.assetId} · ${result.filename})`,
+          ...(result.adoptedPath === undefined ? [] : [`Project: ${result.adoptedPath}${result.reused === true ? " (reused)" : ""}`]),
+        ];
+        return { value: result, text: lines.join("\n") };
+      }
       const status = result.bundled ? "Bundled" : result.downloaded ? "Installed" : "Cached";
       const assetLines = Object.entries(result.resolvedAssets).map(([slot, path]) => `  slot ${slot} -> ${path}`);
       const lines = [
         `${status} card ${result.cardId} (${result.package}@${result.version}#${result.offering})`,
+        ...(result.adoptedPath === undefined ? [] : [`Project: ${result.adoptedPath}${result.reused === true ? " (reused)" : ""}`]),
         ...(assetLines.length > 0 ? ["Adopted assets:", ...assetLines] : []),
       ];
       return { value: result, text: lines.join("\n") };
@@ -216,7 +246,7 @@ export async function libraryCommand(
     const lines = [
       `${status} ${result.package}@${result.version}`,
       result.directory,
-      ...(targetProject !== undefined && result.manifest !== undefined ? [`Linked into project: ${targetProject.root}`] : []),
+      ...(result.adoptedPath === undefined ? [] : [`Project: ${result.adoptedPath}${result.reused === true ? " (reused)" : ""}`]),
     ];
     return { value: result, text: lines.join("\n") };
   }

@@ -1434,7 +1434,7 @@ export function lowerPresent(project: NleProject, composition: NleComposition, t
     const key = JSON.stringify([source.id, activePicture, needsAudio]);
     let child = children.get(key);
     if (child === undefined) {
-      const lowered = lowerComposition(project, source, host, { picture: activePicture, audio: needsAudio }, children, record, context.selection);
+      const lowered = lowerComposition(project, source, host, { picture: activePicture, audio: needsAudio }, children, record, context.selection, true);
       child = lowered.picture === undefined && lowered.audio === undefined ? lowered : sealCompilationGraph(lowered, false);
       children.set(key, child);
     }
@@ -1667,11 +1667,13 @@ function lowerComposition(
   children: Map<string, CompilationGraph>,
   record?: RecordItemLowering,
   selection?: NlePictureSelection,
+  asChild = false,
 ): CompilationGraph {
-  const { programmeEnd: duration, located, matteByContent, pictureOrder, audioOrder, requiredPicture, requiredAudio } =
+  const { programmeEnd, sourceEnd, located, matteByContent, pictureOrder, audioOrder, requiredPicture, requiredAudio } =
     selection?.(composition) ?? selectNleCompositionOutputs(project, composition, outputs);
+  const duration = asChild ? sourceEnd : programmeEnd;
   assert(compareExactTemporalValues(duration, exactTemporalZero()) > 0,
-    `NLE Composition ${composition.id} has no Picture or Audio placements in its programme.`);
+    `NLE Composition ${composition.id} has no active Picture or Audio placements in its programme.`);
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration });
   const pictureDomain = programmeSpace(composition);
   const occurrences: Record<string, Occurrence> = {};

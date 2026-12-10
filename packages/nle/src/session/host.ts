@@ -5,6 +5,7 @@ import { openNodeFeedback } from "@hypit/project/comments/node";
 import { randomUUID } from "node:crypto";
 import { posix, relative, sep } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor } from "@hypit/picture-program/video";
 import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
@@ -363,6 +364,10 @@ export class NleStudioProductSession {
       : acquireNleAutoSave(this.#context, this.#projectDocument, this.#projectLease.service, value.autoSave?.delayMs ?? 200,
         () => this.#emit({ scope: "product", kind: "document.persistence", status: this.#status(), invalidated: [] }));
     this.#unsubscribeMedia = this.#project.subscribe((event) => {
+      if (event.kind === "feedback.changed") {
+        this.#emit({ scope: "feedback", kind: "feedback.changed" });
+        return;
+      }
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
         return;
@@ -481,7 +486,7 @@ export class NleStudioProductSession {
         compilation.compilePicture({
           frameRate: rate,
           frames: [0],
-          canvas: { width: composition.canvas.width, height: composition.canvas.height, background: "#000000" },
+          canvas: { width: composition.canvas.width, height: composition.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
         });
       }
     } catch (error) {
@@ -540,7 +545,7 @@ export class NleStudioProductSession {
     const rate = snapshot.project.editRate;
     const width = options.width ?? composition.canvas.width;
     const height = options.height ?? composition.canvas.height;
-    const background = options.background ?? "#000000";
+    const background = options.background ?? DEFAULT_PICTURE_OUTPUT_BACKGROUND;
     const alpha = options.alpha ?? "opaque";
     const signal = options.signal ?? AbortSignal.timeout(120_000);
     const compilation = await prepareNleCompilation({
@@ -933,7 +938,7 @@ export class NleStudioProductSession {
       return this.#packages.componentDefinitions.sourceTime(project, item);
     }
     if (item.source === "composition") {
-      return { kind: "timed", duration: nleCompositionDuration(project, project.compositions.find(value => value.id === item.composition)!) };
+      return { kind: "timed", duration: resolveNleCompositionSignals(project, project.compositions.find(value => value.id === item.composition)!).sourceEnd };
     }
     const entry = entries.get(item.asset.path);
     if (entry?.state !== "available" || entry.family === undefined) return undefined;

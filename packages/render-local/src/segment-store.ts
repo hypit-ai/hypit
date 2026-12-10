@@ -3,17 +3,25 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  isolateSubtreeProgram,
+  type CachedSubtreeReplacement,
+  type HtmlFrameRequest,
+  type HtmlVideoSource,
+  type PictureOutputColorimetry,
+} from "@hypit/picture-program";
 import type {
   HtmlRenderSegmentArtifact,
   HtmlRenderSegmentEvent,
   HtmlRenderSegmentJob,
   HtmlRenderSegmentPriority,
+  HtmlRenderSegmentSlice,
   HtmlRenderSegmentStore,
   HtmlVideoEncoder,
 } from "@hypit/picture-program/video";
 import { HardwareGate } from "./hardware-gate.js";
 import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { remuxAnnexBToMp4 } from "./render.js";
+import { remuxAnnexBToMp4, renderHtmlVisualLocally } from "./render.js";
 import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
@@ -39,7 +47,22 @@ type SegmentMetadataRecord = {
   readonly bytes: number;
   readonly updatedAt: number;
   readonly encoder?: HtmlVideoEncoder;
+  readonly codec?: string;
+  readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
+};
+
+type SubtreeMetadataRecord = {
+  readonly subtreeSignature: string;
+  readonly fileName: string;
+  readonly mediaType: string;
+  readonly bytes: number;
+  readonly updatedAt: number;
+  readonly streamIndex: number;
+  readonly frameCount: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly startFrame: number;
+  readonly interpretation: HtmlVideoSource["interpretation"];
 };
 
 type QueuedEntry = {
@@ -132,6 +155,14 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return join(this.#scopeDir(scope), `${sanitizeSegment(signature)}.json`);
   }
 
+  #subtreeDir(scope: string): string {
+    return join(this.#scopeDir(scope), "subtrees");
+  }
+
+  #subtreeMetaPath(scope: string, subtreeSignature: string): string {
+    return join(this.#subtreeDir(scope), `${sanitizeSegment(subtreeSignature)}.json`);
+  }
+
   #entryKey(scope: string, signature: string): string {
     return `${scope}\u0000${signature}`;
   }
@@ -191,11 +222,159 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         frameRate: meta.frameRate,
         quality: meta.quality,
         ...(meta.encoder === undefined ? {} : { encoder: meta.encoder }),
+        ...(meta.codec === undefined ? {} : { codec: meta.codec }),
+        ...(meta.colorimetry === undefined ? {} : { colorimetry: meta.colorimetry }),
         ...(meta.hardwareEncoder === undefined ? {} : { hardwareEncoder: meta.hardwareEncoder }),
       };
     } catch {
       return undefined;
     }
+  }
+
+  async lookupSubtree(scope: string, subtreeSignature: string): Promise<CachedSubtreeReplacement | undefined> {
+    if (this.#closed) return undefined;
+    const metaPath = this.#subtreeMetaPath(scope, subtreeSignature);
+    try {
+      const raw = await readFile(metaPath, "utf8");
+      const meta = JSON.parse(raw) as SubtreeMetadataRecord;
+      if (meta.subtreeSignature !== subtreeSignature || typeof meta.fileName !== "string") return undefined;
+      const address = join(this.#subtreeDir(scope), meta.fileName);
+      const info = await stat(address);
+      if (!info.isFile() || info.size <= 0) return undefined;
+      return {
+        subtreeSignature: meta.subtreeSignature,
+        resource: { address, mediaType: meta.mediaType, size: info.size },
+        streamIndex: meta.streamIndex,
+        frameCount: meta.frameCount,
+        frameRate: meta.frameRate,
+        interpretation: meta.interpretation,
+        startFrame: meta.startFrame,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async cacheSubtree(
+    scope: string,
+    program: HtmlFrameRequest["program"],
+    nodeId: string,
+    signal?: AbortSignal,
+  ): Promise<CachedSubtreeReplacement> {
+    if (this.#closed) {
+      throw new DOMException("Render segment store is closed.", "AbortError");
+    }
+    signal?.throwIfAborted();
+    const subtreeSignature = program.document.compositor.subtreeSignatures?.[nodeId];
+    if (subtreeSignature === undefined) {
+      throw new Error(`Compositor node ${nodeId} does not have a compiled subtreeSignature.`);
+    }
+    const existing = await this.lookupSubtree(scope, subtreeSignature);
+    if (existing !== undefined) return existing;
+
+    const { program: isolated, startFrame, frameCount } = isolateSubtreeProgram(program, nodeId);
+    const dir = this.#subtreeDir(scope);
+    await mkdir(dir, { recursive: true });
+    const fileName = `${sanitizeSegment(subtreeSignature)}.mov`;
+    const finalPath = join(dir, fileName);
+    const metaPath = this.#subtreeMetaPath(scope, subtreeSignature);
+    const nonce = randomUUID();
+    const tmpMedia = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.mov`);
+    const tmpMeta = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.json`);
+
+    try {
+      await renderHtmlVisualLocally({
+        backend: this.#warmWorker.backend,
+        request: {
+          program: isolated,
+          picture: { alpha: "straight" },
+          quality: "high",
+          range: { startFrame, endFrameExclusive: startFrame + frameCount },
+        },
+        destination: tmpMedia,
+        options: {
+          ...(this.#options.ffmpegPath === undefined ? {} : { ffmpegPath: this.#options.ffmpegPath }),
+          ...(this.#options.ffprobePath === undefined ? {} : { ffprobePath: this.#options.ffprobePath }),
+          ...(this.#options.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#options.remuxCacheRoot }),
+          ...(this.#options.indexVideoFrames === undefined ? {} : { indexVideoFrames: this.#options.indexVideoFrames }),
+          format: "mov-prores4444",
+          ...(signal === undefined ? {} : { signal }),
+        },
+      });
+      signal?.throwIfAborted();
+      const info = await stat(tmpMedia);
+      if (!info.isFile() || info.size <= 0) {
+        throw new Error(`Cached subtree ${subtreeSignature} rendered an empty file.`);
+      }
+      const interpretation: HtmlVideoSource["interpretation"] = {
+        codedWidth: isolated.canvas.width,
+        codedHeight: isolated.canvas.height,
+        sampleAspectRatio: { numerator: 1, denominator: 1 },
+        rotationDegrees: 0,
+        picture: {
+          colorPrimaries: "bt709",
+          colorTransfer: "bt709",
+          colorMatrix: "bt709",
+          colorRange: "limited",
+          bitDepth: 8,
+          alphaMode: "straight",
+        },
+      };
+      const record: SubtreeMetadataRecord = {
+        subtreeSignature,
+        fileName,
+        mediaType: "video/quicktime",
+        bytes: info.size,
+        updatedAt: Date.now(),
+        streamIndex: 0,
+        frameCount,
+        frameRate: isolated.frameRate,
+        startFrame,
+        interpretation,
+      };
+      await writeFile(tmpMeta, JSON.stringify(record), "utf8");
+      await rename(tmpMedia, finalPath);
+      await rename(tmpMeta, metaPath);
+      void this.#enforceQuota();
+      return {
+        subtreeSignature,
+        resource: { address: finalPath, mediaType: "video/quicktime", size: info.size },
+        streamIndex: 0,
+        frameCount,
+        frameRate: isolated.frameRate,
+        interpretation,
+        startFrame,
+      };
+    } catch (error) {
+      await unlink(tmpMedia).catch(() => undefined);
+      await unlink(tmpMeta).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  #publishRenderedArtifacts(scope: string, artifacts: readonly HtmlRenderSegmentArtifact[]): void {
+    for (const artifact of artifacts) {
+      const key = this.#entryKey(scope, artifact.signature);
+      const queued = this.#queued.get(key);
+      if (queued !== undefined) {
+        this.#queued.delete(key);
+        this.#settleSuccess(queued, artifact);
+      }
+      this.#emit({ scope, signature: artifact.signature, status: "clean", artifact });
+    }
+  }
+
+  async #lookupAllSlices(job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">): Promise<HtmlRenderSegmentArtifact | undefined> {
+    if (job.slices === undefined || job.slices.length === 0) {
+      return await this.lookup(job.scope, job.signature);
+    }
+    let primary: HtmlRenderSegmentArtifact | undefined;
+    for (const slice of job.slices) {
+      const hit = await this.lookup(job.scope, slice.signature);
+      if (hit === undefined) return undefined;
+      if (slice.signature === job.signature || primary === undefined) primary = hit;
+    }
+    return primary;
   }
 
   async renderImmediate(
@@ -206,7 +385,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       throw new DOMException("Render segment store is closed.", "AbortError");
     }
     signal?.throwIfAborted();
-    const existing = await this.lookup(job.scope, job.signature);
+    const existing = await this.#lookupAllSlices(job);
     if (existing !== undefined) return existing;
 
     // Preempt any background idle render so export takes the warm worker immediately.
@@ -218,18 +397,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
     return await this.#warmWorker.serialize(async () => {
       runSignal.throwIfAborted();
-      const cached = await this.lookup(job.scope, job.signature);
+      const cached = await this.#lookupAllSlices(job);
       if (cached !== undefined) return cached;
-      const artifact = await this.#executeSegment(fullJob, runSignal);
-      // Resolve any queued background entry waiting for the exact same signature.
-      const key = this.#entryKey(job.scope, job.signature);
-      const queued = this.#queued.get(key);
-      if (queued !== undefined) {
-        this.#queued.delete(key);
-        this.#settleSuccess(queued, artifact);
-      }
-      this.#emit({ scope: job.scope, signature: job.signature, status: "clean", artifact });
-      return artifact;
+      const { primary, artifacts } = await this.#executeSegment(fullJob, runSignal);
+      this.#publishRenderedArtifacts(job.scope, artifacts);
+      return primary;
     });
   }
 
@@ -248,12 +420,13 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const runSignal = options.signal === undefined
       ? controller.signal
       : AbortSignal.any([controller.signal, options.signal]);
-    return await this.#warmWorker.serialize(() =>
+    const { primary } = await this.#warmWorker.serialize(() =>
       this.#executeSegment(fullJob, runSignal, {
         ephemeralDestination: destination,
         ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
       }),
     );
+    return primary;
   }
 
   enqueue(job: HtmlRenderSegmentJob): Promise<HtmlRenderSegmentArtifact> {
@@ -386,19 +559,26 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         entry.controller = new AbortController();
         this.#activeBackground = entry;
         try {
-          const artifact = await this.#warmWorker.serialize(async () => {
+          const result = await this.#warmWorker.serialize(async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
               entry.preempted = true;
               throw new DOMException("Preempted before segment start.", "AbortError");
             }
-            const existing = await this.lookup(entry.job.scope, entry.job.signature);
-            if (existing !== undefined) return existing;
-            this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "rendering" });
+            const existing = await this.#lookupAllSlices(entry.job);
+            if (existing !== undefined) return { primary: existing, artifacts: [existing] };
+            const slices = entry.job.slices;
+            if (slices !== undefined && slices.length > 0) {
+              for (const slice of slices) {
+                this.#emit({ scope: entry.job.scope, signature: slice.signature, status: "rendering" });
+              }
+            } else {
+              this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "rendering" });
+            }
             return await this.#executeSegment(entry.job, entry.controller.signal);
           });
-          this.#settleSuccess(entry, artifact);
-          this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "clean", artifact });
+          this.#settleSuccess(entry, result.primary);
+          this.#publishRenderedArtifacts(entry.job.scope, result.artifacts);
         } catch (error) {
           if (entry.preempted && !this.#closed && !entry.settled) {
             // Re-queue cleanly when preempted by foreground playback/scrubbing/export.
@@ -433,14 +613,15 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     job: HtmlRenderSegmentJob,
     signal: AbortSignal,
     options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
-  ): Promise<HtmlRenderSegmentArtifact> {
+  ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
     signal.throwIfAborted();
 
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const timeoutController = isEphemeral ? undefined : new AbortController();
+    const sliceCount = Math.max(1, job.slices?.length ?? 1);
     const timer = timeoutController === undefined ? undefined : setTimeout(() => {
       timeoutController.abort(new Error(`Render segment ${job.signature} timed out.`));
-    }, DEFAULT_SEGMENT_TIMEOUT_MS).unref();
+    }, DEFAULT_SEGMENT_TIMEOUT_MS * sliceCount).unref();
     const runSignal = timeoutController === undefined
       ? signal
       : AbortSignal.any([signal, timeoutController.signal]);
@@ -472,171 +653,194 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     stage: WarmLiveStage,
     signal: AbortSignal,
     options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
-  ): Promise<HtmlRenderSegmentArtifact> {
+  ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
     const isEphemeral = options?.ephemeralDestination !== undefined;
-    const fileName = `${sanitizeSegment(job.signature)}.mp4`;
-    const finalPath = isEphemeral ? options!.ephemeralDestination! : join(targetDir, fileName);
-    const metaPath = isEphemeral ? undefined : this.#metaPath(job.scope, job.signature);
-    const nonce = randomUUID();
-    const tmpMedia = join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.mp4`);
-    const tmpH264 = join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.h264`);
-    const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(job.signature)}.${nonce}.tmp.json`);
-
     const { width, height } = program.canvas;
     const fps = program.frameRate.numerator / program.frameRate.denominator;
-    const gopFrames = Math.min(15, Math.max(1, job.frameCount));
+    const slices: readonly HtmlRenderSegmentSlice[] = !isEphemeral && job.slices !== undefined && job.slices.length > 0
+      ? [...job.slices].sort((a, b) => a.startFrame - b.startFrame)
+      : [{ signature: job.signature, startFrame: 0, frameCount: job.frameCount }];
 
-    const encodeWithFfmpegFallback = async (encoder: HtmlVideoEncoder): Promise<void> => {
-      const encoderArgs = buildLocalH264EncoderArgs({
-        encoder,
-        quality: job.quality,
-        width,
-        height,
-        fps,
-        gopFrames,
-      });
-      const ffmpeg = spawn(ffmpegPath, [
-        "-hide_banner", "-loglevel", "error", "-y",
-        ...encoderArgs.inputArgs,
-        "-f", "image2pipe",
-        "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
-        "-i", "pipe:0",
-        "-frames:v", String(job.frameCount), "-an",
-        ...encoderArgs.outputArgs,
-        tmpMedia,
-      ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+    const artifacts: HtmlRenderSegmentArtifact[] = [];
+    let completedFramesPrefix = 0;
 
-      let stderr = "";
-      ffmpeg.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-      const exited = once(ffmpeg, "exit") as Promise<[number | null]>;
-      const abort = () => { ffmpeg.kill("SIGTERM"); };
-      signal.addEventListener("abort", abort, { once: true });
+    for (const slice of slices) {
+      signal.throwIfAborted();
+      const fileName = `${sanitizeSegment(slice.signature)}.mp4`;
+      const finalPath = isEphemeral ? options!.ephemeralDestination! : join(targetDir, fileName);
+      const metaPath = isEphemeral ? undefined : this.#metaPath(job.scope, slice.signature);
+      const nonce = randomUUID();
+      const tmpMedia = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.mp4`);
+      const tmpH264 = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.h264`);
+      const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.json`);
+      const gopFrames = Math.min(15, Math.max(1, slice.frameCount));
 
-      try {
-        let cachedStillBytes: Uint8Array | undefined;
-        for (let frame = 0; frame < job.frameCount; frame += 1) {
-          signal.throwIfAborted();
-          const bytes = job.kind === "still" && cachedStillBytes !== undefined
-            ? cachedStillBytes
-            : await worker.capture(frame, false, signal);
-          if (job.kind === "still" && cachedStillBytes === undefined) cachedStillBytes = bytes;
-          signal.throwIfAborted();
-          if (!ffmpeg.stdin.write(bytes)) {
-            await once(ffmpeg.stdin, "drain");
-          }
-          options?.onProgress?.(frame + 1);
-        }
-        ffmpeg.stdin.end();
-        const [code] = await exited;
-        signal.throwIfAborted();
-        if (code !== 0) {
-          throw new Error(`Segment encoder (${encoder}) exited with code ${code}: ${stderr.trim() || "unknown error"}`);
-        }
-      } catch (error) {
-        ffmpeg.stdin.destroy();
-        ffmpeg.kill("SIGTERM");
-        await exited.catch(() => undefined);
-        throw error;
-      } finally {
-        signal.removeEventListener("abort", abort);
-      }
-    };
-
-    let usedEncoder: HtmlVideoEncoder = "webcodecs";
-    let usedHardwareEncoder = true;
-    try {
-      const token = randomUUID();
-      const exportStream = stage.registerExportStream(token, tmpH264, (progress) => {
-        options?.onProgress?.(progress.completedFrames);
-      });
-      try {
-        const summary = await worker.exportWebCodecs({
-          startFrame: 0,
-          endFrameExclusive: job.frameCount,
+      const encodeWithFfmpegFallback = async (encoder: HtmlVideoEncoder): Promise<void> => {
+        const encoderArgs = buildLocalH264EncoderArgs({
+          encoder,
+          quality: job.quality,
           width,
           height,
           fps,
-          bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
           gopFrames,
-          uploadChunkUrl: exportStream.uploadChunkUrl,
-          progressUrl: exportStream.progressUrl,
-        }, signal);
-        await exportStream.close();
-        signal.throwIfAborted();
-        await remuxAnnexBToMp4({
-          h264Path: tmpH264,
-          destination: tmpMedia,
-          frameRate: program.frameRate,
-          ffmpegPath,
-          signal,
         });
-        usedEncoder = "webcodecs";
-        usedHardwareEncoder = summary.hardwareEncoder;
-      } catch (error) {
-        exportStream.abort();
-        await unlink(tmpH264).catch(() => undefined);
-        await unlink(tmpMedia).catch(() => undefined);
-        if (signal.aborted || isAbortError(error)) throw error;
-        const probed = await probeLocalVideoEncoder(ffmpegPath);
-        usedEncoder = probed.encoder;
-        usedHardwareEncoder = probed.hardware;
+        const ffmpeg = spawn(ffmpegPath, [
+          "-hide_banner", "-loglevel", "error", "-y",
+          ...encoderArgs.inputArgs,
+          "-f", "image2pipe",
+          "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
+          "-i", "pipe:0",
+          "-frames:v", String(slice.frameCount), "-an",
+          ...encoderArgs.outputArgs,
+          tmpMedia,
+        ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+
+        let stderr = "";
+        ffmpeg.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+        const exited = once(ffmpeg, "exit") as Promise<[number | null]>;
+        const abort = () => { ffmpeg.kill("SIGTERM"); };
+        signal.addEventListener("abort", abort, { once: true });
+
         try {
-          await encodeWithFfmpegFallback(probed.encoder);
-        } catch (fallbackError) {
-          if (signal.aborted || isAbortError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
-          await unlink(tmpMedia).catch(() => undefined);
-          usedEncoder = "libx264";
-          usedHardwareEncoder = false;
-          await encodeWithFfmpegFallback("libx264");
+          let cachedStillBytes: Uint8Array | undefined;
+          for (let offset = 0; offset < slice.frameCount; offset += 1) {
+            signal.throwIfAborted();
+            const frame = slice.startFrame + offset;
+            const bytes = job.kind === "still" && cachedStillBytes !== undefined
+              ? cachedStillBytes
+              : await worker.capture(frame, false, signal);
+            if (job.kind === "still" && cachedStillBytes === undefined) cachedStillBytes = bytes;
+            signal.throwIfAborted();
+            if (!ffmpeg.stdin.write(bytes)) {
+              await once(ffmpeg.stdin, "drain");
+            }
+            options?.onProgress?.(completedFramesPrefix + offset + 1);
+          }
+          ffmpeg.stdin.end();
+          const [code] = await exited;
+          signal.throwIfAborted();
+          if (code !== 0) {
+            throw new Error(`Segment encoder (${encoder}) exited with code ${code}: ${stderr.trim() || "unknown error"}`);
+          }
+        } catch (error) {
+          ffmpeg.stdin.destroy();
+          ffmpeg.kill("SIGTERM");
+          await exited.catch(() => undefined);
+          throw error;
+        } finally {
+          signal.removeEventListener("abort", abort);
         }
-      } finally {
-        await unlink(tmpH264).catch(() => undefined);
-      }
+      };
 
-      const info = await stat(tmpMedia);
-      if (!info.isFile() || info.size <= 0) {
-        throw new Error("Encoded render segment file is empty.");
-      }
+      let usedEncoder: HtmlVideoEncoder = "webcodecs";
+      let usedCodec: string | undefined;
+      let usedColorimetry: PictureOutputColorimetry | undefined;
+      let usedHardwareEncoder = true;
+      try {
+        const token = randomUUID();
+        const exportStream = stage.registerExportStream(token, tmpH264, (progress) => {
+          options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+        });
+        try {
+          const summary = await worker.exportWebCodecs({
+            startFrame: slice.startFrame,
+            endFrameExclusive: slice.startFrame + slice.frameCount,
+            width,
+            height,
+            fps,
+            bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
+            gopFrames,
+            uploadChunkUrl: exportStream.uploadChunkUrl,
+            progressUrl: exportStream.progressUrl,
+          }, signal);
+          await exportStream.close();
+          signal.throwIfAborted();
+          await remuxAnnexBToMp4({
+            h264Path: tmpH264,
+            destination: tmpMedia,
+            frameRate: program.frameRate,
+            ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+            ffmpegPath,
+            signal,
+          });
+          usedEncoder = "webcodecs";
+          usedCodec = summary.codec;
+          usedColorimetry = summary.colorimetry;
+          usedHardwareEncoder = summary.hardwareEncoder;
+        } catch (error) {
+          exportStream.abort();
+          await unlink(tmpH264).catch(() => undefined);
+          await unlink(tmpMedia).catch(() => undefined);
+          if (signal.aborted || isAbortError(error)) throw error;
+          const probed = await probeLocalVideoEncoder(ffmpegPath);
+          usedEncoder = probed.encoder;
+          usedHardwareEncoder = probed.hardware;
+          try {
+            await encodeWithFfmpegFallback(probed.encoder);
+          } catch (fallbackError) {
+            if (signal.aborted || isAbortError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
+            await unlink(tmpMedia).catch(() => undefined);
+            usedEncoder = "libx264";
+            usedHardwareEncoder = false;
+            await encodeWithFfmpegFallback("libx264");
+          }
+        } finally {
+          await unlink(tmpH264).catch(() => undefined);
+        }
 
-      if (isEphemeral) {
-        await rename(tmpMedia, finalPath);
-      } else {
-        const record: SegmentMetadataRecord = {
-          signature: job.signature,
+        const info = await stat(tmpMedia);
+        if (!info.isFile() || info.size <= 0) {
+          throw new Error("Encoded render segment file is empty.");
+        }
+
+        if (isEphemeral) {
+          await rename(tmpMedia, finalPath);
+        } else {
+          const record: SegmentMetadataRecord = {
+            signature: slice.signature,
+            width: program.canvas.width,
+            height: program.canvas.height,
+            frameCount: slice.frameCount,
+            frameRate: program.frameRate,
+            quality: job.quality,
+            mediaType: "video/mp4",
+            fileName,
+            bytes: info.size,
+            updatedAt: Date.now(),
+            encoder: usedEncoder,
+            ...(usedCodec === undefined ? {} : { codec: usedCodec }),
+            ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
+            hardwareEncoder: usedHardwareEncoder,
+          };
+          await writeFile(tmpMeta!, JSON.stringify(record), "utf8");
+          await rename(tmpMedia, finalPath);
+          await rename(tmpMeta!, metaPath!);
+        }
+        artifacts.push({
+          signature: slice.signature,
+          resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
           width: program.canvas.width,
           height: program.canvas.height,
-          frameCount: job.frameCount,
+          frameCount: slice.frameCount,
           frameRate: program.frameRate,
           quality: job.quality,
-          mediaType: "video/mp4",
-          fileName,
-          bytes: info.size,
-          updatedAt: Date.now(),
           encoder: usedEncoder,
+          ...(usedCodec === undefined ? {} : { codec: usedCodec }),
+          ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
           hardwareEncoder: usedHardwareEncoder,
-        };
-        await writeFile(tmpMeta!, JSON.stringify(record), "utf8");
-        await rename(tmpMedia, finalPath);
-        await rename(tmpMeta!, metaPath!);
-        void this.#enforceQuota();
+        });
+        completedFramesPrefix += slice.frameCount;
+      } catch (error) {
+        await unlink(tmpMedia).catch(() => undefined);
+        if (tmpMeta !== undefined) await unlink(tmpMeta).catch(() => undefined);
+        throw error;
       }
-      return {
-        signature: job.signature,
-        resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
-        width: program.canvas.width,
-        height: program.canvas.height,
-        frameCount: job.frameCount,
-        frameRate: program.frameRate,
-        quality: job.quality,
-        encoder: usedEncoder,
-        hardwareEncoder: usedHardwareEncoder,
-      };
-    } catch (error) {
-      await unlink(tmpMedia).catch(() => undefined);
-      if (tmpMeta !== undefined) await unlink(tmpMeta).catch(() => undefined);
-      throw error;
     }
+
+    if (!isEphemeral) void this.#enforceQuota();
+    const primary = artifacts.find(entry => entry.signature === job.signature) ?? artifacts[0]!;
+    return { primary, artifacts };
   }
 
   #enforceQuota(): Promise<void> {
@@ -646,23 +850,31 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         const scopes = await readdir(this.#root, { withFileTypes: true }).catch(() => []);
         const entries: { readonly metaPath: string; readonly mediaPath: string; readonly bytes: number; readonly updatedAt: number }[] = [];
         let total = 0;
-        for (const dir of scopes) {
-          if (!dir.isDirectory()) continue;
-          const scopeDir = join(this.#root, dir.name);
-          const files = await readdir(scopeDir).catch(() => []);
+        const scanDirectory = async (dirPath: string): Promise<void> => {
+          const files = await readdir(dirPath).catch(() => []);
           for (const file of files) {
             if (!file.endsWith(".json") || file.startsWith(".")) continue;
-            const metaPath = join(scopeDir, file);
+            const metaPath = join(dirPath, file);
             try {
-              const meta = JSON.parse(await readFile(metaPath, "utf8")) as SegmentMetadataRecord;
-              const mediaPath = join(scopeDir, meta.fileName);
-              const bytes = Number.isFinite(meta.bytes) ? meta.bytes : 0;
+              const meta = JSON.parse(await readFile(metaPath, "utf8")) as { fileName?: string; bytes?: number; updatedAt?: number };
+              if (typeof meta.fileName !== "string") {
+                await unlink(metaPath).catch(() => undefined);
+                continue;
+              }
+              const mediaPath = join(dirPath, meta.fileName);
+              const bytes = Number.isFinite(meta.bytes) ? meta.bytes! : 0;
               total += bytes;
               entries.push({ metaPath, mediaPath, bytes, updatedAt: meta.updatedAt ?? 0 });
             } catch {
               await unlink(metaPath).catch(() => undefined);
             }
           }
+        };
+        for (const dir of scopes) {
+          if (!dir.isDirectory()) continue;
+          const scopeDir = join(this.#root, dir.name);
+          await scanDirectory(scopeDir);
+          await scanDirectory(join(scopeDir, "subtrees"));
         }
         if (total <= this.#maxBytes) return;
         const target = Math.floor(this.#maxBytes * 0.85);

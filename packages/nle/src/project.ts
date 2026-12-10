@@ -656,7 +656,6 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
         && right.item.kind === "present" && right.item.audio !== undefined,
       `NLE Audio Transition ${value.id} requires Present Items with Audio output.`);
     }
-    assert(left.item.enabled && right.item.enabled, `NLE Transition ${value.id} cannot use a disabled Item.`);
     assert(!outgoing.has(left.item.id), `NLE Item ${left.item.id} has multiple outgoing Transitions.`);
     assert(!incoming.has(right.item.id), `NLE Item ${right.item.id} has multiple incoming Transitions.`);
     outgoing.set(left.item.id, value);
@@ -699,7 +698,6 @@ function assertRelations(composition: NleComposition, itemIds: Set<string>): voi
     assert(isNleMatteTarget(content.item, content.track), `NLE Matte ${value.id} target requires a Picture Present or Adjust.`);
     assert(source.track.kind === "picture" && isNlePicturePresent(source.item),
       `NLE Matte ${value.id} source requires a Picture Present.`);
-    assert(content.item.enabled && source.item.enabled, `NLE Matte ${value.id} cannot use a disabled Item.`);
     assert(content.item.id !== source.item.id, `NLE Matte ${value.id} cannot sample itself.`);
     assert(!matteByContent.has(content.item.id), `NLE Item ${content.item.id} has multiple Mattes.`);
     assert(nleItemCovers(source.item, content.item), `NLE Matte ${value.id} does not cover content Item ${content.item.id}.`);
@@ -916,7 +914,7 @@ export function assertNleProject(value: unknown): asserts value is NleProject {
   const durations = new Map<string, ExactTemporalValue>();
   for (const item of nestedItems) {
     const source = compositionsById.get(item.composition)!;
-    const duration = durations.get(source.id) ?? nleCompositionDuration(project, source);
+    const duration = durations.get(source.id) ?? resolveNleCompositionSignals(project, source).sourceEnd;
     durations.set(source.id, duration);
     nleCompositionSourceMap(item, sealLocalTemporalDomain({ id: `${source.id}:time`, duration }));
   }

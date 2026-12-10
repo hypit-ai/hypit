@@ -258,7 +258,7 @@ export function createCompositionMaterialization(project: NleProject, input: {
     `NLE Composition ${source.id} has no enabled duration to materialize.`);
   assert(acceptsNleMediaTrackRole(location.track.role) || location.track.role === "audio",
     `NLE Composition ${source.id} requires a picture or audio Track.`);
-  assert(source.tracks.some(candidate => candidate.items.some(item => item.kind === "present" && item.enabled)),
+  assert(source.tracks.some(candidate => candidate.enabled && candidate.items.some(item => item.kind === "present" && item.enabled)),
     `NLE Composition ${source.id} requires an enabled Present to materialize.`);
   const base = {
     id: input.id,

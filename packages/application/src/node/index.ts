@@ -10,6 +10,7 @@ export {
   defaultGlobalLibraryCatalogUrl,
   extractTarGzSafely,
   openNodeApplicationLibrary,
+  type BundledLibraryPackage,
   type NodeApplicationLibraryService,
   type OpenNodeApplicationLibraryOptions,
 } from "./library/index.js";

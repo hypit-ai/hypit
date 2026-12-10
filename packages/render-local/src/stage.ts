@@ -30,7 +30,8 @@ export async function stageHtmlProgram(
   const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
   const paths = new Map<string, string>();
   const artifactPaths = new Map<string, string>();
-  const videoStreamByPath = new Map(program.videoSources.map(source => [source.resource.address, source.streamIndex]));
+  const videoSourceByArtifact = new Map(program.videoSources.map(source => [source.artifactId, source]));
+  const remuxedArtifacts = new Set<string>();
   const videoVersions = new Map<string, string>();
   const referencedArtifacts = new Map<string, string>();
   for (const artifact of program.artifacts) {
@@ -38,14 +39,20 @@ export async function stageHtmlProgram(
     const resourceVersion = information === undefined ? "" : "-" + createHash("sha256").update(JSON.stringify([
       information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
     ])).digest("hex").slice(0, 24);
-    const streamIndex = videoStreamByPath.get(artifact.resource.address);
+    const videoSource = videoSourceByArtifact.get(artifact.id);
     let servedPath = artifact.resource.address;
     let ext = extension(artifact.resource.address, artifact.resource.mediaType);
-    if (selected.has(artifact.id) && streamIndex !== undefined && remux !== undefined) {
+    if (
+      selected.has(artifact.id)
+      && videoSource !== undefined
+      && videoSource.interpretation.picture.alphaMode === "opaque"
+      && remux !== undefined
+    ) {
       const remuxTarget = join(directory, "artifacts", `${artifact.id}${resourceVersion}.remux.mp4`);
       const remuxed = await maybeRemuxVideoSourceToMp4({
         sourcePath: artifact.resource.address,
-        streamIndex,
+        mediaType: artifact.resource.mediaType,
+        streamIndex: videoSource.streamIndex,
         destinationPath: remuxTarget,
         ...(remux.cacheDir === undefined ? {} : { cacheDir: remux.cacheDir }),
         ffmpegPath: remux.ffmpegPath,
@@ -54,6 +61,7 @@ export async function stageHtmlProgram(
       if (remuxed !== undefined) {
         servedPath = remuxed;
         ext = ".mp4";
+        remuxedArtifacts.add(artifact.id);
       }
     }
     const relative = `artifacts/${artifact.id}${resourceVersion}${ext}`;
@@ -69,7 +77,7 @@ export async function stageHtmlProgram(
     }
     const destination = join(directory, relative);
     artifactPaths.set(artifact.resource.address, destination);
-    const version = streamIndex !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
+    const version = videoSource !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
     if (servedPath !== artifact.resource.address) {
       await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
     } else {
@@ -82,11 +90,15 @@ export async function stageHtmlProgram(
       videoVersions.set(artifact.resource.address, version);
     }
   }
-  const state = materializer.materialize(program, (_resource, id) => {
-    const path = paths.get(id);
-    if (path === undefined) throw new Error(`HTML Programme Artifact ${id} has no staged path.`);
-    return path;
-  });
+  const state = materializer.materialize(
+    program,
+    (_resource, id) => {
+      const path = paths.get(id);
+      if (path === undefined) throw new Error(`HTML Programme Artifact ${id} has no staged path.`);
+      return path;
+    },
+    (source) => (remuxedArtifacts.has(source.artifactId) ? { transport: "container-stream", streamIndex: 0 } : undefined),
+  );
   const document = join(directory, "index.html");
   if (writeDocument) await writeFile(document, htmlProgramDocument(state), "utf8");
   return { state, directory, document, artifactPaths, videoVersions,

@@ -4,6 +4,7 @@ export * from "./validation.js";
 export * from "./selection.js";
 export * from "./interpretation.js";
 export * from "./proxy.js";
+export * from "./rendition.js";
 export { selectMediaSourceWindow, type MediaSourceWindow } from "./source-window.js";
 
 import { verifyMediaInspection, verifyMediaInterpretation } from "./validation.js";

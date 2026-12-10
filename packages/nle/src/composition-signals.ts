@@ -13,7 +13,7 @@ type ItemSignals = {
 
 export type NleCompositionOutputs = { readonly picture: boolean; readonly audio: boolean };
 
-/** Describe each authored signal's destination independently of the live switches. */
+/** Describe each authored signal's destination and compute active programme, structural source, and edit bounds. */
 export function resolveNleCompositionSignals(project: NleProject, composition: NleComposition) {
   const definitions = new Map(project.compositions.map(value => [value.id, value]));
   const audioByComposition = new Map<string, boolean>();
@@ -30,7 +30,8 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
     const child = definitions.get(id);
     if (child === undefined || visitingAudio.has(id)) throw new Error(`NLE Item ${item.id} has an unresolved Audio source in Composition ${id}.`);
     visitingAudio.add(id);
-    const audible = child.tracks.some(track => track.kind === "audio" && track.items.some(member => member.kind === "present" && placesAudio(member)));
+    const audible = child.tracks.some(track => track.kind === "audio" && track.enabled
+      && track.items.some(member => member.kind === "present" && member.enabled && placesAudio(member)));
     visitingAudio.delete(id);
     audioByComposition.set(id, audible);
     return audible;
@@ -45,7 +46,10 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
     const child = definitions.get(id);
     if (child === undefined || visitingPicture.has(id)) throw new Error(`NLE Item ${item.id} has an unresolved Picture source in Composition ${id}.`);
     visitingPicture.add(id);
-    const visible = child.tracks.some(track => track.kind === "picture" && track.items.some(member => member.kind === "present" && placesPicture(member)));
+    const childMattes = new Set(child.mattes.map(relation => relation.matte));
+    const visible = child.tracks.some(track => track.kind === "picture" && track.enabled
+      && track.items.some(member => member.kind === "present" && member.enabled
+        && !childMattes.has(member.id) && placesPicture(member)));
     visitingPicture.delete(id);
     pictureByComposition.set(id, visible);
     return visible;
@@ -54,32 +58,39 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
   const matteSources = new Set(composition.mattes.map(relation => relation.matte));
   const located = new Map<string, ItemSignals>();
   let programmeEnd = exactTemporalZero();
+  let sourceEnd = exactTemporalZero();
   let editEnd = exactTemporalZero();
   let hasPicture = false;
   let hasAudio = false;
   for (const track of composition.tracks) for (const item of track.items) {
+    const authoredPicture = track.kind === "picture" && item.kind === "present" && item.picture !== undefined && !matteSources.has(item.id);
+    const authoredAudio = track.kind === "audio" && item.kind === "present" && item.audio !== undefined;
     const picture = track.kind === "picture"
       ? (item.kind === "present" && item.picture !== undefined
-        ? (matteSources.has(item.id) ? "matte" : "present")
+        ? (matteSources.has(item.id) ? "matte" : (placesPicture(item) ? "present" : undefined))
         : item.kind === "adjust" ? "adjust" : undefined)
       : undefined;
-    const audio = track.kind === "audio" && item.kind === "present" && placesAudio(item) ? "present" : undefined;
+    const audio = authoredAudio && placesAudio(item) ? "present" : undefined;
+    const active = track.enabled && item.enabled;
     located.set(item.id, { item, track, picture, audio });
-    if (picture === "present" && item.kind === "present" && placesPicture(item)) hasPicture = true;
-    if (audio === "present") hasAudio = true;
+    if (active && picture === "present") hasPicture = true;
+    if (active && audio === "present") hasAudio = true;
 
     const end = addExactTemporalValues(item.start, item.duration);
     if (compareExactTemporalValues(end, editEnd) > 0) editEnd = end;
-    if ((picture === "present" || audio === "present") && compareExactTemporalValues(end, programmeEnd) > 0) {
+    if ((authoredPicture || authoredAudio) && compareExactTemporalValues(end, sourceEnd) > 0) {
+      sourceEnd = end;
+    }
+    if (active && (picture === "present" || audio === "present") && compareExactTemporalValues(end, programmeEnd) > 0) {
       programmeEnd = end;
     }
   }
-  return { located, programmeEnd, editEnd, hasPicture, hasAudio };
+  return { located, programmeEnd, sourceEnd, editEnd, hasPicture, hasAudio };
 }
 
 /** Select the ordered, enabled signals and their required Picture inputs for one compilation. */
 export function selectNleCompositionOutputs(project: NleProject, composition: NleComposition, outputs: NleCompositionOutputs) {
-  const { located, programmeEnd } = resolveNleCompositionSignals(project, composition);
+  const { located, programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, composition);
   const pictureOrder: string[] = [];
   const audioOrder: string[] = [];
   const requiredPicture = new Set<string>();
@@ -109,5 +120,5 @@ export function selectNleCompositionOutputs(project: NleProject, composition: Nl
     const matte = matteByContent.get(id);
     if (matte !== undefined) requiredPicture.add(matte.matte);
   }
-  return { programmeEnd, located, matteByContent, pictureOrder, audioOrder, requiredPicture, requiredAudio };
+  return { programmeEnd, sourceEnd, located, matteByContent, pictureOrder, audioOrder, requiredPicture, requiredAudio };
 }

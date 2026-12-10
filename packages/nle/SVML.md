@@ -63,16 +63,17 @@ name current Project objects directly. There are no query, expression or fallbac
 `root` references one Project-owned Composition. Sibling `composition` elements are listed in authored order.
 Root selection and nested Composition references resolve by ID. `edit-rate` is a positive rational frame grid such as
 `24000/1001`, defaulting to `30/1`. It is shared by all Compositions. Item times stay exact and delivery has its own rate. `width` and `height` define its positive, unit-neutral Picture
-canvas. `track.kind` is `picture` or `audio`, and `enabled` gates that Track's evaluation. Picture and Audio are strictly separated: Picture Tracks carry only Picture items (never Audio or `audio-bus`), and Audio Tracks carry only Audio items (never Picture). Picture Tracks are authored bottom-to-top to define paint order; Audio Tracks mix independently.
+canvas. `track.kind` is `picture` or `audio`, and `enabled` selects whether that Track participates in the active programme. Picture and Audio are strictly separated: Picture Tracks carry only Picture items (never Audio or `audio-bus`), and Audio Tracks carry only Audio items (never Picture). Picture Tracks are authored bottom-to-top to define paint order; Audio Tracks mix independently.
 Each Item reserves its half-open time window within its Track. Windows on one Track are disjoint, including
 disabled Items. Picture Track order defines paint order. Audio contributions on different Tracks mix.
 An accepted edit removes a previously occupied Track that becomes empty in the same transaction. Until that edit
 commits, all commands in the transaction can still refer to the Track.
 
-The programme ends at the latest Present's directly placed Picture or Audio edge. A Picture used as a Matte source
-supplies only the alpha input to its relation. Adjust windows apply
-inside the programme. The edit range reaches the end of the
-last authored Item. Item enablement and Track `enabled` switches gate evaluation while preserving those boundaries.
+The active programme ends at the latest enabled Present (on an enabled Track) with direct Picture or Audio output. A
+Picture used as a Matte source supplies only the alpha/luma input to its relation and does not extend the programme.
+Adjust windows apply inside the active programme. The edit range reaches the end of the last authored Item (including
+disabled Tracks, disabled Items, Adjusts and Matte sources). Item and Track `enabled` switches select active programme
+membership rather than deleting or disturbing timeline placement.
 
 Picture Tracks declare a `picture`, `component`, `sticker`, `shape`, `text`, `subtitle`, `filter` or `effect` role. Audio Tracks
 declare the `audio` role. `component`, `sticker`, `shape`, `text` and `subtitle` Tracks contain Component Presents; `picture` Tracks carry Media, Media frame and Composition Presents. Components use the Track role their definition declares. `filter` and `effect`
@@ -374,16 +375,16 @@ Track and Bus Processes operate on the Composition clock: `active-start` and `ac
 <matte id="mask" content="title" matte="shape" mode="luma" invert="true" />
 ```
 
-A Transition joins adjacent enabled Presents on one Track. Its medium is determined uniquely by that Track's `kind` (`picture` or `audio`). Optional `enabled` defaults to `true` (omitted on canonical
-serialization when `true`); a disabled Transition reserves its cut while bypassing evaluation. Its positive exact
+A Transition joins adjacent Presents on one Track. Its medium is determined uniquely by that Track's `kind` (`picture` or `audio`). Optional `enabled` defaults to `true` (omitted on canonical
+serialization when `true`); a disabled Transition, or one whose Track or endpoint Item is disabled, reserves its cut while bypassing evaluation. Its positive exact
 duration centers on their common cut. Each half fits within its endpoint and may touch the nearest Transition window. Its package Controls use that authored duration. Optional `parameter-ref` children reference
 `target="operator"` parameter records, optional `asset-input` children bind explicit Project Asset references
 tracked by `indexNleProject`, and optional `<animate>` children animate package-declared parameters across the Transition duration. The optional `name` labels this relation in the editor.
 
-A Matte names an enabled Picture Present as `matte` and an enabled Picture Present or Picture Adjust as `content` in
+A Matte names a Picture Present as `matte` and a Picture Present or Picture Adjust as `content` in
 the same Composition. Optional attributes are `mode` (`alpha` default, or `luma`), `invert` (`false` default), and
 `enabled` (`true` default). The source covers the full target time range and is reserved from direct Picture emission.
-When enabled, its sampled alpha or Rec. 709 luma (optionally inverted) in Composition coordinates weights the Present
+When enabled and its `matte` source Item and Track are both enabled, its sampled alpha or Rec. 709 luma (optionally inverted) in Composition coordinates weights the Present
 contribution or mixes the Adjust's processed Picture with the accumulated Picture below the Adjust.
 
 ## Edit Groups

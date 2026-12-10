@@ -2,6 +2,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { resolveNodeProjectBoundary } from "@hypit/project/node";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlAudioFormat, HtmlDeliveryProfile, HtmlVideoFormat } from "@hypit/picture-program/video";
 import type {
   NleStudioActionRequest,
@@ -650,7 +651,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
         const height = options.height === undefined ? baseCanvas.height : Number(options.height);
         if (!Number.isSafeInteger(width) || width < 2) throw new CliUsageError("nle export --width must be an integer >= 2.");
         if (!Number.isSafeInteger(height) || height < 2) throw new CliUsageError("nle export --height must be an integer >= 2.");
-        const background = options.background ?? "#000000";
+        const background = options.background ?? DEFAULT_PICTURE_OUTPUT_BACKGROUND;
         profile = {
           picture: {
             width,

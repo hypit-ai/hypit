@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
 import type { MediaResource } from "@hypit/media";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore, MeasureHtmlPictures } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
   NleCompilationCache,
   prepareNleCompilation,
+  projectRenderCacheScope,
   type NleRenderSegmentDescriptor,
   type NleRenderSegmentPlan,
   type PreparedNleCompilation,
@@ -17,7 +18,6 @@ import type {
   NleStudioRenderSegmentStatus,
 } from "./protocol.js";
 
-const DEFAULT_BACKGROUND = "#15161b";
 const coordinatorByProject = new WeakMap<ProjectHost, ProjectSegmentCoordinator>();
 
 export type SegmentCoordinatorListener = (
@@ -67,7 +67,7 @@ export class ProjectSegmentCoordinator {
     this.#host = host;
     this.#compilationCache = compilationCache;
     this.#store = store;
-    this.#scope = scope ?? createHash("sha256").update(host.boundary.root).digest("hex").slice(0, 16);
+    this.#scope = scope ?? projectRenderCacheScope(host);
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
   }
 
@@ -135,7 +135,7 @@ export class ProjectSegmentCoordinator {
         const plan = compilation.planSegments({
           composition: input.composition,
           frameRate: input.rate,
-          canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_BACKGROUND },
+          canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
           quality: "standard",
         });
 
@@ -302,31 +302,98 @@ export class ProjectSegmentCoordinator {
     const fps = Math.max(1, state.rate.numerator / state.rate.denominator);
     const windowRadiusFrames = Math.round(120 * fps);
 
-    for (const seg of segments) {
+    const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
+      if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
+      if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
+      return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
+    };
+
+    const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
+      if (includeStill) return true;
+      const distFrames = this.#playheadFrame < seg.startFrame
+        ? seg.startFrame - this.#playheadFrame
+        : this.#playheadFrame >= seg.endFrameExclusive
+          ? this.#playheadFrame - seg.endFrameExclusive
+          : 0;
+      return distFrames <= windowRadiusFrames;
+    };
+
+    for (let i = 0; i < segments.length; i += 1) {
+      const seg = segments[i]!;
+      // Group consecutive sequential sub-segments sharing the same natural span into one
+      // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
+      if (seg.hasSequential) {
+        const group: NleRenderSegmentDescriptor[] = [seg];
+        while (
+          i + 1 < segments.length
+          && segments[i + 1]!.hasSequential
+          && segments[i + 1]!.spanKey === seg.spanKey
+          && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
+        ) {
+          i += 1;
+          group.push(segments[i]!);
+        }
+        if (group.length > 1) {
+          const hasUncached = group.some(entry => !this.#artifacts.has(entry.signature));
+          const anyInWindow = group.some(inWindow);
+          if (hasUncached && anyInWindow) {
+            let best = priorityOf(group[0]!);
+            for (const entry of group) {
+              const cand = priorityOf(entry);
+              if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
+            }
+            this.#enqueueSequentialSpan(state, group, best.priority, best.order);
+          }
+          continue;
+        }
+      }
       if (this.#artifacts.has(seg.signature)) continue;
       if (!this.#needsBackgroundCache(seg) && !(includeStill && seg.kind === "still")) continue;
-      if (!includeStill) {
-        const distFrames = this.#playheadFrame < seg.startFrame
-          ? seg.startFrame - this.#playheadFrame
-          : this.#playheadFrame >= seg.endFrameExclusive
-            ? this.#playheadFrame - seg.endFrameExclusive
-            : 0;
-        if (distFrames > windowRadiusFrames) continue;
-      }
-      let priority: HtmlRenderSegmentPriority;
-      let order: number;
-      if (seg.index === playheadIdx) {
-        priority = "playhead";
-        order = 0;
-      } else if (seg.index > playheadIdx) {
-        priority = "forward";
-        order = seg.index - playheadIdx;
-      } else {
-        priority = "backward";
-        order = playheadIdx - seg.index;
-      }
+      if (!inWindow(seg)) continue;
+      const { priority, order } = priorityOf(seg);
       this.#enqueueOne(state, seg, priority, order);
     }
+  }
+
+  #enqueueSequentialSpan(
+    state: ActiveCompositionState,
+    group: readonly NleRenderSegmentDescriptor[],
+    priority: HtmlRenderSegmentPriority,
+    order: number,
+  ): void {
+    if (this.#store === undefined || group.length === 0) return;
+    const { plan, compilation } = state;
+    const first = group[0]!;
+    const last = group.at(-1)!;
+    const totalFrames = last.endFrameExclusive - first.startFrame;
+    const frames = Array.from({ length: totalFrames }, (_, idx) => first.startFrame + idx);
+    const slices = group.map(seg => ({
+      signature: seg.signature,
+      startFrame: seg.startFrame - first.startFrame,
+      frameCount: seg.frameCount,
+    }));
+    void this.#store.enqueue({
+      scope: this.#scope,
+      signature: first.signature,
+      kind: "video",
+      priority,
+      order,
+      width: plan.canvas.width,
+      height: plan.canvas.height,
+      frameCount: totalFrames,
+      frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
+      quality: plan.quality,
+      spanKey: first.spanKey,
+      slices,
+      compileProgram: async signal => {
+        signal.throwIfAborted();
+        return compilation.compilePicture({
+          frameRate: plan.frameRate,
+          frames,
+          canvas: plan.canvas,
+        });
+      },
+    }).catch(() => undefined);
   }
 
   #enqueueOne(
