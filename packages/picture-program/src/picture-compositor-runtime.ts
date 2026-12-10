@@ -1843,7 +1843,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     leafObservers.clear();
   }
 
-  async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
+  function prepareHtmlLeafPlan(nodeId, node, density) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
     const leafObs = node.hasSetup ? ensureLeafObserver(nodeId, el) : null;
@@ -1894,10 +1894,6 @@ function createPictureCompositor(canvas, epoch = 0) {
       pw = Math.max(1, Math.floor(pw * k));
       ph = Math.max(1, Math.floor(ph * k));
     }
-    const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    const minReqW = Math.max(1, Math.floor(pw * 0.95));
-    const minReqH = Math.max(1, Math.floor(ph * 0.95));
-    const hicCoversDensity = canUseHtmlInCanvas && totalW * dpr >= minReqW && totalH * dpr >= minReqH;
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
@@ -1911,71 +1907,97 @@ function createPictureCompositor(canvas, epoch = 0) {
         staticCacheKey = metaKey + '|' + (state.document.nodes[nodeId]?.html || '');
         staticLeafKeyCache.set(nodeId, { refKey, key: staticCacheKey });
       }
-      const hit = touchLeafCache(staticCacheKey, hicCoversDensity ? minReqW : pw, hicCoversDensity ? minReqH : ph);
+      const hit = touchLeafCache(staticCacheKey, pw, ph);
       if (hit) {
-        return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false };
+        return { hit: { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false } };
       }
     } else {
       const dyn = dynamicLeafTextures.get(nodeId);
-      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= (dyn.hic ? minReqW : pw) && dyn.height >= (dyn.hic ? minReqH : ph)) {
-        return { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
+      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= pw && dyn.height >= ph) {
+        return { hit: { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false } };
       }
     }
-    if (hicCoversDensity) {
+    return {
+      hit: null,
+      nodeId,
+      node,
+      density,
+      el,
+      leafObs,
+      refW,
+      refH,
+      padL,
+      padT,
+      padR,
+      padB,
+      totalW,
+      totalH,
+      region,
+      pw,
+      ph,
+      rawLeafCss,
+      metaKey,
+      staticCacheKey,
+      targetEl: null,
+    };
+  }
+
+  async function rasterizePreparedHtmlLeaf(plan, signal) {
+    if (plan.hit) return plan.hit;
+    const {
+      nodeId, node, el, leafObs, refW, refH, padL, padT, padR, padB,
+      totalW, totalH, region, pw, ph, rawLeafCss, metaKey, staticCacheKey,
+    } = plan;
+    if (canUseHtmlInCanvas) {
       try {
-        const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
+        const targetEl = plan.targetEl || ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
         await waitDrawablePaint(canvas, signal);
         signal?.throwIfAborted();
         assertAlive('hic-gl-upload');
-        const defSize = canvas.getElementImageDefaultSize(targetEl);
-        const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
-        const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
-        if (hw >= minReqW && hh >= minReqH) {
-          const isDynamic = node.hasSetup;
-          let tex;
-          let needsAlloc = true;
-          if (isDynamic) {
-            let dyn = dynamicLeafTextures.get(nodeId);
-            if (!dyn) {
-              tex = gl.createTexture();
-              if (!tex) throw createContextLostError('hic-gl-tex');
-              dyn = { tex, width: hw, height: hh, metaKey, key: null, hic: true };
-              dynamicLeafTextures.set(nodeId, dyn);
-            } else {
-              tex = dyn.tex;
-              needsAlloc = dyn.width !== hw || dyn.height !== hh;
-              dyn.width = hw;
-              dyn.height = hh;
-              dyn.metaKey = metaKey;
-              dyn.key = null;
-              dyn.hic = true;
-            }
-          } else {
+        const isDynamic = node.hasSetup;
+        let tex;
+        let needsAlloc = true;
+        if (isDynamic) {
+          let dyn = dynamicLeafTextures.get(nodeId);
+          if (!dyn) {
             tex = gl.createTexture();
             if (!tex) throw createContextLostError('hic-gl-tex');
-          }
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          setTexParams(gl.TEXTURE_2D, gl.LINEAR);
-          if (needsAlloc) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, hw, hh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-          }
-          if (!hicFbo) hicFbo = gl.createFramebuffer();
-          gl.bindFramebuffer(gl.FRAMEBUFFER, hicFbo);
-          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-          clearTarget(hicFbo, hw, hh, [0, 0, 0, 0]);
-          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-          gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, targetEl);
-          statHtmlLeafRasterizations += 1;
-          if (!isDynamic) {
-            putLeafCache(staticCacheKey, nodeId, tex, hw, hh);
+            dyn = { tex, width: pw, height: ph, metaKey, key: null, hic: true };
+            dynamicLeafTextures.set(nodeId, dyn);
           } else {
-            resetLeafObserverDirty(leafObs);
+            tex = dyn.tex;
+            needsAlloc = dyn.width !== pw || dyn.height !== ph;
+            dyn.width = pw;
+            dyn.height = ph;
+            dyn.metaKey = metaKey;
+            dyn.key = null;
+            dyn.hic = true;
           }
-          return { fbo: null, tex, width: hw, height: hh, region, pooled: false };
+        } else {
+          tex = gl.createTexture();
+          if (!tex) throw createContextLostError('hic-gl-tex');
         }
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        setTexParams(gl.TEXTURE_2D, gl.LINEAR);
+        if (needsAlloc) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        }
+        if (!hicFbo) hicFbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, hicFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        clearTarget(hicFbo, pw, ph, [0, 0, 0, 0]);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        gl.texElementSubImage2D(gl.TEXTURE_2D, 0, 0, 0, targetEl, { width: pw, height: ph });
+        statHtmlLeafRasterizations += 1;
+        if (!isDynamic) {
+          putLeafCache(staticCacheKey, nodeId, tex, pw, ph);
+        } else {
+          resetLeafObserverDirty(leafObs);
+        }
+        return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
       } catch (err) {
         if (signal?.aborted) throw err;
         // Fallback to foreignObject path if HTML-in-Canvas fails for an exotic element.
@@ -2117,6 +2139,13 @@ function createPictureCompositor(canvas, epoch = 0) {
     uploadDomTexture(tex, img);
     putLeafCache(staticCacheKey, nodeId, tex, pw, ph);
     return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
+  }
+
+  async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
+    const plan = prepareHtmlLeafPlan(nodeId, node, density);
+    if (!plan) return null;
+    if (plan.hit) return plan.hit;
+    return await rasterizePreparedHtmlLeaf(plan, signal);
   }
 
   function deleteSpriteAtlas(nodeId) {
@@ -3553,7 +3582,6 @@ function createPictureCompositor(canvas, epoch = 0) {
 
     const frameHtmlLeafSurfaces = new Map();
     async function preRasterizeHtmlLeaves(rootId, targetRegion, density) {
-      if (canUseHtmlInCanvas) return;
       const pending = new Map();
       const collect = (nodeId, curRegion, worldMatrix, opacity, clipRect, curDensity, f) => {
         if (opacity <= 0) return;
@@ -3660,8 +3688,33 @@ function createPictureCompositor(canvas, epoch = 0) {
         }
       };
       collect(rootId, targetRegion, mat4Identity(), 1, null, density, frame);
-      if (pending.size <= 1) return;
+      if (pending.size === 0) return;
       const entries = [...pending.entries()];
+      if (canUseHtmlInCanvas) {
+        const plans = [];
+        for (let i = 0; i < entries.length; i++) {
+          const [id, d] = entries[i];
+          const plan = prepareHtmlLeafPlan(id, comp.nodes[id], d);
+          if (!plan) continue;
+          if (plan.hit) {
+            frameHtmlLeafSurfaces.set(id, { density: d, surf: plan.hit });
+            continue;
+          }
+          plan.targetEl = ensureDrawableTarget(id, plan.el, plan.refW, plan.refH, plan.padL, plan.padT, plan.padR, plan.padB);
+          plans.push(plan);
+        }
+        if (plans.length > 0) {
+          await waitDrawablePaint(canvas, signal);
+          signal?.throwIfAborted();
+          for (let i = 0; i < plans.length; i++) {
+            const p = plans[i];
+            const res = await rasterizePreparedHtmlLeaf(p, signal);
+            if (res) frameHtmlLeafSurfaces.set(p.nodeId, { density: p.density, surf: res });
+          }
+        }
+        return;
+      }
+      if (entries.length <= 1) return;
       for (let off = 0; off < entries.length; off += 8) {
         const batch = entries.slice(off, off + 8);
         const results = await Promise.all(batch.map(([id, d]) => rasterizeHtmlLeaf(id, comp.nodes[id], d, signal)));

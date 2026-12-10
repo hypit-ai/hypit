@@ -1340,7 +1340,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     leafObservers.clear();
   }
 
-  async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
+  function prepareHtmlLeafPlan(nodeId, node, density) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
     const leafObs = node.hasSetup ? ensureLeafObserver(nodeId, el) : null;
@@ -1386,10 +1386,6 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       pw = Math.max(1, Math.floor(pw * k));
       ph = Math.max(1, Math.floor(ph * k));
     }
-    const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
-    const minReqW = Math.max(1, Math.floor(pw * 0.95));
-    const minReqH = Math.max(1, Math.floor(ph * 0.95));
-    const hicCoversDensity = canUseHtmlInCanvas && totalW * dpr >= minReqW && totalH * dpr >= minReqH;
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
@@ -1403,52 +1399,81 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         staticCacheKey = metaKey + '|' + (state.document.nodes[nodeId]?.html || '');
         staticLeafKeyCache.set(nodeId, { refKey, key: staticCacheKey });
       }
-      const hit = touchLeafCache(staticCacheKey, hicCoversDensity ? minReqW : pw, hicCoversDensity ? minReqH : ph);
-      if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
+      const hit = touchLeafCache(staticCacheKey, pw, ph);
+      if (hit) return { hit: { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false } };
     } else {
       const dyn = dynamicLeafTextures.get(nodeId);
-      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= (dyn.hic ? minReqW : pw) && dyn.height >= (dyn.hic ? minReqH : ph)) {
-        return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
+      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= pw && dyn.height >= ph) {
+        return { hit: { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false } };
       }
     }
+    return {
+      hit: null,
+      nodeId,
+      node,
+      density,
+      el,
+      leafObs,
+      refW,
+      refH,
+      padL,
+      padT,
+      padR,
+      padB,
+      totalW,
+      totalH,
+      region,
+      pw,
+      ph,
+      rawLeafCss,
+      metaKey,
+      staticCacheKey,
+      targetEl: null,
+    };
+  }
+
+  async function rasterizePreparedHtmlLeaf(plan, signal) {
+    if (plan.hit) return plan.hit;
+    const {
+      nodeId, node, el, leafObs, refW, refH, padL, padT, padR, padB,
+      totalW, totalH, region, pw, ph, rawLeafCss, metaKey, staticCacheKey,
+    } = plan;
     // Flush any pending command encoder BEFORE awaiting async paint/decode so GPUExternalTexture never expires!
     flushEncoder();
-    if (hicCoversDensity) {
+    if (canUseHtmlInCanvas) {
       try {
-        const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
+        const targetEl = plan.targetEl || ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
         await waitDrawablePaint(canvas, signal);
         signal?.throwIfAborted();
         assertAlive('hic-upload');
-        const defSize = canvas.getElementImageDefaultSize(targetEl);
-        const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
-        const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
-        if (hw >= minReqW && hh >= minReqH) {
-          let entry;
-          const isDynamic = node.hasSetup;
-          if (isDynamic) {
-            entry = dynamicLeafTextures.get(nodeId);
-            if (!entry || entry.width !== hw || entry.height !== hh) {
-              if (entry) pendingTexturesToDestroy.push(entry.tex);
-              entry = createUploadTexture(hw, hh);
-              dynamicLeafTextures.set(nodeId, entry);
-            }
-            entry.metaKey = metaKey;
-            entry.key = null;
-            entry.hic = true;
-          } else {
-            entry = createUploadTexture(hw, hh);
+        let entry;
+        const isDynamic = node.hasSetup;
+        if (isDynamic) {
+          entry = dynamicLeafTextures.get(nodeId);
+          if (!entry || entry.width !== pw || entry.height !== ph) {
+            if (entry) pendingTexturesToDestroy.push(entry.tex);
+            entry = createUploadTexture(pw, ph);
+            dynamicLeafTextures.set(nodeId, entry);
           }
-          clearTarget(entry.view, [0, 0, 0, 0]);
-          flushEncoder();
-          device.queue.drawElementImageToTexture({ source: targetEl }, { texture: entry.tex, premultipliedAlpha: true });
-          statHtmlLeafRasterizations += 1;
-          if (!isDynamic) {
-            putLeafCache(staticCacheKey, nodeId, entry.tex, entry.view, hw, hh);
-          } else {
-            resetLeafObserverDirty(leafObs);
-          }
-          return { tex: entry.tex, view: entry.view, width: hw, height: hh, region, pooled: false };
+          entry.metaKey = metaKey;
+          entry.key = null;
+          entry.hic = true;
+        } else {
+          entry = createUploadTexture(pw, ph);
         }
+        clearTarget(entry.view, [0, 0, 0, 0]);
+        flushEncoder();
+        device.queue.drawElementImageToTexture(
+          { source: targetEl },
+          { texture: entry.tex, premultipliedAlpha: true, size: [pw, ph] },
+        );
+        statHtmlLeafRasterizations += 1;
+        if (!isDynamic) {
+          putLeafCache(staticCacheKey, nodeId, entry.tex, entry.view, pw, ph);
+        } else {
+          resetLeafObserverDirty(leafObs);
+        }
+        return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
       } catch (err) {
         if (signal?.aborted) throw err;
         // Fallback to foreignObject path if HTML-in-Canvas fails for an exotic element.
@@ -1580,6 +1605,13 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     uploadExternalToTexture(entry, svgRasterCanvas, false);
     putLeafCache(staticCacheKey, nodeId, entry.tex, entry.view, pw, ph);
     return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
+  }
+
+  async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
+    const plan = prepareHtmlLeafPlan(nodeId, node, density);
+    if (!plan) return null;
+    if (plan.hit) return plan.hit;
+    return await rasterizePreparedHtmlLeaf(plan, signal);
   }
 
   function exactTimeFromSeconds(sec) {
@@ -2437,10 +2469,27 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       if (pending.size === 0) return;
       const entries = [...pending.entries()];
       if (canUseHtmlInCanvas) {
+        const plans = [];
         for (let i = 0; i < entries.length; i++) {
           const [id, d] = entries[i];
-          const res = await rasterizeHtmlLeaf(id, comp.nodes[id], d, signal);
-          if (res) frameHtmlLeafSurfaces.set(id, { density: d, surf: res });
+          const plan = prepareHtmlLeafPlan(id, comp.nodes[id], d);
+          if (!plan) continue;
+          if (plan.hit) {
+            frameHtmlLeafSurfaces.set(id, { density: d, surf: plan.hit });
+            continue;
+          }
+          plan.targetEl = ensureDrawableTarget(id, plan.el, plan.refW, plan.refH, plan.padL, plan.padT, plan.padR, plan.padB);
+          plans.push(plan);
+        }
+        if (plans.length > 0) {
+          flushEncoder();
+          await waitDrawablePaint(canvas, signal);
+          signal?.throwIfAborted();
+          for (let i = 0; i < plans.length; i++) {
+            const p = plans[i];
+            const res = await rasterizePreparedHtmlLeaf(p, signal);
+            if (res) frameHtmlLeafSurfaces.set(p.nodeId, { density: p.density, surf: res });
+          }
         }
         return;
       }
