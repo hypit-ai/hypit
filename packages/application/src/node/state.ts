@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
@@ -101,6 +101,24 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   };
 }
 
+function canonicalPathSync(target: string): string {
+  const resolved = resolve(target);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function isManagedProjectRoot(projectRoot: string, defaultProjectsDir: string): boolean {
+  const trimmedBase = defaultProjectsDir.trim();
+  if (trimmedBase.length === 0) return false;
+  const base = canonicalPathSync(trimmedBase);
+  const target = canonicalPathSync(projectRoot);
+  const rel = relative(base, target);
+  return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
 export function openNodeApplicationStateStore(options: OpenNodeApplicationStateStoreOptions): ApplicationStateStore {
   const applicationDir = join(options.dataRoot, "application");
   const projectsPath = join(applicationDir, "projects.json");
@@ -139,11 +157,12 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
 
   /** Reads the display name from the boundary's own manifest; the registry does not copy it. */
   function listed(entry: PersistedApplicationProject): ListedApplicationProject {
+    const managed = isManagedProjectRoot(entry.root, currentSettings.defaultProjectsDir);
     try {
       const manifest = parseProjectManifest(readFileSync(join(entry.root, projectManifestFile), "utf8"));
-      return { ...entry, name: manifest.name, exists: true };
+      return { ...entry, name: manifest.name, exists: true, managed };
     } catch {
-      return { ...entry, name: basename(entry.root), exists: false };
+      return { ...entry, name: basename(entry.root), exists: false, managed };
     }
   }
 

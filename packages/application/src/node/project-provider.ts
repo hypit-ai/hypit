@@ -1,5 +1,9 @@
-import { mkdir, readdir, realpath, stat } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { ApplicationProjectProvider, IdentifiedApplicationProject } from "../index.js";
 import { createProjectManifest } from "@hypit/project";
 import {
@@ -82,6 +86,136 @@ async function initializeNodeApplicationDirectory(
   };
 }
 
+const execFileAsync = promisify(execFile);
+
+function isEnoent(error: unknown): boolean {
+  return error !== null && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "ENOENT";
+}
+
+function formatExecError(error: unknown, fallback: string): string {
+  if (error !== null && typeof error === "object") {
+    const stderr = "stderr" in error && typeof (error as { stderr?: unknown }).stderr === "string"
+      ? (error as { stderr: string }).stderr.trim()
+      : "";
+    if (stderr.length > 0) return stderr;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
+async function moveToFreedesktopTrash(canonicalRoot: string): Promise<void> {
+  const xdgDataHome = process.env.XDG_DATA_HOME?.trim() || join(homedir(), ".local", "share");
+  const trashDir = join(xdgDataHome, "Trash");
+  const filesDir = join(trashDir, "files");
+  const infoDir = join(trashDir, "info");
+  await mkdir(filesDir, { recursive: true, mode: 0o700 });
+  await mkdir(infoDir, { recursive: true, mode: 0o700 });
+
+  const baseName = basename(canonicalRoot) || "project";
+  let targetName = baseName;
+  for (let suffix = 2; suffix < 10_000; suffix += 1) {
+    const fileExists = await stat(join(filesDir, targetName)).then(() => true, () => false);
+    const infoExists = await stat(join(infoDir, `${targetName}.trashinfo`)).then(() => true, () => false);
+    if (!fileExists && !infoExists) break;
+    targetName = `${baseName}-${suffix}`;
+  }
+  if (await stat(join(filesDir, targetName)).then(() => true, () => false)) {
+    targetName = `${baseName}-${randomUUID().slice(0, 8)}`;
+  }
+
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const deletionDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  const encodedPath = canonicalRoot.split("/").map((segment) => encodeURIComponent(segment)).join("/");
+  const infoContent = `[Trash Info]\nPath=${encodedPath}\nDeletionDate=${deletionDate}\n`;
+
+  const infoPath = join(infoDir, `${targetName}.trashinfo`);
+  await writeFile(infoPath, infoContent, { encoding: "utf8", flag: "wx", mode: 0o600 });
+  await rename(canonicalRoot, join(filesDir, targetName));
+}
+
+async function moveDirectoryToOsTrash(canonicalRoot: string): Promise<void> {
+  if (process.platform === "darwin") {
+    try {
+      await execFileAsync("/usr/bin/trash", ["-s", canonicalRoot], { timeout: 30_000 });
+      return;
+    } catch (error) {
+      if (!isEnoent(error)) {
+        throw new Error(`Could not move project to Trash: ${formatExecError(error, "trash failed")}`);
+      }
+    }
+    try {
+      const script = [
+        'ObjC.import("Foundation");',
+        "function run(argv) {",
+        "  const url = $.NSURL.fileURLWithPath(argv[0]);",
+        "  const ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError(url, $(), $());",
+        '  if (!ok) throw new Error("macOS NSFileManager failed to move the project directory to Trash.");',
+        "}",
+      ].join("\n");
+      await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", script, "--", canonicalRoot], { timeout: 30_000 });
+      return;
+    } catch (error) {
+      throw new Error(`Could not move project to Trash: ${formatExecError(error, "osascript failed")}`);
+    }
+  }
+
+  if (process.platform === "win32") {
+    try {
+      const command = [
+        "Add-Type -AssemblyName Microsoft.VisualBasic;",
+        "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:HYPIT_TRASH_TARGET, 'OnlyErrorDialogs', 'SendToRecycleBin')",
+      ].join(" ");
+      await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", command],
+        {
+          timeout: 30_000,
+          env: { ...process.env, HYPIT_TRASH_TARGET: canonicalRoot },
+        },
+      );
+      return;
+    } catch (error) {
+      throw new Error(`Could not move project to Recycle Bin: ${formatExecError(error, "PowerShell failed")}`);
+    }
+  }
+
+  for (const [command, args] of [
+    ["gio", ["trash", canonicalRoot]],
+    ["trash-put", [canonicalRoot]],
+  ] as const) {
+    try {
+      await execFileAsync(command, [...args], { timeout: 30_000 });
+      return;
+    } catch (error) {
+      if (!isEnoent(error)) {
+        throw new Error(`Could not move project to Trash: ${formatExecError(error, `${command} failed`)}`);
+      }
+    }
+  }
+
+  try {
+    await moveToFreedesktopTrash(canonicalRoot);
+  } catch (error) {
+    throw new Error(`Could not move project to Trash: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+async function trashNodeApplicationProject(options: { readonly root: string }): Promise<void> {
+  const requested = resolve(options.root);
+  const info = await stat(requested).catch((error) => {
+    if (isEnoent(error)) return undefined;
+    throw error;
+  });
+  if (info === undefined) return;
+  if (!info.isDirectory()) {
+    throw new Error(`Project path ${requested} is not a directory.`);
+  }
+  const canonicalRoot = await realpath(requested);
+  // Refuse to move any directory to Trash unless it is a valid Hypit Project Boundary.
+  await readNodeProjectManifest(canonicalRoot);
+  await moveDirectoryToOsTrash(canonicalRoot);
+}
+
 export type NodeApplicationProjectMediaRuntime = {
   inspectMedia: NonNullable<OpenNodeProjectHostOptions["mediaInspector"]>;
   mediaProxyDirectory(projectId: string): string | undefined;
@@ -128,5 +262,6 @@ export function createNodeApplicationProjectProvider(
     },
     createBlank: createBlankNodeApplicationProject,
     initializeDirectory: initializeNodeApplicationDirectory,
+    trash: trashNodeApplicationProject,
   };
 }

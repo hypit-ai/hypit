@@ -141,10 +141,20 @@ export function createHypiHubOAuthConnection(options: {
     const response = await post("/oauth/token", input, signal);
     if (!response.ok) {
       const body: unknown = await response.json().catch(() => undefined);
-      if (input.grant_type === "refresh_token" && typeof body === "object" && body !== null
-        && "error" in body && body.error === "invalid_grant") throw reconnect();
-      throw new HypiHubOAuthError(response.status >= 500 ? "hypihub-oauth-unavailable" : "hypihub-oauth-rejected",
-        `Hypit rejected the authorization exchange (HTTP ${response.status}).`);
+      const errorCode = typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
+        ? body.error
+        : undefined;
+      const errorDesc = typeof body === "object" && body !== null && "error_description" in body && typeof body.error_description === "string"
+        ? body.error_description
+        : undefined;
+      if (input.grant_type === "refresh_token" && errorCode === "invalid_grant") throw reconnect();
+      const detail = errorDesc ?? errorCode;
+      throw new HypiHubOAuthError(
+        response.status >= 500 ? "hypihub-oauth-unavailable" : "hypihub-oauth-rejected",
+        detail
+          ? `Hypit rejected the authorization exchange (HTTP ${response.status}: ${detail}).`
+          : `Hypit rejected the authorization exchange (HTTP ${response.status}).`,
+      );
     }
     const body = fields(await response.json().catch(() => undefined));
     const { access_token, refresh_token, expires_in, refresh_token_expires_in, token_type, scope } = body;
@@ -152,8 +162,17 @@ export function createHypiHubOAuthConnection(options: {
       || typeof token_type !== "string" || token_type.toLowerCase() !== "bearer") {
       throw new Error("Hypit returned an incomplete OAuth token pair.");
     }
-    if (scope !== undefined && (typeof scope !== "string" || scopes.some(required => !scope.split(/\s+/u).includes(required)))) {
-      throw new HypiHubOAuthError("hypihub-oauth-rejected", "The Hypit grant is missing required permissions.");
+    if (scope !== undefined) {
+      const granted = typeof scope === "string" ? scope.split(/\s+/u).filter(Boolean) : [];
+      const missing = typeof scope !== "string"
+        ? scopes
+        : scopes.filter(required => !granted.includes(required));
+      if (missing.length > 0) {
+        throw new HypiHubOAuthError(
+          "hypihub-oauth-rejected",
+          `The Hypit grant is missing required permissions (${missing.join(", ")}).`,
+        );
+      }
     }
     return readHypiHubOAuthRecord({
       origin, accessToken: access_token, refreshToken: refresh_token, expiresAt: issuedAfter + expires_in * 1_000,
@@ -191,8 +210,17 @@ export function createHypiHubOAuthConnection(options: {
             const code = result.code;
             return await store.withLock(async () => {
               signal?.throwIfAborted();
-              const previous = await read();
-              if (previous !== undefined) throw new Error("Disconnect this Hypit credential slot before authorizing it again.");
+              let previous: HypiHubOAuthRecord | undefined;
+              try {
+                previous = await read();
+              } catch {
+                // Corrupt or mismatched leftover slot must not permanently block fresh authorization.
+                await store.remove().catch(() => undefined);
+                previous = undefined;
+              }
+              if (previous !== undefined && status(previous).status !== "reconnect") {
+                throw new Error("Disconnect this Hypit credential slot before authorizing it again.");
+              }
               const record = await exchange({
                 grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier,
               }, signal);
@@ -244,12 +272,30 @@ export function createHypiHubOAuthConnection(options: {
     async disconnect() {
       if (active !== undefined) throw new Error("Finish or cancel Hypit authorization before disconnecting.");
       await store.withLock(async () => {
-        const record = await read();
+        let record: HypiHubOAuthRecord | undefined;
+        try {
+          record = await read();
+        } catch {
+          // Always allow clearing a corrupted local credential slot.
+          await store.remove();
+          return;
+        }
         if (record === undefined) return;
-        const response = await post("/oauth/revoke", { token: record.refreshToken, token_type_hint: "refresh_token" });
-        await response.body?.cancel().catch(() => undefined);
-        if (!response.ok) throw new HypiHubOAuthError("hypihub-oauth-unavailable", `Could not revoke the Hypit grant (HTTP ${response.status}).`);
+        let revokeError: unknown;
+        try {
+          const response = await post("/oauth/revoke", { token: record.refreshToken, token_type_hint: "refresh_token" });
+          await response.body?.cancel().catch(() => undefined);
+          // 4xx on revoke means the token is already invalid/expired on the server; still remove locally.
+          if (!response.ok && response.status >= 500) {
+            revokeError = new HypiHubOAuthError("hypihub-oauth-unavailable", `Could not revoke the Hypit grant (HTTP ${response.status}).`);
+          }
+        } catch (error) {
+          revokeError = error;
+        }
         await store.remove();
+        if (revokeError !== undefined && status(record).status !== "reconnect") {
+          throw revokeError;
+        }
       });
     },
   };

@@ -2,9 +2,9 @@ import { Popover } from "@base-ui/react/popover";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
-  beginAccountLogin,
   cancelAccountLogin,
   completeAccountLogin,
+  launchAccountLoginInNewTab,
   refreshAccount,
   renameProjectManifest,
   shouldInterceptLinkClick,
@@ -273,8 +273,7 @@ export function Topbar(props: TopbarProps) {
     setAuthBusy(true);
     setAuthError("");
     try {
-      const { attempt } = await beginAccountLogin();
-      window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+      await launchAccountLoginInNewTab();
       props.onRefresh?.();
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
@@ -584,7 +583,9 @@ export function Topbar(props: TopbarProps) {
                       </div>
                     )}
 
-                    {authError && <p className="studio-field-error">{authError}</p>}
+                    {(authError || props.account.lastError) && (
+                      <p className="studio-field-error">{authError || props.account.lastError}</p>
+                    )}
                   </div>
 
                   <div className="dropdown-separator" aria-hidden="true" />

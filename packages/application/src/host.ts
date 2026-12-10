@@ -161,8 +161,11 @@ function createMemoryStateStore(): ApplicationStateStore {
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
   const byRoot = new Map<string, string>();
-  const listed = (entry: PersistedApplicationProject): ListedApplicationProject =>
-    ({ ...entry, name: names.get(entry.id) ?? basename(entry.root), exists: true });
+  const listed = (entry: PersistedApplicationProject): ListedApplicationProject => {
+    const base = currentSettings.defaultProjectsDir.trim().replace(/\/+$/u, "");
+    const managed = base.length > 0 && entry.root.startsWith(`${base}/`);
+    return { ...entry, name: names.get(entry.id) ?? basename(entry.root), exists: true, managed };
+  };
 
   function allocateId(name: string, root: string): string {
     const base = slugifyId(name, root);
@@ -590,10 +593,63 @@ export class ApplicationHost {
     }
   }
 
+  async #releaseIdleProjectForRemoval(id: ApplicationProjectId): Promise<void> {
+    if (this.jobs.observe().some((job) => job.projectId === id)) {
+      throw new Error("Wait for active background jobs on this project to finish before removing it.");
+    }
+    const entry = this.#projectsById.get(id);
+    if (entry === undefined) return;
+    if (entry.leases.size > 0) {
+      throw new Error("Close active sessions for this project before removing it.");
+    }
+    const idleHandles: ApplicationProductSessionHandle[] = [];
+    for (const handle of entry.sessions) {
+      const session = this.#sessions.get(handle);
+      if (session === undefined) continue;
+      if (session.browser === undefined || session.browser.connections > 0) {
+        throw new Error("Close open tabs or sessions for this project before removing it.");
+      }
+      if (session.session.retainWhenDisconnected?.() === true) {
+        throw new Error("Resolve unsaved changes or running work on this project before removing it.");
+      }
+      idleHandles.push(handle);
+    }
+    if (idleHandles.length > 0) {
+      await Promise.all(idleHandles.map(async (handle) => await this.closeProduct(handle)));
+    }
+    await this.#closingProjects.get(entry.key);
+    if (this.#projectsById.has(id)) {
+      throw new Error("Close active sessions for this project before removing it.");
+    }
+  }
+
   async unregisterProject(id: ApplicationProjectId): Promise<void> {
     this.#assertOpen();
-    if (this.#projectsById.has(id)) {
-      throw new Error("Close active sessions for this project before removing it from the project list.");
+    const existing = this.#state.projectById(id);
+    if (existing !== undefined && existing.managed && existing.exists) {
+      throw new Error("Projects inside the default projects directory must be moved to Trash rather than only removed from the list.");
+    }
+    await this.#releaseIdleProjectForRemoval(id);
+    await this.#state.removeProject(id);
+    await this.runtime?.clearProjectCache(id).catch(() => undefined);
+    this.#emit({ kind: "projects.changed", project: id, invalidated: ["application"] });
+  }
+
+  async trashProject(id: ApplicationProjectId): Promise<void> {
+    this.#assertOpen();
+    const existing = this.#state.projectById(id);
+    if (existing === undefined) {
+      throw new Error(`Project ${id} is not registered.`);
+    }
+    if (!existing.managed) {
+      throw new Error("Only projects inside the default projects directory can be moved to Trash. Remove external projects from the list instead.");
+    }
+    if (existing.exists && this.#projectProvider.trash === undefined) {
+      throw new Error("Moving projects to Trash is unavailable on this ApplicationHost.");
+    }
+    await this.#releaseIdleProjectForRemoval(id);
+    if (existing.exists) {
+      await this.#projectProvider.trash!({ root: existing.root });
     }
     await this.#state.removeProject(id);
     await this.runtime?.clearProjectCache(id).catch(() => undefined);
@@ -1097,6 +1153,7 @@ export class ApplicationHost {
         name: live.host.boundary.manifest.name,
         pinned: false,
         exists: true,
+        managed: false,
         open: true,
         leases: live.leases.size,
         sessions: [...live.sessions],
@@ -1137,9 +1194,9 @@ export class ApplicationHost {
     return this.#account.observe();
   }
 
-  async refreshAccount(signal?: AbortSignal): Promise<ApplicationAccountProjection> {
+  async refreshAccount(signal?: AbortSignal, options?: { readonly force?: boolean }): Promise<ApplicationAccountProjection> {
     this.#assertOpen();
-    return await this.#account.refresh(signal);
+    return await this.#account.refresh(signal, options);
   }
 
   async fetchAccountAvatar(signal?: AbortSignal): Promise<ApplicationAccountAvatar | undefined> {

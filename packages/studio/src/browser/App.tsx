@@ -136,16 +136,19 @@ export function App() {
   const route = useMemo(() => parseRoute(pathname), [pathname]);
 
   const reloadSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
 
   const reload = useCallback(async () => {
     const seq = ++reloadSeqRef.current;
     try {
       const data = await fetchApplication();
-      if (seq < reloadSeqRef.current) return;
+      if (seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
       setApp(data);
       setLoadError(undefined);
     } catch (error) {
-      if (seq < reloadSeqRef.current) return;
+      if (seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
       setLoadError(error instanceof Error ? error.message : String(error));
     }
   }, []);

@@ -42,6 +42,8 @@ export type ApplicationAccountProjection = {
   readonly balance?: ApplicationAccountBalance;
   readonly expiresAt?: number;
   readonly pendingLogin?: ApplicationAccountPendingLogin;
+  /** Human-readable error from the most recent failed sign-in callback, cleared on next attempt or sign-in. */
+  readonly lastError?: string;
 };
 
 export type ApplicationAccountAvatar = {
@@ -52,7 +54,7 @@ export type ApplicationAccountAvatar = {
 export type ApplicationAccountController = {
   observe(): ApplicationAccountProjection;
   subscribe(listener: () => void): () => void;
-  refresh(signal?: AbortSignal): Promise<ApplicationAccountProjection>;
+  refresh(signal?: AbortSignal, options?: { readonly force?: boolean }): Promise<ApplicationAccountProjection>;
   fetchAvatar?(signal?: AbortSignal): Promise<ApplicationAccountAvatar | undefined>;
   beginLogin(options?: { readonly manual?: boolean }): Promise<ApplicationAccountPendingLogin>;
   completeLogin(id: string, codeWithState: string): Promise<ApplicationAccountProjection>;
@@ -114,10 +116,11 @@ export type PersistedApplicationProject = {
   readonly lastOpenedAt?: string;
 };
 
-/** A registry entry with the name read from its manifest, and whether the boundary is still present. */
+/** A registry entry with the name read from its manifest, whether the boundary exists, and whether it lives under defaultProjectsDir. */
 export type ListedApplicationProject = PersistedApplicationProject & {
   readonly name: string;
   readonly exists: boolean;
+  readonly managed: boolean;
 };
 
 export type RegisteredApplicationProject = ListedApplicationProject & {
@@ -230,6 +233,7 @@ export type ApplicationProjectProvider = {
   open(input: unknown, executionClients: readonly ProjectExecutionClient[], discoverExecutionClients?: ProjectExecutionDiscovery): Promise<ProjectHost>;
   createBlank?(input: { readonly root: string; readonly name: string }): Promise<IdentifiedApplicationProject>;
   initializeDirectory?(input: { readonly root: string; readonly name?: string }): Promise<IdentifiedApplicationProject>;
+  trash?(input: { readonly root: string }): Promise<void>;
 };
 
 export type ApplicationStateStore = {

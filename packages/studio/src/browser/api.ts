@@ -24,6 +24,7 @@ export type RegisteredProject = {
   readonly pinned: boolean;
   readonly lastOpenedAt?: string;
   readonly exists: boolean;
+  readonly managed: boolean;
   readonly open: boolean;
   readonly leases: number;
   readonly sessions: readonly string[];
@@ -65,6 +66,7 @@ export type ApplicationAccountProjection = {
   readonly balance?: ApplicationAccountBalance;
   readonly expiresAt?: number;
   readonly pendingLogin?: ApplicationAccountPendingLogin;
+  readonly lastError?: string;
 };
 
 export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
@@ -214,6 +216,13 @@ export function removeProjectFromRegistry(projectId: string): Promise<void> {
   });
 }
 
+export function trashProject(projectId: string): Promise<void> {
+  return fetchJson<void>(`/api/application/projects/${encodeURIComponent(projectId)}/trash`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
 export function renameProjectManifest(projectId: string, name: string): Promise<{ readonly id: string; readonly name: string }> {
   return fetchJson<{ readonly id: string; readonly name: string }>(
     `/api/projects/${encodeURIComponent(projectId)}/manifest`,
@@ -261,6 +270,30 @@ export function beginAccountLogin(options?: { readonly manual?: boolean }): Prom
     method: "POST",
     body: JSON.stringify(options ?? {}),
   });
+}
+
+/**
+ * Starts OAuth sign-in while opening the browser tab synchronously within the user gesture so
+ * Safari and strict popup blockers never silently swallow the authorization window.
+ */
+export async function launchAccountLoginInNewTab(options?: { readonly manual?: boolean }): Promise<{
+  readonly attempt: ApplicationAccountPendingLogin;
+  readonly account: ApplicationAccountProjection;
+}> {
+  const popup = typeof window !== "undefined" ? window.open("", "_blank") : null;
+  try {
+    const result = await beginAccountLogin(options);
+    if (popup && !popup.closed) {
+      try { popup.opener = null; } catch { /* ignore cross-context restrictions */ }
+      popup.location.href = result.attempt.authorizationUrl;
+    } else if (typeof window !== "undefined") {
+      window.open(result.attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+    }
+    return result;
+  } catch (error) {
+    if (popup && !popup.closed) popup.close();
+    throw error;
+  }
 }
 
 export function completeAccountLogin(id: string, code: string): Promise<{ readonly account: ApplicationAccountProjection }> {

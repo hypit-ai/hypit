@@ -47,20 +47,35 @@ function macOSSlot(slot: string): CredentialSlot {
   const security = "/usr/bin/security";
   return {
     async read() {
-      const { code, stdout } = await run(security, ["find-generic-password", ...selector, "-w"]);
+      const { code, stdout, stderr } = await run(security, ["find-generic-password", ...selector, "-w"]);
       if (code === 44) return undefined;
-      if (code !== 0) throw unavailable("Could not read the Hypit credential from macOS Keychain.");
+      if (code !== 0) {
+        const detail = stderr.trim().split(/\r?\n/u)[0]?.slice(0, 160);
+        throw unavailable(detail
+          ? `Could not read the Hypit credential from macOS Keychain (${detail}).`
+          : `Could not read the Hypit credential from macOS Keychain (exit ${code}).`);
+      }
       return decode(Buffer.from(stdout.trim(), "base64url").toString("utf8"), "macOS Keychain");
     },
     async write(value) {
       const secret = Buffer.from(JSON.stringify(value)).toString("base64url");
       // The security interpreter accepts one command on stdin, keeping the secret out of argv.
       const { code, stderr } = await run(security, ["-q", "-i"], `add-generic-password -U ${selector.join(" ")} -w ${secret}\n`);
-      if (code !== 0 || stderr.trim() !== "") throw unavailable("Could not save the Hypit credential to macOS Keychain.");
+      if (code !== 0 || stderr.trim() !== "") {
+        const detail = stderr.trim().split(/\r?\n/u)[0]?.slice(0, 160);
+        throw unavailable(detail
+          ? `Could not save the Hypit credential to macOS Keychain (${detail}).`
+          : `Could not save the Hypit credential to macOS Keychain (exit ${code}).`);
+      }
     },
     async remove() {
-      const { code } = await run(security, ["delete-generic-password", ...selector]);
-      if (code !== 0 && code !== 44) throw unavailable("Could not remove the Hypit credential from macOS Keychain.");
+      const { code, stderr } = await run(security, ["delete-generic-password", ...selector]);
+      if (code !== 0 && code !== 44) {
+        const detail = stderr.trim().split(/\r?\n/u)[0]?.slice(0, 160);
+        throw unavailable(detail
+          ? `Could not remove the Hypit credential from macOS Keychain (${detail}).`
+          : `Could not remove the Hypit credential from macOS Keychain (exit ${code}).`);
+      }
     },
   };
 }

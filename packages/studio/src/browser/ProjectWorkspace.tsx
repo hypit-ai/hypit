@@ -2,9 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   attachProductSession,
-  beginAccountLogin,
   focusProductSession,
   getTabSurfaceId,
+  launchAccountLoginInNewTab,
   type ApplicationAccountProjection,
   type ApplicationByokOverride,
   type ApplicationProjection,
@@ -241,9 +241,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.mode, props.projectId, props.onNavigate]);
 
   const handleSignIn = useCallback(() => {
-    void beginAccountLogin()
-      .then(({ attempt }) => {
-        window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+    void launchAccountLoginInNewTab()
+      .then(() => {
         props.onRefresh();
       })
       .catch(() => {

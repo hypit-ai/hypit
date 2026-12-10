@@ -1,8 +1,8 @@
 import { useState, type MouseEvent } from "react";
-import { ArrowUpRight, Pin, Trash2 } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { FolderMinus, MoreHorizontal, Pin, Trash2 } from "lucide-react";
 import { shouldInterceptLinkClick, type RegisteredProject } from "../api.js";
 import type { I18nContextValue, SupportedLocale } from "./i18n.js";
-import { MediaPlaceholder, toneForId } from "./MediaPlaceholder.js";
 
 function formatRelativeTime(
   iso: string | undefined,
@@ -21,18 +21,29 @@ function formatRelativeTime(
   return new Intl.DateTimeFormat(locale).format(new Date(iso));
 }
 
+function EmptyCoverGlyph() {
+  return (
+    <svg className="project-card-placeholder-glyph" width="28" height="20" viewBox="0 0 28 20" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="26" height="18" rx="3" stroke="currentColor" strokeWidth="1.25" />
+      <path d="M11.5 7.2L17.2 10L11.5 12.8V7.2Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export type ProjectCardProps = {
   readonly project: RegisteredProject;
   readonly locale: SupportedLocale;
   readonly t: I18nContextValue["t"];
   readonly onOpen: () => void;
   readonly onTogglePin: () => void;
+  readonly onDelete: () => void;
   readonly onRemove: () => void;
 };
 
 /**
- * Tinted project frame card: 3:2 card shell holding the cover frame (or deterministic tone placeholder),
- * mono title + edited timestamp along the frame foot, floating glass open-arrow disc, and hover pin/remove controls.
+ * Clean 16:9 project card: unobstructed edge-to-edge cover (or neutral darkroom/paper stage fallback),
+ * crisp title + timestamp footer with subtle inline pin indicator, and a single overflow menu (`···`)
+ * on the footer edge so cover imagery stays completely uncluttered.
  */
 export function ProjectCard({
   project,
@@ -40,12 +51,14 @@ export function ProjectCard({
   t,
   onOpen,
   onTogglePin,
+  onDelete,
   onRemove,
 }: ProjectCardProps) {
   const [coverFailed, setCoverFailed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const projectHref = `/projects/${encodeURIComponent(project.id)}/timeline`;
-  const tone = toneForId(project.id);
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
+  const canTrashManaged = project.managed && project.exists;
 
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!project.exists) {
@@ -62,10 +75,11 @@ export function ProjectCard({
       className="project-card"
       data-pinned={project.pinned || undefined}
       data-missing={!project.exists || undefined}
+      data-menu-open={menuOpen || undefined}
     >
       <a
         href={project.exists ? projectHref : undefined}
-        className="project-card-link"
+        className="project-card-cover-link"
         aria-label={project.name}
         aria-disabled={!project.exists || undefined}
         onClick={handleLinkClick}
@@ -80,51 +94,67 @@ export function ProjectCard({
               onError={() => setCoverFailed(true)}
             />
           ) : (
-            <MediaPlaceholder tone={tone} />
+            <span className="project-card-placeholder" aria-hidden="true">
+              <EmptyCoverGlyph />
+            </span>
           )}
         </span>
-
-        <span className="project-card-foot">
-          <span className="project-card-name">{project.name}</span>
-          <span className="project-card-meta">
-            <span>
-              {!project.exists
-                ? t("home.project.directoryMissing")
-                : formatRelativeTime(project.lastOpenedAt, locale, t)}
-            </span>
-          </span>
-        </span>
-
-        {project.exists && (
-          <ArrowUpRight className="project-card-open" size={16} strokeWidth={1.8} aria-hidden="true" />
-        )}
       </a>
 
-      <div className="project-card-actions">
-        <button
-          type="button"
-          className={`project-card-action${project.pinned ? " is-pinned" : ""}`}
-          aria-label={pinLabel}
-          title={pinLabel}
-          onClick={(event) => {
-            event.stopPropagation();
-            onTogglePin();
-          }}
+      <div className="project-card-foot">
+        <a
+          href={project.exists ? projectHref : undefined}
+          className="project-card-info"
+          aria-disabled={!project.exists || undefined}
+          onClick={handleLinkClick}
         >
-          <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="project-card-action"
-          aria-label={t("home.project.remove")}
-          title={t("home.project.removeTitle")}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRemove();
-          }}
-        >
-          <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
-        </button>
+          <span className="project-card-title-row">
+            <span className="project-card-name">{project.name}</span>
+            {project.pinned && (
+              <Pin className="project-card-pin-mark" size={11} strokeWidth={2} aria-hidden="true" />
+            )}
+          </span>
+          <span className={`project-card-meta${!project.exists ? " is-missing" : ""}`}>
+            {!project.exists
+              ? t("home.project.directoryMissing")
+              : formatRelativeTime(project.lastOpenedAt, locale, t)}
+          </span>
+        </a>
+
+        <Menu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+          <Menu.Trigger
+            className="project-card-menu-btn"
+            aria-label={project.name}
+          >
+            <MoreHorizontal size={15} strokeWidth={1.75} aria-hidden="true" />
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner className="dropdown-positioner" sideOffset={4} align="end">
+              <Menu.Popup className="dropdown-content dropdown-menu project-card-menu">
+                <Menu.Item className="dropdown-item" onClick={onTogglePin}>
+                  <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{pinLabel}</span>
+                </Menu.Item>
+                <Menu.Separator className="dropdown-separator" />
+                {canTrashManaged ? (
+                  <Menu.Item className="dropdown-item danger" onClick={onDelete}>
+                    <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t("home.project.delete")}</span>
+                  </Menu.Item>
+                ) : (
+                  <Menu.Item
+                    className="dropdown-item danger"
+                    title={t("home.project.removeTitle")}
+                    onClick={onRemove}
+                  >
+                    <FolderMinus size={13} strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t("home.project.remove")}</span>
+                  </Menu.Item>
+                )}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
       </div>
     </article>
   );
