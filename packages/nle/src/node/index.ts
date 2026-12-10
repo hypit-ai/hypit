@@ -131,8 +131,16 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   owner: "nle.project",
   async open(context, path) {
     const file = await readDocumentFile(context, path);
-    const definitions = resolveNleComponentDefinitions(context.packages);
-    const service = openNleProjectService(readNleProject(file.contents), definitions.assertProject);
+    let packages = context.packages;
+    let definitions = resolveNleComponentDefinitions(packages);
+    const service = openNleProjectService(readNleProject(file.contents), project => {
+      const current = context.packages;
+      if (current !== packages) {
+        definitions = resolveNleComponentDefinitions(current);
+        packages = current;
+      }
+      definitions.assertProject(project);
+    });
     const retained = retainedHistories.get(file.address);
     if (retained !== undefined) {
       if (retained.contents === file.contents) {
