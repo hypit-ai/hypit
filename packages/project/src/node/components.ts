@@ -130,6 +130,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #rootWatcher: FSWatcher | undefined;
   #debounceTimer: ReturnType<typeof setTimeout> | undefined;
   #refreshing: Promise<void> | undefined;
+  #refreshRequested = false;
   #closed = false;
 
   constructor(options: {
@@ -185,39 +186,42 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
 
   async refresh(): Promise<void> {
     if (this.#closed) return;
-    if (this.#refreshing !== undefined) {
-      await this.#refreshing;
-      return;
-    }
-    const run = (async () => {
-      const nextGeneration = this.#generation + 1;
-      const scanned = await scanAndLoadComponents({
-        root: this.#root,
-        manifest: this.#manifest,
-        bridge: this.#bridge,
-        generation: nextGeneration,
-      });
-      if (this.#closed) return;
-      this.#generation = nextGeneration;
-      this.#environment = scanned.environment;
-      this.#diagnostics = scanned.diagnostics;
-      this.#localRecords = scanned.localRecords;
-      this.#packageDirectories = scanned.packageDirectories;
-      if (this.#componentsWatcher === undefined && existsSync(join(this.#root, "components"))) {
-        this.#watchComponentsDirectory();
-      }
-      const change: ProjectComponentChange = {
-        generation: this.#generation,
-        environment: this.#environment,
-        diagnostics: this.diagnostics(),
-      };
-      for (const listener of this.#listeners) {
-        try { listener(change); } catch { /* Observers cannot veto component updates. */ }
+    this.#refreshRequested = true;
+    if (this.#refreshing !== undefined) return this.#refreshing;
+    this.#refreshing = (async () => {
+      try {
+        while (this.#refreshRequested && !this.#closed) {
+          this.#refreshRequested = false;
+          const nextGeneration = this.#generation + 1;
+          const scanned = await scanAndLoadComponents({
+            root: this.#root,
+            manifest: this.#manifest,
+            bridge: this.#bridge,
+            generation: nextGeneration,
+          });
+          if (this.#closed) return;
+          this.#generation = nextGeneration;
+          this.#environment = scanned.environment;
+          this.#diagnostics = scanned.diagnostics;
+          this.#localRecords = scanned.localRecords;
+          this.#packageDirectories = scanned.packageDirectories;
+          if (this.#componentsWatcher === undefined && existsSync(join(this.#root, "components"))) {
+            this.#watchComponentsDirectory();
+          }
+          const change: ProjectComponentChange = {
+            generation: this.#generation,
+            environment: this.#environment,
+            diagnostics: this.diagnostics(),
+          };
+          for (const listener of this.#listeners) {
+            try { listener(change); } catch { /* Observers cannot veto component updates. */ }
+          }
+        }
+      } finally {
+        this.#refreshing = undefined;
       }
     })();
-    this.#refreshing = run;
-    try { await run; }
-    finally { if (this.#refreshing === run) this.#refreshing = undefined; }
+    return this.#refreshing;
   }
 
   #startWatchers(): void {
