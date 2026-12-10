@@ -594,6 +594,10 @@ export const hypitPackage = {
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "pure-canvas" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "sequential-canvas" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "attr-toggle-badge" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-dashboard-card" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-sparse-noop-card" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-vector-badge" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-canvas-field" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
         ],
       },
     },
@@ -733,6 +737,98 @@ export const hypitPackage = {
                       root.dataset.step = 'low';
                     }
                   };\`,
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-dashboard-card",
+            prepare(params) {
+              const ch = Number(params?.channelIndex ?? 0);
+              return {
+                region: { x: 0, y: 0, width: 290, height: 150 },
+                visual: {
+                  html: '<div class="mg-card"><div class="mg-hdr"><span class="mg-tag">CH ' + (ch + 1) + '</span><span class="mg-val">0.00</span></div><div class="mg-track"><div class="mg-bar"></div></div><svg viewBox="0 0 260 64" width="260" height="64"><polyline class="mg-wave" fill="none" stroke="#38bdf8" stroke-width="3" points="0,32 260,32"/></svg></div>',
+                  css: ':scope .mg-card{width:100%;height:100%;padding:10px;border-radius:10px;background:linear-gradient(135deg,#0f172a,#1e293b);border:2px solid #334155;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;gap:8px;box-sizing:border-box}:scope .mg-hdr{display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:700}:scope .mg-tag{background:#0284c7;padding:2px 8px;border-radius:6px}:scope .mg-track{width:100%;height:10px;background:#334155;border-radius:5px;overflow:hidden}:scope .mg-bar{height:100%;background:linear-gradient(90deg,#38bdf8,#818cf8);border-radius:5px}',
+                  data: { ch },
+                  setup: \`const valEl = root.querySelector('.mg-val');
+                    const barEl = root.querySelector('.mg-bar');
+                    const waveEl = root.querySelector('.mg-wave');
+                    return (time) => {
+                      const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                      valEl.textContent = (t * 100 + data.ch * 17.5).toFixed(1);
+                      barEl.style.width = ((Math.sin(t * 4 + data.ch) * 0.4 + 0.5) * 100).toFixed(1) + '%';
+                      let pts = '';
+                      for (let i = 0; i <= 13; i++) {
+                        const px = i * 20;
+                        const py = 32 + Math.sin(i * 0.6 + t * 6 + data.ch) * 22;
+                        pts += px + ',' + py.toFixed(1) + ' ';
+                      }
+                      waveEl.setAttribute('points', pts.trim());
+                    };\`,
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-sparse-noop-card",
+            prepare() {
+              return {
+                region: { x: 0, y: 0, width: 320, height: 120 },
+                visual: {
+                  html: '<div class="sp-wrap"><div class="sp-pill">PHASE 0</div><div class="sp-title">STEP 1</div></div>',
+                  css: ':scope .sp-wrap{width:100%;height:100%;padding:14px;border-radius:12px;background:#1e293b;border:3px solid #38bdf8;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;justify-content:center;gap:6px;box-sizing:border-box}:scope.p1 .sp-wrap{background:#14532d;border-color:#4ade80}:scope.p2 .sp-wrap{background:#7c2d12;border-color:#fb923c}:scope.p3 .sp-wrap{background:#3b0764;border-color:#c084fc}:scope .sp-pill{font-size:14px;font-weight:700}:scope .sp-title{font-size:24px;font-weight:800}',
+                  setup: \`const pillEl = root.querySelector('.sp-pill');
+                    const titleEl = root.querySelector('.sp-title');
+                    return (time) => {
+                      const s = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                      const phase = Math.min(3, Math.floor(s * 2 + 1e-6));
+                      root.className = 'p' + phase;
+                      pillEl.textContent = 'PHASE ' + phase;
+                      titleEl.textContent = 'STEP ' + (phase + 1);
+                    };\`,
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-vector-badge",
+            prepare() {
+              return {
+                region: { x: 0, y: 0, width: 160, height: 60 },
+                visual: {
+                  html: '<div class="vb"><div class="vb-bars"><span></span><span></span></div><div class="vb-txt">3.5X</div><svg viewBox="0 0 40 40" width="34" height="34"><circle cx="20" cy="20" r="15" fill="none" stroke="#38bdf8" stroke-width="2"/><circle cx="20" cy="20" r="6" fill="#ffffff"/></svg></div>',
+                  css: ':scope .vb{width:100%;height:100%;padding:8px 10px;border-radius:8px;background:#0f172a;border:2px solid #ffffff;color:#ffffff;font-family:sans-serif;display:flex;align-items:center;justify-content:space-between;box-sizing:border-box}:scope .vb-bars{display:flex;gap:3px;height:28px}:scope .vb-bars span{width:3px;height:100%;background:#ffffff;display:block}:scope .vb-txt{font-size:14px;font-weight:800}',
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-canvas-field",
+            prepare() {
+              return {
+                region: { x: 0, y: 0, width: 640, height: 360 },
+                visual: {
+                  kind: "canvas",
+                  temporal: { mode: "pure" },
+                  setup: \`const ctx = canvas.getContext('2d');
+                    return (time) => {
+                      const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                      const w = canvas.width, h = canvas.height;
+                      ctx.fillStyle = '#070b14';
+                      ctx.fillRect(0, 0, w, h);
+                      ctx.lineWidth = 3;
+                      for (let b = 0; b < 3; b++) {
+                        ctx.beginPath();
+                        ctx.strokeStyle = ['#38bdf8', '#a78bfa', '#34d399'][b];
+                        for (let i = 0; i <= 32; i++) {
+                          const x = (i / 32) * w;
+                          const y = h * (0.3 + b * 0.2) + Math.sin(i * 0.4 + t * 5 + b) * 32;
+                          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                        }
+                        ctx.stroke();
+                      }
+                    };\`,
                 },
               };
             },
@@ -1308,6 +1404,109 @@ export const hypitPackage = {
           };
           checkPair("Export", exportFrames);
           if (previewFrames) checkPair("Preview", previewFrames);
+        },
+      },
+      {
+        id: "16-mg-multi-leaf-dashboard",
+        width: 640, height: 360, fps: 30,
+        sampleFrames: [0, 14, 28],
+        minPsnrExportOracle: 28.0,
+        minPsnrPreviewOracle: 45.0,
+        minPsnrBaseline: 43,
+        tracks: [
+          { x: 20, y: 20 },
+          { x: 330, y: 20 },
+          { x: 20, y: 190 },
+          { x: 330, y: 190 },
+        ].map((pos, idx) => ({
+          id: `mg16-${idx}`, kind: "picture", role: "component", enabled: true,
+          items: [{
+            id: `mg16-card-${idx}`, kind: "present", source: "component",
+            component: { package: customPkgName, symbol: "mg-dashboard-card" },
+            start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+            parameters: { channelIndex: idx },
+            picture: { layout: { x: pos.x, y: pos.y, width: 290, height: 150, fit: "contain" } },
+          }],
+        })),
+        customCheck: ({ exportFrames }) => {
+          const diff = compareRgba(exportFrames.get(0), exportFrames.get(28));
+          assert(diff.mae > 0.4, `16-mg-multi-leaf-dashboard did not animate across frames (MAE=${diff.mae})`);
+        },
+      },
+      {
+        id: "17-mg-sparse-noop-mutations",
+        width: 640, height: 360, fps: 30,
+        sampleFrames: [5, 22, 50],
+        minPsnrExportOracle: 30.0,
+        minPsnrPreviewOracle: 45.0,
+        minPsnrBaseline: 43,
+        tracks: [{
+          id: "mg17", kind: "picture", role: "component", enabled: true,
+          items: [{
+            id: "mg17-card", kind: "present", source: "component",
+            component: { package: customPkgName, symbol: "mg-sparse-noop-card" },
+            start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+            parameters: {},
+            picture: { layout: { x: 160, y: 120, width: 320, height: 120, fit: "contain" } },
+          }],
+        }],
+        customCheck: ({ exportFrames }) => {
+          assert(compareRgba(exportFrames.get(5), exportFrames.get(22)).mae > 2.0, "17-mg-sparse-noop-mutations phase 0->1 did not change");
+          assert(compareRgba(exportFrames.get(22), exportFrames.get(50)).mae > 2.0, "17-mg-sparse-noop-mutations phase 1->3 did not change");
+        },
+      },
+      {
+        id: "18-mg-zoom-supersample",
+        width: 640, height: 360, fps: 30,
+        sampleFrames: [0, 15, 29],
+        minPsnrExportOracle: 28.0,
+        minPsnrPreviewOracle: 45.0,
+        minPsnrBaseline: 43,
+        tracks: [{
+          id: "mg18", kind: "picture", role: "component", enabled: true,
+          items: [{
+            id: "mg18-badge", kind: "present", source: "component",
+            component: { package: customPkgName, symbol: "mg-vector-badge" },
+            start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+            parameters: {},
+            picture: {
+              layout: { x: 40, y: 75, width: 560, height: 210, fit: "contain" },
+            },
+          }],
+        }],
+      },
+      {
+        id: "19-mg-canvas-plus-hud",
+        width: 640, height: 360, fps: 30,
+        sampleFrames: [0, 15, 28],
+        minPsnrExportOracle: 28.0,
+        minPsnrPreviewOracle: 45.0,
+        minPsnrBaseline: 43,
+        tracks: [
+          {
+            id: "mg19-bg", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg19-field", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "mg-canvas-field" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: {},
+              picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } },
+            }],
+          },
+          {
+            id: "mg19-hud", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg19-card", kind: "present", source: "component",
+              component: { package: customPkgName, symbol: "mg-dashboard-card" },
+              start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+              parameters: { channelIndex: 2 },
+              picture: { layout: { x: 330, y: 190, width: 290, height: 150, fit: "contain" }, opacity: 0.92 },
+            }],
+          },
+        ],
+        customCheck: ({ exportFrames }) => {
+          const diff = compareRgba(exportFrames.get(0), exportFrames.get(28));
+          assert(diff.mae > 0.5, `19-mg-canvas-plus-hud did not animate across frames (MAE=${diff.mae})`);
         },
       },
     ];

@@ -126,6 +126,126 @@ try {
   await mkdir(join(projRoot, "luts"), { recursive: true });
   await writeFile(join(projRoot, "luts/bench33.cube"), buildSyntheticCubeLut(33), "utf8");
 
+  const mgPkgName = "hypit-bench-mg";
+  const mgPkgDir = join(projRoot, "node_modules", mgPkgName);
+  await mkdir(mgPkgDir, { recursive: true });
+  await writeFile(join(mgPkgDir, "package.json"), JSON.stringify({
+    name: mgPkgName,
+    version: "0.1.0",
+    type: "module",
+    exports: { "./hypit": "./index.mjs" },
+  }, null, 2), "utf8");
+  await writeFile(join(mgPkgDir, "index.mjs"), `
+export const hypitPackage = {
+  package: ${JSON.stringify(mgPkgName)},
+  catalog: [],
+  contributions: [
+    {
+      kind: "hypit.nle-component-definition",
+      value: {
+        kind: "hypit.nle-component-definition",
+        package: ${JSON.stringify(mgPkgName)},
+        components: [
+          { component: { package: ${JSON.stringify(mgPkgName)}, symbol: "mg-dashboard-card" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(mgPkgName)}, symbol: "mg-canvas-field" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(mgPkgName)}, symbol: "mg-static-slide" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+        ],
+      },
+    },
+    {
+      kind: "hypit.nle-render",
+      value: {
+        components: [
+          {
+            symbol: "mg-dashboard-card",
+            prepare(params) {
+              const ch = Number(params?.channelIndex ?? 0);
+              return {
+                region: { x: 0, y: 0, width: 840, height: 440 },
+                visual: {
+                  html: '<div class="mg-card"><div class="mg-hdr"><span class="mg-tag">CHANNEL ' + (ch + 1) + '</span><span class="mg-val">0.00 Hz</span></div><div class="mg-track"><div class="mg-bar"></div></div><svg viewBox="0 0 780 220" width="780" height="220"><polyline class="mg-wave" fill="none" stroke="#38bdf8" stroke-width="4" points="0,110 780,110"/></svg></div>',
+                  css: ':scope .mg-card{width:100%;height:100%;padding:28px;border-radius:20px;background:linear-gradient(135deg,#0f172a,#1e293b);border:2px solid #334155;color:#f8fafc;font-family:sans-serif;display:flex;flex-direction:column;gap:20px;box-sizing:border-box}:scope .mg-hdr{display:flex;justify-content:space-between;align-items:center;font-size:32px;font-weight:700}:scope .mg-tag{background:#0284c7;padding:6px 16px;border-radius:10px}:scope .mg-track{width:100%;height:24px;background:#334155;border-radius:12px;overflow:hidden}:scope .mg-bar{height:100%;background:linear-gradient(90deg,#38bdf8,#818cf8);border-radius:12px}',
+                  data: { ch },
+                  setup: \`const valEl = root.querySelector('.mg-val');
+                    const barEl = root.querySelector('.mg-bar');
+                    const waveEl = root.querySelector('.mg-wave');
+                    return (time) => {
+                      const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                      valEl.textContent = (t * 100 + data.ch * 17.3).toFixed(2) + ' Hz';
+                      barEl.style.width = ((Math.sin(t * 2 + data.ch) * 0.4 + 0.5) * 100).toFixed(1) + '%';
+                      let pts = '';
+                      for (let i = 0; i <= 32; i++) {
+                        const px = i * 24.375;
+                        const py = 110 + Math.sin(i * 0.45 + t * 5 + data.ch) * 75;
+                        pts += px.toFixed(1) + ',' + py.toFixed(1) + ' ';
+                      }
+                      waveEl.setAttribute('points', pts.trim());
+                    };\`,
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-canvas-field",
+            prepare() {
+              return {
+                region: { x: 0, y: 0, width: 1920, height: 1080 },
+                visual: {
+                  kind: "canvas",
+                  temporal: { mode: "pure" },
+                  setup: \`const ctx = canvas.getContext('2d');
+                    return (time) => {
+                      const t = Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
+                      const w = canvas.width, h = canvas.height;
+                      ctx.fillStyle = '#070b14';
+                      ctx.fillRect(0, 0, w, h);
+                      ctx.lineWidth = 4;
+                      for (let band = 0; band < 5; band++) {
+                        ctx.beginPath();
+                        ctx.strokeStyle = ['#38bdf8', '#a78bfa', '#34d399', '#f472b6', '#fbbf24'][band];
+                        for (let i = 0; i <= 64; i++) {
+                          const x = (i / 64) * w;
+                          const y = h * (0.2 + band * 0.15) + Math.sin(i * 0.3 + t * 5 + band) * 70;
+                          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+                        }
+                        ctx.stroke();
+                      }
+                      ctx.fillStyle = '#f8fafc';
+                      for (let p = 0; p < 40; p++) {
+                        const px = ((p * 137 + t * 240) % w + w) % w;
+                        const py = h * 0.5 + Math.cos(p * 0.7 + t * 3) * 380;
+                        ctx.fillRect(px, py, 8, 8);
+                      }
+                    };\`,
+                },
+              };
+            },
+          },
+          {
+            symbol: "mg-static-slide",
+            prepare() {
+              return {
+                region: { x: 0, y: 0, width: 1200, height: 220 },
+                visual: {
+                  html: '<div class="st-slide">STATIC SUMMARY SLIDE</div>',
+                  css: ':scope .st-slide{width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#1e293b;border:3px solid #64748b;border-radius:24px;color:#f8fafc;font-family:sans-serif;font-size:64px;font-weight:800;box-sizing:border-box}',
+                },
+              };
+            },
+          },
+        ],
+      },
+    },
+  ],
+};
+`, "utf8");
+  await writeFile(join(projRoot, "package.json"), JSON.stringify({
+    name: "bench-render-project",
+    private: true,
+    type: "module",
+    dependencies: { [mgPkgName]: "0.1.0" },
+  }, null, 2), "utf8");
+
   const lease = await app.openProject({ id: reg.id });
   const host = lease.host;
   for (const pkg of ["@hypit/text-fine", "@hypit/picture-elements", "@hypit/color-fine", "@hypit/motion-fine", "@hypit/audio-fine"]) {
@@ -214,7 +334,7 @@ try {
     }
 
     // Warm up worker once so cold Chromium launch does not skew scenario 1
-    console.log("[2/3] Warming Chromium worker and running 6 benchmark scenarios...");
+    console.log("[2/3] Warming Chromium worker and running 9 benchmark scenarios...");
     await runExport({
       id: "warmup",
       width: 640, height: 360, fps: 30,
@@ -349,6 +469,92 @@ try {
               id: "g6", kind: "adjust", start: sec(0), duration: sec(5), enabled: true,
               operator: { package: "@hypit/color-fine", symbol: "grade" },
               parameters: { exposure: 0.15, contrast: 0.1, vignette: 0.4, grain: 0.1 },
+            }],
+          },
+        ],
+      },
+      {
+        id: "07-1080p-mg-4leaf-svg-html",
+        width: 1920, height: 1080, fps: 30, withAudio: false,
+        tracks: [
+          { x: 80, y: 70 },
+          { x: 1000, y: 70 },
+          { x: 80, y: 570 },
+          { x: 1000, y: 570 },
+        ].map((pos, idx) => ({
+          id: `mg7-${idx}`, kind: "picture", role: "component", enabled: true,
+          items: [{
+            id: `mg7-card-${idx}`, kind: "present", source: "component",
+            component: { package: mgPkgName, symbol: "mg-dashboard-card" },
+            start: sec(0), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+            parameters: { channelIndex: idx },
+            picture: { layout: { x: pos.x, y: pos.y, width: 840, height: 440, fit: "contain" } },
+          }],
+        })),
+      },
+      {
+        id: "08-1080p-mg-canvas-plus-hud",
+        width: 1920, height: 1080, fps: 30, withAudio: false,
+        tracks: [
+          {
+            id: "mg8-bg", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg8-field", kind: "present", source: "component",
+              component: { package: mgPkgName, symbol: "mg-canvas-field" },
+              start: sec(0), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+              parameters: {},
+              picture: { layout: { x: 0, y: 0, width: 1920, height: 1080, fit: "fill" } },
+            }],
+          },
+          {
+            id: "mg8-hud0", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg8-c0", kind: "present", source: "component",
+              component: { package: mgPkgName, symbol: "mg-dashboard-card" },
+              start: sec(0), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+              parameters: { channelIndex: 0 },
+              picture: { layout: { x: 60, y: 60, width: 640, height: 340, fit: "contain" }, opacity: 0.92 },
+            }],
+          },
+          {
+            id: "mg8-hud1", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg8-c1", kind: "present", source: "component",
+              component: { package: mgPkgName, symbol: "mg-dashboard-card" },
+              start: sec(0), duration: sec(4), enabled: true, sourceTime: linearMap(4, 1),
+              parameters: { channelIndex: 1 },
+              picture: { layout: { x: 1220, y: 680, width: 640, height: 340, fit: "contain" }, opacity: 0.92 },
+            }],
+          },
+        ],
+      },
+      {
+        id: "09-1080p-mg-uneven-workstealing-12s",
+        width: 1920, height: 1080, fps: 30, withAudio: false,
+        tracks: [
+          ...[
+            { x: 80, y: 70 },
+            { x: 1000, y: 70 },
+            { x: 80, y: 570 },
+            { x: 1000, y: 570 },
+          ].map((pos, idx) => ({
+            id: `mg9-${idx}`, kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: `mg9-card-${idx}`, kind: "present", source: "component",
+              component: { package: mgPkgName, symbol: "mg-dashboard-card" },
+              start: sec(0), duration: sec(6), enabled: true, sourceTime: linearMap(6, 1),
+              parameters: { channelIndex: idx },
+              picture: { layout: { x: pos.x, y: pos.y, width: 840, height: 440, fit: "contain" } },
+            }],
+          })),
+          {
+            id: "mg9-tail", kind: "picture", role: "component", enabled: true,
+            items: [{
+              id: "mg9-slide", kind: "present", source: "component",
+              component: { package: mgPkgName, symbol: "mg-static-slide" },
+              start: sec(6), duration: sec(6), enabled: true, sourceTime: linearMap(6, 1),
+              parameters: {},
+              picture: { layout: { x: 360, y: 430, width: 1200, height: 220, fit: "contain" } },
             }],
           },
         ],
