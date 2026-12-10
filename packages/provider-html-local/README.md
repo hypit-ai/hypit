@@ -29,6 +29,8 @@ The Endpoint facet is `rasterize`. Runtime configuration owns deployment policy:
 - `browserCapacity`: Chrome slots reserved across admitted requests;
 - `chromePath`, or exact `browserVersion` plus `browserCacheDirectory`;
 - `ffmpegPath` and `ffprobePath`;
+- `captureFormat`: `png` (default, lossless) or `jpeg` (quality 95) for the frames piped into the
+  H.264 encode. JPEG encodes about 2.5x faster in Chrome; frame requests always return PNG;
 - optional process/stage deadlines and byte budgets.
 
 The package recommendation is stored as `hypit.htmlBrowser.version`. Managed

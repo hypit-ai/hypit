@@ -13,7 +13,7 @@ import {
 
 import { createLocalHtmlProvider } from "./provider.js";
 import { configuredBrowserPath, browserExecutablePath, selectedBrowserVersion } from "./browser.js";
-import type { HtmlBrowserGpu, HtmlQuality, HtmlWorkers } from "./provider.js";
+import type { HtmlBrowserGpu, HtmlCaptureFormat, HtmlQuality, HtmlWorkers } from "./provider.js";
 import { localHtmlBrowserProgram } from "./program.js";
 
 const localHTMLRuntimeAdapter = createRuntimeEndpointAdapterFacet({
@@ -22,7 +22,7 @@ const localHTMLRuntimeAdapter = createRuntimeEndpointAdapterFacet({
     if (context.pool === undefined) throw new Error("local HTML renderer Provider Pool is required");
     const config = runtimeConfigObject(context.config, "local HTML renderer");
     runtimeConfigExact(config, [
-      "nodePath", "chromePath", "browserVersion", "browserCacheDirectory", "browserDownloadBaseUrl", "ffprobePath", "ffmpegPath", "workers", "maxWorkers", "quality", "browserGpu",
+      "nodePath", "chromePath", "browserVersion", "browserCacheDirectory", "browserDownloadBaseUrl", "ffprobePath", "ffmpegPath", "workers", "maxWorkers", "quality", "browserGpu", "captureFormat",
       "defaultConcurrency", "browserCapacity", "initializationTimeoutMs", "frameTimeoutMs", "processTimeoutMs", "maxProcessOutputBytes", "artifactStagingConcurrency", "maxPendingFrameBytes", "maxDecodedSourceBytes", "maxRenderedBytes",
     ], "local HTML renderer");
     runtimeConfigString(config.nodePath, "HTML renderer nodePath");
@@ -38,6 +38,10 @@ const localHTMLRuntimeAdapter = createRuntimeEndpointAdapterFacet({
     const browserGpu = runtimeConfigString(config.browserGpu, "HTML renderer browserGpu");
     if (browserGpu !== undefined && browserGpu !== "auto" && browserGpu !== "software" && browserGpu !== "hardware") {
       throw new Error("HTML renderer browserGpu is invalid");
+    }
+    const captureFormat = runtimeConfigString(config.captureFormat, "HTML renderer captureFormat");
+    if (captureFormat !== undefined && captureFormat !== "png" && captureFormat !== "jpeg") {
+      throw new Error("HTML renderer captureFormat is invalid");
     }
     const configuredNode = runtimeConfigString(config.nodePath, "HTML renderer nodePath");
     const configuredChrome = runtimeConfigString(config.chromePath, "HTML renderer chromePath");
@@ -81,6 +85,7 @@ const localHTMLRuntimeAdapter = createRuntimeEndpointAdapterFacet({
         ...(maxWorkers === undefined ? {} : { maxWorkers }),
         ...(quality === undefined ? {} : { quality: quality as HtmlQuality }),
         ...(browserGpu === undefined ? {} : { browserGpu: browserGpu as HtmlBrowserGpu }),
+        ...(captureFormat === undefined ? {} : { captureFormat: captureFormat as HtmlCaptureFormat }),
         ...(defaultConcurrency === undefined ? {} : { defaultConcurrency }),
         ...(browserCapacity === undefined ? {} : { browserCapacity }),
         ...(initializationTimeoutMs === undefined ? {} : { initializationTimeoutMs }),

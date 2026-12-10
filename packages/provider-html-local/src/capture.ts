@@ -139,10 +139,12 @@ export async function captureStagedVisual(input: CaptureInput, controller: Abort
     server = await serveHtmlProgram(work);
     const serverUrl = server.url;
     const outputFrames = join(work, "frames");
+    // Frame requests return image/png Artifacts; only frames piped into the H.264 encode may be JPEG.
+    const frameFormat = input.frames === undefined ? config.captureFormat : "png";
     const output = join(work, "visual.mp4");
     const crf = { draft: 28, standard: 23, high: 18 }[config.quality];
     const encoder = input.frames === undefined ? openProcessInput({ executable: ffmpegPath,
-      argv: ["-v", "error", "-y", "-f", "image2pipe", "-framerate", `${fps.num}/${fps.den}`, "-vcodec", "png", "-i", "pipe:0",
+      argv: ["-v", "error", "-y", "-f", "image2pipe", "-framerate", `${fps.num}/${fps.den}`, "-vcodec", frameFormat === "jpeg" ? "mjpeg" : "png", "-i", "pipe:0",
         "-frames:v", String(frameCount), "-an", "-c:v", "libx264", "-crf", String(crf),
         "-preset", config.quality === "draft" ? "veryfast" : "medium",
         // Chromium composites in sRGB: convert with the BT.709 matrix and tag the stream so players decode it the same way.
@@ -207,7 +209,7 @@ export async function captureStagedVisual(input: CaptureInput, controller: Abort
             await program.prepare();
           });
         });
-        const captureFrame = await createOpaqueFrameCapture(page, document.canvas);
+        const captureFrame = await createOpaqueFrameCapture(page, document.canvas, frameFormat);
         setupMs = performance.now() - launched;
         startupMs = Math.max(startupMs, setupMs);
         ready = true;
@@ -274,7 +276,7 @@ export async function captureStagedVisual(input: CaptureInput, controller: Abort
           }
         }
         console.log(`Capture worker ${worker}: ${completed} frames; startup ${Math.round(setupMs)} ms; `
-          + `seek ${Math.round(timing.seekMs)} ms; prepare ${Math.round(timing.prepareMs)} ms; PNG ${Math.round(timing.screenshotMs)} ms`);
+          + `seek ${Math.round(timing.seekMs)} ms; prepare ${Math.round(timing.prepareMs)} ms; ${frameFormat.toUpperCase()} ${Math.round(timing.screenshotMs)} ms`);
         onProgress({ phase: "worker-complete", worker, completed, browserPid, elapsedMs: elapsedMs() });
       } catch (error) {
         controller.abort(error);
@@ -290,7 +292,7 @@ export async function captureStagedVisual(input: CaptureInput, controller: Abort
       }
     };
     const initialWorkers = concurrency.target;
-    console.log(`Capture: opaque fast PNG; ${config.workers === "auto" ? "auto" : "fixed"} workers ${initialWorkers}, limit ${limit}`);
+    console.log(`Capture: opaque fast ${frameFormat.toUpperCase()}; ${config.workers === "auto" ? "auto" : "fixed"} workers ${initialWorkers}, limit ${limit}`);
     for (let i = 0; i < initialWorkers; i++) launch();
     // New workers can join while earlier jobs run; collect every launched job.
     let awaited = 0;

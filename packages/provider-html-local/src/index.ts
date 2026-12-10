@@ -2,6 +2,7 @@ export { createLocalHtmlProvider, localHtmlProviderModuleRef } from "./provider.
 export type {
   CreateLocalHtmlProviderOptions,
   HtmlBrowserGpu,
+  HtmlCaptureFormat,
   HtmlQuality,
   HtmlWorkers,
 } from "./provider.js";

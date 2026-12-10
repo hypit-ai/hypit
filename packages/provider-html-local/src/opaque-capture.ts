@@ -14,7 +14,14 @@ export type SourceFrameUpdate = { readonly id: string; readonly url: string };
  * the page ABI, exact source-frame overlays and CDP session directly; there is
  * no intermediate rendering engine or patched installed dependency.
  */
-export async function createOpaqueFrameCapture(page: Page, canvas: { readonly width: number; readonly height: number }) {
+/** JPEG quality for opaque frames: far below the H.264 encode's own loss, far faster than PNG. */
+const jpegQuality = 95;
+
+export async function createOpaqueFrameCapture(
+  page: Page,
+  canvas: { readonly width: number; readonly height: number },
+  format: import("./options.js").HtmlCaptureFormat = "png",
+) {
   const cdp = await page.createCDPSession();
   // MP4 has no alpha channel. The authored Canvas paints over this final matte.
   await cdp.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 1 } });
@@ -277,7 +284,7 @@ export async function createOpaqueFrameCapture(page: Page, canvas: { readonly wi
     });
     const prepared = performance.now();
     const result = await cdp.send("Page.captureScreenshot", {
-      format: "png", optimizeForSpeed: true, fromSurface: true,
+      format, ...(format === "jpeg" ? { quality: jpegQuality } : {}), optimizeForSpeed: true, fromSurface: true,
       captureBeyondViewport: false,
       clip: { x: 0, y: 0, width: canvas.width, height: canvas.height, scale: 1 },
     });

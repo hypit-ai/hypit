@@ -44,13 +44,15 @@ export function resolveExecutionOptions(options: HtmlExecutionOptions) {
   assert(["draft", "standard", "high"].includes(quality), "HTML renderer quality is invalid");
   const browserGpu = options.browserGpu ?? "hardware";
   assert(["auto", "software", "hardware"].includes(browserGpu), "HTML renderer browserGpu is invalid");
+  const captureFormat = options.captureFormat ?? "png";
+  assert(["png", "jpeg"].includes(captureFormat), "HTML renderer captureFormat is invalid");
   return {
     chromePath: configuredBrowserPath(options),
     browserVersion: selectedBrowserVersion(options),
     browserCacheDirectory: browserCacheDirectory(options),
     workers,
     maxWorkers: workers === "auto" ? positiveInteger(options.maxWorkers ?? autoWorkerLimit(), "maxWorkers") : workers,
-    quality, browserGpu,
+    quality, browserGpu, captureFormat,
     ffmpegPath: options.ffmpegPath ?? "ffmpeg",
     ffprobePath: options.ffprobePath ?? "ffprobe",
     initializationTimeoutMs: options.initializationTimeoutMs === undefined
@@ -117,7 +119,7 @@ async function capture(request: HtmlRasterRequest | HtmlFrameRequest, options: H
     signal.throwIfAborted();
     await requireBrowserExecutable(config.chromePath, config.browserVersion);
     await options.onDiagnostic?.({ level: "info", message:
-      `Capture ${frameCount} frames; workers ${config.workers} (limit ${renderWorkerLimit(config, frameCount, document.frameRate.numerator / document.frameRate.denominator)}); opaque fast PNG; GPU ${config.browserGpu}; browser ${config.chromePath}`
+      `Capture ${frameCount} frames; workers ${config.workers} (limit ${renderWorkerLimit(config, frameCount, document.frameRate.numerator / document.frameRate.denominator)}); opaque fast ${config.captureFormat.toUpperCase()}; GPU ${config.browserGpu}; browser ${config.chromePath}`
       + `; artifact staging concurrency ${config.artifactStagingConcurrency}`
       + `; decoded source budget ${config.maxDecodedSourceBytes} bytes`
       + (frames === undefined ? `; quality ${config.quality}; ordered FFmpeg pipe; pending PNG budget ${config.maxPendingFrameBytes} bytes; encoder ${config.ffmpegPath}` : "; PNG output") });
