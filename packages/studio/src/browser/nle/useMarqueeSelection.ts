@@ -18,7 +18,7 @@ function scrollStep(position: number, start: number, end: number, maximum: numbe
 
 export function useMarqueeSelection({
   selection, onSelect, targetAttribute, exclude, disabled, insetLeft = 0, insetTop = 0,
-  filterSelection, onBlankClick,
+  filterSelection, onBlankClick, resolveTargetsInRect,
 }: {
   readonly selection: readonly string[];
   readonly onSelect: (ids: readonly string[]) => void;
@@ -29,6 +29,7 @@ export function useMarqueeSelection({
   readonly insetTop?: number;
   readonly filterSelection?: (ids: readonly string[]) => readonly string[];
   readonly onBlankClick?: (origin: Point) => void;
+  readonly resolveTargetsInRect?: (rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }) => readonly string[];
 }) {
   const [box, setBox] = useState<Box>();
   const cleanupGesture = useRef<(() => void) | undefined>(undefined);
@@ -89,11 +90,13 @@ export function useMarqueeSelection({
         borderLeftColor: Math.min(origin.x, pointerX) < viewLeft ? "transparent" : undefined,
       } : undefined);
 
-      const hits = Array.from(element.querySelectorAll(candidates)).filter(candidate => {
-        const bounds = candidate.getBoundingClientRect();
-        return bounds.left - originX < right && bounds.right - originX > left
-          && bounds.top - originY < bottom && bounds.bottom - originY > top;
-      }).map(candidate => candidate.getAttribute(targetAttribute)!);
+      const hits = resolveTargetsInRect !== undefined
+        ? [...resolveTargetsInRect({ left, top, right, bottom })]
+        : Array.from(element.querySelectorAll(candidates)).filter(candidate => {
+            const bounds = candidate.getBoundingClientRect();
+            return bounds.left - originX < right && bounds.right - originX > left
+              && bounds.top - originY < bottom && bounds.bottom - originY > top;
+          }).map(candidate => candidate.getAttribute(targetAttribute)!);
       if (hitIds !== undefined && hits.length === hitIds.length && hits.every((id, index) => id === hitIds?.[index])) return;
       hitIds = hits;
       const selected = additive ? [...new Set([...selection, ...hits])] : hits;

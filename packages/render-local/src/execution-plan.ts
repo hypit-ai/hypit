@@ -515,40 +515,83 @@ export function splitParallelWebCodecsChunks(
   return chunks;
 }
 
+export type WorkStealingLaneRange = {
+  readonly head: number;
+  readonly tail: number;
+};
+
+export type WorkStealingLanePlan = {
+  readonly chunks: readonly HtmlFrameSpan[];
+  readonly lanes: readonly WorkStealingLaneRange[];
+};
+
 /**
- * Split a parallelizable GPU span into GOP-aligned dynamic work-stealing chunks for concurrent WebCodecs export.
- * Keeping chunk granularity at >= 1 closed GOP (2s) with a bounded chunk count balances uneven heavy/light
- * timeline sections across persistent workers without excessive encoder restarts.
+ * Partition a parallelizable GPU span into contiguous per-worker lanes whose chunks follow
+ * Factoring Self-Scheduling (FSS, Hummel, Schonberg & Flynn, CACM 1992, factor x = 2) in closed
+ * 2-second GOP units:
+ *   - Equal-duration contiguous lanes preserve monotonic forward VideoDecoder locality (zero
+ *     seek resets on balanced timelines).
+ *   - Within each lane of R remaining GOPs, chunks decay geometrically as K = max(1, ceil(R / 2)),
+ *     bounding total chunks to O(P log(N_gop / P)) while guaranteeing 1-GOP tail chunks for
+ *     fine-grained work stealing on uneven timelines.
+ */
+export function planWorkStealingGopLanes(
+  span: HtmlFrameSpan,
+  fps: number,
+  workerCount: number,
+): WorkStealingLanePlan {
+  const total = span.endFrameExclusive - span.startFrame;
+  const count = Math.max(1, Math.min(workerCount, total));
+  if (count <= 1) {
+    return { chunks: [span], lanes: [{ head: 0, tail: 1 }] };
+  }
+  const gop = Math.max(1, Math.round(fps * 2));
+  if (total < gop * 2) {
+    const chunks = splitParallelWebCodecsChunks(span, fps, count);
+    return {
+      chunks,
+      lanes: chunks.map((_, index) => ({ head: index, tail: index + 1 })),
+    };
+  }
+  const fullGops = Math.floor(total / gop);
+  const trailingFrames = total - fullGops * gop;
+  const totalGops = trailingFrames > Math.floor(gop / 2) ? fullGops + 1 : fullGops;
+  const activeLanes = Math.max(1, Math.min(count, totalGops));
+  const chunks: HtmlFrameSpan[] = [];
+  const lanes: WorkStealingLaneRange[] = [];
+
+  for (let w = 0; w < activeLanes; w += 1) {
+    const startGop = Math.floor((w * totalGops) / activeLanes);
+    const endGop = Math.floor(((w + 1) * totalGops) / activeLanes);
+    const head = chunks.length;
+    let gopCursor = startGop;
+    let remaining = endGop - startGop;
+    while (remaining > 0) {
+      const k = remaining === 1 ? 1 : Math.max(1, Math.ceil(remaining / 2));
+      const isFinalChunk = w === activeLanes - 1 && remaining === k;
+      const chunkStart = span.startFrame + gopCursor * gop;
+      const chunkEnd = isFinalChunk
+        ? span.endFrameExclusive
+        : Math.min(span.endFrameExclusive, span.startFrame + (gopCursor + k) * gop);
+      chunks.push({ startFrame: chunkStart, endFrameExclusive: chunkEnd });
+      gopCursor += k;
+      remaining -= k;
+    }
+    lanes.push({ head, tail: chunks.length });
+  }
+  return { chunks, lanes };
+}
+
+/**
+ * Split a parallelizable GPU span into GOP-aligned Factoring Self-Scheduling (FSS) chunks
+ * for concurrent WebCodecs export.
  */
 export function splitWorkStealingGopChunks(
   span: HtmlFrameSpan,
   fps: number,
   workerCount: number,
 ): readonly HtmlFrameSpan[] {
-  const total = span.endFrameExclusive - span.startFrame;
-  const count = Math.max(1, Math.min(workerCount, total));
-  if (count <= 1) return [span];
-  const gop = Math.max(1, Math.round(fps * 2));
-  if (total < gop * 2) {
-    return splitParallelWebCodecsChunks(span, fps, count);
-  }
-  const maxChunks = Math.min(16, Math.max(count * 4, 8));
-  const gopCount = Math.floor(total / gop);
-  const gopsPerChunk = Math.max(1, Math.ceil(gopCount / maxChunks));
-  const chunkFrames = gopsPerChunk * gop;
-  const chunks: HtmlFrameSpan[] = [];
-  let cursor = span.startFrame;
-  while (cursor < span.endFrameExclusive) {
-    const remaining = span.endFrameExclusive - cursor;
-    if (remaining <= chunkFrames + Math.floor(gop / 2)) {
-      chunks.push({ startFrame: cursor, endFrameExclusive: span.endFrameExclusive });
-      break;
-    }
-    const end = cursor + chunkFrames;
-    chunks.push({ startFrame: cursor, endFrameExclusive: end });
-    cursor = end;
-  }
-  return chunks;
+  return planWorkStealingGopLanes(span, fps, workerCount).chunks;
 }
 
 /**

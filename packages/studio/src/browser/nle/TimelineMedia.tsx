@@ -10,6 +10,7 @@ import { SourceWaveform } from "./SourceWaveform.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
 import { mediaSeconds, sampleTime } from "./source-preview.js";
 import { rowSize, rulerHeight } from "./timelineGeometry.js";
+import { buildTrackItemIndices, selectVirtualizedTrackItems } from "./timeline-virtualization.js";
 import type { TimelineViewport } from "./useTimelineViewport.js";
 
 type PreviewWindow = { readonly left: number; readonly right: number };
@@ -28,17 +29,27 @@ export function useTimelineMedia(
   const right = viewport.left + viewport.width + overscan;
   const top = viewport.top + rulerHeight - overscan;
   const bottom = viewport.top + viewport.height + overscan;
+  const indexedTracks = useMemo(() => buildTrackItemIndices(tracks), [tracks]);
   const { active, visible } = useMemo(() => {
     const active = new Set<string>();
     const visible = new Set<string>();
     if (viewport.height === 0) return { active, visible };
+    const emptyPinned = new Set<string>();
     let y = rulerHeight + trackPadding;
     for (const track of tracks) {
       const end = y + rowSize(track);
       if (y >= bottom) break;
       if (end > top) {
         const visibleRow = end > viewport.top + rulerHeight && y < viewport.top + viewport.height;
-        for (const item of track.items) {
+        const indexed = indexedTracks.get(track.id);
+        const candidates = indexed === undefined ? track.items : selectVirtualizedTrackItems(indexed, {
+          trackVerticallyVisible: true,
+          viewLeftPx: left,
+          viewRightPx: right,
+          pixels: frameWidth,
+          pinnedClipIds: emptyPinned,
+        });
+        for (const item of candidates) {
           const startX = item.startFrame * frameWidth;
           const endX = (item.startFrame + item.durationFrames) * frameWidth;
           if (previewSources[item.id] === undefined || startX >= right || endX <= left) continue;
@@ -49,7 +60,7 @@ export function useTimelineMedia(
       y = end;
     }
     return { active, visible };
-  }, [previewSources, tracks, frameWidth, viewport.height, viewport.left, viewport.top, viewport.width, trackPadding, left, right, top, bottom]);
+  }, [previewSources, tracks, indexedTracks, frameWidth, viewport.height, viewport.left, viewport.top, viewport.width, trackPadding, left, right, top, bottom]);
 
   const [held, setHeld] = useState<{ composition: string; items: ReadonlySet<string> }>();
   const composition = scene.composition;

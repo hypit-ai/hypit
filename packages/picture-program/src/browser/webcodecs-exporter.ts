@@ -72,6 +72,7 @@ export type WebCodecsExportDeps = {
  */
 export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
   const MAX_ENCODE_QUEUE = 6;
+  const MAX_DOUBLE_BUFFER = 2;
   const MAX_INFLIGHT_UPLOAD_BYTES = 16 * 1024 * 1024;
   const CHUNK_BATCH_BYTES = 512 * 1024;
   const CHUNK_BATCH_FRAMES = 16;
@@ -369,11 +370,70 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     deps.resetDecodeStats?.();
     deps.resetRenderStats?.();
 
+    type QueuedEncodeFrame = {
+      readonly ordinal: number;
+      readonly frame: VideoFrame;
+      readonly keyFrame: boolean;
+    };
+    const pendingEncode: QueuedEncodeFrame[] = [];
+    let producerDone = false;
+    let inFlightSubmit = false;
+    let pumpError: unknown = null;
+
+    const waitProducerSlot = async (): Promise<void> => {
+      while (failure === null && pumpError === null && !signal.aborted) {
+        const coldStartBlocked = encodedCount === 0
+          && (pendingEncode.length > 0 || inFlightSubmit || encoder.encodeQueueSize >= 1);
+        const bufferFull = pendingEncode.length >= MAX_DOUBLE_BUFFER;
+        if (!coldStartBlocked && !bufferFull) break;
+        await new Promise<void>((resolve) => waiters.add(resolve));
+      }
+      if (failure !== null) throw failure;
+      if (pumpError !== null) throw pumpError;
+      signal.throwIfAborted();
+    };
+
+    // Double-buffered async encode pump: decouples frame N+1 GPU/DOM rendering from frame N
+    // encoder submission and queue/upload backpressure while preserving strict FIFO frame order.
+    const encodePump = (async (): Promise<void> => {
+      try {
+        while (true) {
+          while (pendingEncode.length === 0 && !producerDone && failure === null && !signal.aborted) {
+            await new Promise<void>((resolve) => waiters.add(resolve));
+          }
+          if (failure !== null || signal.aborted) break;
+          if (pendingEncode.length === 0) {
+            if (producerDone) break;
+            continue;
+          }
+          const encWaitStart = performance.now();
+          await waitBackpressure();
+          const encWaitMs = performance.now() - encWaitStart;
+          if (pendingEncode.length === 0) continue;
+          inFlightSubmit = true;
+          const item = pendingEncode.shift()!;
+          const encSubmitStart = performance.now();
+          try {
+            ensureEncoderConfigured();
+            encoder.encode(item.frame, { keyFrame: item.keyFrame });
+          } finally {
+            inFlightSubmit = false;
+            item.frame.close();
+            notify();
+          }
+          totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
+          reportProgress(item.ordinal + 1, item.ordinal + 1 === totalFrames);
+        }
+      } catch (err) {
+        if (pumpError === null) pumpError = err;
+        if (failure === null) failure = err;
+        notify();
+      }
+    })();
+
     try {
       for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
-        const encWaitStart = performance.now();
-        await waitBackpressure();
-        const encWaitMs = performance.now() - encWaitStart;
+        await waitProducerSlot();
 
         const frame = input.startFrame + ordinal;
         const staticKey = deps.getStaticSignature(frame);
@@ -381,16 +441,9 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
         if (staticKey !== null && staticKey === lastStaticKey && cachedStaticFrame !== null) {
           staticReuseFrames += 1;
-          const encSubmitStart = performance.now();
-          ensureEncoderConfigured();
           const vf = new VideoFrame(cachedStaticFrame, { timestamp, duration });
-          try {
-            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
-          } finally {
-            vf.close();
-          }
-          totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
-          reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
+          pendingEncode.push({ ordinal, frame: vf, keyFrame: ordinal % gop === 0 });
+          notify();
           continue;
         }
         if (cachedStaticFrame !== null) {
@@ -408,30 +461,32 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         if (rendered.tierCUsed) tierCFrames += 1;
         lastStaticKey = staticKey;
         if (failure !== null) throw failure;
+        if (pumpError !== null) throw pumpError;
         signal.throwIfAborted();
 
-        const encSubmitStart = performance.now();
-        ensureEncoderConfigured();
         const vf = createVideoFrameFromCanvas(rendered.canvas, timestamp, duration);
         if (staticKey !== null && nextStatic === staticKey) {
           cachedStaticFrame = vf;
           try {
-            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
+            const queued = new VideoFrame(cachedStaticFrame, { timestamp, duration });
+            pendingEncode.push({ ordinal, frame: queued, keyFrame: ordinal % gop === 0 });
           } catch (err) {
             cachedStaticFrame.close();
             cachedStaticFrame = null;
             throw err;
           }
         } else {
-          try {
-            encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
-          } finally {
-            vf.close();
-          }
+          pendingEncode.push({ ordinal, frame: vf, keyFrame: ordinal % gop === 0 });
         }
-        totalEncodeMs += encWaitMs + (performance.now() - encSubmitStart);
-        reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
+        notify();
       }
+
+      producerDone = true;
+      notify();
+      await encodePump;
+      if (failure !== null) throw failure;
+      if (pumpError !== null) throw pumpError;
+      signal.throwIfAborted();
 
       const flushStart = performance.now();
       if (encoderConfigured) await encoder.flush();
@@ -469,6 +524,12 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         },
       };
     } finally {
+      producerDone = true;
+      notify();
+      await encodePump.catch(() => undefined);
+      while (pendingEncode.length > 0) {
+        try { pendingEncode.pop()!.frame.close(); } catch { /* ignore */ }
+      }
       if (cachedStaticFrame !== null) {
         try { cachedStaticFrame.close(); } catch { /* ignore */ }
         cachedStaticFrame = null;
