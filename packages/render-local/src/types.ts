@@ -70,8 +70,6 @@ export type LocalHtmlRenderOptions = {
   readonly smartRender?: boolean;
   /** Parallel WebCodecs export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
   readonly parallelWebCodecs?: number | "auto";
-  /** Optional path to hand off a raw Annex-B H.264 stream from single-worker WebCodecs for single-pass final muxing. */
-  readonly rawH264Destination?: string;
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
@@ -82,6 +80,10 @@ export type LocalHtmlRenderOptions = {
   readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly format?: HtmlVideoFormat;
+  /** Optional rendered audio WAV path promise for single-pass MP4 muxing. */
+  readonly audioPathPromise?: Promise<string | undefined>;
+  /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */
+  readonly onAudioMuxed?: () => void;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;
@@ -108,6 +110,8 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
     onProgress?: (progress: HtmlRenderProgress) => void,
   ) => ExportStreamHandle;
   readonly tierCSpawns?: () => number;
+  /** Flush the latest in-memory HtmlProgram state to `index.html` before opening sibling tabs. */
+  readonly syncDocument?: () => Promise<void>;
 };
 
 export type HtmlFrameCaptureWorker = {

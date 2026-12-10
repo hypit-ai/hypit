@@ -1,6 +1,7 @@
 import { createDisplaySurface } from "./browser/display-surface.js";
 import { createWebCodecsExporter } from "./browser/webcodecs-exporter.js";
 import { createWebCodecsVideoPool } from "./browser/webcodecs-video-pool.js";
+import { htmlLeafRasterizerRuntime } from "./html-leaf-rasterizer.js";
 import { pictureSpaceRuntime } from "./picture-space-runtime.js";
 import { pictureCompositorRuntime } from "./picture-compositor-runtime.js";
 
@@ -20,7 +21,148 @@ const failures=[];
 let rgbTransfers=state.document.transfers;
 let lutTables=structuredClone(state.document.lutTables);
 ${pictureSpaceRuntime}
+${htmlLeafRasterizerRuntime}
 ${pictureCompositorRuntime}
+const supportsHtmlInCanvas=typeof HTMLCanvasElement!=='undefined'
+  &&typeof HTMLCanvasElement.prototype.requestPaint==='function'
+  &&typeof HTMLCanvasElement.prototype.getElementImageDefaultSize==='function';
+let hicPaintEpoch=0;
+let hicPaintedEpoch=-1;
+let hicFrameToken=0;
+let hicPaintedFrameToken=-1;
+let hicPaintedCanvas=null;
+const hicOrigStyles=new WeakMap();
+const getHicFrameToken=()=>hicFrameToken;
+function mountHtmlInCanvasScene(){
+  if(!supportsHtmlInCanvas)return;
+  const pres=document.getElementById('hypit-presentation');
+  const scene=document.getElementById('hypit-scene');
+  if(!pres||!scene)return;
+  if(pres.getAttribute('content')!=='drawable')pres.setAttribute('content','drawable');
+  if(scene.parentElement!==pres)pres.appendChild(scene);
+}
+function saveHicOrigStyles(el){
+  if(!hicOrigStyles.has(el)){
+    hicOrigStyles.set(el,{
+      position:el.style.position||'',
+      left:el.style.left||'',
+      top:el.style.top||'',
+      width:el.style.width||'',
+      height:el.style.height||'',
+    });
+  }
+}
+function restoreHicOrigStyles(el,includeBox){
+  const orig=hicOrigStyles.get(el);
+  if(!orig)return;
+  el.style.position=orig.position;
+  el.style.left=orig.left;
+  el.style.top=orig.top;
+  if(includeBox){
+    el.style.width=orig.width;
+    el.style.height=orig.height;
+    hicOrigStyles.delete(el);
+  }
+}
+function unwrapDrawableTargets(){
+  if(!supportsHtmlInCanvas)return;
+  for(const wrap of [...document.querySelectorAll('[data-hypit-hic-wrap]')]){
+    const child=wrap.firstElementChild;
+    if(child){
+      restoreHicOrigStyles(child,true);
+      child.removeAttribute('drawable');
+      wrap.replaceWith(child);
+    }else{
+      wrap.remove();
+    }
+  }
+  const scene=document.getElementById('hypit-scene');
+  if(scene){
+    for(const el of scene.querySelectorAll('[drawable]')){
+      el.removeAttribute('drawable');
+      restoreHicOrigStyles(el,true);
+    }
+  }
+}
+function ensureDrawableTarget(nodeId,el,refW,refH,padL,padT,padR,padB){
+  mountHtmlInCanvasScene();
+  saveHicOrigStyles(el);
+  const hasPad=(padL|padT|padR|padB)>0;
+  const totalW=refW+padL+padR;
+  const totalH=refH+padT+padB;
+  let layoutChanged=false;
+  if(!hasPad){
+    if(el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId){
+      const wrap=el.parentElement;
+      restoreHicOrigStyles(el,false);
+      wrap.replaceWith(el);
+      layoutChanged=true;
+    }
+    if(!el.hasAttribute('drawable')){el.setAttribute('drawable','');layoutChanged=true;}
+    if(el.style.width!==refW+'px'){el.style.width=refW+'px';layoutChanged=true;}
+    if(el.style.height!==refH+'px'){el.style.height=refH+'px';layoutChanged=true;}
+    if(layoutChanged)hicPaintEpoch+=1;
+    return {target:el,layoutChanged};
+  }
+  if(el.hasAttribute('drawable')){el.removeAttribute('drawable');layoutChanged=true;}
+  let wrap=el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId?el.parentElement:null;
+  if(!wrap){
+    wrap=document.createElement('div');
+    wrap.dataset.hypitHicWrap=nodeId;
+    wrap.setAttribute('drawable','');
+    wrap.style.cssText='position:relative;display:block;box-sizing:border-box;overflow:visible;margin:0;pointer-events:none';
+    el.replaceWith(wrap);
+    wrap.appendChild(el);
+    layoutChanged=true;
+  }
+  const padCss=padT+'px '+padR+'px '+padB+'px '+padL+'px';
+  if(wrap.style.padding!==padCss){wrap.style.padding=padCss;layoutChanged=true;}
+  if(wrap.style.width!==totalW+'px'){wrap.style.width=totalW+'px';layoutChanged=true;}
+  if(wrap.style.height!==totalH+'px'){wrap.style.height=totalH+'px';layoutChanged=true;}
+  if(wrap.style.display!=='block'){wrap.style.display='block';layoutChanged=true;}
+  if(el.style.position!=='relative'){el.style.position='relative';layoutChanged=true;}
+  if(el.style.left!=='0px'){el.style.left='0px';layoutChanged=true;}
+  if(el.style.top!=='0px'){el.style.top='0px';layoutChanged=true;}
+  if(el.style.width!==refW+'px'){el.style.width=refW+'px';layoutChanged=true;}
+  if(el.style.height!==refH+'px'){el.style.height=refH+'px';layoutChanged=true;}
+  if(layoutChanged)hicPaintEpoch+=1;
+  return {target:wrap,layoutChanged};
+}
+function waitDrawablePaint(canvas,frameToken,layoutChanged,signal){
+  if(!layoutChanged&&hicPaintedCanvas===canvas&&hicPaintedFrameToken===frameToken&&hicPaintedEpoch===hicPaintEpoch){
+    return Promise.resolve();
+  }
+  if(hicPaintedEpoch===hicPaintEpoch)hicPaintEpoch+=1;
+  const targetEpoch=hicPaintEpoch;
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const cleanup=()=>{
+      canvas.removeEventListener('paint',onPaint);
+      signal?.removeEventListener('abort',onAbort);
+    };
+    const finish=()=>{
+      if(done)return;
+      done=true;
+      cleanup();
+      hicPaintedEpoch=targetEpoch;
+      hicPaintedFrameToken=frameToken;
+      hicPaintedCanvas=canvas;
+      resolve();
+    };
+    const onPaint=()=>finish();
+    const onAbort=()=>{
+      if(done)return;
+      done=true;
+      cleanup();
+      reject(signal.reason);
+    };
+    if(signal?.aborted){onAbort();return;}
+    signal?.addEventListener('abort',onAbort,{once:true});
+    canvas.addEventListener('paint',onPaint,{once:true});
+    try{canvas.requestPaint();}catch{}
+    requestAnimationFrame(()=>requestAnimationFrame(finish));
+  });
+}
 const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
 let preparedSourceFrameFormat='png';
@@ -378,6 +520,7 @@ function refreshIndexedImages(){
 }
 refreshIndexedImages();
 function decodeImages(frame,signal){
+  if(indexedImages.length===0&&document.images.length===0)return null;
   const pending=[];
   const seen=new Set();
   const enqueue=element=>{
@@ -522,6 +665,7 @@ async function presentFrame(frame,options,signal,playing){
         signal.throwIfAborted();
       }
       for(const entry of activeEntries)renderEntry(entry,frame);
+      hicFrameToken+=1;
       warmDecoder(frame,options);
       const evts=frameEvents(frame,signal);
       if(evts.length>0)await waitForFrame(Promise.all(evts),signal);
@@ -559,8 +703,11 @@ function installTransforms(previous={}){
 }
 function installStyles(){
   const {width,height}=state.canvas;
+  const sceneCss=supportsHtmlInCanvas
+    ?'#hypit-scene{position:absolute;left:0;top:0;width:'+width+'px;height:'+height+'px;overflow:visible;pointer-events:none}'
+    :'#hypit-scene{position:fixed;left:-99999px;top:0;width:'+width+'px;height:'+height+'px;overflow:hidden;pointer-events:none}';
   document.getElementById('hypit-program-style').textContent=
-    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}#hypit-scene{position:fixed;left:-99999px;top:0;width:'+width+'px;height:'+height+'px;overflow:hidden;pointer-events:none}';
+    'html,body{margin:0;width:'+width+'px;height:'+height+'px;overflow:hidden;background:transparent}*{box-sizing:border-box}#hypit-program{position:relative;width:100%;height:100%;overflow:hidden}#hypit-presentation{display:block;width:100%;height:100%}'+sceneCss;
   const styles=document.head.querySelectorAll('style[data-hypit-style]');
   for(const element of styles)if(state.document.styles[element.dataset.hypitStyle]===undefined)element.remove();
   for(const [id,css] of Object.entries(state.document.styles)){
@@ -568,6 +715,7 @@ function installStyles(){
     if(!element){element=document.createElement('style');element.id='style-'+id;element.dataset.hypitStyle=id;document.head.append(element);}
     if(element.textContent!==css){element.textContent=css;if(css.includes('@font-face'))fontsDirty=true;}
   }
+  mountHtmlInCanvasScene();
 }
 installStyles();
 installTransforms();
@@ -576,6 +724,9 @@ function applyProgramUpdate(update){
     throw new Error('HTML Program update base does not match installed revision '+installedRevision+'.');
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
   clearCapturePrefetch();
+  unwrapDrawableTargets();
+  hicFrameToken+=1;
+  hicPaintEpoch+=1;
   const previousTransforms=state.document.transforms;
   const transforms={...previousTransforms,...update.transforms.upsert};
   for(const id of update.transforms.remove)delete transforms[id];
@@ -768,6 +919,7 @@ async function prepareFrameForCapture(frame,signal){
   if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
   signal.throwIfAborted();
   for(const entry of activeEntries)renderEntry(entry,frame);
+  hicFrameToken+=1;
   let videoPromise;
   if(prefetchedCapture&&prefetchedCapture.frame===frame){
     const hit=prefetchedCapture;

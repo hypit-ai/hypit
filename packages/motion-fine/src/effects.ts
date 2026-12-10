@@ -16,17 +16,34 @@ void main() {
   int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
   float stepPx = maxRadius / float(taps);
   float invSigma2 = 1.0 / (sigma * sigma);
+  float invW = 1.0 / max(u_region.z, 1.0);
+  float g = 1.0;
+  float gStep = exp(-0.5 * stepPx * stepPx * invSigma2);
+  float gStep2 = gStep * gStep;
   vec4 acc = texture(u_signal, v_uv);
   float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
+  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i += 2) {
     if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.z, 1.0);
-    vec4 s1 = texture(u_signal, vec2(clamp(v_uv.x + off, 0.0, 1.0), v_uv.y));
-    vec4 s2 = texture(u_signal, vec2(clamp(v_uv.x - off, 0.0, 1.0), v_uv.y));
-    acc += (s1 + s2) * w;
-    wSum += 2.0 * w;
+    g *= gStep; gStep *= gStep2;
+    float w1 = g;
+    float d1 = stepPx * float(i);
+    if (i + 1 <= taps) {
+      g *= gStep; gStep *= gStep2;
+      float w2 = g;
+      float d2 = stepPx * float(i + 1);
+      float wPair = w1 + w2;
+      float off = ((d1 * w1 + d2 * w2) / max(wPair, 1e-6)) * invW;
+      vec4 s1 = texture(u_signal, vec2(clamp(v_uv.x + off, 0.0, 1.0), v_uv.y));
+      vec4 s2 = texture(u_signal, vec2(clamp(v_uv.x - off, 0.0, 1.0), v_uv.y));
+      acc += (s1 + s2) * wPair;
+      wSum += 2.0 * wPair;
+    } else {
+      float off = d1 * invW;
+      vec4 s1 = texture(u_signal, vec2(clamp(v_uv.x + off, 0.0, 1.0), v_uv.y));
+      vec4 s2 = texture(u_signal, vec2(clamp(v_uv.x - off, 0.0, 1.0), v_uv.y));
+      acc += (s1 + s2) * w1;
+      wSum += 2.0 * w1;
+    }
   }
   fragColor = acc / wSum;
 }`;
@@ -41,17 +58,34 @@ void main() {
   int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
   float stepPx = maxRadius / float(taps);
   float invSigma2 = 1.0 / (sigma * sigma);
+  float invH = 1.0 / max(u_region.w, 1.0);
+  float g = 1.0;
+  float gStep = exp(-0.5 * stepPx * stepPx * invSigma2);
+  float gStep2 = gStep * gStep;
   vec4 acc = texture(u_blurX, v_uv);
   float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
+  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i += 2) {
     if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.w, 1.0);
-    vec4 s1 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y + off, 0.0, 1.0)));
-    vec4 s2 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y - off, 0.0, 1.0)));
-    acc += (s1 + s2) * w;
-    wSum += 2.0 * w;
+    g *= gStep; gStep *= gStep2;
+    float w1 = g;
+    float d1 = stepPx * float(i);
+    if (i + 1 <= taps) {
+      g *= gStep; gStep *= gStep2;
+      float w2 = g;
+      float d2 = stepPx * float(i + 1);
+      float wPair = w1 + w2;
+      float off = ((d1 * w1 + d2 * w2) / max(wPair, 1e-6)) * invH;
+      vec4 s1 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y + off, 0.0, 1.0)));
+      vec4 s2 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y - off, 0.0, 1.0)));
+      acc += (s1 + s2) * wPair;
+      wSum += 2.0 * wPair;
+    } else {
+      float off = d1 * invH;
+      vec4 s1 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y + off, 0.0, 1.0)));
+      vec4 s2 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y - off, 0.0, 1.0)));
+      acc += (s1 + s2) * w1;
+      wSum += 2.0 * w1;
+    }
   }
   fragColor = acc / wSum;
 }`;

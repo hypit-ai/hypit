@@ -171,6 +171,10 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     next.width = old?.width || size.width;
     next.height = old?.height || size.height;
     detachCanvas(old);
+    if (old) {
+      if (old.hasAttribute("content")) next.setAttribute("content", old.getAttribute("content")!);
+      while (old.firstChild) next.appendChild(old.firstChild);
+    }
     if (old && old.parentNode) old.replaceWith(next);
     presentation = next;
     attachCanvas(next);

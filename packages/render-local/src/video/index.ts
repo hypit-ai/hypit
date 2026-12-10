@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { copyFile, link, mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,7 +9,7 @@ import { chromiumHtmlBackend, inspectChromiumExecutable } from "../chromium/inde
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
 import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
-  remuxAnnexBToMp4, renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
+  renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
 import type {
   HtmlAudioDeliveryPlan,
   HtmlAudioStemResult,
@@ -457,11 +457,27 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     const videoExt = format === "mov-prores4444" ? ".mov" : format === "webm-vp9" ? ".webm" : ".mp4";
     const directory = await mkdtemp(join(dirname(options.destination), ".hypit-html-video-"));
     const visualPath = join(directory, `visual${videoExt}`);
-    const rawH264Path = join(directory, "visual.h264");
     const audioPath = join(directory, "audio.wav");
     const outputPath = join(directory, `delivery${videoExt}`);
     this.#tools.onExportStart?.();
     const exportStartedAt = performance.now();
+    let audioAlreadyMuxed = false;
+    let audioPending = plan.audio !== undefined;
+    const audioTask = plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
+      program: plan.audio,
+      destination: audioPath,
+      format: format === "mov-prores4444" ? "wav-24" : "wav-16",
+      ffmpegPath: this.#media.ffmpegPath,
+      ...(plan.range === undefined ? {} : { range: plan.range }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    }).then(value => {
+      audioPending = false;
+      return value;
+    });
+    const audioPathPromise = format === "mp4" && plan.audio !== undefined
+      ? audioTask.then(value => value?.resource.address)
+      : undefined;
+    void audioPathPromise?.catch(() => undefined);
     const renderVisual = async () => {
       const range = plan.visual.range;
       const totalFrames = range === undefined ? plan.visual.program.frameCount : range.endFrameExclusive - range.startFrame;
@@ -470,6 +486,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         ffmpegPath: this.#media.ffmpegPath,
         ffprobePath: this.#media.ffprobePath,
         format,
+        ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
         ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),
         ...(this.#tools.segmentStore === undefined ? {} : { segmentStore: this.#tools.segmentStore }),
@@ -488,7 +505,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
           options.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
         onProgress({ completedFrames: 0, totalFrames });
         return renderHtmlVisualLocally({ backend: captureBackend, request: plan.visual, destination: visualPath,
-          options: { ...renderOptions, ...(format === "mp4" ? { rawH264Destination: rawH264Path } : {}), onProgress } });
+          options: { ...renderOptions, onProgress } });
       };
       const visual = await capture(backend);
       const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
@@ -524,58 +541,31 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       process.stderr.write(
         `[hypit:export] ${totalFrames}f in ${elapsedSec.toFixed(1)}s (${execution.throughputFps} fps) · ${execution.capture} ${encSummary}${gpuSummary}${timingSummary}${fallbackSummary}\n`,
       );
-      return { visual, execution, colorimetry: detail?.colorimetry };
+      return { visual, execution };
     };
     try {
-      let audioPending = plan.audio !== undefined;
-      const [{ visual, execution, colorimetry }, audio] = await Promise.all([
+      const [{ visual, execution }, audio] = await Promise.all([
         renderVisual().then(value => {
           if (audioPending) options.onProgress?.({ phase: "audio" });
           return value;
         }),
-        plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
-          program: plan.audio,
-          destination: audioPath,
-          format: format === "mov-prores4444" ? "wav-24" : "wav-16",
-          ffmpegPath: this.#media.ffmpegPath,
-          ...(plan.range === undefined ? {} : { range: plan.range }),
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        }).then(value => {
-          audioPending = false;
-          return value;
-        }),
+        audioTask,
       ]);
       options.signal?.throwIfAborted();
       options.onProgress?.({ phase: "mux" });
-      let result: import("@hypit/media").MediaResource;
-      if (visual.resource.mediaType === "video/h264") {
-        // Single-pass FFmpeg mux: combines Annex-B H.264 (+ observed colorimetry VUI + CFR timestamps) and optional audio directly into faststart MP4.
-        await remuxAnnexBToMp4({
-          h264Path: visual.resource.address,
-          ...(audio === undefined ? {} : { audioPath: audio.resource.address }),
-          destination: outputPath,
-          frameRate: visual.frameRate,
-          ...(colorimetry === undefined ? {} : { colorimetry }),
-          ffmpegPath: this.#media.ffmpegPath,
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        });
-        const info = await stat(outputPath);
-        result = { address: outputPath, mediaType: "video/mp4", size: info.size };
-      } else if (audio === undefined) {
-        // Visual path already emitted a final faststart container with no audio track: zero-copy rename.
-        await rename(visual.resource.address, outputPath);
-        const info = await stat(outputPath);
-        result = { address: outputPath, mediaType: visual.resource.mediaType, size: info.size };
-      } else {
-        result = await muxLocalVideo({
-          visual,
-          format,
-          audio,
-          destination: outputPath,
-          ffmpegPath: this.#media.ffmpegPath,
-          ...(options.signal === undefined ? {} : { signal: options.signal }),
-        });
+      if (audioAlreadyMuxed || audio === undefined) {
+        const info = await stat(visual.resource.address);
+        await publishDeliveryFile(visual.resource.address, options.destination);
+        return { resource: { ...visual.resource, size: info.size, address: options.destination }, execution };
       }
+      const result = await muxLocalVideo({
+        visual,
+        format,
+        audio,
+        destination: outputPath,
+        ffmpegPath: this.#media.ffmpegPath,
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      });
       options.signal?.throwIfAborted();
       await publishDeliveryFile(outputPath, options.destination);
       return { resource: { ...result, address: options.destination }, execution };

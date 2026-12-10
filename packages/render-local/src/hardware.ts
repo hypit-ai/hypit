@@ -91,6 +91,7 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     "--disable-domain-blocking-for-3d-apis",
     "--enable-accelerated-video-decode",
     "--enable-accelerated-video-encode",
+    "--enable-blink-features=CanvasDrawElement",
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
   ];
