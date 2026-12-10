@@ -12,6 +12,7 @@ export type DisplaySurfaceEvent = {
 };
 
 export type PictureCompositorHandle = {
+  readonly backend?: "webgpu" | "webgl2";
   isAlive(): boolean;
   dispose(): void;
   getGpuInfo(): unknown;
@@ -51,6 +52,7 @@ export type DisplaySurface = {
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
   readonly recover: () => boolean;
+  readonly switchBackend: () => boolean;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
 };
 
@@ -386,6 +388,13 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     return tryRebuild(true, true) !== null;
   }
 
+  function switchBackend(): boolean {
+    invalidateEpoch();
+    deviceState = "recovering";
+    lastError = null;
+    return tryRebuild(true, false) !== null;
+  }
+
   attachCanvas(presentation);
   return {
     getEpoch: () => epoch,
@@ -400,6 +409,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     presentExternalFrame,
     markLost,
     recover,
+    switchBackend,
     subscribe(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
