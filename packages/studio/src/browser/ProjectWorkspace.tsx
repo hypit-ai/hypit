@@ -120,15 +120,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
         <Topbar
           surface="workspace"
           variant="solid"
-          themeSetting={props.app.settings.theme}
           locale={props.locale}
-          localeSetting={props.localeSetting}
-          browserLanguages={props.browserLanguages}
           capabilities={props.app.capabilities}
           execution={props.app.execution}
           onNavigate={props.onNavigate}
-          onSetTheme={props.onSetTheme}
-          onSetLocale={props.onSetLocale}
           workspace={{
             projectId: props.projectId,
             projectName: props.projectId,
@@ -152,15 +147,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <Topbar
         surface="workspace"
         variant={props.mode === "canvas" ? "floating" : "solid"}
-        themeSetting={props.app.settings.theme}
         locale={props.locale}
-        localeSetting={props.localeSetting}
-        browserLanguages={props.browserLanguages}
         capabilities={props.app.capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}
-        onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
         workspace={{
           projectId: props.projectId,
           projectName: displayName,

@@ -9,6 +9,7 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { HomePage } from "./HomePage.js";
+import { HYPIT_FORMATS, HypitHome, type HypitFormat } from "./HypitHome.js";
 import {
   normalizeStudioLocaleSetting,
   readBrowserLanguages,
@@ -16,15 +17,29 @@ import {
   type StudioLocaleSetting,
 } from "./locale.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
+import { ProjectsPage } from "./ProjectsPage.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
+  | { readonly kind: "hypit"; readonly format?: HypitFormat }
   | { readonly kind: "settings" }
+  | { readonly kind: "projects" }
   | { readonly kind: "workspace"; readonly projectId: string; readonly mode: WorkspaceMode };
 
-function parseRoute(pathname: string): ParsedRoute {
+function parseRoute(pathname: string, search: string): ParsedRoute {
   if (pathname === "/settings" || pathname === "/settings/") return { kind: "settings" };
+  // The logo's page rides on the new-tab route, which the home server already serves; the query picks the page,
+  // and an optional format keeps the chosen tab in the URL so the logo can always come back to the landing view.
+  // The projects index rides on the new-tab route too: the host only serves /projects/<id>, not the bare path.
+  if (pathname === "/new-tab" && new URLSearchParams(search).get("page") === "projects") {
+    return { kind: "projects" };
+  }
+  if (pathname === "/new-tab" && new URLSearchParams(search).get("page") === "hypit") {
+    const format = new URLSearchParams(search).get("format");
+    const known = HYPIT_FORMATS.find((id) => id === format);
+    return { kind: "hypit", ...(known ? { format: known } : {}) };
+  }
   const match = /^\/projects\/([^/]+)(?:\/(canvas|timeline|comments))?\/?$/u.exec(pathname);
   if (match !== null) {
     return {
@@ -43,12 +58,13 @@ function resolveTheme(theme: ApplicationTheme, prefersDark: boolean): "light" | 
 
 export function App() {
   const [pathname, setPathname] = useState(() => location.pathname);
+  const [search, setSearch] = useState(() => location.search);
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
   const [prefersDark, setPrefersDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
   const [browserLanguages, setBrowserLanguages] = useState<readonly string[]>(() => readBrowserLanguages());
 
-  const route = useMemo(() => parseRoute(pathname), [pathname]);
+  const route = useMemo(() => parseRoute(pathname, search), [pathname, search]);
 
   const reload = useCallback(() => {
     void fetchApplication()
@@ -67,7 +83,7 @@ export function App() {
   }, [reload]);
 
   useEffect(() => {
-    const onPopState = () => setPathname(location.pathname);
+    const onPopState = () => { setPathname(location.pathname); setSearch(location.search); };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -100,14 +116,16 @@ export function App() {
   }, [resolvedTheme, locale]);
 
   useEffect(() => {
-    if (route.kind === "home") document.title = "Hypit";
+    if (route.kind === "home" || route.kind === "hypit") document.title = "Hypit";
     else if (route.kind === "settings") document.title = /^en(?:-|$)/i.test(locale) ? "Settings - Hypit" : "设置 - Hypit";
+    else if (route.kind === "projects") document.title = /^en(?:-|$)/i.test(locale) ? "Projects - Hypit" : "项目 - Hypit";
   }, [route.kind, locale]);
 
   const navigate = useCallback((nextRoute: string) => {
-    if (nextRoute === location.pathname) return;
+    if (nextRoute === location.pathname + location.search) return;
     history.pushState(null, "", nextRoute);
-    setPathname(nextRoute);
+    setPathname(location.pathname);
+    setSearch(location.search);
   }, []);
 
   const setTheme = useCallback((nextTheme: ApplicationTheme) => {
@@ -156,6 +174,33 @@ export function App() {
         app={app}
         projectId={route.projectId}
         mode={route.mode}
+        locale={locale}
+        localeSetting={localeSetting}
+        browserLanguages={browserLanguages}
+        onNavigate={navigate}
+        onRefresh={reload}
+        onSetTheme={setTheme}
+        onSetLocale={setLocale}
+      />
+    );
+  }
+
+  if (route.kind === "projects") {
+    return (
+      <ProjectsPage
+        app={app}
+        locale={locale}
+        onNavigate={navigate}
+        onRefresh={reload}
+      />
+    );
+  }
+
+  if (route.kind === "hypit") {
+    return (
+      <HypitHome
+        app={app}
+        {...(route.format ? { format: route.format } : {})}
         locale={locale}
         localeSetting={localeSetting}
         browserLanguages={browserLanguages}

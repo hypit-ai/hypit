@@ -48,15 +48,10 @@ export function SettingsPage(props: SettingsPageProps) {
       <Topbar
         surface="settings"
         variant="solid"
-        themeSetting={settings.theme}
         locale={props.locale}
-        localeSetting={props.localeSetting}
-        browserLanguages={props.browserLanguages}
         capabilities={capabilities}
         execution={execution}
         onNavigate={props.onNavigate}
-        onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
       />
 
       <main className="settings-main">

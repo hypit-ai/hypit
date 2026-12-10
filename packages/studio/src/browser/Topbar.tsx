@@ -2,19 +2,18 @@ import { StudioDialog } from "./shared/StudioDialog.js";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { useEffect, useState } from "react";
-import { ChevronDown, Package, Pencil, RefreshCw, Settings, User, X } from "lucide-react";
+import type { ReactNode } from "react";
+import { ChevronDown, FolderOpen, LogOut, Package, Pencil, RefreshCw, Settings, Sparkles, User, X } from "lucide-react";
 import {
   fetchProjectPackages,
   refreshExecution,
   renameProjectManifest,
   type ApplicationCapabilities,
-  type ApplicationTheme,
   type ExecutionEnvironmentSummary,
   type ProjectPackagesDetail,
   type WorkspaceMode,
 } from "./api.js";
 import { HypitBrandMark } from "./brand.js";
-import { systemLocaleLabel, type StudioLocaleSetting } from "./locale.js";
 
 export type TopbarWorkspaceProps = {
   readonly projectId: string;
@@ -27,15 +26,11 @@ export type TopbarWorkspaceProps = {
 export type TopbarProps = {
   readonly surface: "home" | "workspace" | "settings";
   readonly variant?: "floating" | "solid";
-  readonly themeSetting: ApplicationTheme;
   readonly locale: string;
-  readonly localeSetting: StudioLocaleSetting;
-  readonly browserLanguages: readonly string[];
   readonly capabilities: ApplicationCapabilities;
   readonly execution: readonly ExecutionEnvironmentSummary[];
   readonly onNavigate: (route: string) => void;
-  readonly onSetTheme: (theme: ApplicationTheme) => void;
-  readonly onSetLocale: (locale: StudioLocaleSetting) => void;
+  readonly homeNav?: ReactNode;
   readonly workspace?: TopbarWorkspaceProps;
 };
 
@@ -58,6 +53,9 @@ function deriveAccount(execution: readonly ExecutionEnvironmentSummary[]): {
   return { connected: false, initial, title, statusZh: "本地模式", statusEn: "Local mode" };
 }
 
+/** Placeholder balance until the hub reports credits on the application projection. */
+const demoCredits = 41582;
+
 export function Topbar(props: TopbarProps) {
   const en = /^en(?:-|$)/i.test(props.locale);
   const tr = (zh: string, enText: string) => (en ? enText : zh);
@@ -66,6 +64,7 @@ export function Topbar(props: TopbarProps) {
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [signOutOpen, setSignOutOpen] = useState(false);
   const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState(workspace?.projectName ?? "");
@@ -131,16 +130,18 @@ export function Topbar(props: TopbarProps) {
         <div className="studio-topbar-left">
           <a
             className="studio-brand-link"
-            href="/new-tab"
+            href="/new-tab?page=hypit"
             aria-label={tr("返回首页", "Back to Home")}
             title={tr("返回首页", "Back to Home")}
             onClick={(event) => {
               event.preventDefault();
-              props.onNavigate("/new-tab");
+              props.onNavigate("/new-tab?page=hypit");
             }}
           >
             <HypitBrandMark />
           </a>
+
+          {props.homeNav}
 
           {props.surface === "workspace" && workspace && (
             <Menu.Root modal={false}>
@@ -193,9 +194,20 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
+          {/* The home surface carries the balance and the signed-in name as two bordered pills. */}
+          {props.surface === "home" && (
+            <span
+              className="studio-credits-pill"
+              title={tr(`${demoCredits.toLocaleString("zh-CN")} 积分`, `${demoCredits.toLocaleString("en-US")} credits`)}
+            >
+              <Sparkles className="studio-credits-icon" size={15} strokeWidth={1.8} aria-hidden="true" />
+              <span className="studio-credits-value">{demoCredits.toLocaleString(en ? "en-US" : "zh-CN")}</span>
+              <span className="studio-credits-label">{tr("积分", "Credits")}</span>
+            </span>
+          )}
           <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
             <Popover.Trigger
-              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}`}
+              className={`studio-avatar-btn${account.connected ? " is-connected" : ""}${props.surface === "home" ? " is-pill" : ""}`}
               aria-label={tr("账号与设置", "Account & Settings")}
               title={account.connected ? `${account.title}, ${tr("账号与设置", "Account & Settings")}` : tr("账号与设置", "Account & Settings")}
             >
@@ -204,6 +216,7 @@ export function Topbar(props: TopbarProps) {
               ) : (
                 <User size={13} strokeWidth={1.75} aria-hidden="true" />
               )}
+              {props.surface === "home" && <span className="studio-account-name">{account.title}</span>}
             </Popover.Trigger>
 
             <Popover.Portal>
@@ -238,41 +251,20 @@ export function Topbar(props: TopbarProps) {
 
                   <div className="dropdown-separator" aria-hidden="true"/>
 
-                  <div className="studio-account-preferences">
-                    <div className="studio-account-row">
-                      <span>{tr("外观", "Appearance")}</span>
-                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("外观", "Appearance")}>
-                        {(["light", "dark", "system"] as const).map((choice) => (
-                          <button
-                            key={choice}
-                            type="button"
-                            aria-pressed={props.themeSetting === choice}
-                            onClick={() => props.onSetTheme(choice)}
-                          >
-                            {choice === "light" ? tr("浅色", "Light") : choice === "dark" ? tr("深色", "Dark") : tr("系统", "System")}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="studio-account-row">
-                      <span>{tr("语言", "Language")}</span>
-                      <div className="studio-segmented studio-segmented--compact" role="group" aria-label={tr("语言", "Language")}>
-                        <button type="button" aria-pressed={props.localeSetting === "zh-CN"} onClick={() => props.onSetLocale("zh-CN")}>中文</button>
-                        <button type="button" aria-pressed={props.localeSetting === "en"} onClick={() => props.onSetLocale("en")}>EN</button>
-                        <button
-                          type="button"
-                          aria-pressed={props.localeSetting === "system"}
-                          title={systemLocaleLabel(false, props.browserLanguages)}
-                          onClick={() => props.onSetLocale("system")}
-                        >
-                          {systemLocaleLabel(true, props.browserLanguages)}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
                   <div className="dropdown-separator" aria-hidden="true"/>
+
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      // Projects live on the landing page's Projects shelf; "/" is the legacy format browser.
+                      props.onNavigate("/new-tab?page=hypit");
+                    }}
+                  >
+                    <FolderOpen size={13} strokeWidth={1.65} />
+                    <span>{tr("我的项目", "My projects")}</span>
+                  </button>
 
                   <button
                     type="button"
@@ -283,7 +275,19 @@ export function Topbar(props: TopbarProps) {
                     }}
                   >
                     <Settings size={13} strokeWidth={1.65} />
-                    <span>{tr("全部设置…", "All settings…")}</span>
+                    <span>{tr("设置", "Settings")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="dropdown-item"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setSignOutOpen(true);
+                    }}
+                  >
+                    <LogOut size={13} strokeWidth={1.65} />
+                    <span>{tr("退出登录", "Sign out")}</span>
                   </button>
                 </Popover.Popup>
               </Popover.Positioner>
@@ -371,6 +375,25 @@ export function Topbar(props: TopbarProps) {
           </div>
         )}
       </StudioDialog>}
+      <StudioDialog open={signOutOpen} title={tr("退出登录", "Sign out")} className="studio-modal" onOpenChange={setSignOutOpen}>
+        <header className="studio-modal-header">
+          <h3>{tr("退出登录", "Sign out")}</h3>
+          <button type="button" className="studio-chrome-btn" onClick={() => setSignOutOpen(false)} aria-label={tr("关闭", "Close")}>
+            <X size={15} />
+          </button>
+        </header>
+        <p className="studio-muted">
+          {tr("桌面端暂未接入登出，账号连接来自命令行。在终端运行 ", "The desktop app can't sign out on its own yet — the account comes from the CLI. Run ")}
+          <code>hypit auth logout</code>
+          {tr("，然后点账号旁的刷新按钮。", " in a terminal, then refresh the account status.")}
+        </p>
+        <footer className="studio-modal-footer">
+          <button type="button" className="studio-btn-primary" onClick={() => setSignOutOpen(false)}>
+            {tr("知道了", "Got it")}
+          </button>
+        </footer>
+      </StudioDialog>
+
     </>
   );
 }

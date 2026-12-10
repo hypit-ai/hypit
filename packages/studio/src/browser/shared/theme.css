@@ -17,6 +17,7 @@
   --line-height-ui: 1.5;
   --line-height-label: 1.4;
   --line-height-description: 1.6;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --space-detail: 4px;
   --space-label: 6px;
   --space-related: 8px;
@@ -51,40 +52,40 @@
   /* Brand fills and foregrounds use separate colors for contrast. */
   --brand-fill: color-mix(in srgb, #d4353f, #d4353f var(--studio-theme-weight));
   --brand-fill-hover: color-mix(in srgb, #be2a33, #e4434d var(--studio-theme-weight));
-  --pink: color-mix(in srgb, #d4353f, #f56b73 var(--studio-theme-weight));
-  --pink-hover: color-mix(in srgb, #be2a33, #ff8188 var(--studio-theme-weight));
-  --pink-soft: color-mix(in srgb, #fdecee, rgba(212, 53, 63, .16) var(--studio-theme-weight));
-  --pink-wash: color-mix(in srgb, #fff7f8, rgba(212, 53, 63, .08) var(--studio-theme-weight));
-  --bg: color-mix(in srgb, #f5f5f5, #181818 var(--studio-theme-weight));
-  --neutral-bg: color-mix(in srgb, #f5f5f5, #181818 var(--studio-theme-weight));
+  --pink: color-mix(in srgb, #de3b67, #de3c66 var(--studio-theme-weight));
+  --pink-hover: color-mix(in srgb, #c42b55, #eb527a var(--studio-theme-weight));
+  --pink-soft: color-mix(in srgb, #fcecf1, rgba(222, 60, 102, .16) var(--studio-theme-weight));
+  --pink-wash: color-mix(in srgb, #fff9fb, rgba(222, 60, 102, .08) var(--studio-theme-weight));
+  --bg: color-mix(in srgb, #fafafa, #181818 var(--studio-theme-weight));
+  --neutral-bg: color-mix(in srgb, #fafafa, #181818 var(--studio-theme-weight));
   --new-tab-bg: var(--neutral-bg);
   --surface: color-mix(in srgb, #ffffff, #1f1f1f var(--studio-theme-weight));
   --popover: color-mix(in srgb, #ffffff, #2b2b2b var(--studio-theme-weight));
-  --control-bg: color-mix(in srgb, #efefef, #2f2f2f var(--studio-theme-weight));
-  --message-bg: color-mix(in srgb, #efefef, #2b2b2b var(--studio-theme-weight));
-  --titlebar: color-mix(in srgb, #f5f5f5, #242424 var(--studio-theme-weight));
+  --control-bg: color-mix(in srgb, #ffffff, #2f2f2f var(--studio-theme-weight));
+  --message-bg: color-mix(in srgb, #f0f0f0, #2b2b2b var(--studio-theme-weight));
+  --titlebar: color-mix(in srgb, #f6f6f6, #242424 var(--studio-theme-weight));
   --sidebar: var(--titlebar);
-  --rail: color-mix(in srgb, rgba(248, 248, 248, .92), rgba(30, 30, 30, .9) var(--studio-theme-weight));
-  --rail-base: color-mix(in srgb, #f5f5f5, #1d1d1d var(--studio-theme-weight));
+  --rail: color-mix(in srgb, rgba(250, 248, 247, .9), rgba(30, 30, 30, .9) var(--studio-theme-weight));
+  --rail-base: color-mix(in srgb, #faf8f7, #1d1d1d var(--studio-theme-weight));
   --glass-highlight: color-mix(in srgb, rgba(255, 255, 255, .7), rgba(255, 255, 255, .04) var(--studio-theme-weight));
-  --selected: color-mix(in srgb, #e8e8e8, #2f2f2f var(--studio-theme-weight));
+  --selected: color-mix(in srgb, #f0f0f0, #2f2f2f var(--studio-theme-weight));
   /* Hover fills like the selected state. */
   --hover: var(--selected);
   --pressed: color-mix(in srgb, var(--text) 12%, var(--surface));
   --tab-selected: color-mix(in srgb, #ffffff, #363636 var(--studio-theme-weight));
-  --text: color-mix(in srgb, #141414, #f3f3f3 var(--studio-theme-ink-weight));
-  --muted: color-mix(in srgb, #747474, #8b8b8b var(--studio-theme-weight));
-  --border: color-mix(in srgb, rgba(0, 0, 0, .07), #333333 var(--studio-theme-weight));
-  --border-strong: color-mix(in srgb, rgba(0, 0, 0, .16), #4a4a4a var(--studio-theme-weight));
+  --text: color-mix(in srgb, #242424, #f3f3f3 var(--studio-theme-ink-weight));
+  --muted: color-mix(in srgb, #8f8f8f, #8b8b8b var(--studio-theme-weight));
+  --border: color-mix(in srgb, #e5e5e5, #333333 var(--studio-theme-weight));
+  --border-strong: color-mix(in srgb, #cccccc, #4a4a4a var(--studio-theme-weight));
   /* Thin edge on controls, cards and pills; translucent so it sits just off any fill. */
-  --border-faint: color-mix(in srgb, rgba(0, 0, 0, .06), rgba(255, 255, 255, .07) var(--studio-theme-weight));
+  --border-faint: color-mix(in srgb, rgba(0, 0, 0, .07), rgba(255, 255, 255, .07) var(--studio-theme-weight));
   --scrollbar: color-mix(in srgb, #cccccc, #4a4a4a var(--studio-theme-weight));
-  --disabled: color-mix(in srgb, #eeeeee, #242424 var(--studio-theme-weight));
-  --success: color-mix(in srgb, #2f855a, #68c196 var(--studio-theme-weight));
-  --error: color-mix(in srgb, #c8404b, #eb7f86 var(--studio-theme-weight));
+  --disabled: color-mix(in srgb, #f2f2f2, #242424 var(--studio-theme-weight));
+  --success: color-mix(in srgb, #3d8d6b, #68c196 var(--studio-theme-weight));
+  --error: color-mix(in srgb, #c84a52, #eb7f86 var(--studio-theme-weight));
   --error-soft: color-mix(in srgb, #fff0f1, rgba(235, 127, 134, .14) var(--studio-theme-weight));
   --shadow-lg: 0 20px 64px color-mix(in srgb, rgb(0 0 0 / 16%), rgb(0 0 0 / 56%) var(--studio-theme-weight));
-  --shadow: 0 10px 32px color-mix(in srgb, rgba(0, 0, 0, .08), rgba(0, 0, 0, .55) var(--studio-theme-weight));
+  --shadow: color-mix(in srgb, #26192210, rgba(0, 0, 0, .55) var(--studio-theme-weight));
 }
 :root[data-theme="dark"] {
   --studio-theme-weight: 100%;

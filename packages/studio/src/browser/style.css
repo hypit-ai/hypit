@@ -1,40 +1,81 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   Hypit Studio — home page design system
+
+   Type scale (home tokens; base sizes come from shared/theme.css)
+     --home-display  30  promo headline ("UNLIMITED GENERATIONS")
+     --home-title    22  section titles (Projects / Trending / Hypit Templates)
+     --home-lead     16  the New Project label
+     --home-heading  15  item titles (community list)
+     --home-body     13  body copy, buttons, card titles
+     --home-nav      12.5 nav labels, community meta
+     --home-caption  12  timestamps, counts, field hints
+     --home-micro    11  stats row, badges
+     --home-eyebrow  10  uppercase kickers (letter-spacing .06em)
+
+   Spacing   4 · 6 · 8 · 12 · 16 · 24 · 32   (--space-* in shared/theme.css)
+   Radius    6 · 8 · 12 · 16                 (--radius-* in shared/theme.css)
+   Colour    --studio-* light/dark pairs declared below
+
+   Breakpoints — container queries, measured against the shell that holds the
+   content (the window when no side panel is open), not the viewport:
+     1320  full desktop   projects 4-up · format row 3-up · portraits 7-up
+     1024  medium         portraits 4-up
+      760  compact        cards 2-up · originals 2-up · community stacks · portraits 3-up
+      480  phone / rail   cards 2-up
+   Named containers: home-grid (section), video-row, project-row, vertical-row,
+   so a query never silently binds to an outer container.
+   ───────────────────────────────────────────────────────────────────────────── */
 :root,
 :root[data-theme="dark"] {
-  --studio-bg: #151619;
-  --studio-surface: #1c1d22;
-  --studio-surface-2: #24262d;
-  --studio-text: #eceef2;
-  --studio-text-2: #a4a8b3;
-  --studio-text-3: #6f7480;
-  --studio-border: rgba(255, 255, 255, 0.08);
-  --studio-border-strong: rgba(255, 255, 255, 0.16);
-  --studio-hover: rgba(255, 255, 255, 0.06);
-  --studio-accent: #d4353f;
-  --studio-accent-ink: #f56b73;
+  --studio-bg: #181818;
+  --studio-surface: #1f1f1f;
+  --studio-surface-2: #2f2f2f;
+  --studio-text: #f3f3f3;
+  --studio-text-2: #8b8b8b;
+  --studio-text-3: color-mix(in srgb, #f3f3f3 42%, #181818);
+  --studio-border: rgba(255, 255, 255, 0.07);
+  --studio-border-strong: #4a4a4a;
+  --studio-hover: #2f2f2f;
+  --studio-accent: #de3c66;
+  --studio-accent-ink: #eb527a;
   --studio-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
 }
 
 :root[data-theme="light"] {
-  --studio-bg: #f5f5f5;
+  --studio-bg: #fafafa;
   --studio-surface: #ffffff;
-  --studio-surface-2: #e8e8e8;
-  --studio-text: #141414;
-  --studio-text-2: #5c5c5c;
-  --studio-text-3: #8c8c8c;
-  --studio-border: rgba(0, 0, 0, 0.07);
-  --studio-border-strong: rgba(0, 0, 0, 0.16);
-  --studio-hover: rgba(0, 0, 0, 0.05);
-  --studio-accent: #d4353f;
-  --studio-accent-ink: #d4353f;
-  --studio-shadow: 0 16px 40px rgba(0, 0, 0, 0.12);
+  --studio-surface-2: #f0f0f0;
+  --studio-text: #242424;
+  --studio-text-2: #8f8f8f;
+  --studio-text-3: color-mix(in srgb, #242424 40%, #ffffff);
+  --studio-border: #e5e5e5;
+  --studio-border-strong: #cccccc;
+  --studio-hover: #f0f0f0;
+  --studio-accent: #de3b67;
+  --studio-accent-ink: #de3b67;
+  --studio-shadow: 0 7px 28px #26192210;
+}
+
+/* Home type scale. Every --home-* size is one step of the scale documented at the
+   top of this file; page rules below must not declare a raw font-size. */
+:root {
+  --home-display: 30px;
+  --home-title: 22px;
+  --home-lead: 16px;
+  --home-heading: 15px;
+  --home-body: var(--font-size-body);
+  --home-nav: 12.5px;
+  --home-caption: var(--font-size-caption);
+  --home-micro: 11px;
+  --home-eyebrow: 10px;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font-family: "Hanken Grotesk Variable", "PingFang SC", system-ui, -apple-system, sans-serif;
-  font-size: 13px;
-  line-height: 1.45;
+  font-family: "Hanken Grotesk Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-ui);
   color: var(--studio-text);
   background: var(--studio-bg);
   -webkit-font-smoothing: antialiased;
@@ -259,9 +300,60 @@ body {
 }
 .studio-avatar-initial { line-height: 1; }
 
+/* Home top-right: the balance and the signed-in account read as two bordered pills,
+   sized off the control height so they line up with the rest of the chrome. */
+.studio-topbar[data-surface="home"] .studio-topbar-right { gap: 8px; }
+.studio-credits-pill,
+.studio-avatar-btn.is-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--studio-text) 16%, transparent);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--studio-text);
+  font-size: var(--font-size-body);
+  white-space: nowrap;
+}
+.studio-credits-pill { cursor: default; }
+.studio-credits-icon { color: var(--pink); }
+.studio-credits-value { font-variant-numeric: tabular-nums; }
+.studio-credits-label { color: inherit; }
+.studio-avatar-btn.is-pill,
+.studio-avatar-btn.is-pill.is-connected {
+  display: inline-flex;
+  width: auto;
+  padding: 0 14px 0 7px;
+  align-items: center;
+  border-radius: var(--radius-md);
+  background: transparent;
+  font-size: var(--font-size-body);
+  font-weight: 400;
+}
+.studio-avatar-btn.is-pill .studio-avatar-initial {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--pink);
+  color: #fff;
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+  line-height: 1;
+}
+.studio-account-name {
+  overflow: hidden;
+  max-width: 180px;
+  text-overflow: ellipsis;
+  color: var(--studio-text);
+}
+
 .studio-account-popover {
   width: max-content;
-  min-width: 256px;
+  min-width: 212px;
   max-width: min(320px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
@@ -276,6 +368,11 @@ body {
   margin-top: var(--space-detail);
   text-align: left;
 }
+/* The dropdowns that sit beside the mono control row speak the same face. */
+.studio-account-popover .dropdown-item,
+.projects-sort-menu .dropdown-item { font-family: var(--font-mono); }
+
+.projects-sort-menu { min-width: max(148px, var(--anchor-width, 0px)); }
 
 .studio-account-identity {
   display: grid;
@@ -331,25 +428,6 @@ body {
 }
 .studio-account-hint code { color: var(--text); }
 
-.studio-account-preferences {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-detail) var(--space-related);
-  padding: var(--space-label) var(--control-compact-inset);
-}
-.studio-account-row {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-height: var(--control-compact-height);
-  font-size: var(--font-size-caption);
-  color: var(--text);
-  line-height: var(--line-height-label);
-}
-.studio-account-row > span { white-space: nowrap; }
-.studio-account-row .studio-segmented > button { flex: 1 0 auto; }
-
 .studio-btn-subtle { flex: 1; }
 :is(.studio-btn-primary, .studio-btn-secondary, .home-search) { block-size: var(--control-height); }
 .studio-btn-primary, .studio-btn-secondary { font-weight: 550; }
@@ -367,6 +445,1004 @@ body {
   display: flex;
   align-items: baseline;
   gap: 8px;
+}
+
+/* ── Home nav (lives in the topbar, right of the brand) ─────────────────── */
+.home-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-left: 14px;
+  min-width: 0;
+}
+/* The labels live in their own scroller so the arrows can sit outside it, pinned to the strip's
+   edges without stealing width from it. */
+.home-nav-scroll {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  scroll-behavior: smooth;
+  /* Paging settles on a label boundary instead of cutting one in half behind the arrow. */
+  scroll-snap-type: x proximity;
+}
+.home-nav-scroll::-webkit-scrollbar { display: none; }
+/* The strip itself fades at whichever end still has content, so a half-scrolled label dissolves
+   into the bar instead of ending on a cut glyph under the arrow. */
+.home-nav.is-right .home-nav-scroll {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent 100%);
+}
+.home-nav.is-left .home-nav-scroll {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent 100%);
+  mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent 100%);
+}
+.home-nav.is-left.is-right .home-nav-scroll {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+}
+.home-nav-item {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--home-nav);
+  font-weight: 400;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+  color: var(--studio-text-2);
+  background: transparent;
+  scroll-snap-align: start;
+  transition: color .12s ease;
+}
+.home-nav-item:hover { color: var(--studio-text); }
+/* Selected item carries no fill — it steps up to bold pink ASCII type instead. */
+.home-nav-item[aria-current="page"] {
+  color: var(--pink);
+  background: transparent;
+  font-weight: 700;
+}
+/* Paging arrows: they float over the ends of the strip and fade the labels underneath,
+   so the strip itself never changes width when one appears. */
+.home-nav-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  translate: 0 -50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--studio-text-3);
+  background: transparent;
+  cursor: pointer;
+  transition: color .12s ease;
+}
+.home-nav-arrow:hover { color: var(--studio-text); }
+.home-nav-arrow--left { left: 0; }
+.home-nav-arrow--right { right: 0; }
+
+/* On the home surface the nav should use every pixel the account button leaves, so the left
+   cell is stretched to its track and the strip scrolls instead of pushing into the avatar. */
+.studio-topbar[data-surface="home"] { grid-template-columns: minmax(0, 1fr) auto auto; }
+.studio-topbar[data-surface="home"] .studio-topbar-left { justify-self: stretch; }
+
+.home-format-desc {
+  margin: 0;
+  max-width: 62ch;
+  font-size: var(--home-body);
+  line-height: 1.5;
+  color: var(--studio-text-2);
+}
+
+/* ── Format rows: one row of 16:9 posters, never wraps ──────────────────── */
+.home-video-scroller {
+  position: relative;
+  min-width: 0;
+}
+/* One scrolling track. The format row runs larger than the project row above it:
+   three posters even at full width, two once the shell narrows; anything past the
+   last visible card stays off-screen behind the fade and arrow. */
+.home-video-scroller { container: video-row / inline-size; }
+.home-video-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.home-video-row::-webkit-scrollbar { display: none; }
+
+.home-video-card {
+  flex: 0 0 calc((100% - 24px) / 3);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-snap-align: start;
+  position: relative;
+}
+@container video-row (max-width: 760px) {
+  .home-video-card { flex: 0 0 calc((100% - 12px) / 2); }
+}
+
+.home-video-poster {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 1px solid var(--studio-border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0d0d0d;
+  transition: border-color .15s ease;
+}
+.home-video-poster:hover { border-color: var(--studio-border-strong); }
+.home-video-poster .curation-svg { display: block; width: 100%; height: 100%; }
+.home-video-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.home-video-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+.home-video-dither {
+  position: absolute;
+  pointer-events: none;
+}
+.home-video-player {
+  display: block;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--studio-border);
+  border-radius: 6px;
+  background: #0d0d0d;
+  object-fit: contain;
+}
+.home-video-placeholder {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 90% at 30% 20%, rgba(222, 59, 103, .16), transparent 60%),
+    #0d0d0d;
+}
+.home-video-title {
+  overflow: hidden;
+  font-size: calc(var(--font-size-body) * 1.08);
+  font-weight: 300;
+  letter-spacing: -.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--studio-text);
+}
+
+/* Right-edge scroll affordance: the row fades out under an arrow button. */
+.home-video-fade {
+  position: absolute;
+  inset: 0 -1px 0 auto;
+  width: 96px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--studio-bg) 78%);
+}
+.home-video-arrow {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid var(--studio-border);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-text-2);
+  box-shadow: var(--studio-shadow);
+  transition: color .14s ease, border-color .14s ease;
+}
+.home-video-arrow:hover { color: var(--studio-text); border-color: var(--studio-border-strong); }
+
+/* ── Project row: start a project first, then the projects already made ─── */
+.home-projects {
+  position: relative;
+  isolation: isolate;
+  /* Room under the row for the texture's last lines to breathe. */
+  margin-bottom: 35px;
+}
+/* An ASCII character field behind the row: a small SVG tile of +, :, and . marks used as a mask,
+   so the marks take the theme's text color and can sit at very low contrast.
+   It runs past the cards at the bottom (about three lines) and fades at the edges. */
+.home-projects::before {
+  content: "";
+  position: absolute;
+  inset: -30px -16px -62px;
+  z-index: -1;
+  pointer-events: none;
+  background-color: color-mix(in srgb, var(--studio-text) 17%, transparent);
+  -webkit-mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='56' height='26'><g fill='%23000' font-family='monospace' font-size='10'><text x='2' y='8'>%2B</text><text x='15' y='8'>%C2%B7</text><text x='28' y='8'>%C2%B7</text><text x='41' y='8'>:</text><text x='2' y='20'>%C2%B7</text><text x='15' y='20'>:</text><text x='28' y='20'>%2B</text><text x='41' y='20'>%C2%B7</text></g></svg>"),
+                      linear-gradient(to bottom, transparent, #000 8%, #000 90%, transparent),
+                      linear-gradient(to right, transparent, #000 5%, #000 95%, transparent);
+  mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='56' height='26'><g fill='%23000' font-family='monospace' font-size='10'><text x='2' y='8'>%2B</text><text x='15' y='8'>%C2%B7</text><text x='28' y='8'>%C2%B7</text><text x='41' y='8'>:</text><text x='2' y='20'>%C2%B7</text><text x='15' y='20'>:</text><text x='28' y='20'>%2B</text><text x='41' y='20'>%C2%B7</text></g></svg>"),
+              linear-gradient(to bottom, transparent, #000 8%, #000 90%, transparent),
+              linear-gradient(to right, transparent, #000 5%, #000 95%, transparent);
+  -webkit-mask-size: 56px 26px, 100% 100%, 100% 100%;
+  mask-size: 56px 26px, 100% 100%, 100% 100%;
+  -webkit-mask-repeat: repeat, no-repeat, no-repeat;
+  mask-repeat: repeat, no-repeat, no-repeat;
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+.home-projects-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.home-projects-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--studio-text-2);
+  font-family: var(--font-mono);
+  font-size: var(--home-caption);
+  letter-spacing: .06em;
+  cursor: pointer;
+  transition: color .14s ease;
+}
+.home-projects-more:hover { color: var(--studio-text); }
+.home-projects-more-arrow { display: block; transition: transform .14s ease; }
+.home-projects-more:hover .home-projects-more-arrow { transform: translateX(2px); }
+.home-projects-head h3 {
+  margin: 0;
+  /* Matches the Trending Launch Video heading below. */
+  font-family: inherit;
+  font-size: var(--home-title);
+  font-weight: 500;
+  letter-spacing: -.01em;
+  line-height: 1.1;
+  color: var(--studio-text);
+}
+.home-project-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.home-project-row::-webkit-scrollbar { display: none; }
+
+/* Same right-edge affordance as the format rows: projects run off-screen under a fade and a chevron.
+   The row is masked rather than painted over, so the ASCII field behind it keeps running through. */
+.home-project-scroller {
+  position: relative;
+  container: project-row / inline-size;
+  min-width: 0;
+}
+.home-project-scroller.is-right .home-project-row {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 88px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 88px), transparent 100%);
+}
+.home-project-arrow {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid var(--studio-border);
+  border-radius: 999px;
+  background: var(--studio-surface);
+  color: var(--studio-text-2);
+  box-shadow: var(--studio-shadow);
+  transition: color .14s ease, border-color .14s ease;
+}
+.home-project-arrow:hover { color: var(--studio-text); border-color: var(--studio-border-strong); }
+
+/* The same card the format row below uses: one 16:9 poster with a caption underneath, no outer card. */
+.project-new-card,
+.home-project-tile {
+  flex: 0 0 calc((100% - 24px) / 3);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.home-project-tile { padding: 0; }
+@container project-row (min-width: 1320px) {
+  .project-new-card,
+  .home-project-tile { flex: 0 0 calc((100% - 36px) / 4); }
+}
+@container project-row (max-width: 480px) {
+  .project-new-card,
+  .home-project-tile { flex: 0 0 calc((100% - 12px) / 2); }
+}
+
+/* The empty slot: one card of the same size, so the row lines up with the frames beside it. */
+.project-new-card {
+  align-self: flex-start;
+  aspect-ratio: 3 / 2;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
+  background: var(--studio-bg);
+  color: var(--studio-text-2);
+  cursor: pointer;
+  transition: color .14s ease, border-color .14s ease;
+}
+.project-new-card:hover { color: var(--studio-text); border-color: var(--studio-border-strong); }
+.project-new-card > span:last-child { font-size: var(--home-lead); }
+/* A square box of its own: the svg would otherwise sit in a taller line box and
+   drift off the label's centre. */
+.project-new-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+}
+
+/* Flat tone blocks stand in for footage until the shelves carry real media. */
+.media-placeholder {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background-color: var(--studio-surface-2);
+  background-image: linear-gradient(140deg, #1b1c20, #3a3d45);
+}
+.media-placeholder.tone-rose { background-image: linear-gradient(140deg, #2b1016, #7a2336); }
+.media-placeholder.tone-plum { background-image: linear-gradient(140deg, #1c1226, #4b2a63); }
+.media-placeholder.tone-sand { background-image: linear-gradient(140deg, #2a2418, #6b5a34); }
+.media-placeholder.tone-moss { background-image: linear-gradient(140deg, #14201a, #2f5a44); }
+.media-placeholder.tone-slate { background-image: linear-gradient(140deg, #16181c, #363c46); }
+.media-placeholder.tone-sky { background-image: linear-gradient(140deg, #101c26, #2b4f6b); }
+.media-placeholder.tone-ember { background-image: linear-gradient(140deg, #2a140e, #7a3a22); }
+.media-placeholder.tone-mist { background-image: linear-gradient(140deg, #1a1a1c, #4a4a52); }
+
+/* A project card is a tinted frame: a video inside it, then the name and time on the frame itself. */
+.project-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  padding: 9px;
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
+  background: var(--studio-surface-2);
+  overflow: hidden;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .15s ease;
+}
+.project-card:hover { border-color: var(--studio-border-strong); }
+.project-card-media {
+  position: relative;
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--studio-bg) 55%, transparent);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 12%);
+}
+.project-card-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The caption line sits on the frame, under the video. */
+.project-card-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 3px 2px;
+}
+.project-card-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-body);
+  font-weight: 400;
+  color: #fff;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 35%);
+}
+.project-card-meta {
+  display: flex;
+  gap: 10px;
+  flex: none;
+  font-size: var(--font-size-caption);
+  line-height: 1.2;
+  color: rgb(255 255 255 / 66%);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 35%);
+  white-space: nowrap;
+}
+/* The open arrow rides above the video in a grey disc, so it stays legible on a white frame. */
+.project-card-open {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 2;
+  box-sizing: content-box;
+  padding: 4px;
+  border-radius: 50%;
+  background: rgb(28 28 28 / 55%);
+  color: rgb(255 255 255 / 92%);
+  backdrop-filter: blur(6px);
+  transition: background .14s ease, color .14s ease;
+}
+.project-card:hover .project-card-open { background: rgb(28 28 28 / 78%); }
+
+/* ── Trending verticals: portrait cuts with channel and counts under each ── */
+.home-verticals {
+  margin-top: 2px;
+  /* Extra air under the stats line so the curated shelf below does not crowd it. */
+  margin-bottom: 22px;
+}
+.home-vertical-scroller {
+  position: relative;
+  container: vertical-row / inline-size;
+  min-width: 0;
+}
+.home-vertical-row {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  scroll-snap-type: x proximity;
+}
+.home-vertical-row::-webkit-scrollbar { display: none; }
+.home-vertical-card {
+  flex: 0 0 calc((100% - 48px) / 5);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  scroll-snap-align: start;
+}
+@container vertical-row (min-width: 1320px) {
+  .home-vertical-card { flex-basis: calc((100% - 72px) / 7); }
+}
+/* Below full desktop not all seven portraits fit; soften the cut edge so the shelf reads as
+   scrollable. At 1320+ every portrait is in view — no fade, no paging arrow. */
+@container vertical-row (max-width: 1319px) {
+  .home-vertical-row { mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent 100%); }
+}
+@container vertical-row (max-width: 1024px) {
+  .home-vertical-card { flex-basis: calc((100% - 36px) / 4); }
+}
+@container vertical-row (max-width: 760px) {
+  .home-vertical-card { flex-basis: calc((100% - 24px) / 3); }
+}
+@container vertical-row (max-width: 480px) {
+  .home-vertical-card { flex-basis: calc((100% - 12px) / 2); }
+}
+.home-vertical-thumb {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  padding: 0;
+  border: 1px solid var(--studio-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--studio-surface);
+  cursor: pointer;
+  transition: border-color .15s ease;
+}
+.home-vertical-thumb img,
+.home-vertical-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+/* The hover cut sits over the still and fades in once it is actually playing. */
+.home-vertical-video {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s ease;
+}
+.home-vertical-thumb:hover .home-vertical-video { opacity: 1; }
+.home-vertical-thumb:hover { border-color: var(--studio-border-strong); }
+.home-vertical-title {
+  margin-top: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-body);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--studio-text);
+}
+.home-vertical-channel {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-body);
+  line-height: 1.4;
+  color: var(--studio-text-2);
+}
+
+/* ── Originals shelf: header + four-up poster grid ──────────────────────── */
+.home-originals {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 28px;
+}
+.home-originals-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.home-originals-head h3 {
+  margin: 0;
+  /* Matches the Trending Launch Video heading. */
+  font-family: inherit;
+  font-size: var(--home-title);
+  font-weight: 500;
+  letter-spacing: -.01em;
+  line-height: 1.1;
+  color: var(--studio-text);
+}
+.home-originals-more {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: var(--studio-surface);
+  color: var(--studio-text);
+  font-family: var(--font-mono);
+  font-size: var(--home-caption);
+  letter-spacing: .06em;
+  transition: border-color .14s ease, color .14s ease;
+}
+.home-originals-more:hover { border-color: var(--studio-border-strong); }
+
+/* A masonry wall rather than a rigid grid: mixing landscape and portrait cards
+   and letting each column find its own rhythm is what stops the shelf reading
+   as a table of identical boxes. */
+.home-originals-grid {
+  columns: 3;
+  column-gap: 4px;
+}
+@container home-grid (max-width: 760px) {
+  .home-originals-grid { columns: 2; }
+}
+
+.home-original-card {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 6px;
+  padding: 6px;
+  break-inside: avoid;
+  border-radius: 14px;
+  background: transparent;
+  transition: background-color .24s ease;
+}
+/* Hover is two character bands, one at the top-left corner and one at the
+   bottom-right, drawn under the content so they only show where the media
+   pulls back. No tinted sheet: the glyphs themselves are the decoration. */
+.home-original-card::before,
+.home-original-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .24s ease;
+}
+.home-original-card::before,
+.home-original-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 14px;
+  opacity: 0;
+  pointer-events: none;
+  background-repeat: repeat;
+  background-size: 56px 30px;
+  transition: opacity .24s ease;
+}
+/* Top-left band: denser glyphs, fading out towards the middle of the card. */
+.home-original-card::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+  -webkit-mask-image: linear-gradient(to right, #000 0 110px, transparent 200px),
+                      linear-gradient(to bottom, #000 0 30px, transparent 70px);
+  mask-image: linear-gradient(to right, #000 0 110px, transparent 200px),
+              linear-gradient(to bottom, #000 0 30px, transparent 70px);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+/* Bottom-right band: the same glyph field, mirrored to the opposite corner. */
+.home-original-card::after {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+  -webkit-mask-image: linear-gradient(to left, #000 0 110px, transparent 200px),
+                      linear-gradient(to top, #000 0 30px, transparent 70px);
+  mask-image: linear-gradient(to left, #000 0 110px, transparent 200px),
+              linear-gradient(to top, #000 0 30px, transparent 70px);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+.home-original-card:hover::before,
+.home-original-card:hover::after { opacity: 1; }
+.home-original-card > * { position: relative; z-index: 1; }
+/* The media pulls back on hover so the bands underneath get room to show. */
+.home-original-card > .home-original-thumb {
+  transition: transform .28s cubic-bezier(.2,.7,.3,1);
+}
+.home-original-card:hover > .home-original-thumb { transform: scale(.93); }
+/* No outline over the footage, and the caption lifts to white on the tint. */
+.home-original-card:hover .home-original-thumb { border-color: transparent; }
+.home-original-card:hover .home-original-sub { color: #fff; }
+.home-original-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 1px solid var(--studio-border);
+  border-radius: 8px;
+  background: #0d0d0d;
+}
+/* Vertical cuts break the row rhythm; the poster crops to the centre. */
+.home-original-thumb.is-portrait { aspect-ratio: 3 / 4; }
+/* Rest state is a still; the footage only takes over while the card is hovered. */
+.home-original-poster,
+.home-original-player {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.home-original-player {
+  opacity: 0;
+  transition: opacity .2s ease;
+  pointer-events: none;
+}
+.home-original-card:hover .home-original-player { opacity: 1; }
+/* Sits at the end of the caption row, so it lines up with the card's edge. */
+.home-original-recreate {
+  flex: none;
+  align-self: center;
+  margin-left: auto;
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #fff;
+  color: #141416;
+  font-family: inherit;
+  font-size: var(--home-nav);
+  font-weight: 600;
+  letter-spacing: -.005em;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity .2s ease, transform .2s ease;
+  pointer-events: none;
+}
+.home-original-card:hover .home-original-recreate {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.home-original-meta { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.home-original-avatar {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 999px;
+  border: 1px solid var(--studio-border);
+  background: radial-gradient(circle at 32% 28%, var(--pink), color-mix(in srgb, var(--pink) 45%, #000));
+}
+.home-original-text { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.home-original-title {
+  overflow: hidden;
+  font-size: var(--home-body);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--studio-text);
+}
+.home-original-sub {
+  overflow: hidden;
+  font-size: var(--home-nav);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--studio-text-2);
+}
+
+.home-community {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 34px;
+}
+.home-community-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.home-community-head h3 {
+  margin: 0;
+  font-size: var(--home-title);
+  font-weight: 500;
+  letter-spacing: -.01em;
+  line-height: 1.1;
+  color: var(--studio-text);
+}
+.home-community-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.9fr) minmax(260px, 1fr);
+  gap: 26px;
+  align-items: stretch;
+}
+@container home-grid (max-width: 760px) {
+  .home-community-body { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Promo card in the dead space right of the list. It only exists when the
+   shell is wide enough to have that space, so it is hidden by default. */
+.home-community-promo {
+  display: none;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px;
+  border-radius: 12px;
+  background: #08080a;
+  text-align: center;
+}
+.home-community-promo::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+  background-size: 56px 30px;
+  opacity: .35;
+  pointer-events: none;
+  -webkit-mask-image: radial-gradient(120% 130% at 50% 115%, #000 0%, transparent 72%);
+  mask-image: radial-gradient(120% 130% at 50% 115%, #000 0%, transparent 72%);
+}
+.home-community-promo::after {
+  content: "";
+  position: absolute;
+  inset: 34% -10% -46% -10%;
+  z-index: 0;
+  pointer-events: none;
+  background: radial-gradient(50% 60% at 50% 100%, color-mix(in srgb, #FEA6C1 55%, transparent), transparent 70%);
+  filter: blur(26px);
+}
+.home-community-promo > * { position: relative; z-index: 1; }
+.home-community-promo-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--home-display);
+  font-weight: 700;
+  line-height: 1.06;
+  letter-spacing: -.02em;
+  color: #fff;
+}
+.home-community-promo-sub {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: #fff;
+}
+.home-community-promo-sub mark {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #FEA6C1;
+  color: #08080a;
+}
+.home-community-promo-cta {
+  margin-top: 4px;
+  height: 34px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 9px;
+  background: #fff;
+  color: #141416;
+  font-family: inherit;
+  font-size: var(--home-body);
+  font-weight: 600;
+  cursor: pointer;
+}
+@container home-grid (min-width: 1320px) {
+  .home-community-body {
+    grid-template-columns: minmax(0, 1.9fr) minmax(250px, .9fr) minmax(0, 1.1fr);
+  }
+  .home-community-promo { display: flex; }
+  .home-originals-grid { columns: 4; }
+}
+
+.home-community-feature {
+  position: relative;
+  min-height: 320px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #0f0f11;
+}
+/* The shared dither frame is 16:9 by default; here it fills the feature card. */
+.home-community-feature .home-video-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+.home-community-feature .home-video-player {
+  height: 100%;
+  aspect-ratio: auto;
+  border: 0;
+  border-radius: 0;
+  object-fit: cover;
+}
+.home-community-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.home-community-list {
+  flex: 1;
+  display: grid;
+  grid-auto-rows: 1fr;
+  min-height: 0;
+}
+/* Rows select which clip takes the big screen. */
+.home-community-row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 0;
+  padding: 10px;
+  border: 0;
+  border-top: 1px solid var(--studio-border);
+  /* Square rows, so the divider between two clips is a straight line. */
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .2s ease;
+}
+.home-community-row:first-child { border-top: 0; }
+.home-community-row:hover { background: transparent; }
+/* Same character bands as the template cards: one at the top-left corner,
+   one at the bottom-right, squared off and fading into the middle. */
+.home-community-row::before,
+.home-community-row::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+  background-repeat: repeat;
+  background-size: 56px 30px;
+  transition: opacity .24s ease;
+}
+.home-community-row::before {
+  -webkit-mask-image: linear-gradient(to right, #000 0 74px, transparent 152px),
+                      linear-gradient(to bottom, #000 0 16px, transparent 46px);
+  mask-image: linear-gradient(to right, #000 0 74px, transparent 152px),
+              linear-gradient(to bottom, #000 0 16px, transparent 46px);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+.home-community-row::after {
+  -webkit-mask-image: linear-gradient(to left, #000 0 74px, transparent 152px),
+                      linear-gradient(to top, #000 0 16px, transparent 46px);
+  mask-image: linear-gradient(to left, #000 0 74px, transparent 152px),
+              linear-gradient(to top, #000 0 16px, transparent 46px);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+.home-community-row:hover::before { opacity: 1; }
+.home-community-row:hover::after { opacity: .6; }
+.home-community-row > * { position: relative; z-index: 1; }
+.home-community-shot { transition: transform .28s cubic-bezier(.2,.7,.3,1); }
+.home-community-row:hover .home-community-shot { transform: scale(.93); }
+/* Selection keeps the same character bands, just pinned on. */
+.home-community-row.is-active { background: transparent; }
+.home-community-row.is-active::before { opacity: 1; }
+.home-community-row.is-active::after { opacity: .6; }
+.home-community-row.is-active .home-community-shot { transform: scale(.93); }
+.home-community-shot {
+  flex: none;
+  width: 108px;
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--studio-border);
+  border-radius: 6px;
+  object-fit: cover;
+  background: #0f0f11;
+}
+.home-community-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.home-community-text strong {
+  overflow: hidden;
+  font-size: var(--home-heading);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--studio-text);
+}
+.home-community-text span {
+  font-size: var(--home-nav);
+  line-height: 1.35;
+  color: var(--studio-text-2);
 }
 
 .home-toolbar {
@@ -400,15 +1476,27 @@ body {
 }
 .home-search > svg { flex: none; }
 
+/* The content column is deliberately narrow (~70% of the old 1320px measure)
+   and starts flush with the brand. The format row opts out and runs full
+   width, because its cards are sized by how much room the shell has. */
 .home-main {
   width: 100%;
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 24px clamp(16px, 2.5vw, 24px) 56px;
+  max-width: none;
+  margin: 0;
+  padding: 24px 16px 56px;
   display: flex;
   flex-direction: column;
   gap: 36px;
+  /* The home page's text uses the same mono face as its nav. */
+  font-family: var(--font-mono);
 }
+/* Controls do not inherit the page font on their own. */
+.home-main button,
+.home-main input { font-family: inherit; }
+/* No fixed content column: every block fills the shell, and the number of
+   columns carries the scale instead. That way the right edge never sits empty
+   at an in-between window size. */
+.home-main > .home-section { width: 100%; }
 
 .home-section {
   container: home-grid / inline-size;
@@ -425,12 +1513,12 @@ body {
 }
 .home-section-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--home-heading);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 .home-section-count {
-  font-size: 12px;
+  font-size: var(--home-caption);
   color: var(--studio-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -490,7 +1578,7 @@ body {
     var(--studio-surface-2);
 }
 .home-project-monogram span {
-  font-size: 22px;
+  font-size: var(--home-title);
   font-weight: 650;
   letter-spacing: 0.04em;
   color: var(--studio-text-3);
@@ -502,7 +1590,7 @@ body {
   left: 7px;
   padding: 2px 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: var(--home-eyebrow);
   font-weight: 600;
   color: #fff;
   background: rgba(16, 185, 129, 0.86);
@@ -527,7 +1615,7 @@ body {
 .home-project-name strong {
   display: block;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: var(--home-nav);
   font-weight: 560;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -536,7 +1624,7 @@ body {
   display: block;
   margin-top: 2px;
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--home-micro);
   color: var(--studio-text-3);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -566,7 +1654,7 @@ body {
   padding: 0 10px;
   border: 0;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: var(--home-caption);
   color: var(--studio-text-2);
   background: transparent;
 }
@@ -597,7 +1685,7 @@ body {
   right: 7px;
   padding: 2px 6px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: var(--home-eyebrow);
   font-weight: 550;
   color: rgba(255, 255, 255, 0.86);
   background: rgba(0, 0, 0, 0.56);
@@ -609,7 +1697,7 @@ body {
   bottom: 7px;
   padding: 4px 8px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: var(--home-micro);
   font-weight: 600;
   color: #fff;
   background: var(--studio-accent);
@@ -633,12 +1721,12 @@ body {
 .home-curation-caption strong {
   min-width: 0;
   overflow: hidden;
-  font-size: 12.5px;
+  font-size: var(--home-nav);
   font-weight: 550;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.home-curation-caption span { flex: none; font-size: 11px; color: var(--studio-text-3); white-space: nowrap; }
+.home-curation-caption span { flex: none; font-size: var(--home-micro); color: var(--studio-text-3); white-space: nowrap; }
 
 /* ── Settings ───────────────────────────────────────────────────────────── */
 .settings-breadcrumb { font-size: 13px; font-weight: 550; color: var(--studio-text-2); }
@@ -696,7 +1784,14 @@ body {
 .studio-modal {
   width: min(440px, calc(100vw - 32px));
   padding: 18px;
+  font-family: var(--font-mono);
 }
+/* Form controls do not inherit the family on their own. */
+.studio-modal :is(input, textarea, select, button) { font-family: inherit; }
+/* A neutral primary action, matching the shelf's New Project control instead of
+   the brand fill. */
+.studio-modal .studio-btn-primary { background: var(--studio-text); color: var(--studio-bg); }
+.studio-modal .studio-btn-primary:hover:not(:disabled) { opacity: .9; }
 .studio-modal--wide { width: min(560px, calc(100vw - 32px)); }
 .studio-modal-header {
   display: flex;
@@ -707,7 +1802,7 @@ body {
 .studio-modal-header h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .studio-modal-footer {
   display: flex;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 8px;
   margin-top: 16px;
 }
@@ -749,12 +1844,6 @@ body {
   color: var(--studio-text-2);
   white-space: nowrap;
 }
-.studio-segmented--compact {
-  --segment-height: 22px;
-  --segment-inset: 7px;
-  --segment-font-size: 11px;
-}
-.studio-segmented--compact button:hover { color: var(--studio-text); }
 .studio-segmented button[aria-pressed="true"] {
   color: var(--studio-text);
   background: var(--studio-surface-2);
@@ -819,6 +1908,203 @@ body {
 }
 .home-preview-desc {
   margin: 0 0 14px;
-  font-size: 12px;
+  font-size: var(--home-caption);
   color: var(--studio-text-2);
 }
+
+/* ── Projects index (/projects) ─────────────────────────────────────────── */
+.projects-shell {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--studio-bg);
+}
+.projects-main {
+  container: projects-page / inline-size;
+  width: 100%;
+  /* 14px matches .studio-topbar's side padding, so the grid lines up with the
+     logo on the left and the account pill on the right. */
+  padding: var(--space-group) 14px 72px;
+}
+
+.projects-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-row);
+  flex-wrap: wrap;
+  margin-bottom: 0;
+}
+
+.projects-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-related);
+  flex-wrap: wrap;
+}
+
+.projects-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  /* Roughly a card and a half wide, so it reads as a field rather than a chip. */
+  width: clamp(240px, 33vw, 520px);
+  height: 34px;
+  padding: 0 9px;
+  font-family: var(--font-mono);
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--studio-surface) 55%, transparent);
+  transition: border-color .14s ease, color .14s ease;
+}
+.projects-search:focus-within { border-color: var(--studio-border-strong); color: var(--studio-text-2); }
+.projects-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  color: var(--studio-text);
+  font: inherit;
+  font-size: var(--font-size-body);
+  outline: none;
+}
+.projects-search input::placeholder { color: var(--muted); }
+.projects-search input::-webkit-search-cancel-button { display: none; }
+.projects-search-clear {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.projects-search-clear:hover { color: var(--studio-text); }
+
+.projects-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--studio-text);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-body);
+  cursor: pointer;
+  transition: border-color .14s ease;
+}
+.projects-sort:hover { border-color: var(--studio-border-strong); }
+
+.projects-view {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--studio-border);
+  border-radius: var(--radius-md);
+}
+.projects-view button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color .14s ease, background .14s ease;
+}
+.projects-view button:hover { color: var(--studio-text); }
+.projects-view button[aria-pressed="true"] { color: var(--studio-text); background: var(--studio-surface-2); }
+
+/* The one solid control on the shelf, matching the landing page's white call to action. */
+.projects-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--studio-text);
+  color: var(--studio-bg);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-body);
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity .14s ease;
+}
+.projects-new:hover { opacity: .88; }
+
+/* The same shelf as the landing page: four to a row at full width, three below that, two on a phone. */
+.projects-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  /* Stated here rather than as a margin on the head, so the space above the
+     first row always matches the grid gap in the active view. */
+  margin-top: 12px;
+}
+@container projects-page (min-width: 1320px) {
+  .projects-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container projects-page (max-width: 480px) {
+  .projects-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* List view reuses the shelf card, laid out as a row. */
+.projects-grid.is-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.projects-grid.is-list .project-card {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-item);
+  aspect-ratio: auto;
+  padding: 7px;
+}
+.projects-grid.is-list .project-card-media {
+  width: 62px;
+  flex: none;
+  aspect-ratio: 1;
+  border-radius: 6px;
+}
+.projects-grid.is-list .project-card-foot {
+  flex: 1;
+  padding: 0;
+}
+.projects-grid.is-list .project-card-open {
+  position: static;
+  margin-inline-start: auto;
+}
+.projects-grid.is-list .project-new-card {
+  flex-direction: row;
+  gap: 8px;
+  aspect-ratio: auto;
+  min-height: 0;
+  padding: 10px;
+}
+.projects-grid.is-list .project-new-icon {
+  width: 28px;
+  height: 28px;
+}
+
+.projects-empty {
+  display: grid;
+  place-content: center;
+  gap: 6px;
+  padding: 96px 0;
+  text-align: center;
+}
+.projects-empty strong { font-size: var(--font-size-body); font-weight: 600; color: var(--studio-text); }
+.projects-empty span { font-size: var(--font-size-caption); color: var(--muted); }

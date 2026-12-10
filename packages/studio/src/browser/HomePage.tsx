@@ -1,22 +1,18 @@
-import { Notice } from "./shared/Notice.js";
-import { StudioDialog } from "./shared/StudioDialog.js";
-import { useMemo, useState } from "react";
-import { FolderOpen, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { MediaPlaceholder, type MediaTone } from "./shared/MediaPlaceholder.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronRight, Plus, X } from "lucide-react";
 import {
   createProject,
-  initializeProject,
-  patchProjectMeta,
-  registerProject,
-  removeProjectFromRegistry,
   type ApplicationProjection,
   type ApplicationTheme,
-  type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
 import { CurationPoster } from "./brand.js";
-import { curationItems, type CurationCategory, type CurationItem } from "./curation.js";
+import type { CurationItem } from "./curation.js";
 import { Topbar } from "./Topbar.js";
 import type { StudioLocaleSetting } from "./locale.js";
+
+type HomeSection = "launch-video" | "talking-head" | "podcast";
 
 export type HomePageProps = {
   readonly app: ApplicationProjection;
@@ -29,491 +25,304 @@ export type HomePageProps = {
   readonly onSetLocale: (locale: StudioLocaleSetting) => void;
 };
 
-function projectMonogram(name: string): string {
-  const clean = name.trim();
-  if (clean.length === 0) return "H";
-  const words = clean.split(/[\s_-]+/u).filter(Boolean);
-  if (words.length >= 2) return `${words[0]![0] ?? ""}${words[1]![0] ?? ""}`.toUpperCase();
-  return clean.slice(0, 2).toUpperCase();
-}
-
-function formatRelativeTime(iso: string | undefined, en: boolean): string {
-  if (!iso) return en ? "Recently added" : "刚加入";
-  const diffMs = Date.now() - Date.parse(iso);
-  if (!Number.isFinite(diffMs) || diffMs < 60_000) return en ? "Just now" : "刚刚";
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 60) return en ? `${minutes}m ago` : `${minutes} 分钟前`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return en ? `${hours}h ago` : `${hours} 小时前`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return en ? `${days}d ago` : `${days} 天前`;
-  return new Date(iso).toLocaleDateString(en ? "en-US" : "zh-CN");
-}
-
-function ProjectCard({
-  project,
-  en,
-  localFilesystem,
-  onOpen,
-  onTogglePin,
-  onRemove,
-}: {
-  readonly project: RegisteredProject;
-  readonly en: boolean;
-  readonly localFilesystem: boolean;
-  readonly onOpen: () => void;
-  readonly onTogglePin: () => void;
-  readonly onRemove: () => void;
-}) {
-  const [coverFailed, setCoverFailed] = useState(false);
-
-  return (
-    <article
-      className="home-project-card"
-      data-pinned={project.pinned || undefined}
-      data-missing={!project.exists || undefined}
-    >
-      <button
-        type="button"
-        className="home-project-cover"
-        disabled={!project.exists}
-        onClick={onOpen}
-        aria-label={project.name}
-      >
-        {project.exists && !coverFailed ? (
-          <img
-            src={`/api/projects/${encodeURIComponent(project.id)}/cover`}
-            alt=""
-            loading="lazy"
-            onError={() => setCoverFailed(true)}
-          />
-        ) : (
-          <div className="home-project-monogram" aria-hidden="true">
-            <span>{projectMonogram(project.name)}</span>
-          </div>
-        )}
-        {project.open && <span className="home-live-pill">{en ? "Live" : "运行中"}</span>}
-      </button>
-
-      <div className="home-project-meta">
-        <button type="button" className="home-project-name" disabled={!project.exists} onClick={onOpen}>
-          <strong>{project.name}</strong>
-          <small>
-            {!project.exists
-              ? (en ? "Directory missing" : "目录不存在")
-              : `${formatRelativeTime(project.lastOpenedAt, en)}${localFilesystem ? ` / ${project.root.split("/").slice(-2).join("/")}` : ""}`}
-          </small>
-        </button>
-        <div className="home-project-actions">
-          <button
-            type="button"
-            className={`studio-chrome-btn ${project.pinned ? "is-pinned" : "hover-only"}`}
-            aria-label={project.pinned ? (en ? "Unpin" : "取消置顶") : (en ? "Pin" : "置顶")}
-            title={project.pinned ? (en ? "Unpin" : "取消置顶") : (en ? "Pin" : "置顶")}
-            onClick={onTogglePin}
-          >
-            <Pin size={13} strokeWidth={1.7} />
-          </button>
-          <button
-            type="button"
-            className="studio-chrome-btn hover-only"
-            aria-label={en ? "Remove from list" : "从列表移除"}
-            title={en ? "Remove from list (keeps files on disk)" : "从列表移除（不删磁盘文件）"}
-            onClick={onRemove}
-          >
-            <Trash2 size={13} strokeWidth={1.7} />
-          </button>
-        </div>
-      </div>
-    </article>
-  );
-}
-
 export function HomePage(props: HomePageProps) {
   const en = /^en(?:-|$)/i.test(props.locale);
   const tr = (zh: string, enText: string) => (en ? enText : zh);
-  const { capabilities, projects } = props.app;
+  const { capabilities } = props.app;
 
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState<CurationCategory>("all");
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createName, setCreateName] = useState("");
-  const [createMode, setCreateMode] = useState<WorkspaceMode>("timeline");
+  // No dialog: the button makes the project outright and opens it on the timeline.
+  const createMode: WorkspaceMode = "timeline";
   const [createBusy, setCreateBusy] = useState(false);
-  const [createError, setCreateError] = useState("");
 
-  const [openPathModal, setOpenPathModal] = useState(false);
-  const [folderPath, setFolderPath] = useState("");
-  const [initIfMissing, setInitIfMissing] = useState(false);
-  const [openPathBusy, setOpenPathBusy] = useState(false);
-  const [openPathError, setOpenPathError] = useState("");
+  const videoRowRef = useRef<HTMLDivElement | null>(null);
+  const [videoRowCanScroll, setVideoRowCanScroll] = useState(false);
+  const [section, setSection] = useState<HomeSection>("launch-video");
 
-  const [previewItem, setPreviewItem] = useState<CurationItem>();
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [cloneName, setCloneName] = useState("");
-  const [cloneBusy, setCloneBusy] = useState(false);
-  const [cloneError, setCloneError] = useState("");
+  const homeSections: readonly {
+    readonly id: HomeSection;
+    readonly label: string;
+    readonly videos: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly poster?: CurationItem["poster"];
+      readonly tone?: MediaTone;
+    }[];
+  }[] = [
+    {
+      id: "launch-video",
+      label: "LAUNCH VIDEO",
+      videos: [
+        {
+          id: "launch-01",
+          title: tr("手绘笔记 Showreel", "Hand-drawn Notes Showreel"),
+          tone: "sky",
+        },
+        {
+          id: "launch-02",
+          title: "Tryholo Launch",
+          tone: "moss",
+        },
+        {
+          id: "launch-03",
+          title: "AUTO TOURNAMENT 2K17",
+          tone: "ember",
+        },
+        {
+          id: "launch-04",
+          title: tr("分镜草稿 04", "Storyboard Draft 04"),
+          tone: "sky",
+        },
+        {
+          id: "launch-05",
+          title: tr("分镜草稿 05", "Storyboard Draft 05"),
+          tone: "slate",
+        },
+        {
+          id: "launch-06",
+          title: tr("分镜草稿 06", "Storyboard Draft 06"),
+          tone: "mist",
+        },
+      ],
+    },
+    {
+      id: "talking-head",
+      label: "SOLO TALKING HEAD",
+      videos: [
+        { id: "talking-head-916", title: tr("出镜口播 / 9:16", "Talking-Head Cut / 9:16"), poster: "vertical-cut" },
+      ],
+    },
+    {
+      id: "podcast",
+      label: "PODCAST",
+      videos: [],
+    },
+  ];
+  const activeSection = homeSections.find((item) => item.id === section) ?? homeSections[0]!;
 
-  const [projectError, setProjectError] = useState<string>();
+  // Placeholder shelf — three sample pieces cycled across the empty slots.
+  const originalSamples: readonly { readonly tone: MediaTone }[] = [
+    { tone: "sky" },
+    { tone: "plum" },
+    { tone: "sand" },
+  ];
+  const originalPlaceholders = Array.from({ length: 8 }, (_, index) => ({
+    id: `original-${index + 1}`,
+    title: `Original ${String(index + 1).padStart(2, "0")}`,
+    ...originalSamples[index % originalSamples.length]!,
+  }));
 
-  const filteredProjects = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter((p) => p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q));
-  }, [projects, query]);
+  // Placeholder community shelf — the feed behind it does not exist yet.
+  const communityPlaceholders: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly meta: string;
+    readonly tone: MediaTone;
+  }[] = [
+    { id: "community-1", title: "Paper Crane", meta: "miru.studio · 1:43 · 12.9K views", tone: "plum" },
+    { id: "community-2", title: "Night Shift", meta: "arewehuman · 1:01 · 3.5K views", tone: "moss" },
+    { id: "community-3", title: "Dust Riders", meta: "babrou · 6:07 · 21.7K views", tone: "ember" },
+  ];
+  const [communityActive, setCommunityActive] = useState(0);
+  const communityFeatured = communityPlaceholders[communityActive] ?? communityPlaceholders[0]!;
 
-  const filteredCuration = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return curationItems.filter((item) => {
-      if (category !== "all" && item.category !== category) return false;
-      if (!q) return true;
-      return item.title.toLowerCase().includes(q)
-        || item.titleEn.toLowerCase().includes(q)
-        || item.description.toLowerCase().includes(q)
-        || item.descriptionEn.toLowerCase().includes(q);
-    });
-  }, [category, query]);
+  const syncVideoRow = useCallback(() => {
+    const row = videoRowRef.current;
+    if (!row) {
+      setVideoRowCanScroll(false);
+      return;
+    }
+    setVideoRowCanScroll(row.scrollWidth - row.clientWidth - row.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    const row = videoRowRef.current;
+    syncVideoRow();
+    if (!row) return;
+    row.addEventListener("scroll", syncVideoRow, { passive: true });
+    const observer = new ResizeObserver(syncVideoRow);
+    observer.observe(row);
+    if (row.firstElementChild) observer.observe(row.firstElementChild);
+    return () => {
+      row.removeEventListener("scroll", syncVideoRow);
+      observer.disconnect();
+    };
+  }, [section, activeSection.videos.length, syncVideoRow]);
+
+  const scrollVideoRow = () => {
+    const row = videoRowRef.current;
+    if (!row) return;
+    row.scrollBy({ left: Math.round(row.clientWidth * 0.9), behavior: "smooth" });
+  };
 
   const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "timeline") => {
     props.onNavigate(`/projects/${encodeURIComponent(projectId)}/${mode}`);
   };
 
-  const handleCreateProject = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const name = createName.trim();
-    if (!name || createBusy) return;
+  const handleCreateProject = async () => {
+    if (createBusy) return;
     setCreateBusy(true);
-    setCreateError("");
     try {
-      const created = await createProject({ name });
-      setCreateOpen(false);
-      setCreateName("");
+      const created = await createProject({ name: tr("未命名项目", "Untitled project") });
       props.onRefresh();
       openProjectWorkspace(created.id, createMode);
-    } catch (error) {
-      setCreateError(error instanceof Error ? error.message : String(error));
+    } catch {
+      // Without a dialog there is nowhere to report this.
     } finally {
       setCreateBusy(false);
     }
   };
-
-  const handleOpenFolder = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const root = folderPath.trim();
-    if (!root || openPathBusy) return;
-    setOpenPathBusy(true);
-    setOpenPathError("");
-    try {
-      const result = initIfMissing ? await initializeProject(root) : await registerProject(root);
-      setOpenPathModal(false);
-      setFolderPath("");
-      props.onRefresh();
-      openProjectWorkspace(result.id, "timeline");
-    } catch (error) {
-      setOpenPathError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setOpenPathBusy(false);
-    }
-  };
-
-  const handleCloneCuration = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!previewItem || cloneBusy) return;
-    const name = cloneName.trim() || (en ? previewItem.titleEn : previewItem.title);
-    setCloneBusy(true);
-    setCloneError("");
-    try {
-      const created = await createProject({ name });
-      const targetMode = previewItem.defaultMode;
-      setPreviewOpen(false);
-      props.onRefresh();
-      openProjectWorkspace(created.id, targetMode);
-    } catch (error) {
-      setCloneError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setCloneBusy(false);
-    }
-  };
-
-  const categories: readonly { readonly id: CurationCategory; readonly label: string }[] = [
-    { id: "all", label: tr("全部", "All") },
-    { id: "template", label: tr("项目模板", "Templates") },
-    { id: "canvas", label: tr("画布配方", "Canvas") },
-    { id: "component", label: tr("动效组件", "Components") },
-  ];
 
   return (
     <div className="home-shell">
       <Topbar
         surface="home"
         variant="solid"
-        themeSetting={props.app.settings.theme}
         locale={props.locale}
-        localeSetting={props.localeSetting}
-        browserLanguages={props.browserLanguages}
         capabilities={capabilities}
         execution={props.app.execution}
         onNavigate={props.onNavigate}
-        onSetTheme={props.onSetTheme}
-        onSetLocale={props.onSetLocale}
+        homeNav={(
+          <nav className="home-nav" aria-label={tr("主导航", "Primary navigation")}>
+            {homeSections.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="home-nav-item"
+                aria-current={section === item.id ? "page" : undefined}
+                onClick={() => setSection(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
       />
 
       <main className="home-main">
-        {/* Section 1: Projects */}
-        <section className="home-section" aria-labelledby="home-projects-heading">
-          <div className="home-section-head">
-            <div className="home-section-title">
-              <h2 id="home-projects-heading">{tr("我的项目", "Projects")}</h2>
-              <span className="home-section-count">{filteredProjects.length}</span>
-            </div>
-            <div className="home-toolbar">
-              <label className="home-search">
-                <Search size={14} strokeWidth={1.65} aria-hidden="true" />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={tr("搜索项目或策展…", "Search projects or curation…")}
-                />
-              </label>
-              <button
-                type="button"
-                className="studio-btn-primary"
-                onClick={() => {
-                  setCreateName("");
-                  setCreateMode("timeline");
-                  setCreateError("");
-                  setCreateOpen(true);
-                }}
-              >
-                <Plus size={14} strokeWidth={2} />
-                <span>{tr("新建项目", "New project")}</span>
-              </button>
-              {capabilities.localFilesystem && (
-                <button
-                  type="button"
-                  className="studio-btn-secondary"
-                  onClick={() => {
-                    setFolderPath("");
-                    setInitIfMissing(false);
-                    setOpenPathError("");
-                    setOpenPathModal(true);
-                  }}
-                >
-                  <FolderOpen size={14} strokeWidth={1.7} />
-                  <span>{tr("打开路径", "Open path")}</span>
-                </button>
-              )}
-            </div>
-          </div>
-          {filteredProjects.length === 0 ? (
-            <div className="home-empty-projects">
-              <p>{query ? tr("没有匹配的项目。", "No matching projects.") : tr("还没有项目。", "No projects yet.")}</p>
-              {!query && (
+
+          <section className="home-section home-section--bleed" aria-label={activeSection.label}>
+            {activeSection.videos.length > 0 ? (
+              <div className="home-video-scroller">
+                <div className="home-video-row" ref={videoRowRef}>
+                  {activeSection.videos.map((video) => (
+                    <article key={video.id} className="home-video-card">
+                      <button type="button" className="home-video-poster" aria-label={video.title}>
+                        {video.poster ? (
+                          <CurationPoster poster={video.poster} />
+                        ) : (
+                          <MediaPlaceholder tone={video.tone} />
+                        )}
+                      </button>
+                      <strong className="home-video-title">{video.title}</strong>
+                    </article>
+                  ))}
+                </div>
+                {videoRowCanScroll && (
+                  <>
+                    <span className="home-video-fade" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="home-video-arrow"
+                      aria-label={tr("查看更多", "See more")}
+                      onClick={scrollVideoRow}
+                    >
+                      <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="home-empty-projects">
+                <p>{tr("这个形态还没有内容。", "Nothing here for this format yet.")}</p>
                 <button
                   type="button"
                   className="studio-btn-primary"
-                  onClick={() => {
-                    setCreateName("");
-                    setCreateError("");
-                    setCreateOpen(true);
-                  }}
+                  onClick={() => void handleCreateProject()}
+                  disabled={createBusy}
                 >
                   <Plus size={14} />
                   <span>{tr("新建项目", "New project")}</span>
                 </button>
-              )}
-            </div>
-          ) : (
-            <div className="home-projects-grid">
-              {filteredProjects.map((project) => (
-                <ProjectCard
-                  key={project.id}
-                  project={project}
-                  en={en}
-                  localFilesystem={capabilities.localFilesystem}
-                  onOpen={() => openProjectWorkspace(project.id, "timeline")}
-                  onTogglePin={() => {
-                    void patchProjectMeta(project.id, { pinned: !project.pinned })
-                      .then(() => props.onRefresh())
-                      .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
-                  }}
-                  onRemove={() => {
-                    void removeProjectFromRegistry(project.id)
-                      .then(() => props.onRefresh())
-                      .catch((error) => setProjectError(error instanceof Error ? error.message : String(error)));
-                  }}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Section 2: Curation */}
-        <section className="home-section" aria-labelledby="home-curation-heading">
-          <div className="home-section-head">
-            <h2 id="home-curation-heading">{tr("策展与灵感", "Curation")}</h2>
-            <div className="home-filter-pills" role="tablist" aria-label={tr("策展分类", "Curation filters")}>
-              {categories.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={category === item.id}
-                  className="home-filter-pill"
-                  onClick={() => setCategory(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="home-curation-grid">
-            {filteredCuration.map((item) => (
-              <article key={item.id} className="home-curation-card">
-                <button
-                  type="button"
-                  className="home-curation-poster"
-                  onClick={() => {
-                    setPreviewItem(item);
-                    setPreviewOpen(true);
-                    setCloneName(en ? item.titleEn : item.title);
-                    setCloneError("");
-                  }}
-                >
-                  <CurationPoster poster={item.poster} />
-                  <span className="home-curation-spec">{item.spec}</span>
-                  <span className="home-curation-cta">{tr("以此新建", "Use template")}</span>
-                </button>
-                <div className="home-curation-caption">
-                  <strong>{en ? item.titleEn : item.title}</strong>
-                  <span>{item.source === "official" ? tr("官方", "Official") : tr("社区", "Community")}</span>
+              </div>
+            )}
+            {section === "launch-video" && (
+              <div className="home-community">
+                <div className="home-community-head">
+                  <h3>Trending Launch Video</h3>
                 </div>
-              </article>
-            ))}
-          </div>
-        </section>
+                <div className="home-community-body">
+                  <article className="home-community-feature">
+                    <MediaPlaceholder key={communityFeatured.id} tone={communityFeatured.tone} />
+                  </article>
+                  <div className="home-community-side">
+                    <div className="home-community-list">
+                      {communityPlaceholders.map((item, index) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={
+                            index === communityActive
+                              ? "home-community-row is-active"
+                              : "home-community-row"
+                          }
+                          aria-pressed={index === communityActive}
+                          onClick={() => setCommunityActive(index)}
+                        >
+                          <MediaPlaceholder className="home-community-shot" tone={item.tone} />
+                          <div className="home-community-text">
+                            <strong>{item.title}</strong>
+                            <span>{item.meta}</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <article className="home-community-promo" aria-label="Promotion">
+                    <p className="home-community-promo-title">
+                      UNLIMITED
+                      <br />
+                      GENERATIONS
+                    </p>
+                    <p className="home-community-promo-sub">
+                      WITH <mark>EXTRA CREDITS</mark>
+                    </p>
+                    <button type="button" className="home-community-promo-cta">
+                      Get started
+                    </button>
+                  </article>
+                </div>
+              </div>
+            )}
+
+            {section === "launch-video" && (
+              <div className="home-originals">
+                <div className="home-originals-head">
+                  <h3>Hypit Templates</h3>
+                  <button type="button" className="home-originals-more">View all</button>
+                </div>
+                <div className="home-originals-grid">
+                  {originalPlaceholders.map((item) => (
+                    <article key={item.id} className="home-original-card">
+                      <div className="home-original-thumb">
+                        <MediaPlaceholder tone={item.tone} />
+                      </div>
+                      <div className="home-original-meta">
+                        <span className="home-original-avatar" aria-hidden="true" />
+                        <div className="home-original-text">
+                          <strong className="home-original-title">{item.title}</strong>
+                          <span className="home-original-sub">hypit.studio · draft</span>
+                        </div>
+                        <button type="button" className="home-original-recreate">Recreate</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
       </main>
 
-      <Notice message={projectError} closeLabel={tr("关闭错误提示", "Dismiss error")}
-        onClose={() => setProjectError(undefined)}/>
 
-      <StudioDialog open={createOpen} title={tr("新建项目", "New project")} className="studio-modal"
-        onOpenChange={open => { if (!createBusy) setCreateOpen(open); }}>
-        <header className="studio-modal-header">
-          <h3>{tr("新建项目", "New project")}</h3>
-          <button type="button" className="studio-chrome-btn" onClick={() => setCreateOpen(false)} aria-label={tr("关闭", "Close")}>
-            <X size={15} />
-          </button>
-        </header>
-        <form onSubmit={(e) => void handleCreateProject(e)}>
-          <label className="studio-field">
-            <span>{tr("项目名称", "Project name")}</span>
-            <input
-              autoFocus
-              value={createName}
-              disabled={createBusy}
-              onChange={(e) => setCreateName(e.target.value)}
-              placeholder={tr("例如：品牌短片 01", "e.g. Launch Film 01")}
-            />
-          </label>
-          <div className="studio-field">
-            <span>{tr("打开后进入", "Start in")}</span>
-            <div className="studio-segmented">
-              <button type="button" aria-pressed={createMode === "timeline"} onClick={() => setCreateMode("timeline")}>
-                {tr("时间线（默认）", "Timeline (default)")}
-              </button>
-              <button type="button" aria-pressed={createMode === "canvas"} onClick={() => setCreateMode("canvas")}>
-                {tr("画布", "Canvas")}
-              </button>
-            </div>
-          </div>
-          {createError && <p className="studio-field-error">{createError}</p>}
-          <footer className="studio-modal-footer">
-            <button type="button" className="studio-btn-secondary" disabled={createBusy} onClick={() => setCreateOpen(false)}>
-              {tr("取消", "Cancel")}
-            </button>
-            <button type="submit" className="studio-btn-primary" disabled={createBusy || createName.trim().length === 0}>
-              {tr("创建并打开", "Create & open")}
-            </button>
-          </footer>
-        </form>
-      </StudioDialog>
-
-      {capabilities.localFilesystem && <StudioDialog open={openPathModal} title={tr("打开本地路径", "Open local path")} className="studio-modal"
-        onOpenChange={open => { if (!openPathBusy) setOpenPathModal(open); }}>
-        <header className="studio-modal-header">
-          <h3>{tr("打开本地项目目录", "Open local project folder")}</h3>
-          <button type="button" className="studio-chrome-btn" onClick={() => setOpenPathModal(false)} aria-label={tr("关闭", "Close")}>
-            <X size={15} />
-          </button>
-        </header>
-        <form onSubmit={(e) => void handleOpenFolder(e)}>
-          <label className="studio-field">
-            <span>{tr("绝对目录路径", "Absolute directory path")}</span>
-            <input
-              autoFocus
-              value={folderPath}
-              disabled={openPathBusy}
-              onChange={(e) => setFolderPath(e.target.value)}
-              placeholder="/Users/.../my-project"
-            />
-          </label>
-          <label className="studio-checkbox">
-            <input
-              type="checkbox"
-              checked={initIfMissing}
-              onChange={(e) => setInitIfMissing(e.target.checked)}
-            />
-            <span>{tr("如果尚无 hypit.project.json，自动初始化为新项目", "Initialize directory if hypit.project.json is missing")}</span>
-          </label>
-          {openPathError && <p className="studio-field-error">{openPathError}</p>}
-          <footer className="studio-modal-footer">
-            <button type="button" className="studio-btn-secondary" disabled={openPathBusy} onClick={() => setOpenPathModal(false)}>
-              {tr("取消", "Cancel")}
-            </button>
-            <button type="submit" className="studio-btn-primary" disabled={openPathBusy || folderPath.trim().length === 0}>
-              {tr("打开项目", "Open project")}
-            </button>
-          </footer>
-        </form>
-      </StudioDialog>}
-
-      <StudioDialog open={previewOpen} title={previewItem ? (en ? previewItem.titleEn : previewItem.title) : ""}
-        className="studio-modal studio-modal--wide" onOpenChange={open => { if (!cloneBusy) setPreviewOpen(open); }}>
-        {previewItem && <>
-        <header className="studio-modal-header">
-              <h3>{en ? previewItem.titleEn : previewItem.title}</h3>
-          <button type="button" className="studio-chrome-btn" onClick={() => setPreviewOpen(false)} aria-label={tr("关闭", "Close")}>
-            <X size={15} />
-          </button>
-        </header>
-        <div className="home-preview-stage">
-              <CurationPoster poster={previewItem.poster} />
-        </div>
-            <p className="home-preview-desc">{en ? previewItem.descriptionEn : previewItem.description}</p>
-        <form onSubmit={(e) => void handleCloneCuration(e)}>
-          <label className="studio-field">
-            <span>{tr("新项目名称", "New project name")}</span>
-            <input
-              value={cloneName}
-              disabled={cloneBusy}
-              onChange={(e) => setCloneName(e.target.value)}
-            />
-          </label>
-          {cloneError && <p className="studio-field-error">{cloneError}</p>}
-          <footer className="studio-modal-footer">
-            <button type="button" className="studio-btn-secondary" disabled={cloneBusy} onClick={() => setPreviewOpen(false)}>
-              {tr("取消", "Cancel")}
-            </button>
-            <button type="submit" className="studio-btn-primary" disabled={cloneBusy}>
-              {tr("新建项目并打开", "Create project & open")}
-            </button>
-          </footer>
-        </form>
-        </>}
-      </StudioDialog>
     </div>
   );
 }
