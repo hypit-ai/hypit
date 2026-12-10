@@ -60,11 +60,11 @@ const execFileAsync = promisify(execFile);
  */
 export async function remuxAnnexBToMp4(input: {
   readonly h264Path: string;
+  readonly audioPath?: string;
   readonly destination: string;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly colorimetry?: PictureOutputColorimetry;
   readonly ffmpegPath: string;
-  readonly audioPath?: string;
   readonly faststart?: boolean;
   readonly signal?: AbortSignal;
 }): Promise<void> {
@@ -79,14 +79,17 @@ export async function remuxAnnexBToMp4(input: {
   const rangeTag = colorimetry.range === "full" ? "pc" : "tv";
   const fullRangeFlag = colorimetry.range === "full" ? 1 : 0;
   const faststart = input.faststart ?? true;
+  const audioArgs = input.audioPath === undefined
+    ? ["-an"]
+    : ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac"];
   const baseArgs = [
     "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
     "-fflags", "+genpts",
     "-r", `${numerator}/${denominator}`,
     "-i", input.h264Path,
-    ...(input.audioPath === undefined
-      ? ["-an", "-c:v", "copy"]
-      : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"]),
+    ...(input.audioPath === undefined ? [] : ["-i", input.audioPath]),
+    ...audioArgs,
+    "-c:v", "copy",
     "-video_track_timescale", String(numerator),
     "-colorspace", matrixTag,
     "-color_primaries", primariesTag,
@@ -394,6 +397,7 @@ async function runWebCodecsExportChunk(input: {
       encoder: "webcodecs",
       codec: summary.codec,
       hardwareEncoder: summary.hardwareEncoder,
+      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
       ...(timings === undefined ? {} : { timings }),
       ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
       ...(gpuInfo === undefined ? {} : {
@@ -405,7 +409,7 @@ async function runWebCodecsExportChunk(input: {
     const information = await stat(outPath);
     return {
       rendered: {
-        resource: { address: outPath, mediaType: "video/mp4", size: information.size },
+        resource: { address: outPath, mediaType: keepRawH264 ? "video/h264" : "video/mp4", size: information.size },
         frameRate: structuredClone(input.request.program.frameRate),
         frameCount,
         width,

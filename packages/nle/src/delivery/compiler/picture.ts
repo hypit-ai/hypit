@@ -30,7 +30,7 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
 
 export function pictureInputs(node: PictureNode): readonly string[] {
   switch (node.kind) {
-    case "transparent": case "use": case "composition": return [];
+    case "transparent": case "use": case "composition": case "path-mask": return [];
     case "restrict": case "crop": case "remap": case "composite": case "rgb-transfer": case "spatial": case "temporal": return [node.input];
     case "over": return node.inputs;
     case "alpha-mask": return [node.content, node.matte];
@@ -39,14 +39,15 @@ export function pictureInputs(node: PictureNode): readonly string[] {
   }
 }
 
-function assertNode(id: string, node: PictureNode, program: CompilationGraph): void {
+function assertNode(id: string, node: PictureNode, value: PictureGraph, program: CompilationGraph): void {
   assertIdentity(id, "Picture node id");
   switch (node.kind) {
     case "transparent": assertSpatialRegion(node.spatialDomain.region, `Picture ${id} domain`); return;
+    case "path-mask": assertSpatialRegion(node.spatialDomain.region, `Picture path-mask ${id} domain`); return;
     case "composition": assert(node.child.picture !== undefined, `Picture ${id} requires a Composition Picture root.`); return;
     case "use": {
-      const occurrence = program.occurrences[node.occurrence];
-      assert(occurrence?.picture !== undefined, `Picture use ${id} requires a Picture read on ${node.occurrence}.`);
+      const occurrence = value.occurrences[node.occurrence];
+      assert(occurrence !== undefined, `Picture use ${id} requires a PictureOccurrence ${node.occurrence}.`);
       return;
     }
     case "restrict": assertRange(node.range, program.domain, `Picture restrict ${id}`); return;
@@ -59,15 +60,15 @@ function assertNode(id: string, node: PictureNode, program: CompilationGraph): v
     case "shader":
       assert(node.spatialDomain !== undefined || Object.keys(node.inputs).length > 0, `Picture shader ${id} has no inputs or spatial domain.`);
       if (node.sourceOccurrence !== undefined) {
-        assert(program.occurrences[node.sourceOccurrence]?.picture !== undefined,
-          `Picture shader ${id} requires a Picture read on ${node.sourceOccurrence}.`);
+        assert(value.occurrences[node.sourceOccurrence] !== undefined,
+          `Picture shader ${id} requires a PictureOccurrence ${node.sourceOccurrence}.`);
       }
       return;
     case "canvas":
       assert(node.spatialDomain !== undefined || Object.keys(node.inputs).length > 0, `Picture canvas ${id} has no inputs or spatial domain.`);
       if (node.sourceOccurrence !== undefined) {
-        assert(program.occurrences[node.sourceOccurrence]?.picture !== undefined,
-          `Picture canvas ${id} requires a Picture read on ${node.sourceOccurrence}.`);
+        assert(value.occurrences[node.sourceOccurrence] !== undefined,
+          `Picture canvas ${id} requires a PictureOccurrence ${node.sourceOccurrence}.`);
       }
       return;
   }
@@ -101,8 +102,9 @@ export function pictureNodeSpatialDomains(
     let domain: LocalSpatialDomain;
     switch (node.kind) {
       case "transparent": domain = node.spatialDomain; break;
+      case "path-mask": domain = node.spatialDomain; break;
       case "composition": domain = node.child.pictureDomain!; break;
-      case "use": domain = program.occurrences[node.occurrence]!.picture!.spatialDomain; break;
+      case "use": domain = value.occurrences[node.occurrence]!.picture.spatialDomain; break;
       case "restrict": case "composite": case "rgb-transfer": case "spatial": case "temporal": domain = domainOf(node.input); break;
       case "crop":
         domain = domainOf(node.input);
@@ -142,7 +144,7 @@ export function assertPictureGraph(value: PictureGraph, program: CompilationGrap
   assert(value.nodes[value.root] !== undefined, `Programme ${program.id} has no Picture root node ${value.root}.`);
   const entries = Object.entries(value.nodes);
   assert(entries.length > 0, `Programme ${program.id} has no Picture nodes.`);
-  for (const [id, node] of entries) assertNode(id, node, program);
+  for (const [id, node] of entries) assertNode(id, node, value, program);
   const root = pictureNodeSpatialDomains(value, program).get(value.root)!;
   assert(sameSpatialDomain(root, program.pictureDomain!),
     `Programme ${program.id} Picture root closes in ${root.id}, not ${program.pictureDomain!.id}.`);

@@ -277,6 +277,8 @@ async function probeH264PassthroughSource(
 
     if (
       codec !== "h264"
+      || pixFmt !== "yuv420p"
+      || profile.length === 0
       || !Number.isSafeInteger(width) || width <= 0
       || !Number.isSafeInteger(height) || height <= 0
       || timeBase === undefined
@@ -285,7 +287,7 @@ async function probeH264PassthroughSource(
     ) {
       return undefined;
     }
-    if (Number.isFinite(startTime) && Math.abs(startTime) > 0.002) return undefined;
+    if (!Number.isFinite(startTime) || Math.abs(startTime) > 0.002) return undefined;
 
     if (needsSort) {
       packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
@@ -313,7 +315,6 @@ async function probeH264PassthroughSource(
 async function tryPlanFullPassthrough(input: {
   readonly program: HtmlProgram;
   readonly range: HtmlFrameSpan;
-  readonly indexVideoFrames: HtmlSourceFrameIndexReader;
   readonly ffprobePath: string;
   readonly signal?: AbortSignal;
 }): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
@@ -676,13 +677,11 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
     allowSmartRender
     && format === "mp4"
     && alpha !== "straight"
-    && input.indexVideoFrames !== undefined
     && program.videoSources.length > 0
   ) {
     const passthrough = await tryPlanFullPassthrough({
       program,
       range,
-      indexVideoFrames: input.indexVideoFrames,
       ffprobePath: input.ffprobePath ?? "ffprobe",
       ...(signal === undefined ? {} : { signal }),
     }).catch(() => undefined);

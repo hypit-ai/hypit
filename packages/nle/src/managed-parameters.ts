@@ -1,7 +1,15 @@
 import type { NleAnimationMap } from "./animated.js";
 import { assertIdentity, assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import type { NleCommand, NleTransaction } from "./transaction.js";
-import type { NleComponentItem, NleOperatorAdjustItem, NleParameterGroup, NleParameterRecord, NleProcess, NleProject, NleTransition } from "./types.js";
+import type {
+  NleComponentItem,
+  NleOperatorAdjustItem,
+  NleParameterGroup,
+  NleParameterRecord,
+  NlePictureTransition,
+  NleProcess,
+  NleProject,
+} from "./types.js";
 
 export type NleParameterSourceEdit =
   | { readonly kind: "select"; readonly record: string | null }
@@ -29,21 +37,23 @@ export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<strin
     for (const id of refs ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
   };
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) {
-      if (track.kind === "audio") {
-        for (const process of track.processes ?? []) add(process.parameterRefs);
-      }
+    for (const track of composition.picture.tracks) {
       for (const item of track.items) {
         if (item.kind === "adjust") { add(item.parameterRefs); continue; }
         if (item.source === "component") add(item.parameterRefs);
-        for (const process of item.picture?.processes ?? []) add(process.parameterRefs);
-        for (const process of item.audio?.processes ?? []) add(process.parameterRefs);
+        for (const process of item.picture.processes ?? []) add(process.parameterRefs);
       }
     }
-    for (const bus of composition.audioBuses ?? []) {
+    for (const transition of composition.picture.transitions) add(transition.parameterRefs);
+    for (const track of composition.audio.tracks) {
+      for (const process of track.processes ?? []) add(process.parameterRefs);
+      for (const item of track.items) {
+        for (const process of item.processes ?? []) add(process.parameterRefs);
+      }
+    }
+    for (const bus of composition.audio.buses) {
       for (const process of bus.processes ?? []) add(process.parameterRefs);
     }
-    for (const transition of composition.transitions) add(transition.parameterRefs);
   }
   return counts;
 }
@@ -123,14 +133,7 @@ export function assertNleParameterReferences(project: NleProject): void {
     }
   };
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) {
-      if (track.kind === "audio") {
-        for (const process of track.processes ?? []) {
-          if (process.parameterRefs !== undefined) {
-            assertNoConflicts(`NLE Track ${track.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
-          }
-        }
-      }
+    for (const track of composition.picture.tracks) {
       for (const item of track.items) {
         if (item.kind === "adjust") {
           if (item.parameterRefs !== undefined) assertNoConflicts(`NLE Adjust ${item.id}`, item.parameters, operatorRecords(index, item), item.animations);
@@ -139,23 +142,37 @@ export function assertNleParameterReferences(project: NleProject): void {
         if (item.source === "component" && item.parameterRefs !== undefined) {
           assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item), item.animations);
         }
-        for (const process of [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]) {
+        for (const process of item.picture.processes ?? []) {
           if (process.parameterRefs !== undefined) {
             assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
           }
         }
       }
     }
-    for (const bus of composition.audioBuses ?? []) {
+    for (const transition of composition.picture.transitions) {
+      if (transition.parameterRefs !== undefined) {
+        assertNoConflicts(`NLE Transition ${transition.id}`, transition.parameters, operatorRecords(index, transition), transition.animations);
+      }
+    }
+    for (const track of composition.audio.tracks) {
+      for (const process of track.processes ?? []) {
+        if (process.parameterRefs !== undefined) {
+          assertNoConflicts(`NLE Audio Track ${track.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+        }
+      }
+      for (const item of track.items) {
+        for (const process of item.processes ?? []) {
+          if (process.parameterRefs !== undefined) {
+            assertNoConflicts(`NLE Audio Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+          }
+        }
+      }
+    }
+    for (const bus of composition.audio.buses) {
       for (const process of bus.processes ?? []) {
         if (process.parameterRefs !== undefined) {
           assertNoConflicts(`NLE Audio Bus ${bus.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
         }
-      }
-    }
-    for (const transition of composition.transitions) {
-      if (transition.parameterRefs !== undefined) {
-        assertNoConflicts(`NLE Transition ${transition.id}`, transition.parameters, operatorRecords(index, transition), transition.animations);
       }
     }
   }
@@ -169,16 +186,16 @@ export function resolveNleComponentItem(project: NleProject, item: NleComponentI
   return { ...occurrence, parameters: { ...item.parameters, ...Object.fromEntries(shared) } };
 }
 
-/** Resolve shared operator parameter records for a Process, Adjust, or Transition. */
-export function resolveNleProcess<T extends NleProcess | NleOperatorAdjustItem | NleTransition>(project: NleProject, process: T): T {
+/** Resolve shared operator parameter records for a Process, Adjust, or Picture Transition. */
+export function resolveNleProcess<T extends NleProcess | NleOperatorAdjustItem | NlePictureTransition>(project: NleProject, process: T): T {
   if (process.parameterRefs === undefined) return process;
   const { parameterRefs: _refs, ...occurrence } = process;
   const shared = operatorRecords(recordIndex(project), process).flatMap(record => Object.entries(record.parameters));
   return { ...occurrence, parameters: { ...process.parameters, ...Object.fromEntries(shared) } } as T;
 }
 
-/** Resolve shared operator parameter records for a Transition. */
-export function resolveNleTransition(project: NleProject, transition: NleTransition): NleTransition {
+/** Resolve shared operator parameter records for a Picture Transition. */
+export function resolveNleTransition(project: NleProject, transition: NlePictureTransition): NlePictureTransition {
   return resolveNleProcess(project, transition);
 }
 
@@ -199,7 +216,7 @@ function sameValue(left: unknown, right: unknown): boolean {
     && leftEntries.every(([key, value]) => Object.hasOwn(values, key) && sameValue(value, values[key]));
 }
 
-export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjustItem | NleTransition>(
+export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjustItem | NlePictureTransition>(
   project: NleProject,
   process: T,
   parameters: T["parameters"],
@@ -231,7 +248,7 @@ export function planNleComponentParameters(project: NleProject, item: NleCompone
     }
     for (const key of keys) delete local[key];
   }
-  if (!sameValue(local, item.parameters)) commands.push({ kind: "item.replace", item: { ...item, parameters: local } });
+  if (!sameValue(local, item.parameters)) commands.push({ kind: "picture-item.replace", item: { ...item, parameters: local } });
   return { commands };
 }
 
@@ -273,7 +290,7 @@ export function planNleParameterSource(project: NleProject, item: NleComponentIt
     for (const key of group.keys) delete parameters[key];
     refs.push(target);
   }
-  commands.push({ kind: "item.replace", item: {
+  commands.push({ kind: "picture-item.replace", item: {
     ...occurrence, parameters, ...(refs.length === 0 ? {} : { parameterRefs: refs }),
   } });
   return { commands };

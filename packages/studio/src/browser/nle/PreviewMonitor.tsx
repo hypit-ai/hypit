@@ -1,12 +1,13 @@
+import type { NleCanvas } from "@hypit/nle";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { Menu } from "@base-ui/react/menu";
 import {
-  ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Gauge, Maximize2, Minimize2, MousePointer2, Pause, Play, SquareDashed, StepBack,
+  ArrowLeftRight, ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
+  Gauge, Maximize2, Minimize2, MousePointer2, Pause, Play, Proportions, SquareDashed, StepBack,
   StepForward, Type, Undo2, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { NleStudioMediaEntry, NleStudioProgrammeRendererInfo } from "@hypit/nle/session/protocol";
+import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { SourceWaveform } from "./SourceWaveform.js";
@@ -19,6 +20,17 @@ import { ReviewColorButton } from "./ReviewColorButton.js";
 import { ReviewScrubber } from "./ReviewScrubber.js";
 import { reviewTimecode, type IndexedReviewComment, type ReviewAnnotationTool } from "./review-model.js";
 import { timecode } from "./timecode.js";
+import {
+  CANVAS_ASPECT_PRESETS,
+  CANVAS_RESOLUTION_TIERS,
+  canvasForAspectPreset,
+  canvasForResolutionTier,
+  formatCanvasPixels,
+  formatCanvasRatioLabel,
+  matchCanvasAspectPreset,
+  matchCanvasResolutionTier,
+  swapCanvasOrientation,
+} from "./canvas-presets.js";
 
 type SourcePlayback = {
   readonly key: string | undefined;
@@ -28,6 +40,20 @@ type SourcePlayback = {
   readonly time: number;
   readonly duration: number;
 };
+
+function AspectFrameGlyph({ width, height }: { readonly width: number; readonly height: number }) {
+  const maxSpan = 11;
+  const ratio = width / height;
+  const rectW = ratio >= 1 ? maxSpan : Math.max(4.5, maxSpan * ratio);
+  const rectH = ratio >= 1 ? Math.max(4.5, maxSpan / ratio) : maxSpan;
+  const x = (14 - rectW) / 2;
+  const y = (14 - rectH) / 2;
+  return (
+    <svg className="nle-aspect-glyph" width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      <rect x={x} y={y} width={rectW} height={rectH} rx="1.4" stroke="currentColor" strokeWidth="1.35"/>
+    </svg>
+  );
+}
 
 function initialPlayback(key: string | undefined): SourcePlayback {
   return { key, attempt: 0, failed: false, playing: false, time: 0, duration: 0 };
@@ -200,10 +226,13 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, rendererInfo, progress, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
+  readonly canvas?: NleCanvas;
+  readonly canvasDisabled?: boolean;
+  readonly onCanvas?: (canvas: NleCanvas) => void;
   readonly programme: {
     readonly playheadClock: PlayheadClock;
     readonly frameGrid: boolean;
@@ -226,7 +255,6 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
   readonly onTransport: (mode: ProgrammePlaybackMode) => void;
   readonly onPrerenderSegments?: () => void;
   readonly onClearSegmentCache?: () => void;
-  readonly rendererInfo?: NleStudioProgrammeRendererInfo | undefined;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
   readonly children: ReactNode;
@@ -344,6 +372,80 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
           aria-label={sustainedDrop.active ? t("monitor.droppingFramesAria") : undefined}
         />
       )}
+      {source === undefined && review === undefined && canvas !== undefined && onCanvas !== undefined && (() => {
+        const ratioLabel = formatCanvasRatioLabel(canvas);
+        const matchedAspect = matchCanvasAspectPreset(canvas);
+        const matchedTier = matchCanvasResolutionTier(canvas);
+        const shortEdge = Math.min(canvas.width, canvas.height);
+        const summary = `${t("settings.canvasSize")}: ${formatCanvasPixels(canvas)} (${ratioLabel})`;
+        return <Menu.Root modal={false}>
+          <Menu.Trigger
+            className="icon-button nle-monitor-icon-trigger"
+            disabled={canvasDisabled}
+            aria-label={summary}
+            title={summary}>
+            <Proportions size={15} strokeWidth={1.75} aria-hidden="true"/>
+          </Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
+              <Menu.Popup className="dropdown-content dropdown-menu nle-monitor-menu" aria-label={t("settings.canvasSize")}>
+                <Menu.Group>
+                  <Menu.GroupLabel className="dropdown-group-label">{t("settings.aspectRatio")}</Menu.GroupLabel>
+                  <Menu.RadioGroup
+                    value={matchedAspect?.id ?? ""}
+                    onValueChange={value => {
+                      const preset = CANVAS_ASPECT_PRESETS.find(item => item.id === value);
+                      if (preset !== undefined) onCanvas(canvasForAspectPreset(preset, shortEdge));
+                    }}>
+                    {CANVAS_ASPECT_PRESETS.map(preset => {
+                      const target = canvasForAspectPreset(preset, shortEdge);
+                      return <Menu.RadioItem className="dropdown-item" key={preset.id} value={preset.id} closeOnClick>
+                        <AspectFrameGlyph width={preset.numerator} height={preset.denominator}/>
+                        <span className="dropdown-item-label">{preset.label}</span>
+                        <span className="dropdown-item-hint">{formatCanvasPixels(target)}</span>
+                        <span className="dropdown-item-check-slot" aria-hidden="true">
+                          <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                        </span>
+                      </Menu.RadioItem>;
+                    })}
+                  </Menu.RadioGroup>
+                </Menu.Group>
+                <Menu.Separator className="dropdown-separator"/>
+                <Menu.Group>
+                  <Menu.GroupLabel className="dropdown-group-label">{t("settings.resolution")}</Menu.GroupLabel>
+                  <Menu.RadioGroup
+                    value={matchedTier?.id ?? ""}
+                    onValueChange={value => {
+                      const tier = CANVAS_RESOLUTION_TIERS.find(item => item.id === value);
+                      if (tier !== undefined) onCanvas(canvasForResolutionTier(canvas, tier.shortEdge));
+                    }}>
+                    {CANVAS_RESOLUTION_TIERS.map(tier => {
+                      const target = canvasForResolutionTier(canvas, tier.shortEdge);
+                      return <Menu.RadioItem className="dropdown-item" key={tier.id} value={tier.id} closeOnClick>
+                        <span className="dropdown-item-label">{tier.label}</span>
+                        <span className="dropdown-item-hint">{formatCanvasPixels(target)}</span>
+                        <span className="dropdown-item-check-slot" aria-hidden="true">
+                          <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                        </span>
+                      </Menu.RadioItem>;
+                    })}
+                  </Menu.RadioGroup>
+                </Menu.Group>
+                <Menu.Separator className="dropdown-separator"/>
+                <Menu.Item
+                  className="dropdown-item"
+                  disabled={canvas.width === canvas.height}
+                  onClick={() => onCanvas(swapCanvasOrientation(canvas))}
+                  closeOnClick>
+                  <ArrowLeftRight size={13} aria-hidden="true"/>
+                  <span className="dropdown-item-label">{t("settings.swapOrientation")}</span>
+                  <span className="dropdown-item-hint">{formatCanvasPixels(swapCanvasOrientation(canvas))}</span>
+                </Menu.Item>
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>;
+      })()}
       {source === undefined && <Menu.Root modal={false}>
         <Menu.Trigger
           className="icon-button nle-monitor-icon-trigger"
@@ -391,13 +493,6 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, programme
                     <span className="dropdown-item-label">{t("monitor.clearCache")}</span>
                   </Menu.Item>}
                 </Menu.Group>
-              </>}
-              {rendererInfo !== undefined && <>
-                <Menu.Separator className="dropdown-separator nle-monitor-menu-separator"/>
-                <div className="nle-monitor-menu-footer" aria-label={t("monitor.renderer")}>
-                  <span>{rendererInfo.backend === "webgpu" ? "WebGPU" : "WebGL2"}</span>
-                  <span>{rendererInfo.htmlRasterizer === "html-in-canvas" ? "HTML-in-Canvas" : t("monitor.renderer.svgFallback")}</span>
-                </div>
               </>}
             </Menu.Popup>
           </Menu.Positioner>

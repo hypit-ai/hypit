@@ -1,9 +1,85 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 
+export const defaultStudioDiscoverUrl = "https://hypit.ai/app/discover";
+export const defaultStudioLibraryOrigin = "https://library.hypit.ai";
+
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
+
+export type StudioAppNodeAdapterOptions = {
+  /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://hypit.ai/app/discover`). */
+  readonly discoverUrl?: string;
+  /** Optional resolver returning additional Global Library HTTP(S) origins allowed in `img-src` / `media-src` CSP. */
+  readonly libraryOrigins?: () => readonly (string | undefined)[];
+};
+
+function parseHttpUrl(raw: string | undefined): URL | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (parsed.username.length > 0 || parsed.password.length > 0) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
+}
+
+function resolveDiscoverUrl(requestUrl: URL, configured?: string): URL {
+  const base = parseHttpUrl(configured)
+    ?? parseHttpUrl(process.env.HYPIT_DISCOVER_URL)
+    ?? new URL(defaultStudioDiscoverUrl);
+  const queryOverride = parseHttpUrl(requestUrl.searchParams.get("discoverUrl") ?? undefined);
+  if (queryOverride !== undefined && (queryOverride.origin === base.origin || isLoopbackHost(queryOverride.hostname))) {
+    return queryOverride;
+  }
+  return base;
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/gu, "&amp;")
+    .replace(/"/gu, "&quot;")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;");
+}
+
+function resolveLibraryOrigins(configured?: () => readonly (string | undefined)[]): readonly string[] {
+  const origins = new Set<string>([defaultStudioLibraryOrigin]);
+  const add = (raw: string | undefined) => {
+    const parsed = parseHttpUrl(raw);
+    if (parsed !== undefined) origins.add(parsed.origin);
+  };
+  add(process.env.HYPIT_LIBRARY_CATALOG_URL);
+  for (const candidate of configured?.() ?? []) add(candidate);
+  return [...origins];
+}
+
+function buildStudioCsp(discoverOrigin?: string, libraryOrigins: readonly string[] = [defaultStudioLibraryOrigin]): string {
+  const frameSrc = discoverOrigin === undefined ? "'self'" : `'self' ${discoverOrigin}`;
+  const mediaRemote = libraryOrigins.length > 0 ? ` ${libraryOrigins.join(" ")}` : "";
+  return [
+    "default-src 'self'",
+    `img-src 'self' blob: data:${mediaRemote}`,
+    `media-src 'self' blob: data:${mediaRemote}`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "connect-src 'self' ws: wss:",
+    `frame-src ${frameSrc}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'self'",
+  ].join("; ");
+}
 
 async function statWithRetry(url: URL, attempts: number) {
   for (let i = 0; i < attempts; i += 1) {
@@ -29,27 +105,60 @@ function mediaTypeFor(file: string): string {
   return "text/javascript; charset=utf-8";
 }
 
-export const studioAppNodeAdapter: NodeApplicationHomeAdapter = {
-  async handle({ response, pathname }) {
-    const file = pathname === "/"
-      ? "index.html"
-      : assetPattern.test(pathname)
-        ? pathname.slice(1)
-        : undefined;
-    if (file === undefined) return false;
-    const assetUrl = new URL("./browser/" + file, import.meta.url);
-    const info = await statWithRetry(assetUrl, file === "index.html" ? 3 : 1);
-    if (info === undefined || !info.isFile()) return false;
-    response.writeHead(200, {
-      "content-type": mediaTypeFor(file),
-      "content-length": info.size,
-      "cache-control": file === "index.html" ? "no-store" : "public, max-age=31536000, immutable",
-      "referrer-policy": "no-referrer",
-      "x-content-type-options": "nosniff",
-      "content-security-policy":
-        "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
-    });
-    await pipeline(createReadStream(assetUrl), response);
-    return true;
-  },
-};
+export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions = {}): NodeApplicationHomeAdapter {
+  return {
+    async handle({ request, response, pathname, url }) {
+      const file = pathname === "/"
+        ? "index.html"
+        : assetPattern.test(pathname)
+          ? pathname.slice(1)
+          : undefined;
+      if (file === undefined) return false;
+      const assetUrl = new URL("./browser/" + file, import.meta.url);
+      const info = await statWithRetry(assetUrl, file === "index.html" ? 3 : 1);
+      if (info === undefined || !info.isFile()) return false;
+
+      if (file === "index.html") {
+        const discoverUrl = resolveDiscoverUrl(url, options.discoverUrl);
+        const libraryOrigins = resolveLibraryOrigins(options.libraryOrigins);
+        const rawHtml = await readFile(assetUrl, "utf8");
+        const metaTag = `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`;
+        const html = rawHtml.includes("</head>")
+          ? rawHtml.replace("</head>", `${metaTag}  </head>`)
+          : `${metaTag}${rawHtml}`;
+        const body = Buffer.from(html, "utf8");
+        response.writeHead(200, {
+          "content-type": mediaTypeFor(file),
+          "content-length": body.byteLength,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+          "x-content-type-options": "nosniff",
+          "content-security-policy": buildStudioCsp(discoverUrl.origin, libraryOrigins),
+        });
+        if (request.method === "HEAD") {
+          response.end();
+        } else {
+          response.end(body);
+        }
+        return true;
+      }
+
+      response.writeHead(200, {
+        "content-type": mediaTypeFor(file),
+        "content-length": info.size,
+        "cache-control": "public, max-age=31536000, immutable",
+        "referrer-policy": "no-referrer",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": buildStudioCsp(),
+      });
+      if (request.method === "HEAD") {
+        response.end();
+      } else {
+        await pipeline(createReadStream(assetUrl), response);
+      }
+      return true;
+    },
+  };
+}
+
+export const studioAppNodeAdapter: NodeApplicationHomeAdapter = createStudioAppNodeAdapter();

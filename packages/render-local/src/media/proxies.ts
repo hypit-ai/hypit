@@ -25,6 +25,9 @@ export async function generateLocalMediaProxy(
   if (picture === undefined || picture.kind !== "signal") {
     throw new Error("Media proxy generation requires a moving picture.");
   }
+  if (picture.interpretation.picture.alphaMode !== "opaque") {
+    throw new Error("Opaque H.264 media proxy cannot represent a video with an alpha channel.");
+  }
   const extent = mediaProxyExtent(picture, generation.profile);
   const sourcePicture = picture.interpretation.picture;
   const scaleArgs = [

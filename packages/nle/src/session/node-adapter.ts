@@ -97,15 +97,6 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     const { composition, expectedProjectRevision, items } = operation;
     return { kind: "composition-actions", selection: { composition, expectedProjectRevision, items } };
   }
-  if (request.kind === "relation-sources") {
-    const { relation, item, composition, expectedProjectRevision } = request;
-    if (keys.length !== 5 || relation !== "matte"
-      || !identity(item) || !identity(composition) || typeof expectedProjectRevision !== "number"
-      || !Number.isSafeInteger(expectedProjectRevision) || expectedProjectRevision < 0) {
-      throw new Error("NLE Studio source selection requires an Item, relation, Composition and Project revision.");
-    }
-    return { kind: request.kind, relation, item, composition, expectedProjectRevision };
-  }
   if (request.kind === "inspector" || request.kind === "component-inputs") {
     if (keys.some((key) => key !== "kind" && key !== "item") || typeof request.item !== "string"
       || request.item.length === 0) {
@@ -144,7 +135,7 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
     throw new Error("NLE Studio observation kind is invalid.");
   }
   return { kind: request.kind as Exclude<NleStudioObservationRequest["kind"],
-    "inspector" | "component-inputs" | "relation-sources" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
+    "inspector" | "component-inputs" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
     | "timeline-speed" | "composition-actions" | "transition-inspector" | "track-inspector" | "audio-mix-inspector"> };
 }
 
@@ -263,6 +254,8 @@ function operationRequest(value: unknown): NleStudioOperation {
   };
   const validParamObject = (entry: unknown) =>
     entry === undefined || (typeof entry === "object" && entry !== null && !Array.isArray(entry));
+  const validMaskPatch = (entry: unknown) =>
+    entry === undefined || entry === null || (typeof entry === "object" && !Array.isArray(entry));
   const validSendsField = (entry: unknown) => entry === undefined || entry === null || (Array.isArray(entry) && entry.every(item => {
     if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
     const send = item as Readonly<Record<string, unknown>>;
@@ -417,7 +410,7 @@ function operationRequest(value: unknown): NleStudioOperation {
       break;
     }
     case "item.patch":
-      valid = currentFields("item", "name", "enabled", "layout", "crop", "opacity", "blendMode", "parameters", "assets")
+      valid = currentFields("item", "name", "enabled", "layout", "crop", "opacity", "blendMode", "gain", "pan", "parameters", "assets", "mask")
         && identity(request.item)
         && (request.name === undefined || request.name === null || typeof request.name === "string")
         && (request.enabled === undefined || typeof request.enabled === "boolean")
@@ -425,8 +418,11 @@ function operationRequest(value: unknown): NleStudioOperation {
         && validCrop(request.crop)
         && (request.opacity === undefined || request.opacity === null || (typeof request.opacity === "number" && Number.isFinite(request.opacity) && request.opacity >= 0 && request.opacity <= 1))
         && (request.blendMode === undefined || request.blendMode === null || (nlePictureBlendModes as readonly string[]).includes(String(request.blendMode)))
+        && (request.gain === undefined || request.gain === null || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+        && (request.pan === undefined || request.pan === null || (typeof request.pan === "number" && Number.isFinite(request.pan) && request.pan >= -1 && request.pan <= 1))
         && validParamObject(request.parameters)
-        && validAssetPatch(request.assets);
+        && validAssetPatch(request.assets)
+        && validMaskPatch(request.mask);
       break;
     case "timeline.rate-stretch":
       valid = currentFields("item", "edge", "at", "includeGroup")
@@ -439,22 +435,31 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("item", "delta") && identity(request.item) && exact(request.delta);
       break;
     case "track.create": {
-      const roles = ["picture", "audio", "text", "subtitle", "sticker", "shape", "component", "filter", "effect"];
-      valid = currentFields("id", "trackKind", "role", "name", "before", "audioBus", "gain")
-        && optionalId && before
-        && (request.trackKind === "picture" || request.trackKind === "audio")
-        && roles.includes(String(request.role))
-        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
-        && (request.audioBus === undefined || identity(request.audioBus))
-        && (request.gain === undefined || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0));
+      const pictureRoles = ["picture", "text", "subtitle", "sticker", "shape", "component", "filter", "effect"];
+      if (request.trackKind === "audio") {
+        valid = currentFields("id", "trackKind", "name", "before", "audioBus", "gain", "pan")
+          && optionalId && before
+          && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+          && (request.audioBus === undefined || identity(request.audioBus))
+          && (request.gain === undefined || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+          && (request.pan === undefined || (typeof request.pan === "number" && Number.isFinite(request.pan) && request.pan >= -1 && request.pan <= 1));
+      } else {
+        valid = currentFields("id", "trackKind", "role", "name", "before")
+          && optionalId && before
+          && request.trackKind === "picture"
+          && pictureRoles.includes(String(request.role))
+          && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0));
+      }
       break;
     }
     case "track.update":
-      valid = currentFields("track", "name", "enabled", "gain", "audioBus", "sends")
+      valid = currentFields("track", "name", "enabled", "gain", "pan", "animations", "audioBus", "sends")
         && identity(request.track)
         && (request.name === undefined || request.name === null || typeof request.name === "string")
         && (request.enabled === undefined || typeof request.enabled === "boolean")
         && (request.gain === undefined || request.gain === null || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+        && (request.pan === undefined || request.pan === null || (typeof request.pan === "number" && Number.isFinite(request.pan) && request.pan >= -1 && request.pan <= 1))
+        && (request.animations === undefined || request.animations === null || validParamObject(request.animations))
         && (request.audioBus === undefined || request.audioBus === null || identity(request.audioBus))
         && validSendsField(request.sends);
       break;
@@ -524,16 +529,16 @@ function operationRequest(value: unknown): NleStudioOperation {
       break;
     }
     case "adjust.materialize": {
-      valid = currentFields("id", "package", "offering", "at", "durationFrames", "duration", "controlTime", "target", "parameters", "name", "assets")
+      valid = currentFields("id", "package", "offering", "at", "durationFrames", "duration", "mask", "controlTime", "target", "parameters", "name", "assets")
         && optionalId && exact(request.at, true) && durationPair && offering
         && (request.target === undefined || validDropDestination(request.target))
-        && validOfferingOverride() && validControlTime(request.controlTime);
+        && validOfferingOverride() && validParamObject(request.mask) && validControlTime(request.controlTime);
       break;
     }
     case "process.materialize": {
-      valid = currentFields("id", "package", "offering", "items", "before", "parameters", "name", "assets", "controlTime", "activeRange")
+      valid = currentFields("id", "package", "offering", "items", "before", "parameters", "name", "assets", "mask", "controlTime", "activeRange")
         && optionalId && offering && validOfferingOverride() && before
-        && validControlTime(request.controlTime) && validActiveRange(request.activeRange)
+        && validParamObject(request.mask) && validControlTime(request.controlTime) && validActiveRange(request.activeRange)
         && items !== undefined && items.length > 0 && new Set(items).size === items.length
         && (request.before === undefined || items.length === 1);
       break;
@@ -542,9 +547,9 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("item", "medium", "process", "enabled") && process && typeof request.enabled === "boolean";
       break;
     case "process.update":
-      valid = currentFields("item", "medium", "process", "enabled", "parameters", "assets") && process
+      valid = currentFields("item", "medium", "process", "enabled", "parameters", "assets", "mask") && process
         && (request.enabled === undefined || typeof request.enabled === "boolean")
-        && validParamObject(request.parameters) && validAssetPatch(request.assets);
+        && validParamObject(request.parameters) && validAssetPatch(request.assets) && validMaskPatch(request.mask);
       break;
     case "process.move":
       valid = currentFields("item", "medium", "process", "before") && process && before;
@@ -607,10 +612,12 @@ function operationRequest(value: unknown): NleStudioOperation {
         && (request.output === undefined || identity(request.output));
       break;
     case "audio-bus.update": {
-      valid = currentFields("bus", "name", "enabled", "gain", "output", "sends") && identity(request.bus)
+      valid = currentFields("bus", "name", "enabled", "gain", "pan", "animations", "output", "sends") && identity(request.bus)
         && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
         && (request.enabled === undefined || typeof request.enabled === "boolean")
         && (request.gain === undefined || request.gain === null || (typeof request.gain === "number" && Number.isFinite(request.gain) && request.gain >= 0))
+        && (request.pan === undefined || request.pan === null || (typeof request.pan === "number" && Number.isFinite(request.pan) && request.pan >= -1 && request.pan <= 1))
+        && (request.animations === undefined || request.animations === null || validParamObject(request.animations))
         && (request.output === undefined || request.output === null || identity(request.output))
         && validSendsField(request.sends);
       break;
@@ -619,9 +626,19 @@ function operationRequest(value: unknown): NleStudioOperation {
       valid = currentFields("bus") && identity(request.bus);
       break;
     case "transition.materialize": {
-      valid = durationPair && offering && validOfferingOverride() && (
-        currentFields("package", "offering", "items", "durationFrames", "duration", "parameters", "name", "assets") && items?.length === 2 && items[0] !== items[1]
-        || currentFields("package", "offering", "track", "at", "durationFrames", "duration", "parameters", "name", "assets") && identity(request.track) && placement
+      const validAudioCrossfade = (entry: unknown) => {
+        if (entry === undefined || typeof entry === "boolean") return true;
+        if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return false;
+        const cfg = entry as Readonly<Record<string, unknown>>;
+        return Object.keys(cfg).every(key => key === "durationFrames" || key === "duration" || key === "curve")
+          && (cfg.durationFrames === undefined || integer(cfg.durationFrames, 1))
+          && (cfg.duration === undefined || positiveExact(cfg.duration))
+          && !(cfg.durationFrames !== undefined && cfg.duration !== undefined)
+          && (cfg.curve === undefined || cfg.curve === "equal-power" || cfg.curve === "linear");
+      };
+      valid = durationPair && offering && validOfferingOverride() && validAudioCrossfade(request.audioCrossfade) && (
+        currentFields("package", "offering", "items", "durationFrames", "duration", "parameters", "name", "assets", "audioCrossfade") && items?.length === 2 && items[0] !== items[1]
+        || currentFields("package", "offering", "track", "at", "durationFrames", "duration", "parameters", "name", "assets", "audioCrossfade") && identity(request.track) && placement
       );
       break;
     }
@@ -639,11 +656,23 @@ function operationRequest(value: unknown): NleStudioOperation {
     case "transition.remove":
       valid = currentFields("transition") && identity(request.transition);
       break;
-    case "matte.bind":
-      valid = currentFields("content", "source") && identity(request.content) && identity(request.source);
+    case "crossfade.add": {
+      const validCurve = request.curve === undefined || request.curve === "equal-power" || request.curve === "linear";
+      valid = optionalId && durationPair && validCurve && (
+        currentFields("id", "items", "durationFrames", "duration", "curve") && items?.length === 2 && items[0] !== items[1]
+        || currentFields("id", "track", "at", "durationFrames", "duration", "curve") && identity(request.track) && placement
+      );
       break;
-    case "matte.remove":
-      valid = currentFields("matte") && identity(request.matte);
+    }
+    case "crossfade.update":
+      valid = currentFields("crossfade", "durationFrames", "duration", "curve", "enabled")
+        && identity(request.crossfade)
+        && durationPair
+        && (request.curve === undefined || request.curve === "equal-power" || request.curve === "linear")
+        && (request.enabled === undefined || typeof request.enabled === "boolean");
+      break;
+    case "crossfade.remove":
+      valid = currentFields("crossfade") && identity(request.crossfade);
       break;
     case "composition.materialize":
       valid = currentFields("source", "at", "track", "insertTracks") && placement && insertion && identity(request.source);

@@ -4,6 +4,7 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
   HtmlPictureSpatialProgram,
@@ -122,11 +123,17 @@ export type NlePictureTemporalEffect = {
   readonly temporal: HtmlPictureTemporalProgram;
 };
 
+export type NlePicturePathMaskEffect = {
+  readonly pathMask: HtmlPicturePathMaskProgram;
+  readonly controls?: readonly string[];
+};
+
 export type NlePictureProcessEffect =
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
   | NlePictureCanvasEffect
   | NlePictureTemporalEffect
+  | NlePicturePathMaskEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
         readonly lut?: {
@@ -207,7 +214,6 @@ export type NleRenderContribution = {
   readonly pictureProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect>[];
   readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
   readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect>[];
-  readonly audioTransitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NleAudioEffect>[];
   readonly pictureReconstructions?: readonly RenderImplementation<
     NlePictureReconstruction, NlePictureReconstructionContext, HtmlPictureReconstruction
   >[];

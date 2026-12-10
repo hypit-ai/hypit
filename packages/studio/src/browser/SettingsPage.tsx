@@ -21,9 +21,9 @@ import {
   X,
 } from "lucide-react";
 import {
-  beginAccountLogin,
   cancelAccountLogin,
   completeAccountLogin,
+  launchAccountLoginInNewTab,
   logoutAccount,
   refreshAccount,
   removeByokOverride,
@@ -43,7 +43,7 @@ import { Topbar } from "./Topbar.js";
 export type SettingsPageProps = {
   readonly app: ApplicationProjection;
   readonly onNavigate: (route: string) => void;
-  readonly onRefresh: () => void;
+  readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 };
 
@@ -299,8 +299,7 @@ export function SettingsPage(props: SettingsPageProps) {
     setAuthBusy(true);
     setAuthError("");
     try {
-      const { attempt } = await beginAccountLogin();
-      window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+      await launchAccountLoginInNewTab();
       props.onRefresh();
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
@@ -567,7 +566,9 @@ export function SettingsPage(props: SettingsPageProps) {
                   )}
                 </section>
 
-                {authError && <p className="studio-field-error">{authError}</p>}
+                {(authError || account.lastError) && (
+                  <p className="studio-field-error">{authError || account.lastError}</p>
+                )}
 
                 <section className="settings-card">
                   <div className="settings-card-row">

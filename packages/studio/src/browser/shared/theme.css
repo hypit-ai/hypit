@@ -33,6 +33,7 @@
   --line-height-ui: 1.5;
   --line-height-label: 1.4;
   --line-height-description: 1.6;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --space-detail: 4px;
   --space-label: 6px;
   --space-related: 8px;

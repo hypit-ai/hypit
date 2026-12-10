@@ -6,7 +6,7 @@ import { occurrenceParentRange } from "./occurrence.js";
 import { pictureFramePositions } from "./output.js";
 import { pictureNodeSpatialDomains } from "./picture.js";
 import { invertSpatialMap, type LocalSpatialDomain, type SpatialMap } from "./spatial.js";
-import type { CompilationGraph, NlePicturePlacementPart, Occurrence } from "./types.js";
+import type { CompilationGraph, NlePicturePlacementPart, PictureOccurrence } from "./types.js";
 import {
   compileHtmlPictureProgram,
   HtmlPictureCompilation,
@@ -213,7 +213,7 @@ function changedBindings(before: CompilationGraph, next: CompilationGraph, path:
     } else changed.add(JSON.stringify([path, "node", id]));
   }
   for (const id of occurrences) {
-    if (shape(before.occurrences[id]) !== shape(next.occurrences[id])) return false;
+    if (shape(before.picture?.occurrences[id]) !== shape(next.picture?.occurrences[id])) return false;
     changed.add(JSON.stringify([path, "occurrence", id]));
   }
   return true;
@@ -230,7 +230,7 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     const node = selected.picture!.nodes[binding.node]!;
     const element = template.elements.get(id)!.element;
     if (node.kind === "use") {
-      const content = selected.occurrences[node.occurrence]!.content;
+      const content = selected.picture!.occurrences[node.occurrence]!.content;
       if (content.kind !== "visual") return undefined;
       if (isHtmlShaderVisual(content.visual)) {
         const shader = node.animatedParams === undefined
@@ -357,13 +357,13 @@ export function compilePicture(
       readonly spans: readonly HtmlFrameSpan[];
       readonly samples?: readonly SampledFrame[];
     };
-    const occurrenceClock = (occurrence: Occurrence) => {
+    const occurrenceClock = (occurrence: PictureOccurrence) => {
       const offset = subtractRational(exactTemporalRational(occurrence.placement.active.start),
         exactTemporalRational(occurrence.placement.start));
       return (sample: SampledFrame) => addRational(sample.position, offset);
     };
     const pictureReads = new Map<string, PictureFrames>();
-    const readPicture = (occurrence: Occurrence): PictureFrames => {
+    const readPicture = (occurrence: PictureOccurrence): PictureFrames => {
       const cached = pictureReads.get(occurrence.id);
       if (cached !== undefined) return cached;
       const activeFrames = framesForRange(occurrenceParentRange(occurrence));
@@ -444,7 +444,9 @@ export function compilePicture(
         else if (element.kind === "canvas") geometry = (element.inputs?.length ?? 0) === 0
           ? { kind: "leaf", reference }
           : { kind: "union", reference, inputs: element.inputs!.map(entry => entry.element.id) };
-        else if (element.kind === "alpha-mask") geometry = { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
+        else if (element.kind === "alpha-mask") geometry = element.invert
+          ? { kind: "union", reference, inputs: [element.content.id] }
+          : { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
         else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
         else if (element.kind === "box") {
           if ((node.kind === "over" || node.kind === "restrict" || node.kind === "composite") && element.children.length > 0) {
@@ -501,7 +503,7 @@ export function compilePicture(
         });
         const spans = activeSpans(samples);
         return {
-          kind: "box", id: elementId, spans,
+          kind: "box", id: elementId, spans, isolate: true,
           style: [...domainStyle(domain), { name: "overflow", value: "hidden" }],
           children: spans.length === 0 ? [] : [sampledClock(node.child, samples, false, elementId, [...path, nodeId])(density)],
         };
@@ -521,7 +523,7 @@ export function compilePicture(
         return controls.length === 0 ? undefined : Object.fromEntries(controls.map(control => [control.name, control.positions]));
       };
       if (node.kind === "use") {
-        const occurrence = program.occurrences[node.occurrence]!;
+        const occurrence = graph.occurrences[node.occurrence]!;
         const { content, picture } = occurrence;
         const fullRead = readPicture(occurrence);
         const read: PictureFrames = { activeFrames: framesInSpans(fullRead.activeFrames, visible),
@@ -529,7 +531,7 @@ export function compilePicture(
           ...(fullRead.samples === undefined ? {} : { samples: framesInSpans(fullRead.samples, visible) }) };
         if (content.kind === "media") {
           return mediaElement(content.media, content.assetPath, elementId, domain, read,
-            picture?.kind === "signal" ? picture.reconstruction : undefined);
+            picture.kind === "signal" ? picture.reconstruction : undefined);
         }
         bindings.set(elementId, { path, node: nodeId, occurrence: occurrence.id });
         const controlPositions = sampleControls(node.controlMappings);
@@ -575,7 +577,9 @@ export function compilePicture(
         return { ...element, sourceTimes: buildSourceTimes() };
       }
       if (node.kind === "over") return {
-        kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: node.inputs.map(input => child(input)),
+        kind: "box", id: elementId, spans: visible, style: domainStyle(domain),
+        ...(node.isolate ? { isolate: true } : {}),
+        children: node.inputs.map(input => child(input)),
       };
       if (node.kind === "restrict") return {
         kind: "box", id: elementId, spans: visible, style: domainStyle(domain), children: [child(node.input)],
@@ -686,13 +690,22 @@ export function compilePicture(
           content: child(node.input), temporal: node.temporal,
         };
       }
+      if (node.kind === "path-mask") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "path-mask", id: elementId, spans: visible, style: domainStyle(domain),
+          pathMask: node.pathMask,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
       if (node.kind === "shader") {
         bindings.set(elementId, { path, node: nodeId });
         const controlPositions = sampleControls(node.controlMappings);
         let sourceTimes: Readonly<Record<number, ExactTemporalValue>> | undefined;
         let spans = visible;
         if (node.sourceOccurrence !== undefined) {
-          const occ = program.occurrences[node.sourceOccurrence];
+          const occ = graph.occurrences[node.sourceOccurrence];
           if (occ !== undefined) {
             const fullRead = readPicture(occ);
             const activeFrames = framesInSpans(fullRead.activeFrames, visible);
@@ -718,7 +731,7 @@ export function compilePicture(
       let sourceTimes: Readonly<Record<number, ExactTemporalValue>> | undefined;
       let spans = visible;
       if (node.sourceOccurrence !== undefined) {
-        const occ = program.occurrences[node.sourceOccurrence];
+        const occ = graph.occurrences[node.sourceOccurrence];
         if (occ !== undefined) {
           const fullRead = readPicture(occ);
           const activeFrames = framesInSpans(fullRead.activeFrames, visible);

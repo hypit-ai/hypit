@@ -15,7 +15,13 @@ import {
   type GlobalLibraryProjection,
 } from "../../types.js";
 import { createNodeApplicationAssetLibrary, type NodeApplicationAssetLibrary } from "./assets.js";
-import { createNodeCatalogSource, defaultGlobalLibraryCatalogUrl } from "./catalog-source.js";
+import {
+  createNodeCatalogSource,
+  defaultGlobalLibraryCatalogUrl,
+  isEngineVersionSatisfied,
+  parseCatalogIndex,
+  type ParseCatalogIndexOptions,
+} from "./catalog-source.js";
 import {
   createNodeApplicationComponentLibrary,
   extractTarGzSafely,
@@ -23,11 +29,20 @@ import {
   type NodeApplicationComponentLibrary,
 } from "./components.js";
 
-export { defaultGlobalLibraryCatalogUrl, extractTarGzSafely, type BundledLibraryPackage };
+export {
+  defaultGlobalLibraryCatalogUrl,
+  extractTarGzSafely,
+  isEngineVersionSatisfied,
+  parseCatalogIndex,
+  type BundledLibraryPackage,
+  type ParseCatalogIndexOptions,
+};
 
 export type OpenNodeApplicationLibraryOptions = {
   readonly dataRoot: string;
   readonly bundledPackages?: readonly BundledLibraryPackage[];
+  /** Running Hypit engine semver (used to evaluate `minEngineVersion` compatibility). */
+  readonly engineVersion?: string;
   /** Optional dynamic catalog URL resolver (e.g. `settings.registryUrl` or `HYPIT_LIBRARY_CATALOG_URL`). */
   readonly catalogUrl?: () => string | undefined;
   /** Optional override for the app-shipped offline fallback catalog snapshot. */
@@ -69,6 +84,7 @@ export function openNodeApplicationLibrary(
     componentsDir,
     catalog,
     ...(options.bundledPackages === undefined ? {} : { bundledPackages: options.bundledPackages }),
+    ...(options.engineVersion === undefined ? {} : { engineVersion: options.engineVersion }),
     ...(options.jobs === undefined ? {} : { jobs: options.jobs }),
     onChanged: () => emit({ scope: "components" }),
   });
@@ -100,11 +116,16 @@ export function openNodeApplicationLibrary(
         });
       } else {
         const pkg = comp.packages[card.package];
+        const companionRefs = Object.values(card.overrides?.assets ?? {});
+        const companionsResident = companionRefs.every(ref =>
+          ref.startsWith("assets/") || assetView.assets[ref]?.resident === true,
+        );
         projectedCards.push({
           ...card,
           version: pkg?.version ?? "0.1.0",
           ...(pkg?.bundled === true ? { bundled: true } : {}),
-          resident: pkg?.resident === true,
+          ...(pkg?.incompatible === true ? { incompatible: true } : {}),
+          resident: pkg?.resident === true && companionsResident,
         });
       }
     }
@@ -174,7 +195,9 @@ export function openNodeApplicationLibrary(
       pkgBundled = ensured.bundled;
       pkgDownloaded = ensured.downloaded;
     } else {
-      const adopted = await components.adoptToProject(card.package, input.project);
+      const adopted = await components.adoptToProject(card.package, input.project, {
+        requiredOffering: card.offering,
+      });
       pkgVersion = adopted.version;
       pkgBundled = adopted.bundled;
       pkgDownloaded = adopted.downloaded;
@@ -195,7 +218,15 @@ export function openNodeApplicationLibrary(
           continue;
         }
         if (knownGlobal) {
-          const adopted = await assets.adoptToProject(assetRef, input.project);
+          const matchingAssetCard = loaded.index.cards.find(entry => entry.kind === "asset" && entry.asset === assetRef);
+          const displayName = matchingAssetCard !== undefined
+            ? resolveGlobalLibraryText(matchingAssetCard.title, input.locale) || undefined
+            : resolveGlobalLibraryText(card.title, input.locale) || undefined;
+          const adopted = await assets.adoptToProject(
+            assetRef,
+            input.project,
+            displayName === undefined ? undefined : { displayName },
+          );
           resolvedAssets[slot] = adopted.adoptedPath;
           adoptedAssets.push(adopted);
         } else if (assetRef.startsWith("assets/")) {
@@ -235,6 +266,7 @@ export function openNodeApplicationLibrary(
       return () => listeners.delete(listener);
     },
     close() {
+      catalog.close?.();
       listeners.clear();
     },
   };

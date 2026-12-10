@@ -62,9 +62,16 @@
 .nle-editor-dialog h2 { margin: 0 0 20px; font-size: 18px; }
 .nle-editor-dialog form, .nle-editor-dialog label { display: flex; flex-direction: column; gap: 8px; }
 .nle-editor-dialog form { gap: 16px; }
-.nle-editor-dialog:not(.nle-export-dialog) :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
-.studio-dialog-size { display: flex; gap: 16px; }
-.studio-dialog-size label { flex: 1; min-width: 0; }
+.nle-editor-dialog:not(.nle-export-dialog):not(.nle-canvas-dialog) :is(input, select) { width: 100%; min-width: 0; box-sizing: border-box; }
+.nle-canvas-dialog {
+  --nle-property-label-size: 68px;
+  --nle-short-field-size: 92px;
+  --nle-field-icon-slot: 20px;
+  --nle-field-pair-gap: 8px;
+  width: min(440px, calc(100vw - 32px));
+}
+.nle-canvas-dialog > form > label > input { width: 100%; min-width: 0; box-sizing: border-box; }
+.nle-editor-canvas-fields { display: flex; flex-direction: column; gap: 10px; }
 .nle-editor-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .nle-export-dialog {
   --nle-property-label-size: 68px;

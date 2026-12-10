@@ -12,7 +12,6 @@ export type DisplaySurfaceEvent = {
 };
 
 export type PictureCompositorHandle = {
-  readonly backend?: "webgpu" | "webgl2";
   isAlive(): boolean;
   dispose(): void;
   getGpuInfo(): unknown;
@@ -52,7 +51,6 @@ export type DisplaySurface = {
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
   readonly recover: () => boolean;
-  readonly switchBackend: () => boolean;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
 };
 
@@ -172,11 +170,11 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     next.id = old?.id || "hypit-presentation";
     next.width = old?.width || size.width;
     next.height = old?.height || size.height;
-    if (old?.getAttribute("content") === "drawable") {
-      next.setAttribute("content", "drawable");
+    detachCanvas(old);
+    if (old) {
+      if (old.hasAttribute("content")) next.setAttribute("content", old.getAttribute("content")!);
       while (old.firstChild) next.appendChild(old.firstChild);
     }
-    detachCanvas(old);
     if (old && old.parentNode) old.replaceWith(next);
     presentation = next;
     attachCanvas(next);
@@ -392,13 +390,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     return tryRebuild(true, true) !== null;
   }
 
-  function switchBackend(): boolean {
-    invalidateEpoch();
-    deviceState = "recovering";
-    lastError = null;
-    return tryRebuild(true, false) !== null;
-  }
-
   attachCanvas(presentation);
   return {
     getEpoch: () => epoch,
@@ -413,7 +404,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     presentExternalFrame,
     markLost,
     recover,
-    switchBackend,
     subscribe(fn) {
       listeners.add(fn);
       return () => { listeners.delete(fn); };

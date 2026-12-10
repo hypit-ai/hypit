@@ -3,6 +3,7 @@ import type { MediaResource, PictureInterpretation } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureAnimatedParams,
+  assertHtmlPicturePathMaskProgram,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
@@ -10,6 +11,7 @@ import {
   shaderUsesTimeUniforms,
   type HtmlPictureAnimatedTrack,
   type HtmlPictureBlendMode,
+  type HtmlPicturePathMaskProgram,
   type HtmlPictureShaderProgram,
   type HtmlPictureSpatialProgram,
   type HtmlPictureTemporalProgram,
@@ -60,6 +62,7 @@ export type HtmlPictureElement =
       readonly children: readonly HtmlPictureElement[];
       readonly blendMode?: HtmlPictureBlendMode;
       readonly opacity?: number;
+      readonly isolate?: boolean;
     })
   | (HtmlRasterPicture & {
       readonly kind: "alpha-mask";
@@ -73,6 +76,11 @@ export type HtmlPictureElement =
       readonly matte: HtmlPictureElement;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "path-mask";
+      readonly pathMask: HtmlPicturePathMaskProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
     })
   | (HtmlRasterPicture & {
       readonly kind: "rgb-transfer";
@@ -490,6 +498,30 @@ export function computeHtmlPictureSegments(input: {
         visit(node.content);
         visit(node.effect);
         visit(node.matte);
+        return;
+      }
+      if (node.kind === "path-mask") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "path-mask",
+          nodeId,
+          node.reference,
+          node.shapes,
+          node.expansion,
+          node.expansionParam,
+          node.feather,
+          node.featherParam,
+          node.opacity,
+          node.opacityParam,
+          node.opacityScale,
+          node.outset,
+          node.animatedParams,
+          controlKeys,
+        ]);
       }
     };
 
@@ -715,6 +747,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         }
         if (!rgbTransfers.has(transfer)) rgbTransfers.set(transfer, rgbTransfers.size);
       }
+    } else if (element.kind === "path-mask") {
+      assertHtmlPicturePathMaskProgram(element.pathMask, `HTML Picture ${element.id} path-mask`);
+      validateControls(element.id, element.controlPositions);
     } else if (element.kind === "spatial") {
       assertHtmlPictureSpatialProgram(element.spatial);
       validate(element.content);
@@ -904,6 +939,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
           ...(parsed.matrix !== undefined ? { matrix: parsed.matrix } : {}),
           ...(element.blendMode !== undefined ? { blendMode: element.blendMode } : {}),
           ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+          ...(element.isolate ? { isolate: true } : {}),
         };
       }
       return `<div ${common}>${childMarkup}</div>`;
@@ -937,6 +973,28 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         contract: { temporal: "static" },
       };
       return `<div ${common}>${content}${effect}${matte}</div>`;
+    }
+    if (element.kind === "path-mask") {
+      const pm = element.pathMask;
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(pm.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "path-mask",
+        shapes: pm.shapes,
+        ...(pm.expansion !== undefined ? { expansion: pm.expansion } : {}),
+        ...(pm.expansionParam !== undefined ? { expansionParam: pm.expansionParam } : {}),
+        ...(pm.feather !== undefined ? { feather: pm.feather } : {}),
+        ...(pm.featherParam !== undefined ? { featherParam: pm.featherParam } : {}),
+        ...(pm.opacity !== undefined ? { opacity: pm.opacity } : {}),
+        ...(pm.opacityParam !== undefined ? { opacityParam: pm.opacityParam } : {}),
+        ...(pm.opacityScale !== undefined ? { opacityScale: pm.opacityScale } : {}),
+        ...(pm.outset !== undefined ? { outset: pm.outset } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(pm.animatedParams !== undefined ? { animatedParams: pm.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}></div>`;
     }
     if (element.kind === "rgb-transfer") {
       const content = render(element.content);
@@ -1368,6 +1426,9 @@ export class HtmlPictureCompilation {
         && (element.spatial.evaluate !== record.element.spatial.evaluate
           || element.controlPositions !== record.element.controlPositions
           || JSON.stringify(element.spatial.animatedParams) !== JSON.stringify(record.element.spatial.animatedParams))) return this.#reset(input);
+      if (element.kind === "path-mask" && record.element.kind === "path-mask"
+        && (element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.pathMask) !== JSON.stringify(record.element.pathMask))) return this.#reset(input);
       if (element.kind === "shader" && record.element.kind === "shader"
         && (element.shader.evaluate !== record.element.shader.evaluate
           || element.controlPositions !== record.element.controlPositions

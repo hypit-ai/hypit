@@ -26,7 +26,11 @@ export function trackPointerGesture(target: Element, pointerId: number, {
     listeners.abort();
     activeGestures.delete(window);
     target.removeAttribute("data-pointer-dragging");
-    if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    try {
+      if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+    } catch {
+      // Capture may already have been released by the browser.
+    }
     action();
   };
   const stop = () => finish(() => cancel("scope"));
@@ -34,7 +38,9 @@ export function trackPointerGesture(target: Element, pointerId: number, {
   activeGestures.set(window, stop);
   window.addEventListener("pointermove", event => {
     if (event.pointerId !== pointerId) return;
-    if ((event.buttons & 1) === 0) interrupt();
+    // Fast flick-releases on macOS/trackpads can report buttons === 0 on pointermove
+    // right before pointerup; treat primary button release as commit, never cancel.
+    if ((event.buttons & 1) === 0) finish(() => release(event));
     else move(event);
   }, options);
   window.addEventListener("pointerup", event => {
@@ -54,8 +60,12 @@ export function trackPointerGesture(target: Element, pointerId: number, {
     if (document.hidden) interrupt();
   }, { signal: listeners.signal });
   // Capture keeps the browser routing to this element when it can. Window listeners
-  // keep ownership if the element moves, is replaced, or loses capture mid-gesture.
-  target.setPointerCapture(pointerId);
+  // keep ownership if the element moves, is replaced, or capture is rejected mid-gesture.
+  try {
+    target.setPointerCapture(pointerId);
+  } catch {
+    // Window capture-phase listeners still own the pointer through release.
+  }
   target.setAttribute("data-pointer-dragging", "");
   return stop;
 }

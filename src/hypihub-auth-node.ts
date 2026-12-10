@@ -92,25 +92,69 @@ export async function beginNodeHypiHubAuthorization(
     response.setHeader("cache-control", "no-store");
     response.setHeader("connection", "close");
     const target = new URL(`http://127.0.0.1${request.url?.startsWith("/") ? request.url : "/"}`);
-    const state = target.searchParams.get("state");
-    if (!accepting || target.pathname !== "/callback" || request.headers.origin !== attempt.callbackOrigin
-      || target.searchParams.getAll("state").length !== 1 || !attempt.acceptsState(state)) {
+    const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+
+    if (!accepting || target.pathname !== "/callback") {
       response.writeHead(404).end();
       return;
     }
-    response.setHeader("access-control-allow-origin", attempt.callbackOrigin);
+
     if (request.method === "OPTIONS") {
-      response.writeHead(204, { "access-control-allow-methods": "GET", "access-control-allow-private-network": "true" }).end();
+      if (origin !== attempt.callbackOrigin) {
+        console.warn(`[hypit-auth] Rejected OAuth preflight from unexpected origin: ${origin ?? "(none)"} (expected ${attempt.callbackOrigin})`);
+        response.writeHead(403).end();
+        return;
+      }
+      const requestedHeaders = typeof request.headers["access-control-request-headers"] === "string"
+        ? request.headers["access-control-request-headers"].trim()
+        : "";
+      const headers: Record<string, string> = {
+        "access-control-allow-origin": attempt.callbackOrigin,
+        "access-control-allow-methods": "GET, OPTIONS",
+        "access-control-allow-private-network": "true",
+        "access-control-max-age": "60",
+        "vary": "Origin, Access-Control-Request-Private-Network, Access-Control-Request-Headers",
+      };
+      if (requestedHeaders.length > 0) {
+        headers["access-control-allow-headers"] = requestedHeaders;
+      }
+      response.writeHead(204, headers).end();
       return;
     }
+
+    if (origin !== undefined) {
+      if (origin !== attempt.callbackOrigin) {
+        console.warn(`[hypit-auth] Rejected OAuth callback from unexpected origin: ${origin} (expected ${attempt.callbackOrigin})`);
+        response.writeHead(403).end();
+        return;
+      }
+      response.setHeader("access-control-allow-origin", attempt.callbackOrigin);
+      response.setHeader("access-control-allow-private-network", "true");
+      response.setHeader("vary", "Origin");
+    }
+
+    const state = target.searchParams.get("state");
+    if (target.searchParams.getAll("state").length !== 1 || !attempt.acceptsState(state)) {
+      console.warn("[hypit-auth] Rejected OAuth callback with missing or mismatched state.");
+      response.writeHead(404).end();
+      return;
+    }
+
     const code = target.searchParams.get("code");
     const error = target.searchParams.get("error");
     if (request.method !== "GET" || state === null || (code === null) === (error === null)
       || target.searchParams.getAll("code").length > 1 || target.searchParams.getAll("error").length > 1) {
+      console.warn("[hypit-auth] Rejected malformed OAuth callback parameters.");
       response.writeHead(400).end();
       return;
     }
-    response.writeHead(204).end();
+
+    if (origin === undefined) {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end("<!doctype html><meta charset=\"utf-8\"><title>Hypit</title><p>Authorization received. You can return to Hypit Studio and close this tab.</p>");
+    } else {
+      response.writeHead(204).end();
+    }
     complete(state, code ?? undefined, error ?? undefined);
   });
 

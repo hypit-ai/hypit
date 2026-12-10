@@ -62,7 +62,7 @@ function intervalLookup(intervals: readonly Interval[]) {
     visit(root);
   };
 }
-/** Close a finite request over transitions, matte inputs and nested source clocks before preparing components. */
+/** Close a finite request over transitions and nested source clocks before preparing components. */
 export type NlePictureDemandIndex = Map<string, {
   full: ReturnType<NlePictureSelection>;
   lookup: ReturnType<typeof intervalLookup>;
@@ -89,11 +89,11 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
     const full = selectNleCompositionOutputs(project, composition, { picture: true, audio: false });
     const links = new Map<string, Set<string>>();
     const intervals: Interval[] = full.pictureOrder.map(id => {
-      const item = full.located.get(id)!.item;
+      const item = full.pictureItems.get(id)!.item;
       return { id, start: exactTemporalRational(item.start), end: exactTemporalRational(nleItemEnd(item)) };
     });
     const available = new Set(full.pictureOrder);
-    for (const transition of composition.transitions) {
+    for (const transition of composition.picture.transitions) {
       if (transition.enabled === false)
         continue;
       if (!available.has(transition.incoming) || !available.has(transition.outgoing))
@@ -103,7 +103,7 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
         members.add(b);
         links.set(a, members);
       }
-      const range = nleTransitionWindow(full.located.get(transition.incoming)!.item.start, transition.duration);
+      const range = nleTransitionWindow(full.pictureItems.get(transition.incoming)!.item.start, transition.duration);
       for (const id of [transition.incoming, transition.outgoing])
         intervals.push({ id, start: exactTemporalRational(range.start), end: exactTemporalRational(range.end) });
     }
@@ -132,23 +132,13 @@ export function pictureDemandSelection(project: NleProject, entry: NleCompositio
       for (const id of found)
         for (const member of links.get(id) ?? [])
           found.add(member);
-      for (const id of found) {
-        const matte = full.matteByContent.get(id);
-        if (matte !== undefined)
-          found.add(matte.matte);
-      }
       const handles = new Set([...found].filter(id => links.has(id)));
-      for (const id of handles) {
-        const matte = full.matteByContent.get(id);
-        if (matte !== undefined)
-          handles.add(matte.matte);
-      }
       const accumulated = selected.get(composition.id) ?? new Set<string>();
       for (const id of found)
         accumulated.add(id);
       selected.set(composition.id, accumulated);
       for (const id of found) {
-        const item = full.located.get(id)!.item;
+        const item = full.pictureItems.get(id)!.item;
         if (item.kind !== 'present' || item.source !== 'composition')
           continue;
         const child = compositions.get(item.composition)!;

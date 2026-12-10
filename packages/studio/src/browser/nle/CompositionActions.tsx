@@ -1,13 +1,13 @@
 import { Menu } from "@base-ui/react/menu";
 import { ChevronDown, Copy, House, Layers, Plus, Trash2 } from "lucide-react";
-import type { NleComposition } from "@hypit/nle";
+import type { NleCanvas, NleComposition } from "@hypit/nle";
 import { EditorDialog } from "./EditorDialog.js";
 import { useNleT } from "./i18n.js";
 
 export function NewCompositionButton({ canvas, disabled, onCreate }: {
-  readonly canvas: NleComposition["canvas"];
+  readonly canvas: NleCanvas;
   readonly disabled: boolean;
-  readonly onCreate: (name: string, canvas: NleComposition["canvas"]) => void;
+  readonly onCreate: (name: string, canvas: NleCanvas) => void;
 }) {
   const t = useNleT();
   const title = t("comp.new");

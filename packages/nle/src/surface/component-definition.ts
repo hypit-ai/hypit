@@ -5,7 +5,7 @@ import { assertIdentity, type PackageSymbol } from "../implementation.js";
 import { resolveNleComponentItem } from "../managed-parameters.js";
 import type { NleSourceTimeBounds } from "../source-time.js";
 import { isNleComponentTrackRole, type NleComponentItem, type NleComponentTrackRole,
-  type NleComposition, type NleParameterGroup, type NleParameterRecord, type NleProject, type NleTrack } from "../types.js";
+  type NleComposition, type NleParameterGroup, type NleParameterRecord, type NlePictureTrack, type NleProject } from "../types.js";
 import type { NleTimelineItemObservation } from "./projection-types.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
 
@@ -34,7 +34,7 @@ export type NleComponentDefinitions = {
   readonly definition: (symbol: PackageSymbol) => NleComponentDefinition;
   readonly assertProject: (project: NleProject) => void;
   readonly assertParameterRecord: (record: NleParameterRecord) => void;
-  readonly resolve: (project: NleProject, item: NleComponentItem, track: NleTrack) => NleSourceTimeBounds;
+  readonly resolve: (project: NleProject, item: NleComponentItem, track: NlePictureTrack) => NleSourceTimeBounds;
   readonly sourceTime: (project: NleProject, item: NleComponentItem) => NleSourceTimeBounds;
   readonly text: (project: NleProject, composition: NleComposition) => readonly NleTimelineItemObservation[];
 };
@@ -93,7 +93,7 @@ export function createNleComponentDefinitions(
     }
     return entry;
   };
-  const placedDefinition = (item: NleComponentItem, track: NleTrack) => {
+  const placedDefinition = (item: NleComponentItem, track: NlePictureTrack) => {
     const entry = definition(item.component, item.id);
     if (entry.role !== track.role) {
       throw new Error(`NLE Item ${item.id} Component ${packageSymbolKey(item.component)} requires a ${entry.role} Track.`);
@@ -121,7 +121,7 @@ export function createNleComponentDefinitions(
     }
     return bounds;
   };
-  const resolve = (project: NleProject, item: NleComponentItem, track: NleTrack) => {
+  const resolve = (project: NleProject, item: NleComponentItem, track: NlePictureTrack) => {
     placedDefinition(item, track);
     const bounds = sourceTime(project, item);
     if (bounds.kind === "timed" && bounds.duration !== undefined) {
@@ -146,7 +146,7 @@ export function createNleComponentDefinitions(
     assertParameterRecord,
     assertProject(project) {
       for (const record of project.parameterRecords ?? []) assertParameterRecord(record);
-      for (const composition of project.compositions) for (const track of composition.tracks) {
+      for (const composition of project.compositions) for (const track of composition.picture.tracks) {
         for (const item of track.items) {
           if (item.kind === "present" && item.source === "component") {
             try { resolve(project, item, track); }
@@ -158,7 +158,7 @@ export function createNleComponentDefinitions(
       }
     },
     text(project, composition) {
-      return composition.tracks.flatMap(track => track.items.flatMap(item => {
+      return composition.picture.tracks.flatMap(track => track.items.flatMap(item => {
         if (item.kind !== "present" || item.source !== "component") return [];
         const entry = placedDefinition(item, track);
         if (entry.readText === undefined) return [];

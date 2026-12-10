@@ -17,21 +17,24 @@ import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime
 import type {
   NleAudioAnimations,
   NleAudioBus,
+  NleAudioCrossfade,
+  NleAudioItem,
+  NleAudioItemProcess,
   NleAudioSend,
+  NleAudioTrack,
+  NleAudioTrackProcess,
   NleCanvas,
   NleComposition,
   NleEditGroup,
   NleItem,
-  NleMatte,
-  NlePictureTrackRole,
-  NleProcess,
-  NleProcessControlTime,
-  NlePresentItem,
   NleParameterRecord,
+  NlePictureItem,
+  NlePictureProcess,
+  NlePictureTrack,
+  NlePictureTransition,
+  NleProcessControlTime,
   NleProject,
   NleTimeMapping,
-  NleTrack,
-  NleTransition,
 } from "./types.js";
 
 export type NleCommand =
@@ -42,17 +45,16 @@ export type NleCommand =
   | { readonly kind: "parameter-record.remove"; readonly id: string }
   | { readonly kind: "composition.add"; readonly composition: NleComposition; readonly before?: string }
   | { readonly kind: "composition.move"; readonly id: string; readonly before?: string }
-  | {
-      readonly kind: "composition.update";
-      readonly id: string;
-      readonly name?: string;
-      readonly canvas?: NleCanvas;
-    }
+  | { readonly kind: "composition.update"; readonly id: string; readonly name?: string; readonly canvas?: NleCanvas }
   | { readonly kind: "composition.remove"; readonly id: string }
-  | { readonly kind: "track.add"; readonly composition: string; readonly track: NleTrack; readonly before?: string }
-  | { readonly kind: "track.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-track.add"; readonly composition: string; readonly track: NlePictureTrack; readonly before?: string }
+  | { readonly kind: "picture-track.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-track.update"; readonly id: string; readonly name?: string | null; readonly enabled?: boolean }
+  | { readonly kind: "picture-track.remove"; readonly id: string }
+  | { readonly kind: "audio-track.add"; readonly composition: string; readonly track: NleAudioTrack; readonly before?: string }
+  | { readonly kind: "audio-track.move"; readonly id: string; readonly before?: string }
   | {
-      readonly kind: "track.update";
+      readonly kind: "audio-track.update";
       readonly id: string;
       readonly name?: string | null;
       readonly enabled?: boolean;
@@ -62,47 +64,30 @@ export type NleCommand =
       readonly animations?: NleAudioAnimations | null;
       readonly sends?: readonly NleAudioSend[] | null;
     }
-  | { readonly kind: "track.remove"; readonly id: string }
-  | { readonly kind: "track-process.add"; readonly track: string; readonly process: NleProcess; readonly before?: string }
-  | { readonly kind: "track-process.move"; readonly track: string; readonly id: string; readonly before?: string }
-  | { readonly kind: "track-process.replace"; readonly track: string; readonly process: NleProcess }
-  | { readonly kind: "track-process.retime"; readonly track: string; readonly id: string; readonly controlTime: NleProcessControlTime | undefined }
-  | { readonly kind: "track-process.remove"; readonly track: string; readonly id: string }
+  | { readonly kind: "audio-track.remove"; readonly id: string }
+  | { readonly kind: "audio-track-process.add"; readonly track: string; readonly process: NleAudioTrackProcess; readonly before?: string }
+  | { readonly kind: "audio-track-process.move"; readonly track: string; readonly id: string; readonly before?: string }
+  | { readonly kind: "audio-track-process.replace"; readonly track: string; readonly process: NleAudioTrackProcess }
+  | { readonly kind: "audio-track-process.retime"; readonly track: string; readonly id: string; readonly controlTime: NleProcessControlTime | undefined }
+  | { readonly kind: "audio-track-process.remove"; readonly track: string; readonly id: string }
   | { readonly kind: "audio-bus.add"; readonly composition: string; readonly bus: NleAudioBus; readonly before?: string }
   | { readonly kind: "audio-bus.replace"; readonly composition: string; readonly bus: NleAudioBus }
   | { readonly kind: "audio-bus.remove"; readonly composition: string; readonly id: string }
-  | { readonly kind: "item.add"; readonly track: string; readonly item: NleItem; readonly before?: string }
-  | {
-      readonly kind: "item.update";
-      readonly id: string;
-      readonly name?: string | null;
-      readonly enabled?: boolean;
-    }
+  | { readonly kind: "picture-item.add"; readonly track: string; readonly item: NlePictureItem; readonly before?: string }
+  | { readonly kind: "picture-item.replace"; readonly item: NlePictureItem }
+  | { readonly kind: "audio-item.add"; readonly track: string; readonly item: NleAudioItem; readonly before?: string }
+  | { readonly kind: "audio-item.replace"; readonly item: NleAudioItem }
+  | { readonly kind: "item.update"; readonly id: string; readonly name?: string | null; readonly enabled?: boolean }
   | {
       readonly kind: "item.move";
       readonly ids: readonly string[];
       readonly delta: ExactTemporalValue;
       readonly destinations?: readonly { readonly item: string; readonly track: string }[];
     }
-  | {
-      readonly kind: "item.trim";
-      readonly id: string;
-      readonly edge: "start" | "end";
-      readonly at: ExactTemporalValue;
-    }
+  | { readonly kind: "item.trim"; readonly id: string; readonly edge: "start" | "end"; readonly at: ExactTemporalValue }
   | { readonly kind: "item.slip"; readonly id: string; readonly delta: ExactTemporalValue }
-  | {
-      readonly kind: "item.retime";
-      readonly id: string;
-      readonly time: NleTimeMapping;
-      readonly duration?: ExactTemporalValue;
-    }
-  | {
-      readonly kind: "item.roll";
-      readonly left: string;
-      readonly right: string;
-      readonly at: ExactTemporalValue;
-    }
+  | { readonly kind: "item.retime"; readonly id: string; readonly time: NleTimeMapping; readonly duration?: ExactTemporalValue }
+  | { readonly kind: "item.roll"; readonly left: string; readonly right: string; readonly at: ExactTemporalValue }
   | {
       readonly kind: "item.ripple-trim";
       readonly id: string;
@@ -116,108 +101,98 @@ export type NleCommand =
       readonly id: string;
       readonly at: ExactTemporalValue;
       readonly rightId: string;
-      readonly rightMatteId?: string;
       readonly rightGroupId?: string;
     }
-  | {
-      readonly kind: "process.add";
-      readonly item: string;
-      readonly medium: "picture" | "audio";
-      readonly process: NleProcess;
-      readonly before?: string;
-    }
-  | {
-      readonly kind: "process.move";
-      readonly item: string;
-      readonly medium: "picture" | "audio";
-      readonly id: string;
-      readonly before?: string;
-    }
-  | {
-      readonly kind: "process.replace";
-      readonly item: string;
-      readonly medium: "picture" | "audio";
-      readonly process: NleProcess;
-    }
-  | {
-      readonly kind: "process.retime";
-      readonly item: string;
-      readonly medium: "picture" | "audio";
-      readonly id: string;
-      readonly controlTime: NleProcessControlTime | undefined;
-    }
-  | {
-      readonly kind: "process.remove";
-      readonly item: string;
-      readonly medium: "picture" | "audio";
-      readonly id: string;
-    }
-  | { readonly kind: "transition.add"; readonly composition: string; readonly transition: NleTransition }
-  | { readonly kind: "transition.replace"; readonly transition: NleTransition }
-  | { readonly kind: "transition.remove"; readonly id: string }
-  | { readonly kind: "matte.add"; readonly composition: string; readonly matte: NleMatte }
-  | { readonly kind: "matte.replace"; readonly matte: NleMatte }
-  | { readonly kind: "matte.remove"; readonly id: string }
+  | { readonly kind: "item.remove"; readonly ids: readonly string[] }
+  | { readonly kind: "picture-process.add"; readonly item: string; readonly process: NlePictureProcess; readonly before?: string }
+  | { readonly kind: "picture-process.move"; readonly item: string; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-process.replace"; readonly item: string; readonly process: NlePictureProcess }
+  | { readonly kind: "picture-process.retime"; readonly item: string; readonly id: string; readonly controlTime: NleProcessControlTime | undefined }
+  | { readonly kind: "picture-process.remove"; readonly item: string; readonly id: string }
+  | { readonly kind: "audio-item-process.add"; readonly item: string; readonly process: NleAudioItemProcess; readonly before?: string }
+  | { readonly kind: "audio-item-process.move"; readonly item: string; readonly id: string; readonly before?: string }
+  | { readonly kind: "audio-item-process.replace"; readonly item: string; readonly process: NleAudioItemProcess }
+  | { readonly kind: "audio-item-process.retime"; readonly item: string; readonly id: string; readonly controlTime: NleProcessControlTime | undefined }
+  | { readonly kind: "audio-item-process.remove"; readonly item: string; readonly id: string }
+  | { readonly kind: "picture-transition.add"; readonly composition: string; readonly transition: NlePictureTransition }
+  | { readonly kind: "picture-transition.replace"; readonly transition: NlePictureTransition }
+  | { readonly kind: "picture-transition.remove"; readonly id: string }
+  | { readonly kind: "audio-crossfade.add"; readonly composition: string; readonly crossfade: NleAudioCrossfade }
+  | { readonly kind: "audio-crossfade.replace"; readonly crossfade: NleAudioCrossfade }
+  | { readonly kind: "audio-crossfade.remove"; readonly id: string }
   | { readonly kind: "group.add"; readonly composition: string; readonly group: NleEditGroup }
   | { readonly kind: "group.replace"; readonly composition: string; readonly group: NleEditGroup }
   | { readonly kind: "group.remove"; readonly composition: string; readonly id: string }
   | { readonly kind: "group.link"; readonly composition: string; readonly group: NleEditGroup }
-  | { readonly kind: "group.unlink"; readonly composition: string; readonly id: string; readonly items: readonly string[] }
-  | { readonly kind: "item.replace"; readonly item: NleItem }
-  | { readonly kind: "item.remove"; readonly ids: readonly string[] };
+  | { readonly kind: "group.unlink"; readonly composition: string; readonly id: string; readonly items: readonly string[] };
 
 export type NleTransaction = {
   readonly commands: readonly NleCommand[];
 };
 
-type MutableItem = NleItem & {
+type MutablePictureItem = NlePictureItem & {
   name?: string;
   start: ExactTemporalValue;
   duration: ExactTemporalValue;
   enabled: boolean;
 };
 
-type MutableTrackBase = {
-  readonly id: string;
+type MutableAudioItem = NleAudioItem & {
+  name?: string;
+  start: ExactTemporalValue;
+  duration: ExactTemporalValue;
+  enabled: boolean;
+};
+
+type MutablePictureTrack = Omit<NlePictureTrack, "name" | "enabled" | "items"> & {
   name?: string;
   enabled: boolean;
-  items: MutableItem[];
+  items: MutablePictureItem[];
 };
 
-type MutablePictureTrack = MutableTrackBase & {
-  readonly kind: "picture";
-  readonly role: NlePictureTrackRole;
-};
-
-type MutableAudioTrack = MutableTrackBase & {
-  readonly kind: "audio";
-  readonly role: "audio";
+type MutableAudioTrack = Omit<NleAudioTrack, "name" | "enabled" | "audioBus" | "gain" | "pan" | "animations" | "sends" | "processes" | "items"> & {
+  name?: string;
+  enabled: boolean;
   audioBus?: string;
   gain?: number;
   pan?: number;
   animations?: NleAudioAnimations;
   sends?: NleAudioSend[];
-  processes?: NleProcess[];
+  processes?: NleAudioTrackProcess[];
+  items: MutableAudioItem[];
 };
 
-type MutableTrack = MutablePictureTrack | MutableAudioTrack;
-
-type MutableComposition = Omit<NleComposition, "canvas" | "tracks" | "transitions" | "mattes" | "groups"> & {
-  canvas: NleCanvas;
-  tracks: MutableTrack[];
-  transitions: NleTransition[];
-  mattes: NleMatte[];
+type MutableComposition = {
+  readonly id: string;
+  name: string;
+  picture: {
+    canvas: NleCanvas;
+    tracks: MutablePictureTrack[];
+    transitions: NlePictureTransition[];
+  };
+  audio: {
+    tracks: MutableAudioTrack[];
+    buses: NleAudioBus[];
+    crossfades: NleAudioCrossfade[];
+  };
   groups: NleEditGroup[];
 };
 
-type MutableProject = Omit<NleProject,
-  "name" | "rootComposition" | "editRate" | "compositions" | "parameterRecords"> & {
+type MutableProject = Omit<NleProject, "name" | "rootComposition" | "editRate" | "compositions" | "parameterRecords"> & {
   name: string;
   rootComposition: string;
   editRate: TemporalRate;
   compositions: MutableComposition[];
   parameterRecords?: NleParameterRecord[];
 };
+
+type MutableItemLocation =
+  | { readonly medium: "picture"; readonly composition: MutableComposition; readonly track: MutablePictureTrack; readonly item: MutablePictureItem }
+  | { readonly medium: "audio"; readonly composition: MutableComposition; readonly track: MutableAudioTrack; readonly item: MutableAudioItem };
+
+type MutableTrackLocation =
+  | { readonly medium: "picture"; readonly composition: MutableComposition; readonly track: MutablePictureTrack }
+  | { readonly medium: "audio"; readonly composition: MutableComposition; readonly track: MutableAudioTrack };
 
 function mutableComposition(project: MutableProject, id: string): MutableComposition {
   const composition = project.compositions.find((candidate) => candidate.id === id);
@@ -241,35 +216,45 @@ function removeGroupMembers(group: NleEditGroup, leaving: ReadonlySet<string>): 
   return items.length >= 2 ? [{ ...group, items }] : [];
 }
 
-function mutableTrackLocation(project: MutableProject, id: string): {
-  composition: MutableComposition;
-  track: MutableTrack;
-} {
+function mutablePictureTrackLocation(project: MutableProject, id: string): { composition: MutableComposition; track: MutablePictureTrack } {
   for (const composition of project.compositions) {
-    const track = composition.tracks.find((candidate) => candidate.id === id);
+    const track = composition.picture.tracks.find((candidate) => candidate.id === id);
     if (track !== undefined) return { composition, track };
+  }
+  throw new Error(`Unknown NLE Picture Track: ${id}.`);
+}
+
+function mutableAudioTrackLocation(project: MutableProject, id: string): { composition: MutableComposition; track: MutableAudioTrack } {
+  for (const composition of project.compositions) {
+    const track = composition.audio.tracks.find((candidate) => candidate.id === id);
+    if (track !== undefined) return { composition, track };
+  }
+  throw new Error(`Unknown NLE Audio Track: ${id}.`);
+}
+
+function mutableTrackLocation(project: MutableProject, id: string): MutableTrackLocation {
+  for (const composition of project.compositions) {
+    const pictureTrack = composition.picture.tracks.find(candidate => candidate.id === id);
+    if (pictureTrack !== undefined) return { medium: "picture", composition, track: pictureTrack };
+    const audioTrack = composition.audio.tracks.find(candidate => candidate.id === id);
+    if (audioTrack !== undefined) return { medium: "audio", composition, track: audioTrack };
   }
   throw new Error(`Unknown NLE Track: ${id}.`);
 }
 
-function mutableTrack(project: MutableProject, id: string): MutableTrack {
-  return mutableTrackLocation(project, id).track;
-}
-
-function mutableItem(project: MutableProject, id: string): {
-  composition: MutableComposition;
-  track: MutableTrack;
-  item: MutableItem;
-} {
+function mutableItem(project: MutableProject, id: string): MutableItemLocation {
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) {
-      const item = track.items.find((candidate) => candidate.id === id);
-      if (item !== undefined) return { composition, track, item };
+    for (const track of composition.picture.tracks) {
+      const item = track.items.find(candidate => candidate.id === id);
+      if (item !== undefined) return { medium: "picture", composition, track, item };
+    }
+    for (const track of composition.audio.tracks) {
+      const item = track.items.find(candidate => candidate.id === id);
+      if (item !== undefined) return { medium: "audio", composition, track, item };
     }
   }
   throw new Error(`Unknown NLE Item: ${id}.`);
 }
-
 
 function insert<T extends { readonly id: string }>(values: readonly T[], value: T, before?: string): T[] {
   const next = [...values];
@@ -283,88 +268,36 @@ function itemTime(item: NleItem): NleTimeMapping {
   return item.kind === "adjust" ? resolveNleProcessTime(item.controlTime, item.duration) : item.sourceTime;
 }
 
-function setItemTime(item: MutableItem, time: NleTimeMapping): void {
+function setItemTime(item: MutablePictureItem | MutableAudioItem, time: NleTimeMapping): void {
   if (item.kind === "adjust") (item as { controlTime?: NleProcessControlTime }).controlTime = time;
   else (item as { sourceTime: NleTimeMapping }).sourceTime = time;
   if (item.kind === "present" && item.source === "composition") delete (item as { sourceWindow?: unknown }).sourceWindow;
 }
 
-function mutableTrackProcesses(project: MutableProject, trackId: string): NleProcess[] {
-  const track = mutableTrack(project, trackId);
-  if (track.kind !== "audio") throw new Error(`NLE Track ${trackId} is not an Audio Track.`);
+function mutablePictureItemProcesses(project: MutableProject, itemId: string): NlePictureProcess[] {
+  const located = mutableItem(project, itemId);
+  if (located.medium !== "picture" || located.item.kind !== "present") {
+    throw new Error(`NLE Item ${itemId} is not a Picture Present.`);
+  }
+  const picture = located.item.picture as unknown as { processes?: NlePictureProcess[] };
+  picture.processes ??= [];
+  return picture.processes;
+}
+
+function mutableAudioItemProcesses(project: MutableProject, itemId: string): NleAudioItemProcess[] {
+  const located = mutableItem(project, itemId);
+  if (located.medium !== "audio") {
+    throw new Error(`NLE Item ${itemId} is not an Audio Present.`);
+  }
+  const item = located.item as unknown as { processes?: NleAudioItemProcess[] };
+  item.processes ??= [];
+  return item.processes;
+}
+
+function mutableAudioTrackProcesses(project: MutableProject, trackId: string): NleAudioTrackProcess[] {
+  const { track } = mutableAudioTrackLocation(project, trackId);
   track.processes ??= [];
   return track.processes;
-}
-
-function mutableProcesses(
-  project: MutableProject,
-  itemId: string,
-  medium: "picture" | "audio",
-): NleProcess[] {
-  const { item } = mutableItem(project, itemId);
-  if (item.kind !== "present") throw new Error(`NLE Item ${itemId} is not a Present.`);
-  const appearance = medium === "picture" ? item.picture : item.audio;
-  if (appearance === undefined) throw new Error(`NLE Present Item ${itemId} has no ${medium} appearance.`);
-  const mutable = appearance as { processes?: NleProcess[] };
-  mutable.processes ??= [];
-  return mutable.processes;
-}
-
-function sliceOccurrenceOperators(
-  item: MutableItem,
-  oldDuration: ExactTemporalValue,
-  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
-  splitFragment?: "start" | "end",
-): void {
-  if (item.kind !== "present") return;
-  const sliceList = (appearance: { processes?: NleProcess[] } | undefined) => {
-    if (appearance?.processes === undefined) return;
-    const retained: NleProcess[] = [];
-    for (const process of appearance.processes) {
-      const mutable = process as {
-        controlTime?: NleProcessControlTime;
-        activeRange?: NleProcess["activeRange"];
-        animations?: Record<string, NleAnimatedTrack | undefined>;
-      };
-      let procOldDuration = oldDuration;
-      let procRange = range;
-      let procSplitFragment = splitFragment;
-      if (process.activeRange !== undefined) {
-        const oldActive = process.activeRange;
-        const slicedRange = sliceNleActiveRange(oldActive, range);
-        if (slicedRange === undefined) continue;
-        const winStart = compareExactTemporalValues(oldActive.start, range.start) > 0 ? oldActive.start : range.start;
-        const winEnd = compareExactTemporalValues(oldActive.end, range.end) < 0 ? oldActive.end : range.end;
-        procOldDuration = subtractExactTemporalValues(oldActive.end, oldActive.start);
-        procRange = {
-          start: subtractExactTemporalValues(winStart, oldActive.start),
-          end: subtractExactTemporalValues(winEnd, oldActive.start),
-        };
-        if (splitFragment === "start" && compareExactTemporalValues(winEnd, oldActive.end) === 0) {
-          procSplitFragment = undefined;
-        } else if (splitFragment === "end" && compareExactTemporalValues(winStart, oldActive.start) === 0) {
-          procSplitFragment = undefined;
-        }
-        mutable.activeRange = slicedRange;
-      }
-      const slicedTime = sliceNleProcessTime(process.controlTime, procOldDuration, procRange, procSplitFragment);
-      if (slicedTime === undefined) delete mutable.controlTime;
-      else mutable.controlTime = slicedTime;
-      sliceAnimations(mutable.animations, procOldDuration, procRange, procSplitFragment);
-      retained.push(process);
-    }
-    appearance.processes = retained;
-  };
-  sliceList(item.picture as { processes?: NleProcess[] } | undefined);
-  sliceList(item.audio as { processes?: NleProcess[] } | undefined);
-  const picture = item.picture as { animations?: Record<string, NleAnimatedTrack | undefined> } | undefined;
-  sliceAnimations(picture?.animations, oldDuration, range, splitFragment);
-  const audio = item.audio as { animations?: Record<string, NleAnimatedTrack | undefined> } | undefined;
-  sliceAnimations(audio?.animations, oldDuration, range, splitFragment);
-  if (item.source === "component") {
-    const component = item as { animations?: Record<string, NleAnimatedTrack | undefined> };
-    sliceAnimations(component.animations, oldDuration, range, splitFragment);
-  }
 }
 
 function sliceAnimations(
@@ -378,40 +311,120 @@ function sliceAnimations(
   }
 }
 
+function sliceProcessList<P extends NlePictureProcess | NleAudioItemProcess>(
+  processes: readonly P[] | undefined,
+  oldDuration: ExactTemporalValue,
+  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
+  splitFragment?: "start" | "end",
+): P[] | undefined {
+  if (processes === undefined) return undefined;
+  const retained: P[] = [];
+  for (const process of processes) {
+    const mutable = process as {
+      controlTime?: NleProcessControlTime;
+      activeRange?: P["activeRange"];
+      animations?: Record<string, NleAnimatedTrack | undefined>;
+      mask?: { animations?: Record<string, NleAnimatedTrack | undefined> };
+    };
+    let procOldDuration = oldDuration;
+    let procRange = range;
+    let procSplitFragment = splitFragment;
+    if (process.activeRange !== undefined) {
+      const oldActive = process.activeRange;
+      const slicedRange = sliceNleActiveRange(oldActive, range);
+      if (slicedRange === undefined) continue;
+      const winStart = compareExactTemporalValues(oldActive.start, range.start) > 0 ? oldActive.start : range.start;
+      const winEnd = compareExactTemporalValues(oldActive.end, range.end) < 0 ? oldActive.end : range.end;
+      procOldDuration = subtractExactTemporalValues(oldActive.end, oldActive.start);
+      procRange = {
+        start: subtractExactTemporalValues(winStart, oldActive.start),
+        end: subtractExactTemporalValues(winEnd, oldActive.start),
+      };
+      if (splitFragment === "start" && compareExactTemporalValues(winEnd, oldActive.end) === 0) {
+        procSplitFragment = undefined;
+      } else if (splitFragment === "end" && compareExactTemporalValues(winStart, oldActive.start) === 0) {
+        procSplitFragment = undefined;
+      }
+      mutable.activeRange = slicedRange;
+    }
+    const slicedTime = sliceNleProcessTime(process.controlTime, procOldDuration, procRange, procSplitFragment);
+    if (slicedTime === undefined) delete mutable.controlTime;
+    else mutable.controlTime = slicedTime;
+    sliceAnimations(mutable.animations, procOldDuration, procRange, procSplitFragment);
+    sliceAnimations(mutable.mask?.animations, procOldDuration, procRange, procSplitFragment);
+    retained.push(process);
+  }
+  return retained;
+}
+
 function sliceItemTime(
-  item: MutableItem,
+  located: MutableItemLocation,
   oldDuration: ExactTemporalValue,
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  if (item.kind === "adjust") {
-    const sliced = sliceNleProcessTime(item.controlTime, oldDuration, range, splitFragment);
-    if (sliced === undefined) delete (item as { controlTime?: unknown }).controlTime;
-    else (item as { controlTime?: NleProcessControlTime }).controlTime = sliced;
-    const adjust = item as { animations?: Record<string, NleAnimatedTrack | undefined> };
-    sliceAnimations(adjust.animations, oldDuration, range, splitFragment);
+  if (located.medium === "picture") {
+    const item = located.item;
+    if (item.kind === "adjust") {
+      const sliced = sliceNleProcessTime(item.controlTime, oldDuration, range, splitFragment);
+      if (sliced === undefined) delete (item as { controlTime?: unknown }).controlTime;
+      else (item as { controlTime?: NleProcessControlTime }).controlTime = sliced;
+      const adjust = item as {
+        animations?: Record<string, NleAnimatedTrack | undefined>;
+        mask?: { animations?: Record<string, NleAnimatedTrack | undefined> };
+      };
+      sliceAnimations(adjust.animations, oldDuration, range, splitFragment);
+      sliceAnimations(adjust.mask?.animations, oldDuration, range, splitFragment);
+      return;
+    }
+    if (item.source === "composition") {
+      Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
+    } else {
+      setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
+    }
+    const picture = item.picture as unknown as {
+      processes?: NlePictureProcess[];
+      animations?: Record<string, NleAnimatedTrack | undefined>;
+    };
+    const nextProcesses = sliceProcessList(picture.processes, oldDuration, range, splitFragment);
+    if (nextProcesses !== undefined) picture.processes = nextProcesses;
+    sliceAnimations(picture.animations, oldDuration, range, splitFragment);
+    if (item.source === "component") {
+      sliceAnimations((item as { animations?: Record<string, NleAnimatedTrack | undefined> }).animations, oldDuration, range, splitFragment);
+    }
     return;
   }
+
+  const item = located.item;
   if (item.source === "composition") {
     Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
-  } else setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
-  sliceOccurrenceOperators(item, oldDuration, range, splitFragment);
+  } else {
+    setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
+  }
+  const audioMutable = item as unknown as {
+    processes?: NleAudioItemProcess[];
+    animations?: Record<string, NleAnimatedTrack | undefined>;
+  };
+  const nextProcesses = sliceProcessList(audioMutable.processes, oldDuration, range, splitFragment);
+  if (nextProcesses !== undefined) {
+    if (nextProcesses.length === 0) delete audioMutable.processes;
+    else audioMutable.processes = nextProcesses;
+  }
+  sliceAnimations(audioMutable.animations, oldDuration, range, splitFragment);
 }
 
-function trimItem(item: MutableItem, edge: "start" | "end", at: ExactTemporalValue): void {
+function trimItem(located: MutableItemLocation, edge: "start" | "end", at: ExactTemporalValue): void {
+  const { item } = located;
   const oldDuration = { ...item.duration };
   if (edge === "start") {
     const offset = subtractExactTemporalValues(at, item.start);
-    sliceItemTime(item, oldDuration, { start: offset, end: oldDuration });
+    sliceItemTime(located, oldDuration, { start: offset, end: oldDuration });
     item.start = { ...at };
     item.duration = subtractExactTemporalValues(oldDuration, offset);
     return;
   }
   const duration = subtractExactTemporalValues(at, item.start);
-  sliceItemTime(item, oldDuration, {
-    start: exactTemporalZero(),
-    end: duration,
-  });
+  sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: duration });
   item.duration = duration;
 }
 
@@ -426,7 +439,9 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
     throw new Error("NLE Transaction must contain at least one command.");
   }
   const next = structuredClone(project) as MutableProject;
-  const occupiedTracks = new Set(next.compositions.flatMap(composition => composition.tracks.filter(track => track.items.length > 0)));
+  const occupiedPictureTracks = new Set(next.compositions.flatMap(c => c.picture.tracks.filter(t => t.items.length > 0)));
+  const occupiedAudioTracks = new Set(next.compositions.flatMap(c => c.audio.tracks.filter(t => t.items.length > 0)));
+
   for (const command of transaction.commands) {
     switch (command.kind) {
       case "project.update":
@@ -463,8 +478,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       }
       case "composition.add":
-        next.compositions = insert(next.compositions, structuredClone(command.composition) as MutableComposition,
-          command.before);
+        next.compositions = insert(next.compositions, structuredClone(command.composition) as MutableComposition, command.before);
         break;
       case "composition.move": {
         const composition = mutableComposition(next, command.id);
@@ -475,8 +489,8 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       }
       case "composition.update": {
         const composition = mutableComposition(next, command.id);
-        if (command.name !== undefined) (composition as { name: string }).name = command.name;
-        if (command.canvas !== undefined) composition.canvas = structuredClone(command.canvas);
+        if (command.name !== undefined) composition.name = command.name;
+        if (command.canvas !== undefined) composition.picture.canvas = structuredClone(command.canvas);
         break;
       }
       case "composition.remove": {
@@ -487,125 +501,159 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         next.compositions.splice(next.compositions.indexOf(composition), 1);
         break;
       }
-      case "track.add":
-        mutableComposition(next, command.composition).tracks = insert(
-          mutableComposition(next, command.composition).tracks,
-          structuredClone(command.track) as MutableTrack,
+      case "picture-track.add": {
+        const composition = mutableComposition(next, command.composition);
+        composition.picture.tracks = insert(
+          composition.picture.tracks,
+          structuredClone(command.track) as MutablePictureTrack,
           command.before,
         );
         break;
-      case "track.move": {
-        const { composition, track } = mutableTrackLocation(next, command.id);
+      }
+      case "picture-track.move": {
+        const { composition, track } = mutablePictureTrackLocation(next, command.id);
         if (command.before === track.id) break;
-        const remaining = composition.tracks.filter((candidate) => candidate.id !== command.id);
-        composition.tracks = insert(remaining, track, command.before);
+        const remaining = composition.picture.tracks.filter(candidate => candidate.id !== command.id);
+        composition.picture.tracks = insert(remaining, track, command.before);
         break;
       }
-      case "track.update": {
-        const fields = Object.keys(command).filter(key => !["kind", "id", "name", "enabled", "audioBus", "gain", "pan", "animations", "sends"].includes(key));
-        if (fields.length > 0) throw new Error(`NLE Track update contains unknown fields: ${fields.join(", ")}.`);
-        const track = mutableTrack(next, command.id);
+      case "picture-track.update": {
+        const fields = Object.keys(command).filter(key => !["kind", "id", "name", "enabled"].includes(key));
+        if (fields.length > 0) throw new Error(`NLE Picture Track update contains unknown fields: ${fields.join(", ")}.`);
+        const { track } = mutablePictureTrackLocation(next, command.id);
         if (command.name === null) delete track.name;
         else if (command.name !== undefined) track.name = command.name;
         if (command.enabled !== undefined) track.enabled = command.enabled;
-        if (track.kind === "audio") {
-          if (command.audioBus === null) delete track.audioBus;
-          else if (command.audioBus !== undefined) track.audioBus = command.audioBus;
-          if (command.gain === null || command.gain === 1) delete track.gain;
-          else if (command.gain !== undefined) track.gain = command.gain;
-          if (command.pan === null || command.pan === 0) delete track.pan;
-          else if (command.pan !== undefined) track.pan = command.pan;
-          if (command.animations === null || (command.animations !== undefined && Object.keys(command.animations).length === 0)) {
-            delete track.animations;
-          } else if (command.animations !== undefined) {
-            track.animations = structuredClone(command.animations);
-          }
-          if (command.sends === null || (command.sends !== undefined && command.sends.length === 0)) delete track.sends;
-          else if (command.sends !== undefined) track.sends = structuredClone(command.sends) as NleAudioSend[];
-        } else if (command.audioBus !== undefined || command.gain !== undefined || command.pan !== undefined
-          || command.animations !== undefined || command.sends !== undefined) {
-          throw new Error(`NLE Picture Track ${track.id} cannot set audioBus, gain, pan, animations or sends.`);
+        break;
+      }
+      case "picture-track.remove": {
+        const { composition, track } = mutablePictureTrackLocation(next, command.id);
+        if (track.items.length > 0) throw new Error(`NLE Picture Track ${track.id} still contains Items.`);
+        composition.picture.tracks.splice(composition.picture.tracks.indexOf(track), 1);
+        break;
+      }
+      case "audio-track.add": {
+        const composition = mutableComposition(next, command.composition);
+        composition.audio.tracks = insert(
+          composition.audio.tracks,
+          structuredClone(command.track) as MutableAudioTrack,
+          command.before,
+        );
+        break;
+      }
+      case "audio-track.move": {
+        const { composition, track } = mutableAudioTrackLocation(next, command.id);
+        if (command.before === track.id) break;
+        const remaining = composition.audio.tracks.filter(candidate => candidate.id !== command.id);
+        composition.audio.tracks = insert(remaining, track, command.before);
+        break;
+      }
+      case "audio-track.update": {
+        const fields = Object.keys(command).filter(key => !["kind", "id", "name", "enabled", "audioBus", "gain", "pan", "animations", "sends"].includes(key));
+        if (fields.length > 0) throw new Error(`NLE Audio Track update contains unknown fields: ${fields.join(", ")}.`);
+        const { track } = mutableAudioTrackLocation(next, command.id);
+        if (command.name === null) delete track.name;
+        else if (command.name !== undefined) track.name = command.name;
+        if (command.enabled !== undefined) track.enabled = command.enabled;
+        if (command.audioBus === null) delete track.audioBus;
+        else if (command.audioBus !== undefined) track.audioBus = command.audioBus;
+        if (command.gain === null || command.gain === 1) delete track.gain;
+        else if (command.gain !== undefined) track.gain = command.gain;
+        if (command.pan === null || command.pan === 0) delete track.pan;
+        else if (command.pan !== undefined) track.pan = command.pan;
+        if (command.animations === null || (command.animations !== undefined && Object.keys(command.animations).length === 0)) {
+          delete track.animations;
+        } else if (command.animations !== undefined) {
+          track.animations = structuredClone(command.animations);
         }
+        if (command.sends === null || (command.sends !== undefined && command.sends.length === 0)) delete track.sends;
+        else if (command.sends !== undefined) track.sends = structuredClone(command.sends) as NleAudioSend[];
         break;
       }
-      case "track.remove": {
-        const { composition, track } = mutableTrackLocation(next, command.id);
-        if (track.items.length > 0) throw new Error(`NLE Track ${track.id} still contains Items.`);
-        composition.tracks.splice(composition.tracks.indexOf(track), 1);
+      case "audio-track.remove": {
+        const { composition, track } = mutableAudioTrackLocation(next, command.id);
+        if (track.items.length > 0) throw new Error(`NLE Audio Track ${track.id} still contains Items.`);
+        composition.audio.tracks.splice(composition.audio.tracks.indexOf(track), 1);
         break;
       }
-      case "track-process.add": {
-        const processes = mutableTrackProcesses(next, command.track);
+      case "audio-track-process.add": {
+        const processes = mutableAudioTrackProcesses(next, command.track);
         const added = insert(processes, structuredClone(command.process), command.before);
         processes.splice(0, processes.length, ...added);
         break;
       }
-      case "track-process.move": {
-        const processes = mutableTrackProcesses(next, command.track);
-        const process = processes.find((candidate) => candidate.id === command.id);
-        if (process === undefined) throw new Error(`Unknown NLE Track Process: ${command.id}.`);
+      case "audio-track-process.move": {
+        const processes = mutableAudioTrackProcesses(next, command.track);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Audio Track Process: ${command.id}.`);
         if (command.before === process.id) break;
-        const moved = insert(
-          processes.filter((candidate) => candidate.id !== command.id),
-          process,
-          command.before,
-        );
+        const moved = insert(processes.filter(candidate => candidate.id !== command.id), process, command.before);
         processes.splice(0, processes.length, ...moved);
         break;
       }
-      case "track-process.replace": {
-        const processes = mutableTrackProcesses(next, command.track);
-        const index = processes.findIndex((candidate) => candidate.id === command.process.id);
-        if (index < 0) throw new Error(`Unknown NLE Track Process: ${command.process.id}.`);
+      case "audio-track-process.replace": {
+        const processes = mutableAudioTrackProcesses(next, command.track);
+        const index = processes.findIndex(candidate => candidate.id === command.process.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Track Process: ${command.process.id}.`);
         processes.splice(index, 1, structuredClone(command.process));
         break;
       }
-      case "track-process.retime": {
-        const processes = mutableTrackProcesses(next, command.track);
-        const process = processes.find((candidate) => candidate.id === command.id);
-        if (process === undefined) throw new Error(`Unknown NLE Track Process: ${command.id}.`);
+      case "audio-track-process.retime": {
+        const processes = mutableAudioTrackProcesses(next, command.track);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Audio Track Process: ${command.id}.`);
         if (command.controlTime === undefined) delete (process as { controlTime?: unknown }).controlTime;
         else (process as { controlTime?: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
         break;
       }
-      case "track-process.remove": {
-        const processes = mutableTrackProcesses(next, command.track);
-        const index = processes.findIndex((candidate) => candidate.id === command.id);
-        if (index < 0) throw new Error(`Unknown NLE Track Process: ${command.id}.`);
+      case "audio-track-process.remove": {
+        const { track } = mutableAudioTrackLocation(next, command.track);
+        const processes = track.processes ?? [];
+        const index = processes.findIndex(candidate => candidate.id === command.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Track Process: ${command.id}.`);
         processes.splice(index, 1);
-        const owner = mutableTrack(next, command.track);
-        if (processes.length === 0 && owner.kind === "audio") delete owner.processes;
+        if (processes.length === 0) delete track.processes;
         break;
       }
       case "audio-bus.add": {
-        const composition = mutableComposition(next, command.composition) as MutableComposition & { audioBuses?: NleAudioBus[] };
-        composition.audioBuses = insert(composition.audioBuses ?? [], structuredClone(command.bus), command.before);
+        const composition = mutableComposition(next, command.composition);
+        composition.audio.buses = insert(composition.audio.buses, structuredClone(command.bus), command.before);
         break;
       }
       case "audio-bus.replace": {
-        const composition = mutableComposition(next, command.composition) as MutableComposition & { audioBuses?: NleAudioBus[] };
-        const buses = composition.audioBuses;
-        const index = buses?.findIndex(candidate => candidate.id === command.bus.id) ?? -1;
-        if (buses === undefined || index < 0) {
-          throw new Error(`Unknown NLE Audio Bus ${command.bus.id} in Composition ${composition.id}.`);
-        }
-        buses[index] = structuredClone(command.bus);
+        const composition = mutableComposition(next, command.composition);
+        const index = composition.audio.buses.findIndex(candidate => candidate.id === command.bus.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Bus ${command.bus.id} in Composition ${composition.id}.`);
+        composition.audio.buses[index] = structuredClone(command.bus);
         break;
       }
       case "audio-bus.remove": {
-        const composition = mutableComposition(next, command.composition) as MutableComposition & { audioBuses?: NleAudioBus[] };
-        const buses = composition.audioBuses;
-        const index = buses?.findIndex(candidate => candidate.id === command.id) ?? -1;
-        if (buses === undefined || index < 0) {
-          throw new Error(`Unknown NLE Audio Bus ${command.id} in Composition ${composition.id}.`);
-        }
-        buses.splice(index, 1);
-        if (buses.length === 0) delete composition.audioBuses;
+        const composition = mutableComposition(next, command.composition);
+        const index = composition.audio.buses.findIndex(candidate => candidate.id === command.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Bus ${command.id} in Composition ${composition.id}.`);
+        composition.audio.buses.splice(index, 1);
         break;
       }
-      case "item.add": {
-        const track = mutableTrack(next, command.track);
-        track.items = insert(track.items, structuredClone(command.item) as MutableItem, command.before);
+      case "picture-item.add": {
+        const { track } = mutablePictureTrackLocation(next, command.track);
+        track.items = insert(track.items, structuredClone(command.item) as MutablePictureItem, command.before);
+        break;
+      }
+      case "picture-item.replace": {
+        const located = mutableItem(next, command.item.id);
+        if (located.medium !== "picture") throw new Error(`NLE Item ${command.item.id} is not a Picture Item.`);
+        located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureItem);
+        break;
+      }
+      case "audio-item.add": {
+        const { track } = mutableAudioTrackLocation(next, command.track);
+        track.items = insert(track.items, structuredClone(command.item) as MutableAudioItem, command.before);
+        break;
+      }
+      case "audio-item.replace": {
+        const located = mutableItem(next, command.item.id);
+        if (located.medium !== "audio") throw new Error(`NLE Item ${command.item.id} is not an Audio Item.`);
+        located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutableAudioItem);
         break;
       }
       case "item.update": {
@@ -621,7 +669,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         if (ids.length === 0) throw new Error("NLE Item move requires at least one Item.");
         const selected = new Set(ids);
         assertCompleteGroupMove(next, selected);
-        const destinations = new Map<string, { composition: MutableComposition; track: MutableTrack }>();
+        const destinations = new Map<string, MutableTrackLocation>();
         for (const destination of command.destinations ?? []) {
           if (!selected.has(destination.item)) {
             throw new Error(`NLE Item move destination references unselected Item ${destination.item}.`);
@@ -632,30 +680,38 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           destinations.set(destination.item, mutableTrackLocation(next, destination.track));
         }
         for (const id of ids) {
-          const { composition, track, item } = mutableItem(next, id);
-          item.start = addExactTemporalValues(item.start, command.delta);
+          const located = mutableItem(next, id);
+          located.item.start = addExactTemporalValues(located.item.start, command.delta);
           const destination = destinations.get(id);
-          if (destination !== undefined && destination.track.id !== track.id) {
-            if (destination.composition.id !== composition.id) {
+          if (destination !== undefined && destination.track.id !== located.track.id) {
+            if (destination.composition.id !== located.composition.id) {
               throw new Error(`NLE Item ${id} cannot move across Compositions.`);
             }
-            if (destination.track.kind !== track.kind || destination.track.role !== track.role) {
-              throw new Error(`NLE Item ${id} requires a ${track.kind} Track with role ${track.role}.`);
+            if (located.medium === "picture") {
+              if (destination.medium !== "picture" || destination.track.role !== located.track.role) {
+                throw new Error(`NLE Picture Item ${id} requires a Picture Track with role ${located.track.role}.`);
+              }
+              located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+              destination.track.items.push(located.item);
+            } else {
+              if (destination.medium !== "audio") {
+                throw new Error(`NLE Audio Item ${id} requires an Audio Track.`);
+              }
+              located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+              destination.track.items.push(located.item);
             }
-            track.items = track.items.filter((candidate) => candidate.id !== id);
-            destination.track.items.push(item);
           }
         }
         break;
       }
       case "item.trim": {
         assertExactTemporalValue(command.at, "NLE Item trim position");
-        trimItem(mutableItem(next, command.id).item, command.edge, command.at);
+        trimItem(mutableItem(next, command.id), command.edge, command.at);
         break;
       }
       case "item.slip": {
         assertExactTemporalValue(command.delta, "NLE Item slip delta");
-        const item = mutableItem(next, command.id).item;
+        const { item } = mutableItem(next, command.id);
         if (item.kind === "present" && item.source === "media-frame") {
           throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
         }
@@ -665,7 +721,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       }
       case "item.retime": {
-        const item = mutableItem(next, command.id).item;
+        const { item } = mutableItem(next, command.id);
         if (item.kind === "present" && item.source === "media-frame") {
           throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
         }
@@ -698,14 +754,8 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         const leftOldDuration = structuredClone(left.item.duration);
         const rightOldDuration = structuredClone(right.item.duration);
         const delta = subtractExactTemporalValues(command.at, previousBoundary);
-        sliceItemTime(left.item, leftOldDuration, {
-          start: exactTemporalZero(),
-          end: leftDuration,
-        });
-        sliceItemTime(right.item, rightOldDuration, {
-          start: delta,
-          end: rightOldDuration,
-        });
+        sliceItemTime(left, leftOldDuration, { start: exactTemporalZero(), end: leftDuration });
+        sliceItemTime(right, rightOldDuration, { start: delta, end: rightOldDuration });
         left.item.duration = leftDuration;
         right.item.start = structuredClone(command.at);
         right.item.duration = rightDuration;
@@ -726,7 +776,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         }
         const target = targetLocation.item;
         const before = command.edge === "start" ? target.start : itemEnd(target);
-        trimItem(target, command.edge, command.at);
+        trimItem(targetLocation, command.edge, command.at);
         const after = command.edge === "start" ? target.start : itemEnd(target);
         const delta = subtractExactTemporalValues(after, before);
         if (compareExactTemporalValues(after, before) !== 0) assertCompleteGroupMove(next, scope);
@@ -738,130 +788,188 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       }
       case "item.split": {
         assertExactTemporalValue(command.at, "NLE Item split position");
-        const { composition, track, item } = mutableItem(next, command.id);
+        const located = mutableItem(next, command.id);
+        const { composition, item } = located;
         const offset = subtractExactTemporalValues(command.at, item.start);
         const oldDuration = structuredClone(item.duration);
         if (compareExactTemporalValues(offset, exactTemporalZero()) <= 0
           || compareExactTemporalValues(offset, oldDuration) >= 0) {
           throw new Error("NLE split must lie inside the Item.");
         }
-        const transition = nleSplitTransitionBlocker(composition, item, command.at);
-        if (transition !== undefined) throw new Error(`NLE split intersects Transition ${transition.id} on Item ${item.id}.`);
-        if (composition.mattes.some(value => value.matte === item.id)) {
-          throw new Error(`NLE Item ${item.id} supplies a Matte and cannot be split.`);
-        }
-        const matte = composition.mattes.find(value => value.content === item.id);
-        if ((matte === undefined) !== (command.rightMatteId === undefined)) {
-          throw new Error(`NLE split must supply a right Matte identity exactly when Item ${item.id} has a Matte.`);
-        }
-        const right = structuredClone(item) as MutableItem;
-        (right as { id: string }).id = command.rightId;
-        right.start = structuredClone(command.at);
-        right.duration = subtractExactTemporalValues(oldDuration, offset);
-        sliceItemTime(right, oldDuration, {
-          start: offset,
-          end: oldDuration,
-        }, "end");
-        item.duration = offset;
-        sliceItemTime(item, oldDuration, {
-          start: exactTemporalZero(),
-          end: offset,
-        }, "start");
-        track.items.splice(track.items.indexOf(item) + 1, 0, right);
-
-        composition.transitions = composition.transitions.map(value =>
-          value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
-        if (matte !== undefined && command.rightMatteId !== undefined) {
-          composition.mattes.push({ ...matte, id: command.rightMatteId, content: right.id });
+        const blocker = nleSplitTransitionBlocker(composition, item, command.at);
+        if (blocker !== undefined) throw new Error(`NLE split intersects ${located.medium === "picture" ? "Transition" : "Crossfade"} ${blocker.id} on Item ${item.id}.`);
+        if (located.medium === "picture") {
+          const right = structuredClone(located.item) as MutablePictureItem;
+          (right as { id: string }).id = command.rightId;
+          right.start = structuredClone(command.at);
+          right.duration = subtractExactTemporalValues(oldDuration, offset);
+          sliceItemTime({ medium: "picture", composition, track: located.track, item: right }, oldDuration, { start: offset, end: oldDuration }, "end");
+          located.item.duration = offset;
+          sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: offset }, "start");
+          located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
+          composition.picture.transitions = composition.picture.transitions.map(value =>
+            value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
+        } else {
+          const right = structuredClone(located.item) as MutableAudioItem;
+          (right as { id: string }).id = command.rightId;
+          right.start = structuredClone(command.at);
+          right.duration = subtractExactTemporalValues(oldDuration, offset);
+          sliceItemTime({ medium: "audio", composition, track: located.track, item: right }, oldDuration, { start: offset, end: oldDuration }, "end");
+          located.item.duration = offset;
+          sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: offset }, "start");
+          located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
+          composition.audio.crossfades = composition.audio.crossfades.map(value =>
+            value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
         }
         if (command.rightGroupId !== undefined) {
           const existingIndex = composition.groups.findIndex(group => group.id === command.rightGroupId);
           if (existingIndex >= 0) {
             const existing = composition.groups[existingIndex]!;
-            composition.groups[existingIndex] = { ...existing, items: [...existing.items, right.id] };
+            composition.groups[existingIndex] = { ...existing, items: [...existing.items, command.rightId] };
           } else {
-            composition.groups.push({ id: command.rightGroupId, items: [right.id] });
+            composition.groups.push({ id: command.rightGroupId, items: [command.rightId] });
           }
         }
         break;
       }
-      case "process.add": {
-        const processes = mutableProcesses(next, command.item, command.medium);
+      case "item.remove": {
+        const ids = new Set<string>(command.ids);
+        if (ids.size === 0) throw new Error("NLE Item remove requires at least one Item.");
+        const affected = new Set<MutableComposition>();
+        for (const id of ids) {
+          const located = mutableItem(next, id);
+          affected.add(located.composition);
+          if (located.medium === "picture") {
+            located.track.items.splice(located.track.items.indexOf(located.item), 1);
+          } else {
+            located.track.items.splice(located.track.items.indexOf(located.item), 1);
+          }
+        }
+        for (const composition of affected) {
+          composition.groups = composition.groups.flatMap(group => removeGroupMembers(group, ids));
+        }
+        break;
+      }
+      case "picture-process.add": {
+        const processes = mutablePictureItemProcesses(next, command.item);
         const added = insert(processes, structuredClone(command.process), command.before);
         processes.splice(0, processes.length, ...added);
         break;
       }
-      case "process.move": {
-        const processes = mutableProcesses(next, command.item, command.medium);
-        const process = processes.find((candidate) => candidate.id === command.id);
-        if (process === undefined) throw new Error(`Unknown NLE Process: ${command.id}.`);
+      case "picture-process.move": {
+        const processes = mutablePictureItemProcesses(next, command.item);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Picture Process: ${command.id}.`);
         if (command.before === process.id) break;
-        const moved = insert(
-          processes.filter((candidate) => candidate.id !== command.id),
-          process,
-          command.before,
-        );
+        const moved = insert(processes.filter(candidate => candidate.id !== command.id), process, command.before);
         processes.splice(0, processes.length, ...moved);
         break;
       }
-      case "process.replace": {
-        const processes = mutableProcesses(next, command.item, command.medium);
-        const index = processes.findIndex((candidate) => candidate.id === command.process.id);
-        if (index < 0) throw new Error(`Unknown NLE Process: ${command.process.id}.`);
+      case "picture-process.replace": {
+        const processes = mutablePictureItemProcesses(next, command.item);
+        const index = processes.findIndex(candidate => candidate.id === command.process.id);
+        if (index < 0) throw new Error(`Unknown NLE Picture Process: ${command.process.id}.`);
         processes.splice(index, 1, structuredClone(command.process));
         break;
       }
-      case "process.retime": {
-        const processes = mutableProcesses(next, command.item, command.medium);
-        const process = processes.find((candidate) => candidate.id === command.id);
-        if (process === undefined) throw new Error(`Unknown NLE Process: ${command.id}.`);
+      case "picture-process.retime": {
+        const processes = mutablePictureItemProcesses(next, command.item);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Picture Process: ${command.id}.`);
         if (command.controlTime === undefined) delete (process as { controlTime?: unknown }).controlTime;
         else (process as { controlTime?: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
         break;
       }
-      case "process.remove": {
-        const processes = mutableProcesses(next, command.item, command.medium);
-        const index = processes.findIndex((candidate) => candidate.id === command.id);
-        if (index < 0) throw new Error(`Unknown NLE Process: ${command.id}.`);
+      case "picture-process.remove": {
+        const processes = mutablePictureItemProcesses(next, command.item);
+        const index = processes.findIndex(candidate => candidate.id === command.id);
+        if (index < 0) throw new Error(`Unknown NLE Picture Process: ${command.id}.`);
         processes.splice(index, 1);
+        if (processes.length === 0) {
+          const located = mutableItem(next, command.item);
+          if (located.medium === "picture" && located.item.kind === "present") {
+            delete (located.item.picture as { processes?: unknown }).processes;
+          }
+        }
         break;
       }
-      case "transition.add":
-        mutableComposition(next, command.composition).transitions.push(structuredClone(command.transition));
+      case "audio-item-process.add": {
+        const processes = mutableAudioItemProcesses(next, command.item);
+        const added = insert(processes, structuredClone(command.process), command.before);
+        processes.splice(0, processes.length, ...added);
         break;
-      case "transition.replace": {
-        const composition = next.compositions.find((candidate) =>
-          candidate.transitions.some((value) => value.id === command.transition.id));
+      }
+      case "audio-item-process.move": {
+        const processes = mutableAudioItemProcesses(next, command.item);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Audio Process: ${command.id}.`);
+        if (command.before === process.id) break;
+        const moved = insert(processes.filter(candidate => candidate.id !== command.id), process, command.before);
+        processes.splice(0, processes.length, ...moved);
+        break;
+      }
+      case "audio-item-process.replace": {
+        const processes = mutableAudioItemProcesses(next, command.item);
+        const index = processes.findIndex(candidate => candidate.id === command.process.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Process: ${command.process.id}.`);
+        processes.splice(index, 1, structuredClone(command.process));
+        break;
+      }
+      case "audio-item-process.retime": {
+        const processes = mutableAudioItemProcesses(next, command.item);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Audio Process: ${command.id}.`);
+        if (command.controlTime === undefined) delete (process as { controlTime?: unknown }).controlTime;
+        else (process as { controlTime?: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
+        break;
+      }
+      case "audio-item-process.remove": {
+        const processes = mutableAudioItemProcesses(next, command.item);
+        const index = processes.findIndex(candidate => candidate.id === command.id);
+        if (index < 0) throw new Error(`Unknown NLE Audio Process: ${command.id}.`);
+        processes.splice(index, 1);
+        if (processes.length === 0) {
+          const located = mutableItem(next, command.item);
+          if (located.medium === "audio") delete (located.item as { processes?: unknown }).processes;
+        }
+        break;
+      }
+      case "picture-transition.add":
+        mutableComposition(next, command.composition).picture.transitions.push(structuredClone(command.transition));
+        break;
+      case "picture-transition.replace": {
+        const composition = next.compositions.find(candidate =>
+          candidate.picture.transitions.some(value => value.id === command.transition.id));
         if (composition === undefined) throw new Error(`Unknown NLE Transition: ${command.transition.id}.`);
-        const index = composition.transitions.findIndex((value) => value.id === command.transition.id);
-        composition.transitions.splice(index, 1, structuredClone(command.transition));
+        const index = composition.picture.transitions.findIndex(value => value.id === command.transition.id);
+        composition.picture.transitions.splice(index, 1, structuredClone(command.transition));
         break;
       }
-      case "transition.remove": {
-        const composition = next.compositions.find((candidate) =>
-          candidate.transitions.some((value) => value.id === command.id));
+      case "picture-transition.remove": {
+        const composition = next.compositions.find(candidate =>
+          candidate.picture.transitions.some(value => value.id === command.id));
         if (composition === undefined) throw new Error(`Unknown NLE Transition: ${command.id}.`);
-        const index = composition.transitions.findIndex((value) => value.id === command.id);
-        composition.transitions.splice(index, 1);
+        const index = composition.picture.transitions.findIndex(value => value.id === command.id);
+        composition.picture.transitions.splice(index, 1);
         break;
       }
-      case "matte.add":
-        mutableComposition(next, command.composition).mattes.push(structuredClone(command.matte));
+      case "audio-crossfade.add":
+        mutableComposition(next, command.composition).audio.crossfades.push(structuredClone(command.crossfade));
         break;
-      case "matte.replace": {
-        const composition = next.compositions.find((candidate) =>
-          candidate.mattes.some((value) => value.id === command.matte.id));
-        if (composition === undefined) throw new Error(`Unknown NLE Matte: ${command.matte.id}.`);
-        const index = composition.mattes.findIndex((value) => value.id === command.matte.id);
-        composition.mattes.splice(index, 1, structuredClone(command.matte));
+      case "audio-crossfade.replace": {
+        const composition = next.compositions.find(candidate =>
+          candidate.audio.crossfades.some(value => value.id === command.crossfade.id));
+        if (composition === undefined) throw new Error(`Unknown NLE Audio Crossfade: ${command.crossfade.id}.`);
+        const index = composition.audio.crossfades.findIndex(value => value.id === command.crossfade.id);
+        composition.audio.crossfades.splice(index, 1, structuredClone(command.crossfade));
         break;
       }
-      case "matte.remove": {
-        const composition = next.compositions.find((candidate) =>
-          candidate.mattes.some((value) => value.id === command.id));
-        if (composition === undefined) throw new Error(`Unknown NLE Matte: ${command.id}.`);
-        const index = composition.mattes.findIndex((value) => value.id === command.id);
-        composition.mattes.splice(index, 1);
+      case "audio-crossfade.remove": {
+        const composition = next.compositions.find(candidate =>
+          candidate.audio.crossfades.some(value => value.id === command.id));
+        if (composition === undefined) throw new Error(`Unknown NLE Audio Crossfade: ${command.id}.`);
+        const index = composition.audio.crossfades.findIndex(value => value.id === command.id);
+        composition.audio.crossfades.splice(index, 1);
         break;
       }
       case "group.add":
@@ -908,32 +1016,15 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         else groups.splice(index, 1);
         break;
       }
-      case "item.replace": {
-        const { track, item } = mutableItem(next, command.item.id);
-        track.items.splice(track.items.indexOf(item), 1, structuredClone(command.item) as MutableItem);
-        break;
-      }
-      case "item.remove": {
-        const ids = new Set<string>(command.ids);
-        if (ids.size === 0) throw new Error("NLE Item remove requires at least one Item.");
-        const affected = new Set<MutableComposition>();
-        for (const id of ids) {
-          const { composition, track, item } = mutableItem(next, id);
-          affected.add(composition);
-          track.items.splice(track.items.indexOf(item), 1);
-        }
-        for (const composition of affected) {
-          composition.groups = composition.groups.flatMap(group => removeGroupMembers(group, ids));
-        }
-        break;
-      }
       default:
         throw new Error(`Unknown NLE command: ${String((command as { readonly kind?: unknown }).kind)}.`);
     }
   }
   for (const composition of next.compositions) {
-    const retained = composition.tracks.filter(track => track.items.length > 0 || !occupiedTracks.has(track));
-    if (retained.length !== composition.tracks.length) composition.tracks = retained;
+    const retainedPicture = composition.picture.tracks.filter(track => track.items.length > 0 || !occupiedPictureTracks.has(track));
+    if (retainedPicture.length !== composition.picture.tracks.length) composition.picture.tracks = retainedPicture;
+    const retainedAudio = composition.audio.tracks.filter(track => track.items.length > 0 || !occupiedAudioTracks.has(track));
+    if (retainedAudio.length !== composition.audio.tracks.length) composition.audio.tracks = retainedAudio;
   }
   assertNleProject(next);
   return recordNleProjectTransaction(project, structuredClone(next), transaction.commands);

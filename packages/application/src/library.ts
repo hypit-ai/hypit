@@ -21,10 +21,19 @@ export type EnsureLibraryComponentResult = {
   readonly downloaded: boolean;
 };
 
+export type AdoptLibraryComponentOptions = {
+  readonly version?: string;
+  /** Optional catalog offering id required to exist in the adopted package (triggers safe upgrade if missing). */
+  readonly requiredOffering?: string;
+  /** Allow overwriting locally modified files when upgrading an existing adopted package. */
+  readonly forceUpgrade?: boolean;
+};
+
 export type AdoptLibraryComponentResult = EnsureLibraryComponentResult & {
   /** Project-relative adopted directory (under `components/library/<safePkg>`). */
   readonly adoptedPath: string;
   readonly reused: boolean;
+  readonly upgraded?: boolean;
 };
 
 export type EnsureLibraryAssetResult = {
@@ -38,6 +47,8 @@ export type EnsureLibraryAssetResult = {
 export type AdoptLibraryAssetOptions = {
   /** Optional localized display name (for example from an AssetCard title) with collision-safe deduplication. */
   readonly displayName?: string;
+  /** Ordinary virtual folder name in `assets/library.json` for first-time adoption (defaults to `"Library"`; `null` places in root). */
+  readonly folderName?: string | null;
 };
 
 export type AdoptLibraryAssetResult = EnsureLibraryAssetResult & {
@@ -95,7 +106,11 @@ export type ApplicationAssetLibraryProjection = {
 export interface ApplicationComponentLibraryService {
   observe(options?: { readonly refresh?: boolean }): Promise<ApplicationComponentLibraryProjection>;
   ensure(packageName: string, version?: string): Promise<EnsureLibraryComponentResult>;
-  adoptToProject(packageName: string, project: ProjectHost, version?: string): Promise<AdoptLibraryComponentResult>;
+  adoptToProject(
+    packageName: string,
+    project: ProjectHost,
+    options?: AdoptLibraryComponentOptions,
+  ): Promise<AdoptLibraryComponentResult>;
 }
 
 /** Global distributed asset cache & project adopter owned by ApplicationHost. */

@@ -2,9 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   attachProductSession,
-  beginAccountLogin,
   focusProductSession,
   getTabSurfaceId,
+  launchAccountLoginInNewTab,
   type ApplicationAccountProjection,
   type ApplicationByokOverride,
   type ApplicationProjection,
@@ -22,7 +22,7 @@ export type ProjectWorkspaceProps = {
   readonly projectId: string;
   readonly mode: WorkspaceMode;
   readonly onNavigate: (route: string) => void;
-  readonly onRefresh: () => void;
+  readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 };
 
@@ -207,7 +207,20 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   const { locale, t } = useI18n();
   const project = props.app.projects.find((item) => item.id === props.projectId);
   const [displayName, setDisplayName] = useState(project?.name ?? props.projectId);
+  const [verifiedMissingId, setVerifiedMissingId] = useState<string>();
   const surfaceId = getTabSurfaceId();
+
+  useEffect(() => {
+    if (project !== undefined) {
+      setVerifiedMissingId(undefined);
+      return;
+    }
+    let alive = true;
+    void Promise.resolve(props.onRefresh()).finally(() => {
+      if (alive) setVerifiedMissingId(props.projectId);
+    });
+    return () => { alive = false; };
+  }, [project, props.projectId, props.onRefresh]);
 
   useEffect(() => {
     if (project?.name) setDisplayName(project.name);
@@ -228,9 +241,8 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.mode, props.projectId, props.onNavigate]);
 
   const handleSignIn = useCallback(() => {
-    void beginAccountLogin()
-      .then(({ attempt }) => {
-        window.open(attempt.authorizationUrl, "_blank", "noopener,noreferrer");
+    void launchAccountLoginInNewTab()
+      .then(() => {
         props.onRefresh();
       })
       .catch(() => {
@@ -239,6 +251,7 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
   }, [props.onRefresh, props.onNavigate]);
 
   if (!project) {
+    const confirmedMissing = verifiedMissingId === props.projectId;
     return (
       <div className="workspace-shell">
         <Topbar
@@ -252,17 +265,23 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           onSetTheme={props.onSetTheme}
           workspace={{
             projectId: props.projectId,
-            projectName: props.projectId,
+            projectName: confirmedMissing ? props.projectId : "",
             activeMode: props.mode,
             onModeChange: handleModeChange,
             onProjectRenamed: setDisplayName,
           }}
         />
-        <div className="workspace-status-center">
-          <p className="studio-muted">{t("workspace.projectNotRegistered", { projectId: props.projectId })}</p>
-          <button type="button" className="studio-btn-primary" onClick={() => props.onNavigate("/new-tab")}>
-            {t("nav.home")}
-          </button>
+        <div className="workspace-status-center" role="status">
+          {confirmedMissing ? (
+            <>
+              <p className="studio-muted">{t("workspace.projectNotRegistered", { projectId: props.projectId })}</p>
+              <button type="button" className="studio-btn-primary" onClick={() => props.onNavigate("/new-tab")}>
+                {t("nav.home")}
+              </button>
+            </>
+          ) : (
+            <LoaderCircle size={20} className="spin" />
+          )}
         </div>
       </div>
     );

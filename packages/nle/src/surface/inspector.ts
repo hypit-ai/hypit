@@ -1,4 +1,4 @@
-import { negotiateLocale, readProjectFontSource } from "@hypit/project";
+import { assertProjectRelativePath, negotiateLocale, readProjectFontSource } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration } from "../transition-cut.js";
 import { findNleComposition } from "../project.js";
@@ -13,7 +13,7 @@ import { indexNleProject } from "../indexing.js";
 import {
   resolveNlePictureLayout,
 } from "../project.js";
-import { defaultNleAudioBusId, nlePictureBlendModes, type NleAudioBus, type NleAudioBusProcess, type NleComponentItem, type NleItem, type NleParameterGroup, type NlePictureBlendMode, type NleProcess, type NleProject, type NleTrack, type NleTransition } from "../types.js";
+import { defaultNleAudioBusId, nlePictureBlendModes, type NleAssetReference, type NleAudioBus, type NleAudioBusProcess, type NleAudioItem, type NleAudioItemProcess, type NleAudioTrack, type NleAudioTrackProcess, type NleComponentItem, type NleComposition, type NleItem, type NleOperatorAdjustItem, type NleParameterGroup, type NlePictureBlendMode, type NlePictureItem, type NlePicturePresentItem, type NlePictureProcess, type NlePictureTrack, type NlePictureTransition, type NleProcess, type NleProject } from "../types.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
@@ -132,7 +132,7 @@ export type NleInspectorPresentationHost = {
     project: NleProject, editing: NleEditingContext, item: string, section: string, edit: NleInspectorColorWheelEdit,
   ) => NleTransaction;
   readonly itemTitle: (item: NleItem, locale?: string) => string | undefined;
-  readonly transitionTitle: (transition: NleTransition, locale?: string) => string;
+  readonly transitionTitle: (transition: NlePictureTransition, locale?: string) => string;
   readonly transitionScene: (project: NleProject, editing: NleEditingContext, transition: string, locale?: string) => NleTransitionInspectorScene;
   readonly planTransitionEdit: (
     project: NleProject, editing: NleEditingContext, transition: string, section: string, field: string, value: NleInspectorValue,
@@ -159,7 +159,10 @@ const inspectorMessages = {
     "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "正片叠底", "blend.screen": "滤色", "blend.overlay": "叠加", "blend.darken": "变暗",
     "blend.lighten": "变亮", "blend.add": "线性减淡 (相加)", "blend.difference": "差值", "blend.soft-light": "柔光",
-    "blend.hard-light": "强光", "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧", "audioBus.master": "主输出",
+    "blend.hard-light": "强光", "blend.hue": "色相", "blend.saturation": "饱和度", "blend.color": "颜色", "blend.luminosity": "明度",
+    "blend.source-atop": "剪贴蒙版 (保留底层透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "轮廓镂空 Alpha",
+    "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "轮廓镂空亮度",
+    "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧", "audioBus.master": "主输出",
   },
   "zh-TW": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "來源取樣時間",
@@ -168,7 +171,10 @@ const inspectorMessages = {
     "fit.cover": "等比鋪滿", "contentX": "內容水平對齊", "contentY": "內容垂直對齊", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "色彩增值", "blend.screen": "濾色", "blend.overlay": "覆蓋", "blend.darken": "變暗",
     "blend.lighten": "變亮", "blend.add": "線性加亮 (相加)", "blend.difference": "差異化", "blend.soft-light": "柔光",
-    "blend.hard-light": "強光", "crop": "裁切", "crop.left": "左側", "crop.top": "上側", "crop.right": "右側", "crop.bottom": "下側", "audioBus.master": "主輸出",
+    "blend.hard-light": "強光", "blend.hue": "色相", "blend.saturation": "飽和度", "blend.color": "顏色", "blend.luminosity": "明度",
+    "blend.source-atop": "剪裁遮色片 (保留底層透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "輪廓鏤空 Alpha",
+    "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "輪廓鏤空亮度",
+    "crop": "裁切", "crop.left": "左側", "crop.top": "上側", "crop.right": "右側", "crop.bottom": "下側", "audioBus.master": "主輸出",
   },
   en: {
     "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
@@ -177,7 +183,10 @@ const inspectorMessages = {
     "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
     "opacity": "Opacity", "blend": "Blend mode", "blend.normal": "Normal", "blend.multiply": "Multiply", "blend.screen": "Screen",
     "blend.overlay": "Overlay", "blend.darken": "Darken", "blend.lighten": "Lighten", "blend.add": "Linear dodge (add)",
-    "blend.difference": "Difference", "blend.soft-light": "Soft light", "blend.hard-light": "Hard light", "crop": "Crop",
+    "blend.difference": "Difference", "blend.soft-light": "Soft light", "blend.hard-light": "Hard light",
+    "blend.hue": "Hue", "blend.saturation": "Saturation", "blend.color": "Color", "blend.luminosity": "Luminosity",
+    "blend.source-atop": "Source atop (clipping)", "blend.stencil-alpha": "Stencil alpha", "blend.silhouette-alpha": "Silhouette alpha",
+    "blend.stencil-luma": "Stencil luma", "blend.silhouette-luma": "Silhouette luma", "crop": "Crop",
     "crop.left": "Left", "crop.top": "Top", "crop.right": "Right", "crop.bottom": "Bottom", "audioBus.master": "Master",
   },
   ja: {
@@ -187,7 +196,10 @@ const inspectorMessages = {
     "fit.cover": "比率を維持して埋める", "contentX": "コンテンツ水平位置", "contentY": "コンテンツ垂直位置",
     "opacity": "不透明度", "blend": "描画モード", "blend.normal": "通常", "blend.multiply": "乗算", "blend.screen": "スクリーン",
     "blend.overlay": "オーバーレイ", "blend.darken": "比較 (暗)", "blend.lighten": "比較 (明)", "blend.add": "覆い焼きリニア (加算)",
-    "blend.difference": "差の絶対値", "blend.soft-light": "ソフトライト", "blend.hard-light": "ハードライト", "crop": "クロップ",
+    "blend.difference": "差の絶対値", "blend.soft-light": "ソフトライト", "blend.hard-light": "ハードライト",
+    "blend.hue": "色相", "blend.saturation": "彩度", "blend.color": "カラー", "blend.luminosity": "輝度",
+    "blend.source-atop": "クリッピング (下層透過保持)", "blend.stencil-alpha": "ステンシルアルファ", "blend.silhouette-alpha": "シルエットアルファ",
+    "blend.stencil-luma": "ステンシルルミナンス", "blend.silhouette-luma": "シルエットルミナンス", "crop": "クロップ",
     "crop.left": "左", "crop.top": "上", "crop.right": "右", "crop.bottom": "下", "audioBus.master": "マスター",
   },
   ko: {
@@ -197,7 +209,10 @@ const inspectorMessages = {
     "fit.cover": "채우고 자르기", "contentX": "콘텐츠 수평 정렬", "contentY": "콘텐츠 수직 정렬",
     "opacity": "불투명도", "blend": "블렌드 모드", "blend.normal": "표준", "blend.multiply": "곱하기", "blend.screen": "스크린",
     "blend.overlay": "오버레이", "blend.darken": "어둡게", "blend.lighten": "밝게", "blend.add": "선형 닷지 (더하기)",
-    "blend.difference": "차이", "blend.soft-light": "소프트 라이트", "blend.hard-light": "하드 라이트", "crop": "자르기",
+    "blend.difference": "차이", "blend.soft-light": "소프트 라이트", "blend.hard-light": "하드 라이트",
+    "blend.hue": "색조", "blend.saturation": "채도", "blend.color": "색상", "blend.luminosity": "광도",
+    "blend.source-atop": "클리핑 (하단 투명도 유지)", "blend.stencil-alpha": "스텐실 알파", "blend.silhouette-alpha": "실루엣 알파",
+    "blend.stencil-luma": "스텐실 루마", "blend.silhouette-luma": "실루엣 루마", "crop": "자르기",
     "crop.left": "왼쪽", "crop.top": "위쪽", "crop.right": "오른쪽", "crop.bottom": "아래쪽", "audioBus.master": "마스터",
   },
   es: {
@@ -207,7 +222,10 @@ const inspectorMessages = {
     "fit.cover": "Rellenar y recortar", "contentX": "Alineación horizontal", "contentY": "Alineación vertical",
     "opacity": "Opacidad", "blend": "Modo de fusión", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Trama",
     "blend.overlay": "Superponer", "blend.darken": "Oscurecer", "blend.lighten": "Aclarar", "blend.add": "Sobreexponer lineal (añadir)",
-    "blend.difference": "Diferencia", "blend.soft-light": "Luz suave", "blend.hard-light": "Luz fuerte", "crop": "Recorte",
+    "blend.difference": "Diferencia", "blend.soft-light": "Luz suave", "blend.hard-light": "Luz fuerte",
+    "blend.hue": "Tono", "blend.saturation": "Saturación", "blend.color": "Color", "blend.luminosity": "Luminosidad",
+    "blend.source-atop": "Recorte (conservar transparencia)", "blend.stencil-alpha": "Esténcil alfa", "blend.silhouette-alpha": "Silueta alfa",
+    "blend.stencil-luma": "Esténcil luma", "blend.silhouette-luma": "Silueta luma", "crop": "Recorte",
     "crop.left": "Izquierda", "crop.top": "Arriba", "crop.right": "Derecha", "crop.bottom": "Abajo", "audioBus.master": "Master",
   },
   fr: {
@@ -217,7 +235,10 @@ const inspectorMessages = {
     "fit.cover": "Remplir et recadrer", "contentX": "Alignement horizontal", "contentY": "Alignement vertical",
     "opacity": "Opacité", "blend": "Mode de fusion", "blend.normal": "Normal", "blend.multiply": "Produit", "blend.screen": "Superposition",
     "blend.overlay": "Incrustation", "blend.darken": "Obscurcir", "blend.lighten": "Éclaircir", "blend.add": "Densité linéaire (ajout)",
-    "blend.difference": "Différence", "blend.soft-light": "Lumière tamisée", "blend.hard-light": "Lumière crue", "crop": "Recadrage",
+    "blend.difference": "Différence", "blend.soft-light": "Lumière tamisée", "blend.hard-light": "Lumière crue",
+    "blend.hue": "Teinte", "blend.saturation": "Saturation", "blend.color": "Couleur", "blend.luminosity": "Luminosité",
+    "blend.source-atop": "Masque d’écrêtage", "blend.stencil-alpha": "Pochoir alpha", "blend.silhouette-alpha": "Silhouette alpha",
+    "blend.stencil-luma": "Pochoir luma", "blend.silhouette-luma": "Silhouette luma", "crop": "Recadrage",
     "crop.left": "Gauche", "crop.top": "Haut", "crop.right": "Droite", "crop.bottom": "Bas", "audioBus.master": "Master",
   },
   de: {
@@ -227,7 +248,10 @@ const inspectorMessages = {
     "fit.cover": "Ausfüllen & beschneiden", "contentX": "Horizontale Ausrichtung", "contentY": "Vertikale Ausrichtung",
     "opacity": "Deckkraft", "blend": "Mischmodus", "blend.normal": "Normal", "blend.multiply": "Multiplizieren", "blend.screen": "Negativ multiplizieren",
     "blend.overlay": "Ineinanderkopieren", "blend.darken": "Abdunkeln", "blend.lighten": "Aufhellen", "blend.add": "Linear abwedeln (Addieren)",
-    "blend.difference": "Differenz", "blend.soft-light": "Weiches Licht", "blend.hard-light": "Hartes Licht", "crop": "Zuschnitt",
+    "blend.difference": "Differenz", "blend.soft-light": "Weiches Licht", "blend.hard-light": "Hartes Licht",
+    "blend.hue": "Farbton", "blend.saturation": "Sättigung", "blend.color": "Farbe", "blend.luminosity": "Luminanz",
+    "blend.source-atop": "Schnittmaske", "blend.stencil-alpha": "Schablone Alpha", "blend.silhouette-alpha": "Silhouette Alpha",
+    "blend.stencil-luma": "Schablone Luminanz", "blend.silhouette-luma": "Silhouette Luminanz", "crop": "Zuschnitt",
     "crop.left": "Links", "crop.top": "Oben", "crop.right": "Rechts", "crop.bottom": "Unten", "audioBus.master": "Master",
   },
   pt: {
@@ -237,7 +261,10 @@ const inspectorMessages = {
     "fit.cover": "Preencher e cortar", "contentX": "Alinhamento horizontal", "contentY": "Alinhamento vertical",
     "opacity": "Opacidade", "blend": "Modo de mesclagem", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Divisão",
     "blend.overlay": "Sobrepor", "blend.darken": "Escurecer", "blend.lighten": "Clarear", "blend.add": "Subexposição linear (adicionar)",
-    "blend.difference": "Diferença", "blend.soft-light": "Luz indireta", "blend.hard-light": "Luz direta", "crop": "Corte",
+    "blend.difference": "Diferença", "blend.soft-light": "Luz indireta", "blend.hard-light": "Luz direta",
+    "blend.hue": "Matiz", "blend.saturation": "Saturação", "blend.color": "Cor", "blend.luminosity": "Luminosidade",
+    "blend.source-atop": "Máscara de corte", "blend.stencil-alpha": "Estêncil alfa", "blend.silhouette-alpha": "Silhueta alfa",
+    "blend.stencil-luma": "Estêncil luma", "blend.silhouette-luma": "Silhueta luma", "crop": "Corte",
     "crop.left": "Esquerda", "crop.top": "Superior", "crop.right": "Direita", "crop.bottom": "Inferior", "audioBus.master": "Master",
   },
 } as const;
@@ -363,12 +390,19 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
     `${label} requires a declared media slot.`);
   } else assert(value.mediaSlot === undefined, `${label}.mediaSlot requires a media-input control.`);
   if (value.control === "asset-input") {
-    assert(typeof value.value === "string", `${label}.value must be a string path.`);
+    assert(typeof value.assetSlot === "string" && /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(value.assetSlot)
+      && typeof value.value === "string"
+      && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined
+      && value.timeOperation === undefined && value.timeRangeOperation === undefined,
+    `${label} requires a declared assetSlot without parameter operations.`);
     if (value.assetKinds !== undefined) {
       assert(Array.isArray(value.assetKinds) && value.assetKinds.length > 0 && value.assetKinds.every(kind => assetKinds.has(kind)),
         `${label}.assetKinds is invalid.`);
     }
-  } else assert(value.assetKinds === undefined, `${label}.assetKinds requires an asset-input control.`);
+  } else {
+    assert(value.assetSlot === undefined, `${label}.assetSlot requires an asset-input control.`);
+    assert(value.assetKinds === undefined, `${label}.assetKinds requires an asset-input control.`);
+  }
   if (value.control === "font-stack") assertFontStack(value.value);
   else if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
   else if (value.control === "exact-time-range") assertTimeRange(value.value, label);
@@ -673,11 +707,19 @@ function frames(value: NleItem["start"], project: NleProject): number {
     * project.editRate.numerator / project.editRate.denominator;
 }
 
-function locatedItem(project: NleProject, editing: NleEditingContext, id: string) {
+type LocatedInspectorItem =
+  | { readonly medium: "picture"; readonly composition: NleComposition; readonly track: NlePictureTrack; readonly item: NlePictureItem }
+  | { readonly medium: "audio"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly item: NleAudioItem };
+
+function locatedItem(project: NleProject, editing: NleEditingContext, id: string): LocatedInspectorItem {
   const composition = findNleComposition(project, editing.activeComposition);
-  for (const track of composition.tracks) {
+  for (const track of composition.picture.tracks) {
     const item = track.items.find((candidate) => candidate.id === id);
-    if (item !== undefined) return { composition, track, item };
+    if (item !== undefined) return { medium: "picture", composition, track, item };
+  }
+  for (const track of composition.audio.tracks) {
+    const item = track.items.find((candidate) => candidate.id === id);
+    if (item !== undefined) return { medium: "audio", composition, track, item };
   }
   throw new Error(`NLE Inspector Item ${id} is not in active Composition ${composition.id}.`);
 }
@@ -734,26 +776,55 @@ type ProjectedPackageSection = {
     | NleProcessAuthoringContext;
   readonly address?: NleProcessAddress;
   readonly editable: boolean;
+  readonly writable?: boolean;
   /** NLE-owned forms plan their own edits; package forms go through package authoring. */
   readonly plan?: (operation: unknown) => NleTransaction;
 };
 
+function updateAssetSlotMap(
+  current: Readonly<Record<string, NleAssetReference>> | undefined,
+  slot: string,
+  value: unknown,
+): { readonly changed: boolean; readonly assets: Readonly<Record<string, NleAssetReference>> | undefined } {
+  assert(typeof value === "string", `NLE Inspector asset-input ${slot} requires a project asset path string.`);
+  const trimmed = value.trim();
+  if (trimmed === "") {
+    if (current?.[slot] === undefined) return { changed: false, assets: current };
+    const next: Record<string, NleAssetReference> = { ...current };
+    delete next[slot];
+    return { changed: true, assets: Object.keys(next).length > 0 ? next : undefined };
+  }
+  assertProjectRelativePath(trimmed, `NLE Inspector asset-input ${slot}`);
+  if (current?.[slot]?.path === trimmed) return { changed: false, assets: current };
+  return { changed: true, assets: { ...(current ?? {}), [slot]: { path: trimmed } } };
+}
+
+function withUpdatedAssets<T extends { readonly assets?: Readonly<Record<string, NleAssetReference>> }>(
+  host: T,
+  assets: Readonly<Record<string, NleAssetReference>> | undefined,
+): T {
+  const { assets: _previous, ...rest } = structuredClone(host);
+  return (assets === undefined ? rest : { ...rest, assets: structuredClone(assets) }) as T;
+}
+
 function processContexts(
   project: NleProject,
-  composition: NleProject["compositions"][number],
-  track: NleTrack,
-  item: NleItem,
+  located: LocatedInspectorItem,
 ): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
-  if (item.kind === "adjust") return [{
-    context: {
-      project, composition, track, item, process: resolveNleProcess(project, item),
-      parameters: resolveNleProcess(project, item).parameters,
-      scope: { kind: "adjust" },
-    },
-    address: { kind: "adjust", item: item.id },
-  }];
-  return [
-    ...(item.picture?.processes ?? []).map((process) => {
+  if (located.medium === "picture") {
+    const { composition, track, item } = located;
+    if (item.kind === "adjust") {
+      const resolved = resolveNleProcess(project, item);
+      return [{
+        context: {
+          project, composition, track, item, process: resolved,
+          parameters: resolved.parameters,
+          scope: { kind: "adjust" },
+        },
+        address: { kind: "adjust", item: item.id },
+      }];
+    }
+    return (item.picture.processes ?? []).map((process) => {
       const resolved = resolveNleProcess(project, process);
       return {
         context: {
@@ -765,21 +836,22 @@ function processContexts(
           kind: "occurrence" as const, item: item.id, medium: "picture" as const, process: process.id,
         },
       };
-    }),
-    ...(item.audio?.processes ?? []).map((process) => {
-      const resolved = resolveNleProcess(project, process);
-      return {
-        context: {
-          project, composition, track, item, process: resolved,
-          parameters: resolved.parameters,
-          scope: { kind: "occurrence" as const, medium: "audio" as const },
-        },
-        address: {
-          kind: "occurrence" as const, item: item.id, medium: "audio" as const, process: process.id,
-        },
-      };
-    }),
-  ];
+    });
+  }
+  const { composition, track, item } = located;
+  return (item.processes ?? []).map((process) => {
+    const resolved = resolveNleProcess(project, process);
+    return {
+      context: {
+        project, composition, track, item, process: resolved,
+        parameters: resolved.parameters,
+        scope: { kind: "occurrence" as const, medium: "audio" as const },
+      },
+      address: {
+        kind: "occurrence" as const, item: item.id, medium: "audio" as const, process: process.id,
+      },
+    };
+  });
 }
 
 type InspectorFormChrome = { readonly subId?: string; readonly label?: string; readonly collapsed?: true };
@@ -817,6 +889,7 @@ function sceneSection(
   managed?: { readonly project: NleProject; readonly item: NleComponentItem;
     readonly groups: readonly NleParameterGroup[]; readonly writable: boolean;
     readonly mediaSlots: () => ReadonlySet<string> },
+  assetEdit?: { readonly writable: boolean; readonly assets?: Readonly<Record<string, NleAssetReference>> | undefined },
 ): NleInspectorSection {
   assertForm(draft, `NLE Inspector section ${id}`);
   const selectedGroups = new Set<string>();
@@ -827,6 +900,14 @@ function sceneSection(
     if (field.mediaSlot !== undefined) {
       mediaSlots ??= managed?.mediaSlots();
       assert(mediaSlots?.has(field.mediaSlot), `NLE Inspector field ${field.id} references undeclared Media slot ${field.mediaSlot}.`);
+    }
+    if (field.control === "asset-input" && field.assetSlot !== undefined) {
+      const boundPath = assetEdit?.assets?.[field.assetSlot]?.path ?? field.value;
+      return {
+        ...structuredClone(field),
+        value: boundPath,
+        ...(assetEdit?.writable === true ? { editable: true as const } : {}),
+      };
     }
     if (parameterGroup === undefined) return {
       ...structuredClone(field),
@@ -937,12 +1018,13 @@ export function createNleInspectorPresentationHost(
     itemId: string,
     locale?: string,
   ): readonly ProjectedPackageSection[] => {
-    const { composition, track, item } = locatedItem(project, editing, itemId);
-    const writable = !editing.lockedTracks.has(track.id);
+    const located = locatedItem(project, editing, itemId);
+    const writable = !editing.lockedTracks.has(located.track.id);
     const sections: ProjectedPackageSection[] = [];
-    if (item.kind === "present" && item.source === "component") {
+    if (located.medium === "picture" && located.item.kind === "present" && located.item.source === "component") {
+      const { composition, track, item } = located;
       const presentation = components.get(packageSymbolKey(item.component));
-      const context = { project, composition, track, item };
+      const context: NleComponentAuthoringContext = { project, composition, track, item };
       const draft = presentation?.project?.({ ...context, item: resolveNleComponentItem(project, item) }, textFor(item.component, locale));
       const editable = writable && authoring?.hasComponentParameterAuthoring(item.component) === true;
       if (draft !== undefined) {
@@ -950,12 +1032,12 @@ export function createNleInspectorPresentationHost(
           section: sceneSection("component:parameters", draft, { kind: "package", symbol: item.component }, editable, project.editRate, {}, {
             project, item, writable, groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
             mediaSlots: () => new Set(authoring?.componentMediaInputs(context).map(input => input.slot)),
-          }),
-          draft, context, editable,
+          }, { writable, assets: item.assets }),
+          draft, context, editable, writable,
         });
       }
     }
-    for (const { context, address } of processContexts(project, composition, track, item)) {
+    for (const { context, address } of processContexts(project, located)) {
       const presentation = operators.get(packageSymbolKey(context.process.operator));
       if (presentation?.project === undefined) continue;
       const symbol = context.process.operator;
@@ -970,11 +1052,13 @@ export function createNleInspectorPresentationHost(
         const id = `operator:${scope}:${chrome.subId ?? "parameters"}`;
         sections.push({
           section: sceneSection(id, draft, { kind: "package", symbol },
-            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome),
+            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome, undefined,
+            { writable, assets: context.process.assets }),
           draft,
           context,
           address,
           editable: writable && authoring?.hasOperatorParameterAuthoring(symbol) === true,
+          writable,
         });
       }
     }
@@ -995,6 +1079,84 @@ export function createNleInspectorPresentationHost(
     return authoring.planProcessParameterEdit(section.context as NleProcessAuthoringContext, section.address, operation);
   };
 
+  const planSectionAssetSlotEdit = (
+    packageSection: ProjectedPackageSection,
+    slot: string,
+    value: unknown,
+  ): NleTransaction => {
+    assert(packageSection.writable === true && packageSection.context !== undefined,
+      `NLE Inspector asset-input ${slot} is not editable in this session.`);
+    if (packageSection.address === undefined) {
+      const componentContext = packageSection.context as NleComponentAuthoringContext;
+      const update = updateAssetSlotMap(componentContext.item.assets, slot, value);
+      if (!update.changed) return { commands: [] };
+      return { commands: [{ kind: "picture-item.replace", item: withUpdatedAssets(componentContext.item, update.assets) }] };
+    }
+    const processContext = packageSection.context as NleProcessAuthoringContext;
+    const address = packageSection.address;
+    if (address.kind === "adjust") {
+      const adjustItem = processContext.item as NleOperatorAdjustItem;
+      const update = updateAssetSlotMap(adjustItem.assets, slot, value);
+      if (!update.changed) return { commands: [] };
+      return { commands: [{ kind: "picture-item.replace", item: withUpdatedAssets(adjustItem, update.assets) }] };
+    }
+    if (address.kind === "track") {
+      const audioTrack = processContext.track as NleAudioTrack | undefined;
+      const authoredProcess = (audioTrack?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioTrackProcess;
+      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
+      if (!update.changed) return { commands: [] };
+      return {
+        commands: [{
+          kind: "audio-track-process.replace",
+          track: address.track,
+          process: withUpdatedAssets(authoredProcess, update.assets),
+        }],
+      };
+    }
+    if (address.kind === "bus") {
+      const bus = processContext.bus ?? processContext.composition.audio.buses.find(candidate => candidate.id === address.bus);
+      assert(bus !== undefined, `Unknown NLE Audio Bus ${address.bus}.`);
+      const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? processContext.process;
+      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
+      if (!update.changed) return { commands: [] };
+      return {
+        commands: [{
+          kind: "audio-bus.replace",
+          composition: address.composition,
+          bus: {
+            ...structuredClone(bus),
+            processes: (bus.processes ?? []).map(candidate =>
+              candidate.id === address.process ? withUpdatedAssets(authoredProcess, update.assets) : structuredClone(candidate)),
+          },
+        }],
+      };
+    }
+    if (address.medium === "picture") {
+      const pictureItem = processContext.item as NlePicturePresentItem | undefined;
+      const authoredProcess = (pictureItem?.picture.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
+      if (!update.changed) return { commands: [] };
+      return {
+        commands: [{
+          kind: "picture-process.replace",
+          item: address.item,
+          process: withUpdatedAssets(authoredProcess, update.assets),
+        }],
+      };
+    }
+    const audioItem = processContext.item as NleAudioItem | undefined;
+    const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioItemProcess;
+    const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
+    if (!update.changed) return { commands: [] };
+    return {
+      commands: [{
+        kind: "audio-item-process.replace",
+        item: address.item,
+        process: withUpdatedAssets(authoredProcess, update.assets),
+      }],
+    };
+  };
+
   const planSectionFieldEdit = (
     packageSection: ProjectedPackageSection,
     sectionId: string,
@@ -1006,6 +1168,9 @@ export function createNleInspectorPresentationHost(
       ?? packageSection.draft.collections?.flatMap((collection) => collection.rows)
         .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
     assert(field !== undefined, `NLE Inspector field ${sectionId}.${fieldId} is unknown.`);
+    if (field.control === "asset-input" && field.assetSlot !== undefined) {
+      return planSectionAssetSlotEdit(packageSection, field.assetSlot, value);
+    }
     assert(packageSection.editable, `NLE Inspector section ${sectionId} is not editable in this session.`);
     if (field.control === "exact-time" || field.control === "exact-time-range") {
       return planPackageEdit(packageSection, timeFieldOperation(field, value));
@@ -1089,30 +1254,35 @@ export function createNleInspectorPresentationHost(
     const scope = address.kind === "track" ? `track:${address.process}`
       : address.kind === "bus" ? `bus:${address.bus}:${address.process}` : address.kind;
     return formEntries(presentation.project(context, textFor(symbol, locale))).map(({ form: draft, chrome }) => ({
-      section: sceneSection(`operator:${scope}:${chrome.subId ?? "parameters"}`, draft, { kind: "package", symbol }, editable, project.editRate, chrome),
-      draft, context, address, editable,
+      section: sceneSection(`operator:${scope}:${chrome.subId ?? "parameters"}`, draft, { kind: "package", symbol }, editable, project.editRate, chrome,
+        undefined, { writable, assets: context.process.assets }),
+      draft, context, address, editable, writable,
     }));
   };
 
   const transitionSections = (project: NleProject, editing: NleEditingContext, id: string, locale?: string) => {
     const composition = findNleComposition(project, editing.activeComposition);
-    const transition = composition.transitions.find(value => value.id === id);
+    const transition = composition.picture.transitions.find(value => value.id === id);
     assert(transition !== undefined, `NLE Transition ${id} is not in active Composition ${composition.id}.`);
-    const { track, item: outgoing } = locatedItem(project, editing, transition.outgoing);
-    const { item: incoming } = locatedItem(project, editing, transition.incoming);
+    const outgoingLoc = locatedItem(project, editing, transition.outgoing);
+    const incomingLoc = locatedItem(project, editing, transition.incoming);
+    assert(outgoingLoc.medium === "picture" && incomingLoc.medium === "picture", `NLE Transition ${id} requires Picture Items.`);
+    const { track, item: outgoing } = outgoingLoc;
+    const { item: incoming } = incomingLoc;
     const editable = !editing.lockedTracks.has(track.id);
     const resolved = resolveNleTransition(project, transition);
-    const context = { project, composition, track, transition: resolved };
+    const context: NleTransitionAuthoringContext = { project, composition, track, transition: resolved };
     const draft = transitions.get(packageSymbolKey(transition.operator))?.project?.(context, textFor(transition.operator, locale));
     const writeParameters = editable && authoring?.hasTransitionParameterAuthoring(transition.operator) === true;
     const sections = draft === undefined ? []
-      : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate)];
+      : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate,
+        {}, undefined, { writable: editable, assets: transition.assets })];
     const durationFrames = frames(transition.duration, project);
     const maximumDurationFrames = frames(nleTransitionMaximumDuration(composition, outgoing, incoming), project);
-    return { context, editable, sections, draft, writeParameters, durationFrames, maximumDurationFrames };
+    return { context, authoredTransition: transition, editable, sections, draft, writeParameters, durationFrames, maximumDurationFrames };
   };
 
-  const transitionTitle = (transition: NleTransition, locale?: string): string =>
+  const transitionTitle = (transition: NlePictureTransition, locale?: string): string =>
     titleFor(transition.operator, transitions.get(packageSymbolKey(transition.operator)), locale) ?? transition.operator.symbol;
 
   return {
@@ -1129,15 +1299,21 @@ export function createNleInspectorPresentationHost(
       const { context: { track, transition }, editable, sections, durationFrames, maximumDurationFrames } = transitionSections(project, editing, id, locale);
       const title = transitionTitle(transition, locale);
       return {
-        id, medium: track.kind, enabled: transition.enabled !== false,
+        id, enabled: transition.enabled !== false,
         title, track: track.id, editable, sections, durationFrames, maximumDurationFrames, operator: transition.operator,
         outgoing: transition.outgoing, incoming: transition.incoming,
       };
     },
     planTransitionEdit(project, editing, id, section, field, value) {
-      const { context, draft, writeParameters } = transitionSections(project, editing, id);
-      assert(writeParameters && authoring !== undefined, `NLE Transition ${id} parameters are not editable in this session.`);
+      const { context, authoredTransition, editable, draft, writeParameters } = transitionSections(project, editing, id);
       const selected = section === "parameters" ? draft?.fields.find(candidate => candidate.id === field) : undefined;
+      if (selected?.control === "asset-input" && selected.assetSlot !== undefined) {
+        assert(editable, `NLE Transition ${id} is not editable in this session.`);
+        const update = updateAssetSlotMap(authoredTransition.assets, selected.assetSlot, value);
+        if (!update.changed) return { commands: [] };
+        return { commands: [{ kind: "picture-transition.replace", transition: withUpdatedAssets(authoredTransition, update.assets) }] };
+      }
+      assert(writeParameters && authoring !== undefined, `NLE Transition ${id} parameters are not editable in this session.`);
       if (selected?.control === "exact-time" || selected?.control === "exact-time-range") {
         return authoring.planTransitionParameterEdit(context, timeFieldOperation(selected, value));
       }
@@ -1148,8 +1324,8 @@ export function createNleInspectorPresentationHost(
     },
     trackScene(project, editing, trackId, locale) {
       const composition = findNleComposition(project, editing.activeComposition);
-      const track = composition.tracks.find(candidate => candidate.id === trackId);
-      assert(track !== undefined && track.kind === "audio", `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
+      const track = composition.audio.tracks.find(candidate => candidate.id === trackId);
+      assert(track !== undefined, `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
       const writable = !editing.lockedTracks.has(track.id);
       const processes = (track.processes ?? []).map((process): NleInspectorProcess => {
         const resolved = resolveNleProcess(project, process);
@@ -1188,8 +1364,8 @@ export function createNleInspectorPresentationHost(
     },
     planTrackProcessEdit(project, editing, trackId, processId, sectionId, fieldId, value) {
       const composition = findNleComposition(project, editing.activeComposition);
-      const track = composition.tracks.find(candidate => candidate.id === trackId);
-      assert(track !== undefined && track.kind === "audio", `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
+      const track = composition.audio.tracks.find(candidate => candidate.id === trackId);
+      assert(track !== undefined, `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
       assert(!editing.lockedTracks.has(track.id), `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       const process = track.processes?.find(candidate => candidate.id === processId);
       assert(process !== undefined, `Unknown NLE Track Process ${processId} on Track ${track.id}.`);
@@ -1205,7 +1381,7 @@ export function createNleInspectorPresentationHost(
     audioMixScene(project, editing, locale) {
       const composition = findNleComposition(project, editing.activeComposition);
       const t = inspectorText(locale);
-      const declared = composition.audioBuses ?? [];
+      const declared = composition.audio.buses;
       const masterDecl = declared.find(bus => bus.id === defaultNleAudioBusId);
       const masterName = masterDecl?.name ?? t("audioBus.master");
       const allBusIds = [defaultNleAudioBusId, ...declared.filter(bus => bus.id !== defaultNleAudioBusId).map(bus => bus.id)];
@@ -1288,7 +1464,7 @@ export function createNleInspectorPresentationHost(
     },
     planBusProcessEdit(project, editing, busId, processId, sectionId, fieldId, value) {
       const composition = findNleComposition(project, editing.activeComposition);
-      const bus = composition.audioBuses?.find(candidate => candidate.id === busId);
+      const bus = composition.audio.buses.find(candidate => candidate.id === busId);
       assert(bus !== undefined, `Unknown NLE Audio Bus ${busId} in Composition ${composition.id}.`);
       const process = bus.processes?.find(candidate => candidate.id === processId);
       assert(process !== undefined, `Unknown NLE Bus Process ${processId} on Audio Bus ${bus.id}.`);
@@ -1302,25 +1478,26 @@ export function createNleInspectorPresentationHost(
       return planSectionFieldEdit(section, sectionId, fieldId, value);
     },
     scene(project, editing, id, observations = [], locale) {
-      const { composition, track, item } = locatedItem(project, editing, id);
+      const located = locatedItem(project, editing, id);
+      const { track, item } = located;
       const writable = !editing.lockedTracks.has(track.id);
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
       const displayedTitle = resolveNleItemTitle(project, item, observedTitle);
       const sections: NleInspectorSection[] = [];
       const t = inspectorText(locale);
-      if (item.kind === "present" && item.source === "media-frame") {
-        const { numerator, denominator } = exactTemporalRational(item.sourceTime.pieces[0]!.sourceAtStart);
+      if (located.medium === "picture" && located.item.kind === "present" && located.item.source === "media-frame") {
+        const { numerator, denominator } = exactTemporalRational(located.item.sourceTime.pieces[0]!.sourceAtStart);
         const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
         sections.push({
           id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
           fields: [
-            { id: "asset", label: t("frame.asset"), control: "readout", value: item.asset.path },
+            { id: "asset", label: t("frame.asset"), control: "readout", value: located.item.asset.path },
             { id: "sample", label: t("frame.sample"), control: "readout", value: `${time} s` },
           ],
         });
       }
-      if (item.kind === "present" && item.picture !== undefined) {
-        const layout = resolveNlePictureLayout(item.picture.layout);
+      if (located.medium === "picture" && located.item.kind === "present") {
+        const layout = resolveNlePictureLayout(located.item.picture.layout);
         sections.push({
           id: nlePictureInspectorSections.placement,
           label: t("placement"),
@@ -1357,16 +1534,14 @@ export function createNleInspectorPresentationHost(
               { id: "contentY", label: t("contentY"), control: "number" as const, value: layout.contentY ?? 0.5,
                 minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
             ]),
-            { id: "opacity", label: t("opacity"), control: "number", value: (item.picture.opacity ?? 1) * 100,
+            { id: "opacity", label: t("opacity"), control: "number", value: (located.item.picture.opacity ?? 1) * 100,
               minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
               ...(writable ? { editable: true as const } : {}) },
-            { id: "blendMode", label: t("blend"), control: "select", value: item.picture.blendMode ?? "normal", options: (["normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light"] as const)
+            { id: "blendMode", label: t("blend"), control: "select", value: located.item.picture.blendMode ?? "normal", options: nlePictureBlendModes
               .map(mode => ({ value: mode, label: t(`blend.${mode}`) })), ...(writable ? { editable: true as const } : {}) },
           ],
         });
-      }
-      if (item.kind === "present" && item.picture !== undefined) {
-        const crop = item.picture.crop;
+        const crop = located.item.picture.crop;
         sections.push({
           id: nlePictureInspectorSections.crop, label: t("crop"), domain: "where", owner: { kind: "nle" },
           fields: (["left", "top", "right", "bottom"] as const).map(edge => ({
@@ -1381,38 +1556,42 @@ export function createNleInspectorPresentationHost(
         if (address?.kind === "occurrence") continue;
         sections.push(section);
       }
-      const processes = item.kind !== "present" ? [] : (["picture", "audio"] as const).flatMap(medium =>
-        (item[medium]?.processes ?? []).map((process): NleInspectorScene["processes"][number] => {
-          const presentation = operators.get(packageSymbolKey(process.operator));
-          return {
-            medium, id: process.id, label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-              ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
-            enabled: process.enabled, editable: writable,
-            sections: contributed.filter(({ address }) =>
-              address?.kind === "occurrence" && address.medium === medium && address.process === process.id,
-            ).map(entry => entry.section),
-            ...(presentation?.processTiming === false || process.controlTime === undefined ? {} : { timing: "edge" in process.controlTime
-              ? { edge: process.controlTime.edge, durationFrames: frames(process.controlTime.duration, project) }
-              : { edge: "mapping", canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n } }),
-          };
-        }));
+      const itemProcesses = located.medium === "picture"
+        ? (located.item.kind === "present" ? (located.item.picture.processes ?? []) : [])
+        : (located.item.processes ?? []);
+      const processes = itemProcesses.map((process): NleInspectorScene["processes"][number] => {
+        const presentation = operators.get(packageSymbolKey(process.operator));
+        return {
+          medium: located.medium, id: process.id, label: presentation?.processTitle?.(process, textFor(process.operator, locale))
+            ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+          enabled: process.enabled, editable: writable,
+          sections: contributed.filter(({ address }) =>
+            address?.kind === "occurrence" && address.medium === located.medium && address.process === process.id,
+          ).map(entry => entry.section),
+          ...(presentation?.processTiming === false || process.controlTime === undefined ? {} : { timing: "edge" in process.controlTime
+            ? { edge: process.controlTime.edge, durationFrames: frames(process.controlTime.duration, project) }
+            : { edge: "mapping", canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n } }),
+        };
+      });
       return { item: id, title: displayedTitle, sections, processes };
     },
     planEdit(project, editing, id, sectionId, fieldId, value) {
-      const { composition, track, item } = locatedItem(project, editing, id);
+      const located = locatedItem(project, editing, id);
+      const { composition, track } = located;
       assert(!editing.lockedTracks.has(track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       if (sectionId === nlePictureInspectorSections.crop) {
-        assert(item.kind === "present" && item.picture !== undefined, `NLE Item ${id} has no Picture to crop.`);
+        assert(located.medium === "picture" && located.item.kind === "present", `NLE Item ${id} has no Picture to crop.`);
         assert(fieldId === "left" || fieldId === "top" || fieldId === "right" || fieldId === "bottom",
           `Unknown NLE Inspector Crop edge: ${fieldId}.`);
         assert(typeof value === "number", `NLE Inspector Crop ${fieldId} requires a percentage.`);
-        const crop = { ...item.picture.crop, [fieldId]: value / 100 };
+        const crop = { ...located.item.picture.crop, [fieldId]: value / 100 };
         return planNleSpatialEdit(project, id, { kind: "crop.set", crop: Object.values(crop).every(inset => inset === 0) ? null : crop });
       }
       if (sectionId === nlePictureInspectorSections.placement) {
-        assert(item.kind === "present" && item.picture !== undefined,
+        assert(located.medium === "picture" && located.item.kind === "present",
           `NLE Item ${id} has no Picture layout.`);
+        const pictureItem = located.item;
         const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
           || fieldId === "rotationDegrees" || fieldId === "contentX" || fieldId === "contentY") {
@@ -1451,16 +1630,16 @@ export function createNleInspectorPresentationHost(
           assert(typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
             "NLE Inspector opacity requires a percentage in [0, 100].");
           const nextOpacity = value / 100;
-          const { opacity: _old, ...rest } = item.picture;
+          const { opacity: _old, ...rest } = pictureItem.picture;
           const picture = nextOpacity === 1 ? rest : { ...rest, opacity: nextOpacity };
-          return { commands: [{ kind: "item.replace", item: { ...item, picture } as typeof item }] };
+          return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture } as NlePicturePresentItem }] };
         }
         if (fieldId === "blendMode") {
           assert(typeof value === "string" && nlePictureBlendModes.includes(value as NlePictureBlendMode),
             "NLE Inspector blendMode is invalid.");
-          const { blendMode: _old, ...rest } = item.picture;
+          const { blendMode: _old, ...rest } = pictureItem.picture;
           const picture = value === "normal" ? rest : { ...rest, blendMode: value as NlePictureBlendMode };
-          return { commands: [{ kind: "item.replace", item: { ...item, picture } as typeof item }] };
+          return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture } as NlePicturePresentItem }] };
         }
         throw new Error(`Unknown NLE Inspector Picture field: ${fieldId}.`);
       }
@@ -1473,7 +1652,7 @@ export function createNleInspectorPresentationHost(
           .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
       assert(field !== undefined, `NLE Inspector field ${sectionId}.${fieldId} is unknown.`);
       if (field.control === "managed-parameter") {
-        assert(item.kind === "present" && item.source === "component" && field.parameterGroup !== undefined,
+        assert(located.medium === "picture" && located.item.kind === "present" && located.item.source === "component" && field.parameterGroup !== undefined,
           `NLE Item ${id} has no parameter selector for ${fieldId}.`);
         assert(value !== null && typeof value === "object" && "kind" in value
           && Object.keys(value).length === (value.kind === "rename" ? 3 : 2)
@@ -1481,7 +1660,10 @@ export function createNleInspectorPresentationHost(
             || value.kind === "create" && typeof value.name === "string"
             || value.kind === "rename" && typeof value.record === "string" && typeof value.name === "string"
             || value.kind === "remove" && typeof value.record === "string"), "NLE parameter source edit is invalid.");
-        return planNleParameterSource(project, item, field.parameterGroup, value);
+        return planNleParameterSource(project, located.item, field.parameterGroup, value);
+      }
+      if (field.control === "asset-input" && field.assetSlot !== undefined) {
+        return planSectionAssetSlotEdit(packageSection, field.assetSlot, value);
       }
       assert(packageSection.editable, `NLE Inspector section ${sectionId} is not editable in this session.`);
       if (field.control === "exact-time" || field.control === "exact-time-range") {

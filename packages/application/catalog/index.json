@@ -55,6 +55,16 @@
           "ja": "フォント",
           "ko": "글꼴"
         }
+      },
+      {
+        "id": "lut",
+        "label": {
+          "en": "LUTs",
+          "zh-CN": "LUT 预设",
+          "zh-TW": "LUT 預設",
+          "ja": "LUT",
+          "ko": "LUT"
+        }
       }
     ],
     "audio": [
@@ -235,6 +245,16 @@
           "ja": "外観",
           "ko": "외관"
         }
+      },
+      {
+        "id": "mask",
+        "label": {
+          "en": "Mask",
+          "zh-CN": "蒙版",
+          "zh-TW": "遮罩",
+          "ja": "マスク",
+          "ko": "마스크"
+        }
       }
     ],
     "animation": [
@@ -278,16 +298,6 @@
           "zh-TW": "擦除",
           "ja": "ワイプ",
           "ko": "와이프"
-        }
-      },
-      {
-        "id": "crossfade",
-        "label": {
-          "en": "Audio Crossfade",
-          "zh-CN": "音频叠化",
-          "zh-TW": "音訊淡入淡出",
-          "ja": "クロスフェード",
-          "ko": "크로스페이드"
         }
       }
     ]
@@ -498,10 +508,27 @@
       "tags": ["shape", "pill", "capsule", "badge", "胶囊"]
     },
     {
+      "id": "shape-path",
+      "package": "@hypit/picture-elements",
+      "offering": "path",
+      "kind": "component",
+      "category": "shape",
+      "subcategories": ["basic"],
+      "title": {
+        "en": "Vector Path",
+        "zh-CN": "矢量路径",
+        "zh-TW": "向量路徑",
+        "ja": "ベクターパス",
+        "ko": "벡터 패스"
+      },
+      "tags": ["shape", "path", "vector", "bezier", "路径", "矢量"]
+    },
+    {
       "id": "color-grade",
       "package": "@hypit/color-fine",
       "offering": "grade",
       "kind": "adjust",
+      "onItem": "picture",
       "category": "filter",
       "subcategories": ["grading"],
       "title": {
@@ -519,6 +546,7 @@
       "offering": "rounding",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "style",
       "subcategories": ["edge"],
       "title": {
@@ -536,6 +564,7 @@
       "offering": "border",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "style",
       "subcategories": ["edge"],
       "title": {
@@ -553,6 +582,7 @@
       "offering": "shadow",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "style",
       "subcategories": ["appearance"],
       "title": {
@@ -565,11 +595,66 @@
       "tags": ["shadow", "drop-shadow", "投影", "阴影"]
     },
     {
+      "id": "style-mask-rect",
+      "package": "@hypit/motion-fine",
+      "offering": "mask",
+      "kind": "process",
+      "medium": "picture",
+      "scopes": ["item"],
+      "category": "style",
+      "subcategories": ["mask"],
+      "title": {
+        "en": "Rectangle Mask",
+        "zh-CN": "矩形蒙版",
+        "zh-TW": "矩形遮罩",
+        "ja": "長方形マスク",
+        "ko": "사각형 마스크"
+      },
+      "tags": ["mask", "crop", "rectangle", "feather", "蒙版", "遮罩"]
+    },
+    {
+      "id": "style-mask-ellipse",
+      "package": "@hypit/motion-fine",
+      "offering": "mask-ellipse",
+      "kind": "process",
+      "medium": "picture",
+      "scopes": ["item"],
+      "category": "style",
+      "subcategories": ["mask"],
+      "title": {
+        "en": "Ellipse Mask",
+        "zh-CN": "椭圆蒙版",
+        "zh-TW": "橢圓遮罩",
+        "ja": "楕円マスク",
+        "ko": "타원 마스크"
+      },
+      "tags": ["mask", "circle", "ellipse", "vignette", "蒙版", "圆形"]
+    },
+    {
+      "id": "style-media-matte",
+      "package": "@hypit/motion-fine",
+      "offering": "media-matte",
+      "kind": "process",
+      "medium": "picture",
+      "scopes": ["item"],
+      "category": "style",
+      "subcategories": ["mask"],
+      "title": {
+        "en": "Media Matte",
+        "zh-CN": "轨道遮罩",
+        "zh-TW": "軌道遮罩",
+        "ja": "トラックマット",
+        "ko": "트랙 매트"
+      },
+      "tags": ["matte", "luma", "alpha", "mask", "遮罩", "亮度抠像"]
+    },
+    {
       "id": "anim-wipe-in",
       "package": "@hypit/motion-fine",
       "offering": "wipe-in",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "animation",
       "subcategories": ["entrance"],
       "title": {
@@ -587,6 +672,7 @@
       "offering": "perspective-flight",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "animation",
       "subcategories": ["entrance"],
       "title": {
@@ -604,6 +690,7 @@
       "offering": "wipe-out",
       "kind": "process",
       "medium": "picture",
+      "scopes": ["item"],
       "category": "animation",
       "subcategories": ["exit"],
       "title": {
@@ -668,7 +755,6 @@
       "package": "@hypit/motion-fine",
       "offering": "dissolve",
       "kind": "transition",
-      "medium": "picture",
       "category": "transition",
       "subcategories": ["dissolve"],
       "title": {
@@ -685,7 +771,6 @@
       "package": "@hypit/motion-fine",
       "offering": "wipe",
       "kind": "transition",
-      "medium": "picture",
       "category": "transition",
       "subcategories": ["wipe"],
       "title": {
@@ -698,26 +783,12 @@
       "tags": ["wipe", "slide", "擦除", "划像", "转场"]
     },
     {
-      "id": "tr-audio-crossfade",
-      "package": "@hypit/audio-fine",
-      "offering": "audio-crossfade",
-      "kind": "transition",
-      "medium": "audio",
-      "category": "transition",
-      "subcategories": ["crossfade"],
-      "title": {
-        "en": "Audio Crossfade",
-        "zh-CN": "音频交叉淡化",
-        "zh-TW": "音訊交叉淡化"
-      },
-      "tags": ["audio", "crossfade", "fade", "音频转场", "交叉淡化"]
-    },
-    {
       "id": "audio-gain",
       "package": "@hypit/audio-fine",
       "offering": "audio-gain",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -733,6 +804,7 @@
       "offering": "audio-highpass",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -748,6 +820,7 @@
       "offering": "audio-lowpass",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -763,6 +836,7 @@
       "offering": "audio-telephone",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -778,6 +852,7 @@
       "offering": "audio-eq-vocal",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -793,6 +868,7 @@
       "offering": "audio-eq-bgm-pocket",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -808,6 +884,7 @@
       "offering": "audio-eq-warm",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["tone"],
       "title": {
@@ -823,6 +900,7 @@
       "offering": "audio-duck",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["bus"],
       "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
@@ -838,6 +916,7 @@
       "offering": "audio-compressor-vocal",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
@@ -853,6 +932,7 @@
       "offering": "audio-compressor-glue",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
@@ -868,6 +948,7 @@
       "offering": "audio-limiter-master",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
@@ -878,11 +959,28 @@
       "tags": ["audio", "limiter", "master", "ceiling", "peak", "限制器", "母带", "防爆音"]
     },
     {
+      "id": "audio-limiter-loud",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-limiter-loud",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": ["item", "track", "bus"],
+      "category": "audio-effect",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Loudness Boost",
+        "zh-CN": "响度激励限制",
+        "zh-TW": "響度激勵限制"
+      },
+      "tags": ["audio", "limiter", "boost", "loud", "maximizer", "限制器", "响度", "激励"]
+    },
+    {
       "id": "audio-loudness-web",
       "package": "@hypit/audio-fine",
       "offering": "audio-loudness-web",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["dynamics"],
       "title": {
@@ -893,11 +991,28 @@
       "tags": ["audio", "loudness", "lufs", "normalize", "youtube", "响度", "标准化"]
     },
     {
+      "id": "audio-loudness-broadcast",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-loudness-broadcast",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": ["item", "track", "bus"],
+      "category": "audio-effect",
+      "subcategories": ["dynamics"],
+      "title": {
+        "en": "Broadcast (-23 LUFS)",
+        "zh-CN": "广电成片响度 (-23 LUFS)",
+        "zh-TW": "廣電成片響度 (-23 LUFS)"
+      },
+      "tags": ["audio", "loudness", "lufs", "broadcast", "ebu", "响度", "广电"]
+    },
+    {
       "id": "audio-reverb-room",
       "package": "@hypit/audio-fine",
       "offering": "audio-reverb-room",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
@@ -908,11 +1023,28 @@
       "tags": ["audio", "reverb", "room", "space", "echo", "混响", "空间", "房间"]
     },
     {
+      "id": "audio-reverb-hall",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-reverb-hall",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": ["item", "track", "bus"],
+      "category": "audio-effect",
+      "subcategories": ["space"],
+      "title": {
+        "en": "Hall Reverb",
+        "zh-CN": "大厅混响",
+        "zh-TW": "大廳殘響"
+      },
+      "tags": ["audio", "reverb", "hall", "space", "cinematic", "混响", "空间", "大厅"]
+    },
+    {
       "id": "audio-reverb-aux",
       "package": "@hypit/audio-fine",
       "offering": "audio-reverb-aux",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
@@ -928,6 +1060,7 @@
       "offering": "audio-denoise-voice",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["space"],
       "title": {
@@ -943,6 +1076,7 @@
       "offering": "audio-denoise-gate",
       "kind": "process",
       "medium": "audio",
+      "scopes": ["item", "track", "bus"],
       "category": "audio-effect",
       "subcategories": ["space"],
       "title": {

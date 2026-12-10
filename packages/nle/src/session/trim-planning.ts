@@ -35,8 +35,12 @@ import type { NleStudioTimeRange } from "./protocol.js";
 type TrimEdge = "start" | "end";
 const compare = compareExactTemporalValues;
 
+function cutRelations(composition: NleComposition) {
+  return [...composition.picture.transitions, ...composition.audio.crossfades];
+}
+
 function transitionOwnsEdge(composition: NleComposition, item: NleItem, edge: TrimEdge): boolean {
-  return composition.transitions.some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id);
+  return cutRelations(composition).some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id);
 }
 
 /** First occupied time outward from each edge, using exact half-open Item windows. */
@@ -134,7 +138,8 @@ export function planTrimEdge(
         sealLocalTemporalDomain({ id: `${item.id}:source`, duration: source.duration }));
     }
   }
-  for (const process of [...item.picture?.processes ?? [], ...item.audio?.processes ?? []]) {
+  const itemProcesses = "picture" in item ? (item.picture.processes ?? []) : (item.processes ?? []);
+  for (const process of itemProcesses) {
     sliceNleProcessTime(process.controlTime, item.duration, range);
   }
   if (constantTime !== undefined) return { kind: "item.retime", id: item.id, time: constantTime };
@@ -225,29 +230,18 @@ function tightenRelationBounds(
   composition: NleComposition, item: NleItem, edge: TrimEdge,
   minimum: ExactTemporalValue, maximum: ExactTemporalValue,
 ): { minimum: ExactTemporalValue; maximum: ExactTemporalValue } {
-  const index = indexNleComposition(composition);
+  const relations = cutRelations(composition);
   if (edge === "start") {
-    for (const outgoing of composition.transitions) {
+    for (const outgoing of relations) {
       if (outgoing.outgoing === item.id) {
         maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
       }
     }
   } else {
-    for (const incoming of composition.transitions) {
+    for (const incoming of relations) {
       if (incoming.incoming === item.id) {
         minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
       }
-    }
-  }
-  for (const matte of composition.mattes) {
-    if (matte.content === item.id) {
-      const sourceItem = index.item(matte.matte)!.item;
-      if (edge === "start") minimum = maxTime(minimum, sourceItem.start);
-      else maximum = minTime(maximum, nleItemEnd(sourceItem));
-    } else if (matte.matte === item.id) {
-      const contentItem = index.item(matte.content)!.item;
-      if (edge === "start") maximum = minTime(maximum, contentItem.start);
-      else minimum = maxTime(minimum, nleItemEnd(contentItem));
     }
   }
   return { minimum, maximum };
@@ -302,19 +296,20 @@ export function projectRollRange(
   let maximum = subtractExactTemporalValues(nleItemEnd(right), minimumDuration(right));
   const current = right.start;
   const composition = project.compositions.find(comp =>
-    comp.tracks.some(track => track.items.some(candidate => candidate.id === left.id)));
+    [...comp.picture.tracks, ...comp.audio.tracks].some(track => track.items.some(candidate => candidate.id === left.id)));
   if (composition !== undefined) {
-    const cutTransition = composition.transitions.find(t => t.outgoing === left.id && t.incoming === right.id);
+    const relations = cutRelations(composition);
+    const cutTransition = relations.find(t => t.outgoing === left.id && t.incoming === right.id);
     const half = cutTransition === undefined ? exactTemporalZero() : halfDuration(cutTransition.duration);
     if (cutTransition !== undefined) {
       minimum = maxTime(minimum, addExactTemporalValues(left.start, half));
       maximum = minTime(maximum, subtractExactTemporalValues(nleItemEnd(right), half));
     }
-    const beforeLeft = composition.transitions.find(t => t.incoming === left.id);
+    const beforeLeft = relations.find(t => t.incoming === left.id);
     if (beforeLeft !== undefined) {
       minimum = maxTime(minimum, addExactTemporalValues(nleTransitionWindow(left.start, beforeLeft.duration).end, half));
     }
-    const afterRight = composition.transitions.find(t => t.outgoing === right.id);
+    const afterRight = relations.find(t => t.outgoing === right.id);
     if (afterRight !== undefined) {
       maximum = minTime(maximum, subtractExactTemporalValues(nleTransitionWindow(nleItemEnd(right), afterRight.duration).start, half));
     }
@@ -359,7 +354,7 @@ export function projectTrimRange(
     else maximum = minTime(maximum, sourceLimit);
   }
   const nestedTail = edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
-    && project.compositions.some(value => value.tracks.some(track => track.items.some(candidate =>
+    && project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track => track.items.some(candidate =>
       candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
   const accepts = (at: ExactTemporalValue): boolean => {
     try {

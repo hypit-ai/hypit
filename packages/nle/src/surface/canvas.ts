@@ -29,8 +29,8 @@ export function resolveNleSpatialItemCapabilities(
   editing: NleEditingContext,
 ): readonly NleSpatialItemCapabilities[] {
   const composition = findNleComposition(project, editing.activeComposition);
-  return composition.tracks.flatMap((track) => track.items.flatMap((item) => {
-    if (item.kind !== "present" || item.picture === undefined) return [];
+  return composition.picture.tracks.flatMap((track) => track.items.flatMap((item) => {
+    if (item.kind !== "present") return [];
     const writable = !editing.lockedTracks.has(track.id);
     return [{
       item: item.id,
@@ -70,7 +70,10 @@ export function projectNleCanvas(
   policy: NleCanvasAffordancePolicy = { translateFrame: false, resizeFrame: false, rotateFrame: false },
 ): NleCanvasScene {
   const composition = findNleComposition(project, editing.activeComposition);
-  const itemIds = new Set(composition.tracks.flatMap((track) => track.items.map((item) => item.id)));
+  const itemIds = new Set([
+    ...composition.picture.tracks.flatMap((track) => track.items.map((item) => item.id)),
+    ...composition.audio.tracks.flatMap((track) => track.items.map((item) => item.id)),
+  ]);
   const byItem = new Map<string, NleTimelineItemObservation>();
   for (const observation of mergeNleTimelineItemObservations(observations)) {
     if (!itemIds.has(observation.item)) {
@@ -93,8 +96,7 @@ export function projectNleCanvas(
     byCapability.set(capability.item, capability);
   }
   const layers: NleCanvasSceneLayer[] = [];
-  for (const track of composition.tracks) {
-    if (track.kind !== "picture") continue;
+  for (const track of composition.picture.tracks) {
     for (const item of track.items) {
       const observation = byItem.get(item.id);
       const common = {
@@ -113,7 +115,6 @@ export function projectNleCanvas(
         });
         continue;
       }
-      if (item.picture === undefined) continue;
       const layout = resolveNlePictureLayout(item.picture.layout);
       const crop = item.picture.crop;
       const extent = observation?.picture?.sourceExtent;
@@ -139,7 +140,7 @@ export function projectNleCanvas(
   }
   return {
     composition: composition.id,
-    canvas: structuredClone(composition.canvas),
+    canvas: structuredClone(composition.picture.canvas),
     layers,
   };
 }

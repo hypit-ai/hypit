@@ -29,14 +29,14 @@ const inspector: NleInspectorPresentationContribution = {
       title: "Color Grading",
       titleMessage: "grade.title",
       processTiming: false,
-      project: ({ parameters }, text) => projectColorFine(parameters, text),
+      project: ({ parameters, process }, text) => projectColorFine(parameters, process.assets, text),
     },
   ],
 };
 
 const render: NleRenderContribution = {
   pictureProcesses: [
-    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations) },
+    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources) },
   ],
 };
 

@@ -1,10 +1,9 @@
 import { createDisplaySurface } from "./browser/display-surface.js";
 import { createWebCodecsExporter } from "./browser/webcodecs-exporter.js";
 import { createWebCodecsVideoPool } from "./browser/webcodecs-video-pool.js";
-import { canRunCompositorOnWebGpu } from "./compositor-backend.js";
+import { htmlLeafRasterizerRuntime } from "./html-leaf-rasterizer.js";
 import { pictureSpaceRuntime } from "./picture-space-runtime.js";
 import { pictureCompositorRuntime } from "./picture-compositor-runtime.js";
-import { webgpuCompositorRuntime } from "./webgpu-compositor-runtime.js";
 
 export const htmlPictureRuntime = `
 let entries=state.document.entries;
@@ -22,15 +21,18 @@ const failures=[];
 let rgbTransfers=state.document.transfers;
 let lutTables=structuredClone(state.document.lutTables);
 ${pictureSpaceRuntime}
+${htmlLeafRasterizerRuntime}
 ${pictureCompositorRuntime}
-${webgpuCompositorRuntime}
-const canUseWebGpuForGraph=(${canRunCompositorOnWebGpu.toString()});
-const webgpuReadyPromise=initWebGpuDevice();
 const supportsHtmlInCanvas=typeof HTMLCanvasElement!=='undefined'
   &&typeof HTMLCanvasElement.prototype.requestPaint==='function'
   &&typeof HTMLCanvasElement.prototype.getElementImageDefaultSize==='function';
 let hicPaintEpoch=0;
 let hicPaintedEpoch=-1;
+let hicFrameToken=0;
+let hicPaintedFrameToken=-1;
+let hicPaintedCanvas=null;
+const hicOrigStyles=new WeakMap();
+const getHicFrameToken=()=>hicFrameToken;
 function mountHtmlInCanvasScene(){
   if(!supportsHtmlInCanvas)return;
   const pres=document.getElementById('hypit-presentation');
@@ -39,66 +41,98 @@ function mountHtmlInCanvasScene(){
   if(pres.getAttribute('content')!=='drawable')pres.setAttribute('content','drawable');
   if(scene.parentElement!==pres)pres.appendChild(scene);
 }
+function saveHicOrigStyles(el){
+  if(!hicOrigStyles.has(el)){
+    hicOrigStyles.set(el,{
+      position:el.style.position||'',
+      left:el.style.left||'',
+      top:el.style.top||'',
+      width:el.style.width||'',
+      height:el.style.height||'',
+    });
+  }
+}
+function restoreHicOrigStyles(el,includeBox){
+  const orig=hicOrigStyles.get(el);
+  if(!orig)return;
+  el.style.position=orig.position;
+  el.style.left=orig.left;
+  el.style.top=orig.top;
+  if(includeBox){
+    el.style.width=orig.width;
+    el.style.height=orig.height;
+    hicOrigStyles.delete(el);
+  }
+}
 function unwrapDrawableTargets(){
   if(!supportsHtmlInCanvas)return;
   for(const wrap of [...document.querySelectorAll('[data-hypit-hic-wrap]')]){
     const child=wrap.firstElementChild;
     if(child){
-      if(wrap.dataset.hypitOrigPos!==undefined)child.style.position=wrap.dataset.hypitOrigPos;
-      if(wrap.dataset.hypitOrigLeft!==undefined)child.style.left=wrap.dataset.hypitOrigLeft;
-      if(wrap.dataset.hypitOrigTop!==undefined)child.style.top=wrap.dataset.hypitOrigTop;
+      restoreHicOrigStyles(child,true);
+      child.removeAttribute('drawable');
       wrap.replaceWith(child);
     }else{
       wrap.remove();
     }
   }
+  const scene=document.getElementById('hypit-scene');
+  if(scene){
+    for(const el of scene.querySelectorAll('[drawable]')){
+      el.removeAttribute('drawable');
+      restoreHicOrigStyles(el,true);
+    }
+  }
 }
 function ensureDrawableTarget(nodeId,el,refW,refH,padL,padT,padR,padB){
   mountHtmlInCanvasScene();
+  saveHicOrigStyles(el);
   const hasPad=(padL|padT|padR|padB)>0;
   const totalW=refW+padL+padR;
   const totalH=refH+padT+padB;
+  let layoutChanged=false;
   if(!hasPad){
     if(el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId){
       const wrap=el.parentElement;
-      if(wrap.dataset.hypitOrigPos!==undefined)el.style.position=wrap.dataset.hypitOrigPos;
-      if(wrap.dataset.hypitOrigLeft!==undefined)el.style.left=wrap.dataset.hypitOrigLeft;
-      if(wrap.dataset.hypitOrigTop!==undefined)el.style.top=wrap.dataset.hypitOrigTop;
+      restoreHicOrigStyles(el,false);
       wrap.replaceWith(el);
+      layoutChanged=true;
     }
-    if(!el.hasAttribute('drawable')){el.setAttribute('drawable','');hicPaintEpoch+=1;}
-    if(el.style.width!==refW+'px'){el.style.width=refW+'px';hicPaintEpoch+=1;}
-    if(el.style.height!==refH+'px'){el.style.height=refH+'px';hicPaintEpoch+=1;}
-    return el;
+    if(!el.hasAttribute('drawable')){el.setAttribute('drawable','');layoutChanged=true;}
+    if(el.style.width!==refW+'px'){el.style.width=refW+'px';layoutChanged=true;}
+    if(el.style.height!==refH+'px'){el.style.height=refH+'px';layoutChanged=true;}
+    if(layoutChanged)hicPaintEpoch+=1;
+    return {target:el,layoutChanged};
   }
-  if(el.hasAttribute('drawable')){el.removeAttribute('drawable');hicPaintEpoch+=1;}
+  if(el.hasAttribute('drawable')){el.removeAttribute('drawable');layoutChanged=true;}
   let wrap=el.parentElement&&el.parentElement.dataset?.hypitHicWrap===nodeId?el.parentElement:null;
   if(!wrap){
     wrap=document.createElement('div');
     wrap.dataset.hypitHicWrap=nodeId;
-    wrap.dataset.hypitOrigPos=el.style.position||'';
-    wrap.dataset.hypitOrigLeft=el.style.left||'';
-    wrap.dataset.hypitOrigTop=el.style.top||'';
     wrap.setAttribute('drawable','');
     wrap.style.cssText='position:relative;display:block;box-sizing:border-box;overflow:visible;margin:0;pointer-events:none';
     el.replaceWith(wrap);
     wrap.appendChild(el);
-    hicPaintEpoch+=1;
+    layoutChanged=true;
   }
   const padCss=padT+'px '+padR+'px '+padB+'px '+padL+'px';
-  if(wrap.style.padding!==padCss){wrap.style.padding=padCss;hicPaintEpoch+=1;}
-  if(wrap.style.width!==totalW+'px'){wrap.style.width=totalW+'px';hicPaintEpoch+=1;}
-  if(wrap.style.height!==totalH+'px'){wrap.style.height=totalH+'px';hicPaintEpoch+=1;}
-  if(wrap.style.display!=='block'){wrap.style.display='block';hicPaintEpoch+=1;}
-  if(el.style.position!=='relative'){el.style.position='relative';hicPaintEpoch+=1;}
-  if(el.style.left!=='0px'){el.style.left='0px';hicPaintEpoch+=1;}
-  if(el.style.top!=='0px'){el.style.top='0px';hicPaintEpoch+=1;}
-  if(el.style.width!==refW+'px'){el.style.width=refW+'px';hicPaintEpoch+=1;}
-  if(el.style.height!==refH+'px'){el.style.height=refH+'px';hicPaintEpoch+=1;}
-  return wrap;
+  if(wrap.style.padding!==padCss){wrap.style.padding=padCss;layoutChanged=true;}
+  if(wrap.style.width!==totalW+'px'){wrap.style.width=totalW+'px';layoutChanged=true;}
+  if(wrap.style.height!==totalH+'px'){wrap.style.height=totalH+'px';layoutChanged=true;}
+  if(wrap.style.display!=='block'){wrap.style.display='block';layoutChanged=true;}
+  if(el.style.position!=='relative'){el.style.position='relative';layoutChanged=true;}
+  if(el.style.left!=='0px'){el.style.left='0px';layoutChanged=true;}
+  if(el.style.top!=='0px'){el.style.top='0px';layoutChanged=true;}
+  if(el.style.width!==refW+'px'){el.style.width=refW+'px';layoutChanged=true;}
+  if(el.style.height!==refH+'px'){el.style.height=refH+'px';layoutChanged=true;}
+  if(layoutChanged)hicPaintEpoch+=1;
+  return {target:wrap,layoutChanged};
 }
-function waitDrawablePaint(canvas,signal){
-  if(hicPaintedEpoch===hicPaintEpoch)return Promise.resolve();
+function waitDrawablePaint(canvas,frameToken,layoutChanged,signal){
+  if(!layoutChanged&&hicPaintedCanvas===canvas&&hicPaintedFrameToken===frameToken&&hicPaintedEpoch===hicPaintEpoch){
+    return Promise.resolve();
+  }
+  if(hicPaintedEpoch===hicPaintEpoch)hicPaintEpoch+=1;
   const targetEpoch=hicPaintEpoch;
   return new Promise((resolve,reject)=>{
     let done=false;
@@ -111,6 +145,8 @@ function waitDrawablePaint(canvas,signal){
       done=true;
       cleanup();
       hicPaintedEpoch=targetEpoch;
+      hicPaintedFrameToken=frameToken;
+      hicPaintedCanvas=canvas;
       resolve();
     };
     const onPaint=()=>finish();
@@ -389,7 +425,6 @@ async function prepare(selection){
     const active=activeRenders(firstFrame);
     await Promise.all(active.filter(entry=>entry.kind==='canvas'&&!entry.ready).map(entry=>entry.readyPromise));
   }
-  await webgpuReadyPromise;
   try{getCompositor().precompileShaders?.();}catch{}
   checkVisual();
 }
@@ -577,20 +612,10 @@ function disposeCanvasLeaves(){
     }
   }
 }
-const shouldUseWebGpu=()=>sharedWebGpuState.status==='ready'&&!sharedWebGpuState.disabled&&sharedWebGpuState.device!==null&&canUseWebGpuForGraph(state.document.compositor,rgbTransfers,sourcePlans,state.canvas,setups,supportsHtmlInCanvas);
 let videoPool;
 const gpuDevice=(${createDisplaySurface.toString()})({
   getCanvasSize:()=>state.canvas,
-  createCompositor:(canvas,epoch)=>{
-    if(shouldUseWebGpu()){
-      try{
-        return createWebGpuPictureCompositor(canvas,epoch,sharedWebGpuState.device,sharedWebGpuState.info,sharedWebGpuState.format);
-      }catch{
-        sharedWebGpuState.disabled=true;
-      }
-    }
-    return createPictureCompositor(canvas,epoch);
-  },
+  createCompositor:(canvas,epoch)=>createPictureCompositor(canvas,epoch),
   createContextLostError:(stage)=>createContextLostError(stage),
   onInvalidate:()=>{
     disposeCanvasLeaves();
@@ -598,14 +623,6 @@ const gpuDevice=(${createDisplaySurface.toString()})({
   },
 });
 const getCompositor=()=>gpuDevice.ensureCompositor();
-function syncCompositorBackend(){
-  const current=gpuDevice.getCurrentCompositor();
-  if(!current)return;
-  const desired=shouldUseWebGpu()?'webgpu':'webgl2';
-  if((current.backend||'webgl2')!==desired){
-    gpuDevice.switchBackend();
-  }
-}
 videoPool=(${createWebCodecsVideoPool.toString()})({
   waitForFrame,
   presentExternalFrame:(source,density)=>gpuDevice.presentExternalFrame(source,density),
@@ -613,8 +630,6 @@ videoPool=(${createWebCodecsVideoPool.toString()})({
 
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
-  if(sharedWebGpuState.status==='pending')await webgpuReadyPromise;
-  syncCompositorBackend();
   const density=gpuDevice.getEffectiveDensity(options?.density??1);
   const comp=getCompositor();
   try{
@@ -650,7 +665,7 @@ async function presentFrame(frame,options,signal,playing){
         signal.throwIfAborted();
       }
       for(const entry of activeEntries)renderEntry(entry,frame);
-      hicPaintEpoch+=1;
+      hicFrameToken+=1;
       warmDecoder(frame,options);
       const evts=frameEvents(frame,signal);
       if(evts.length>0)await waitForFrame(Promise.all(evts),signal);
@@ -673,10 +688,7 @@ async function presentFrame(frame,options,signal,playing){
       }
     }
   }catch(error){
-    if(error?.code==='WEBGL_CONTEXT_LOST'){
-      if(comp.backend==='webgpu')sharedWebGpuState.disabled=true;
-      gpuDevice.markLost(error.message||'present');
-    }
+    if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'present');
     throw error;
   }
 }
@@ -713,6 +725,7 @@ function applyProgramUpdate(update){
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
   clearCapturePrefetch();
   unwrapDrawableTargets();
+  hicFrameToken+=1;
   hicPaintEpoch+=1;
   const previousTransforms=state.document.transforms;
   const transforms={...previousTransforms,...update.transforms.upsert};
@@ -744,7 +757,6 @@ function applyProgramUpdate(update){
       else for(const id of changedStyles)gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
     }
     installTransforms(previousTransforms);
-    syncCompositorBackend();
     installedRevision=update.revision;
     return {revision:installedRevision};
   }
@@ -834,7 +846,6 @@ function applyProgramUpdate(update){
   for(const id of shells.keys())gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
   for(const id of changedStyles)gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
   gpuDevice.getCurrentCompositor()?.pruneLive(seen,new Set(videos.map(entry=>entry.id)));
-  syncCompositorBackend();
   gpuDevice.getCurrentCompositor()?.precompileShaders?.();
   installedRevision=update.revision;
   return {revision:installedRevision};
@@ -908,7 +919,7 @@ async function prepareFrameForCapture(frame,signal){
   if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
   signal.throwIfAborted();
   for(const entry of activeEntries)renderEntry(entry,frame);
-  hicPaintEpoch+=1;
+  hicFrameToken+=1;
   let videoPromise;
   if(prefetchedCapture&&prefetchedCapture.frame===frame){
     const hit=prefetchedCapture;
@@ -961,8 +972,6 @@ async function prepareFrameForCapture(frame,signal){
 }
 async function renderCompositorFrameForCapture(frame,signal,density,presentToScreen){
   gpuDevice.setMode('headless');
-  if(sharedWebGpuState.status==='pending')await webgpuReadyPromise;
-  syncCompositorBackend();
   for(let attempt=0;attempt<2;attempt+=1){
     const comp=await gpuDevice.ensureReady(signal);
     try{
@@ -970,7 +979,6 @@ async function renderCompositorFrameForCapture(frame,signal,density,presentToScr
       return;
     }catch(error){
       if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0){
-        if(comp.backend==='webgpu')sharedWebGpuState.disabled=true;
         gpuDevice.markLost(error.message||'capture-render');
         continue;
       }
@@ -1006,20 +1014,8 @@ window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
   getGpuInfo(){return getCompositor().getGpuInfo();},
-  getRendererInfo(){
-    try{
-      const comp=gpuDevice.getCurrentCompositor();
-      if(!comp)return undefined;
-      const info=comp.getGpuInfo?.();
-      const backend=info?.backend==='webgpu'?'webgpu':'webgl2';
-      const htmlRasterizer=info?.htmlRasterizer==='html-in-canvas'?'html-in-canvas':'svg-foreign-object';
-      return {backend,htmlRasterizer};
-    }catch{return undefined;}
-  },
   async ensureGpuReady(){
     gpuDevice.setMode('headless');
-    if(sharedWebGpuState.status==='pending')await webgpuReadyPromise;
-    syncCompositorBackend();
     const comp=await gpuDevice.ensureReady();
     return comp.getGpuInfo();
   },

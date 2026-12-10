@@ -1,5 +1,5 @@
 import type { ResolvedMedia } from "../../index.js";
-import type { MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
+import type { MediaAdoptionContext, MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
 import { ProjectMediaAssetRevisionConflict, readProjectMediaAssetEdit, type ProjectMediaAssetEdit } from "./asset-edit.js";
 import {
   editProjectMediaFolders, moveProjectMediaAsset, parseProjectMediaLibrary, projectMediaLibrary, projectMediaLibraryFile,
@@ -7,6 +7,8 @@ import {
   type ProjectMediaLibraryEdit, type ProjectMediaLibrarySnapshot,
 } from "./library.js";
 import type {
+  AdoptLibraryProjectAssetRequest,
+  AdoptLibraryProjectAssetResult,
   ProjectAssetCatalog,
   ProjectAssetCatalogEntry,
   ProjectAssetCollectionAdapter,
@@ -24,6 +26,10 @@ export class ProjectAssetService {
   readonly views: ProjectMediaViews | undefined = undefined;
   readonly proxies: ProjectMediaProxies | undefined = undefined;
   readonly renditions: ProjectMediaRenditions | undefined = undefined;
+  adoptLibraryAsset?(
+    request: AdoptLibraryProjectAssetRequest,
+    context?: MediaAdoptionContext,
+  ): Promise<AdoptLibraryProjectAssetResult>;
   readonly #adapter: ProjectAssetCollectionAdapter;
   readonly #listeners = new Set<ProjectAssetServiceListener>();
   readonly #libraryListeners = new Set<(revision: string) => void>();

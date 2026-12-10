@@ -54,7 +54,9 @@ export function createNodeHypitAccountController(
     readonly id: string;
     readonly transport: NodeHypiHubAuthorization;
     readonly pending: ApplicationAccountPendingLogin;
+    cancelled?: boolean;
   } | undefined;
+  let lastError: string | undefined;
 
   let current: ApplicationAccountProjection = {
     status: "signed-out",
@@ -86,11 +88,26 @@ export function createNodeHypitAccountController(
       ...(signedIn && cachedBalance !== undefined ? { balance: cachedBalance } : {}),
       ...(signedIn && expiresAt !== undefined ? { expiresAt } : {}),
       ...(activeAttempt !== undefined ? { pendingLogin: activeAttempt.pending } : {}),
+      ...(!signedIn && activeAttempt === undefined && lastError !== undefined ? { lastError } : {}),
     };
   }
 
+  function projectionSignature(value: ApplicationAccountProjection): string {
+    return JSON.stringify({
+      ...value,
+      ...(value.balance === undefined
+        ? {}
+        : {
+            balance: {
+              ...(value.balance.credits === undefined ? {} : { credits: value.balance.credits }),
+              ...(value.balance.usd === undefined ? {} : { usd: value.balance.usd }),
+            },
+          }),
+    });
+  }
+
   function updateProjection(next: ApplicationAccountProjection): ApplicationAccountProjection {
-    const changed = JSON.stringify(current) !== JSON.stringify(next);
+    const changed = projectionSignature(current) !== projectionSignature(next);
     current = next;
     if (changed) emit();
     return current;
@@ -135,6 +152,7 @@ export function createNodeHypitAccountController(
       }
       const nextStatus = mapAccountStatus(oauthStatus.status);
       if (nextStatus === "signed-in" || nextStatus === "needs-refresh") {
+        lastError = undefined;
         await refreshMetadata(forceMetadata, signal).catch(() => undefined);
       }
       return updateProjection(buildProjection(
@@ -155,7 +173,7 @@ export function createNodeHypitAccountController(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    refresh: (signal) => refresh(signal, true),
+    refresh: (signal, refreshOptions) => refresh(signal, refreshOptions?.force === true),
     async fetchAvatar(signal) {
       if (closed) return undefined;
       if (cachedProfile === undefined) await refresh(signal, false).catch(() => undefined);
@@ -192,7 +210,14 @@ export function createNodeHypitAccountController(
       if (starting) throw new Error("Sign-in is already starting.");
       starting = true;
       try {
-        const oauthStatus = await connection.status().catch(() => ({ status: "disconnected" as const }));
+        let oauthStatus: HypiHubOAuthStatus | undefined;
+        try {
+          oauthStatus = await connection.status();
+        } catch {
+          // Corrupted or unreadable local credential slot: wipe it before starting a fresh login.
+          await connection.disconnect().catch(() => undefined);
+          oauthStatus = { status: "disconnected" };
+        }
         if (oauthStatus.status === "connected" || oauthStatus.status === "needs-refresh") {
           throw new Error("Already signed in to a Hypit account. Sign out first to switch accounts.");
         }
@@ -200,9 +225,11 @@ export function createNodeHypitAccountController(
           await connection.disconnect().catch(() => undefined);
         }
         if (activeAttempt !== undefined) {
+          activeAttempt.cancelled = true;
           activeAttempt.transport.cancel();
           activeAttempt = undefined;
         }
+        lastError = undefined;
         const transport = await beginNodeHypiHubAuthorization(connection, {
           ...(loginOptions?.manual === true ? { manual: true } : {}),
         });
@@ -216,20 +243,31 @@ export function createNodeHypitAccountController(
           authorizationUrl: transport.authorizationUrl,
           expiresAt: transport.expiresAt,
         };
-        const entry = { id, transport, pending };
+        const entry: {
+          readonly id: string;
+          readonly transport: NodeHypiHubAuthorization;
+          readonly pending: ApplicationAccountPendingLogin;
+          cancelled?: boolean;
+        } = { id, transport, pending };
         activeAttempt = entry;
         updateProjection(buildProjection(current.status, current.expiresAt));
         void transport.result.then(
           async () => {
             if (activeAttempt === entry) activeAttempt = undefined;
+            lastError = undefined;
             cachedProfile = undefined;
             cachedBalance = undefined;
             lastMetadataFetchAt = 0;
             await refresh(undefined, true);
           },
-          () => {
+          (error) => {
             if (activeAttempt === entry) {
               activeAttempt = undefined;
+              if (!entry.cancelled) {
+                const message = error instanceof Error ? error.message : String(error);
+                lastError = message;
+                console.error(`[hypit-account] Sign-in callback failed: ${message}`);
+              }
               updateProjection(buildProjection(current.status, current.expiresAt));
             }
           },
@@ -243,6 +281,7 @@ export function createNodeHypitAccountController(
       if (activeAttempt === undefined || activeAttempt.id !== id) {
         throw new Error("No matching pending Hypit sign-in attempt.");
       }
+      lastError = undefined;
       await activeAttempt.transport.submit(codeWithState);
       activeAttempt = undefined;
       cachedProfile = undefined;
@@ -254,15 +293,19 @@ export function createNodeHypitAccountController(
       if (activeAttempt === undefined) return;
       if (id !== undefined && activeAttempt.id !== id) return;
       const entry = activeAttempt;
+      entry.cancelled = true;
       activeAttempt = undefined;
+      lastError = undefined;
       entry.transport.cancel();
       updateProjection(buildProjection(current.status, current.expiresAt));
     },
     async logout() {
       if (activeAttempt !== undefined) {
+        activeAttempt.cancelled = true;
         activeAttempt.transport.cancel();
         activeAttempt = undefined;
       }
+      lastError = undefined;
       await connection.disconnect();
       cachedProfile = undefined;
       cachedBalance = undefined;

@@ -26,7 +26,7 @@ import {
   type NodeApplicationProductAdapter,
   type NodeApplicationServer,
 } from "@hypit/application/node";
-import { studioAppNodeAdapter } from "@hypit/studio/node";
+import { createStudioAppNodeAdapter } from "@hypit/studio/node";
 import { ensureNodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
@@ -162,6 +162,7 @@ export function openNodeHypitApplication(
   const library = options.library ?? openNodeApplicationLibrary({
     dataRoot,
     bundledPackages,
+    engineVersion: hypitRelease,
     jobs,
     catalogUrl: () => state.settings().registryUrl,
   });
@@ -232,10 +233,13 @@ export function openNodeHypitApplicationServer(
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
   const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state });
+  const home = createStudioAppNodeAdapter({
+    libraryOrigins: () => [state.settings().registryUrl, process.env.HYPIT_LIBRARY_CATALOG_URL],
+  });
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
-    home: studioAppNodeAdapter,
+    home,
     projectAdapters: [canvasProjectAdapter()],
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],

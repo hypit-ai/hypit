@@ -7,9 +7,11 @@ but the Project document is the authority for subsequent edits. Its current SVML
 package; it is not a separate authoring or renderer IR. NLE edits reopen and lower the saved Project
 without re-running the TSX program.
 
-The NLE Project owns an ordered set of reusable Composition definitions, one root Composition ID, ordered Tracks,
-Items and their exact time, spatial placement and relationships. Selection, playhead, zoom, previews and delivery
-policy live in the host and product layers. The document stores portable Media references and package symbols.
+The NLE Project owns an ordered set of reusable Composition definitions, one root Composition ID, separated Picture
+(`canvas`, role-typed Picture Tracks, Picture Transitions) and Audio (Audio Tracks, Composition-local Audio Buses,
+first-class Audio Crossfades) domains, Items and their exact time, spatial placement and Edit Groups. Selection,
+playhead, zoom, previews and delivery policy live in the host and product layers. The document stores portable Media
+references and package symbols.
 
 Components, Processes, Adjusts and Transitions use closed parameters. Component Items can store a declared parameter
 group inline or reference a named Project record. The Editing Surface resolves the group and plans an edit to its authored source.
@@ -41,14 +43,14 @@ through the Item's source-time map. This supports nested affine and curved Pictu
 authored clock select a new reading window on the same map.
 
 Present appearances may own ordered occurrence-local Picture and Audio Processes. Independently timed Adjust Items
-process the Picture accumulated below their Track position. Audio routes through Composition-local Audio Buses, whose
-Processes may read other Buses as sidechain inputs. All retain exact Control time, explicit enablement and
-closed parameters, and compile to their selected effect implementations; package UI metadata and executor plans
-are not persisted.
+process the Picture accumulated below their Track position. Picture Processes and Adjust Items may carry an optional
+self-contained `<mask>` (multi-path vector Power Window or project Media alpha/luma channel) to localize their effect
+via `alpha-mix`. Audio routes through Composition-local Audio Buses, whose Processes may read other Buses as sidechain
+inputs. All retain exact Control time, explicit enablement and closed parameters, and compile to their selected effect
+implementations; package UI metadata and executor plans are not persisted.
 
-Items have disjoint temporal windows within each Track. Picture Transitions and Mattes are explicit multi-Item
-Project relations. Transitions own a duration centered on an adjacent cut. Matte sources supply alpha to their
-content through acyclic dependencies. Both lower to effects with named Picture inputs.
+Items have disjoint temporal windows within each Track. Transitions are explicit multi-Item Project relations owning a
+duration centered on an adjacent cut, and lower to effects with named `outgoing` and `incoming` inputs.
 
 The persistent root is `<svml>`. npm and the project lockfile select package implementation versions.
 The complete current element, attribute, closed-JSON and validation contract is documented in [SVML](SVML.md).

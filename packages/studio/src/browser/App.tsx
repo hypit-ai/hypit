@@ -9,19 +9,22 @@ import {
   type ApplicationTheme,
   type WorkspaceMode,
 } from "./api.js";
-import { HomePage } from "./HomePage.js";
+import { DiscoverPage } from "./DiscoverPage.js";
+import { ProjectsPage } from "./ProjectsPage.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
-import { applyStudioTheme } from "./shared/theme.js";
+import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
+  | { readonly kind: "projects" }
   | { readonly kind: "settings" }
   | { readonly kind: "workspace"; readonly projectId: string; readonly mode: WorkspaceMode };
 
 function parseRoute(pathname: string): ParsedRoute {
   if (pathname === "/settings" || pathname === "/settings/") return { kind: "settings" };
+  if (pathname === "/projects" || pathname === "/projects/") return { kind: "projects" };
   const match = /^\/projects\/([^/]+)(?:\/(canvas|timeline|comments))?\/?$/u.exec(pathname);
   if (match !== null) {
     return {
@@ -42,6 +45,7 @@ function AppContent({
   app,
   loadError,
   route,
+  resolvedTheme,
   onNavigate,
   onRefresh,
   onSetTheme,
@@ -49,14 +53,16 @@ function AppContent({
   readonly app: ApplicationProjection | undefined;
   readonly loadError: string | undefined;
   readonly route: ParsedRoute;
+  readonly resolvedTheme: ResolvedStudioTheme;
   readonly onNavigate: (route: string) => void;
-  readonly onRefresh: () => void;
+  readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 }) {
   const { t } = useI18n();
 
   useEffect(() => {
     if (route.kind === "home") document.title = "Hypit";
+    else if (route.kind === "projects") document.title = t("app.title.projects");
     else if (route.kind === "settings") document.title = t("app.title.settings");
   }, [route.kind, t]);
 
@@ -66,12 +72,23 @@ function AppContent({
         {loadError ? (
           <>
             <p className="studio-field-error">{loadError}</p>
-            <button type="button" className="studio-btn-primary" onClick={onRefresh}>{t("app.retry")}</button>
+            <button type="button" className="studio-btn-primary" onClick={() => void onRefresh()}>{t("app.retry")}</button>
           </>
         ) : (
           <LoaderCircle size={22} className="spin" />
         )}
       </div>
+    );
+  }
+
+  if (route.kind === "projects") {
+    return (
+      <ProjectsPage
+        app={app}
+        onNavigate={onNavigate}
+        onRefresh={onRefresh}
+        onSetTheme={onSetTheme}
+      />
     );
   }
 
@@ -100,8 +117,9 @@ function AppContent({
   }
 
   return (
-    <HomePage
+    <DiscoverPage
       app={app}
+      resolvedTheme={resolvedTheme}
       onNavigate={onNavigate}
       onRefresh={onRefresh}
       onSetTheme={onSetTheme}
@@ -117,24 +135,31 @@ export function App() {
 
   const route = useMemo(() => parseRoute(pathname), [pathname]);
 
-  const reload = useCallback(() => {
-    void fetchApplication()
-      .then((data) => {
-        setApp(data);
-        setLoadError(undefined);
-      })
-      .catch((error) => {
-        setLoadError(error instanceof Error ? error.message : String(error));
-      });
+  const reloadSeqRef = useRef(0);
+  const appliedSeqRef = useRef(0);
+
+  const reload = useCallback(async () => {
+    const seq = ++reloadSeqRef.current;
+    try {
+      const data = await fetchApplication();
+      if (seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
+      setApp(data);
+      setLoadError(undefined);
+    } catch (error) {
+      if (seq < appliedSeqRef.current) return;
+      appliedSeqRef.current = seq;
+      setLoadError(error instanceof Error ? error.message : String(error));
+    }
   }, []);
 
   useEffect(() => {
-    reload();
+    void reload();
   }, [reload]);
 
   useEffect(() => {
     if (!app) return;
-    return subscribeApplicationEvents(reload);
+    return subscribeApplicationEvents(() => { void reload(); });
   }, [app !== undefined, reload]);
 
   useEffect(() => {
@@ -184,6 +209,7 @@ export function App() {
         app={app}
         loadError={loadError}
         route={route}
+        resolvedTheme={resolvedTheme}
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}

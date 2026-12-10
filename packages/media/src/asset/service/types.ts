@@ -128,4 +128,21 @@ export type ProjectAssetCollectionAdapter = {
   resolveAsset(reference: ProjectAssetReference, files?: ProjectMediaFiles): Promise<ResolvedProjectAsset>;
 };
 
+export type AdoptLibraryProjectAssetRequest = {
+  readonly id: string;
+  readonly sourcePath: string;
+  readonly sourceName: string;
+  readonly mediaType?: string;
+  /** Preferred display name; deduplicated against existing project assets on first adoption. */
+  readonly displayName?: string;
+  /** Ordinary virtual folder name in `assets/library.json` for first-time adoption (defaults to `"Library"`; `null` places in root). */
+  readonly folderName?: string | null;
+};
+
+export type AdoptLibraryProjectAssetResult = {
+  readonly reference: ProjectAssetReference;
+  readonly reused: boolean;
+  readonly catalog: ProjectAssetCatalog;
+};
+
 export type ProjectAssetServiceListener = (catalog: ProjectAssetCatalog) => void;

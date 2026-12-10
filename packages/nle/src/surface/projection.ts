@@ -1,10 +1,10 @@
 import { resolveNleItemTitle } from "./item-title.js";
-import { findNleComposition, isNleMatteTarget, isNlePicturePresent, nleItemEnd } from "../project.js";
+import { findNleComposition, isNlePicturePresent, nleItemEnd } from "../project.js";
 import { resolveNleCompositionSignals } from "../composition-signals.js";
-import { nleDirectTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
+import { nleDirectAudioCrossfadeCuts, nleDirectPictureTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
 import type { NleEditingContext } from "./types.js";
 import { exactTemporalFrameCount, exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import type { NleItem, NleProject, NleTrack } from "../types.js";
+import type { NleAudioTrack, NleComposition, NleItem, NlePictureTrack, NleProject } from "../types.js";
 import type {
   NleTimelineAffordancePolicy,
   NleTimelineItemObservation,
@@ -81,11 +81,16 @@ export function mergeNleTimelineItemObservations(
   return [...merged.values()];
 }
 
+export type NleOrderedTimelineTrack =
+  | { readonly medium: "picture"; readonly track: NlePictureTrack }
+  | { readonly medium: "audio"; readonly track: NleAudioTrack };
+
 /** Picture tracks are ordered bottom-to-top in the Project (top-to-bottom in the editor); Audio tracks sit below in authored order. */
-export function orderNleTimelineTracks(tracks: readonly NleTrack[]): readonly NleTrack[] {
-  const picture = tracks.filter(track => track.kind === "picture").reverse();
-  const audio = tracks.filter(track => track.kind === "audio");
-  return [...picture, ...audio];
+export function orderNleTimelineTracks(composition: NleComposition): readonly NleOrderedTimelineTrack[] {
+  return [
+    ...[...composition.picture.tracks].reverse().map(track => ({ medium: "picture" as const, track })),
+    ...composition.audio.tracks.map(track => ({ medium: "audio" as const, track })),
+  ];
 }
 
 /** Join the active Composition, session state and finite invocation-local observations. */
@@ -99,7 +104,8 @@ export function projectNleTimeline(
   },
 ): NleTimelineScene {
   const composition = findNleComposition(project, editing.activeComposition);
-  const itemIds = new Set(composition.tracks.flatMap((track) => track.items.map((item) => item.id)));
+  const allTracks = [...composition.picture.tracks, ...composition.audio.tracks];
+  const itemIds = new Set(allTracks.flatMap((track) => track.items.map((item) => item.id)));
   const byItem = new Map<string, NleTimelineItemObservation>();
   for (const observation of mergeNleTimelineItemObservations(observations)) {
     if (!itemIds.has(observation.item)) {
@@ -127,9 +133,9 @@ export function projectNleTimeline(
   }
 
   const { programmeEnd, editEnd } = resolveNleCompositionSignals(project, composition);
-  const matteContents = new Set(composition.mattes.map(({ content }) => content));
-  const timelineTracks = orderNleTimelineTracks(composition.tracks);
-  const tracks = timelineTracks.map((track) => {
+  const timelineTracks = orderNleTimelineTracks(composition);
+  const tracks = timelineTracks.map((entry) => {
+    const { medium, track } = entry;
     const locked = editing.lockedTracks.has(track.id);
     const items = track.items.map((item): NleTimelineSceneItem => {
       const startFrame = frames(item.start, project.editRate);
@@ -143,8 +149,8 @@ export function projectNleTimeline(
         kind: item.kind,
         source: source(item),
         signals: {
-          picture: isNlePicturePresent(item),
-          audio: item.kind === "present" && item.audio !== undefined,
+          picture: medium === "picture" && isNlePicturePresent(item),
+          audio: medium === "audio",
         },
         ...(item.kind === "present" && item.source === "composition"
           ? { nestedComposition: item.composition }
@@ -162,7 +168,6 @@ export function projectNleTimeline(
         affordances: {
           select: true,
           setEnabled: !locked,
-          bindMatte: !locked && item.enabled && !matteContents.has(item.id) && isNleMatteTarget(item, track),
           move: capability?.move === true && policy.move,
           trimStart: capability?.trimStart === true && policy.trimStart,
           trimEnd: capability?.trimEnd === true && policy.trimEnd,
@@ -170,37 +175,49 @@ export function projectNleTimeline(
         },
       };
     });
+    if (entry.medium === "audio") {
+      const audioTrack = entry.track;
+      return {
+        id: audioTrack.id,
+        ...(audioTrack.name === undefined ? {} : { name: audioTrack.name }),
+        layoutCount: 0,
+        layoutLinked: false,
+        kind: "audio" as const,
+        role: "audio" as const,
+        enabled: audioTrack.enabled,
+        ...(audioTrack.audioBus === undefined ? {} : { audioBus: audioTrack.audioBus }),
+        ...(audioTrack.gain === undefined ? {} : { audioGain: audioTrack.gain }),
+        ...(audioTrack.sends?.length ? { audioSendCount: audioTrack.sends.length } : {}),
+        ...(audioTrack.processes?.length ? { audioProcessCount: audioTrack.processes.length } : {}),
+        locked,
+        items,
+      };
+    }
+    const pictureTrack = entry.track;
     return {
-      id: track.id,
-      ...(track.name === undefined ? {} : { name: track.name }),
-      layoutCount: track.items.filter(isNlePicturePresent).length,
-      layoutLinked: editing.layoutLinkedTracks?.has(track.id) === true,
-      kind: track.kind,
-      role: track.role,
-      enabled: track.enabled,
-      ...(track.kind === "audio" ? {
-        ...(track.audioBus === undefined ? {} : { audioBus: track.audioBus }),
-        ...(track.gain === undefined ? {} : { audioGain: track.gain }),
-        ...(track.sends?.length ? { audioSendCount: track.sends.length } : {}),
-        ...(track.processes?.length ? { audioProcessCount: track.processes.length } : {}),
-      } : {}),
+      id: pictureTrack.id,
+      ...(pictureTrack.name === undefined ? {} : { name: pictureTrack.name }),
+      layoutCount: pictureTrack.items.filter(isNlePicturePresent).length,
+      layoutLinked: editing.layoutLinkedTracks?.has(pictureTrack.id) === true,
+      kind: "picture" as const,
+      role: pictureTrack.role,
+      enabled: pictureTrack.enabled,
       locked,
       items,
     };
   });
-  const trackByItem = new Map(composition.tracks.flatMap(track => track.items.map(item => [item.id, track] as const)));
-  const itemById = new Map(composition.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
+  const pictureItemById = new Map(composition.picture.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
+  const audioItemById = new Map(composition.audio.tracks.flatMap(track => track.items.map(item => [item.id, item] as const)));
   return {
     composition: composition.id,
     editRate: structuredClone(project.editRate),
     groups: structuredClone(composition.groups),
-    audioBuses: structuredClone(composition.audioBuses ?? []),
-    transitions: composition.transitions.map(value => {
-      const cut = nleItemEnd(itemById.get(value.outgoing)!);
+    audioBuses: structuredClone(composition.audio.buses),
+    transitions: composition.picture.transitions.map(value => {
+      const cut = nleItemEnd(pictureItemById.get(value.outgoing)!);
       const window = nleTransitionWindow(cut, value.duration);
       return {
         id: value.id,
-        medium: trackByItem.get(value.outgoing)!.kind,
         enabled: value.enabled !== false,
         outgoing: value.outgoing,
         incoming: value.incoming,
@@ -211,15 +228,29 @@ export function projectNleTimeline(
         endFrame: frames(window.end, project.editRate),
       };
     }),
-    transitionCuts: timelineTracks.flatMap(track => editing.lockedTracks.has(track.id) ? []
-      : nleDirectTransitionCuts(composition, track).map(({ at, medium, outgoing, incoming }) => ({
-        medium, frame: frames(at, project.editRate), track: track.id, outgoing, incoming,
+    transitionCuts: timelineTracks.flatMap(entry => entry.medium !== "picture" || editing.lockedTracks.has(entry.track.id) ? []
+      : nleDirectPictureTransitionCuts(composition, entry.track).map(({ at, outgoing, incoming }) => ({
+        frame: frames(at, project.editRate), track: entry.track.id, outgoing, incoming,
       }))),
-    mattes: composition.mattes.map((value) => ({
-      id: value.id,
-      content: value.content,
-      matte: value.matte,
-    })),
+    crossfades: composition.audio.crossfades.map(value => {
+      const cut = nleItemEnd(audioItemById.get(value.outgoing)!);
+      const window = nleTransitionWindow(cut, value.duration);
+      return {
+        id: value.id,
+        enabled: value.enabled !== false,
+        outgoing: value.outgoing,
+        incoming: value.incoming,
+        curve: value.curve ?? "equal-power",
+        cutFrame: frames(cut, project.editRate),
+        durationFrames: frames(value.duration, project.editRate),
+        startFrame: frames(window.start, project.editRate),
+        endFrame: frames(window.end, project.editRate),
+      };
+    }),
+    crossfadeCuts: timelineTracks.flatMap(entry => entry.medium !== "audio" || editing.lockedTracks.has(entry.track.id) ? []
+      : nleDirectAudioCrossfadeCuts(composition, entry.track).map(({ at, outgoing, incoming }) => ({
+        frame: frames(at, project.editRate), track: entry.track.id, outgoing, incoming,
+      }))),
     tracks,
     programmeEndFrame: exactTemporalFrameCount(programmeEnd, project.editRate),
     editEndFrame: frames(editEnd, project.editRate),

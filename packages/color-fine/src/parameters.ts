@@ -1,4 +1,3 @@
-import { assertProjectRelativePath } from "@hypit/project";
 import { assertNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 
 const signed = { minimum: -1, maximum: 1 } as const;
@@ -56,7 +55,7 @@ export const colorFineCurveMaxPoints = 32;
 export const colorFineCurveMinimumSpacing = 1 / 1024;
 
 export type ColorFineParameters = Readonly<Partial<Record<ColorFineNumber, number>>> & {
-  readonly lut?: { readonly path: string; readonly amount: number };
+  readonly lut?: { readonly amount: number };
   readonly wheels?: Readonly<Partial<Record<ColorFineWheelName, ColorFineWheel>>> & { readonly amount?: number };
   readonly hsl?: readonly ColorFineHslRange[];
   readonly curves?: Readonly<Partial<Record<ColorFineCurveName, readonly ColorFineCurvePoint[]>>>;
@@ -118,9 +117,7 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
     if (value[field] !== undefined) inRange(value[field], colorFineNumbers[field as ColorFineNumber], `${label}.${field}`);
   }
   if (value.lut !== undefined) {
-    record(value.lut, ["path", "amount"], `${label}.lut`);
-    if (typeof value.lut.path !== "string" || !/\.cube$/iu.test(value.lut.path)) fail(`${label}.lut requires a .cube path.`);
-    assertProjectRelativePath(value.lut.path, `${label}.lut.path`);
+    record(value.lut, ["amount"], `${label}.lut`);
     inRange(value.lut.amount, unit, `${label}.lut.amount`);
   }
   if (value.wheels !== undefined) {
@@ -164,7 +161,7 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
 
 export function assertColorFineAnimations(
   animations: NleAnimationMap | undefined,
-  parameters: ColorFineParameters,
+  hasLut: boolean,
   label = "Color Fine",
 ): void {
   if (animations === undefined) return;
@@ -173,7 +170,7 @@ export function assertColorFineAnimations(
     if (!(colorFineAnimatedProperties as readonly string[]).includes(property)) {
       fail(`${label} cannot animate unknown parameter "${property}".`);
     }
-    if (property === "lut.amount" && parameters.lut === undefined) {
+    if (property === "lut.amount" && !hasLut) {
       fail(`${label} animation "lut.amount" requires a LUT.`);
     }
     const bounds = property === "lut.amount" ? unit : colorFineNumbers[property as ColorFineNumber];

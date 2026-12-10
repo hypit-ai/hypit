@@ -5,7 +5,7 @@ import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { findNleComposition } from "../project.js";
 import { indexNleProject } from "../indexing.js";
 import { type NleProjectService } from "../service.js";
-import type { NleProject, NleTransition } from "../types.js";
+import type { NlePictureTransition, NleProject } from "../types.js";
 import { allNleCanvasAffordances, assertNleSpatialEditAllowed, projectNleCanvas, resolveNleSpatialItemCapabilities } from "./canvas.js";
 import { allNleTimelineAffordances, resolveNleTimelineItemCapabilities } from "./capabilities.js";
 import { assertNleProjectEditAllowed } from "./guard.js";
@@ -116,7 +116,7 @@ export class NleEditingSurface {
     return () => this.#listeners.delete(listener);
   }
 
-  transitionTitle(transition: NleTransition, locale?: string): string {
+  transitionTitle(transition: NlePictureTransition, locale?: string): string {
     this.#assertOpen();
     return this.#inspector.transitionTitle(transition, locale);
   }
@@ -140,7 +140,7 @@ export class NleEditingSurface {
   ): readonly NleTimelineItemObservation[] {
     const composition = findNleComposition(project, editing.activeComposition);
     const text = this.#options.componentDefinitions?.text(project, composition) ?? [];
-    const titles = composition.tracks.flatMap(track => track.items.flatMap(item => {
+    const titles = [...composition.picture.tracks, ...composition.audio.tracks].flatMap(track => track.items.flatMap(item => {
       const title = this.#inspector.itemTitle(item, locale);
       return title === undefined ? [] : [{ item: item.id, title }];
     }));

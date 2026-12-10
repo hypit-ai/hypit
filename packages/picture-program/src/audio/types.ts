@@ -8,6 +8,8 @@ export type AudioAutomationEasing =
   | "ease-in"
   | "ease-out"
   | "ease-in-out"
+  | "equal-power-in"
+  | "equal-power-out"
   | readonly [number, number, number, number];
 
 export type AudioAutomationKeyframe = {

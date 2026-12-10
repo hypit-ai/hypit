@@ -141,7 +141,7 @@ export class RenderedPicturePreviews {
       measurePictures: this.measurePictures, ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }) };
     if (item === undefined) {
       const { compilePicture } = await prepareNleCompilation({ ...input, pictureOnly: true });
-      return { compilePicture, region: composition.canvas };
+      return { compilePicture, region: composition.picture.canvas };
     }
     return await prepareNleComponentPicture({ ...input, item: item.id });
   }

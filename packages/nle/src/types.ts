@@ -1,4 +1,5 @@
 import type {
+  NleAnimatedPath,
   NleAnimationMap,
   NleNumberAnimatedTrack,
   NleVec2AnimatedTrack,
@@ -73,10 +74,21 @@ export type NlePictureBlendMode =
   | "add"
   | "difference"
   | "soft-light"
-  | "hard-light";
+  | "hard-light"
+  | "hue"
+  | "saturation"
+  | "color"
+  | "luminosity"
+  | "source-atop"
+  | "stencil-alpha"
+  | "silhouette-alpha"
+  | "stencil-luma"
+  | "silhouette-luma";
 
 export const nlePictureBlendModes: readonly NlePictureBlendMode[] = [
   "normal", "multiply", "screen", "overlay", "darken", "lighten", "add", "difference", "soft-light", "hard-light",
+  "hue", "saturation", "color", "luminosity",
+  "source-atop", "stencil-alpha", "silhouette-alpha", "stencil-luma", "silhouette-luma",
 ];
 
 export const nlePictureScalarAnimatedProperties = [
@@ -121,22 +133,7 @@ export type NlePictureAppearance = {
   /** Optional keyframed animation tracks overriding base layout/opacity properties in item-local time. */
   readonly animations?: NlePictureAnimations;
   /** Occurrence-local Picture processing, ordered inner-to-outer. */
-  readonly processes?: readonly NleProcess[];
-};
-
-export type NleMediaPictureAppearance = NlePictureAppearance & {
-  readonly reconstruction?: NlePictureReconstruction;
-};
-
-export type NleAudioAppearance = {
-  /** First-class linear Item gain (>= 0). Defaults to 1. */
-  readonly gain?: number;
-  /** First-class stereo pan in [-1, 1] (-1 left, 0 center, +1 right). Defaults to 0. */
-  readonly pan?: number;
-  /** Optional keyframed animation tracks overriding base gain/pan in Item-local time. */
-  readonly animations?: NleAudioAnimations;
-  /** Occurrence-local Audio processing, ordered inner-to-outer. */
-  readonly processes?: readonly NleProcess[];
+  readonly processes?: readonly NlePictureProcess[];
 };
 
 /** Parallel send from an Audio Track or Audio Bus into another Audio Bus within the same Composition. */
@@ -163,7 +160,63 @@ export type NleProcessControlTime =
 
 export type NleProcessScope = "item" | "track" | "bus";
 
-export type NleProcess = {
+export type NlePathEffectMaskMode = "add" | "subtract" | "intersect";
+export const nlePathEffectMaskModes: readonly NlePathEffectMaskMode[] = ["add", "subtract", "intersect"];
+
+export type NlePathEffectMaskEntry = {
+  readonly id: string;
+  readonly mode?: NlePathEffectMaskMode;
+  readonly path: NleAnimatedPath;
+  /** Per-path opacity in [0, 1]. Defaults to 1. */
+  readonly opacity?: number;
+  readonly invert?: boolean;
+};
+
+export type NlePathEffectMask = {
+  readonly kind: "path";
+  readonly paths: readonly NlePathEffectMaskEntry[];
+  /** Gaussian feather radius in logical pixels (>= 0). Defaults to 0. */
+  readonly feather?: number;
+  /** Signed mask expansion in logical pixels. Defaults to 0. */
+  readonly expansion?: number;
+  /** Overall mask opacity in [0, 1]. Defaults to 1. */
+  readonly opacity?: number;
+  readonly invert?: boolean;
+  /** Keyframed mask tracks (`paths.<id>.path`, `paths.<id>.opacity`, `feather`, `expansion`, `opacity`). */
+  readonly animations?: NleAnimationMap;
+};
+
+export type NleEffectMaskChannel = "alpha" | "luma";
+export const nleEffectMaskChannels: readonly NleEffectMaskChannel[] = ["alpha", "luma"];
+
+export type NleEffectMaskFit = "fill" | "contain" | "cover";
+export type NleEffectMaskTimingMode = "sync" | "loop" | "hold";
+export const nleEffectMaskTimingModes: readonly NleEffectMaskTimingMode[] = ["sync", "loop", "hold"];
+
+export type NleMediaEffectMaskTiming = {
+  readonly mode?: NleEffectMaskTimingMode;
+  readonly speed?: number;
+};
+
+export type NleMediaEffectMask = {
+  readonly kind: "media";
+  readonly asset: NleMediaReference;
+  readonly channel?: NleEffectMaskChannel;
+  /** Gaussian feather radius in logical pixels (>= 0). Defaults to 0. */
+  readonly feather?: number;
+  /** Overall mask opacity in [0, 1]. Defaults to 1. */
+  readonly opacity?: number;
+  readonly invert?: boolean;
+  readonly fit?: NleEffectMaskFit;
+  readonly timing?: NleMediaEffectMaskTiming;
+  /** Keyframed mask tracks (`feather`, `opacity`). */
+  readonly animations?: NleAnimationMap;
+};
+
+/** Self-contained Picture selection mask (Power Window) attached to a Picture Process or Adjust Item. */
+export type NleEffectMask = NlePathEffectMask | NleMediaEffectMask;
+
+export type NleOperatorCallBase = {
   readonly id: string;
   readonly operator: PackageSymbol;
   readonly enabled: boolean;
@@ -171,13 +224,40 @@ export type NleProcess = {
   readonly parameterRefs?: readonly string[];
   /** Package-defined input names mapped to portable project Asset references. */
   readonly assets?: Readonly<Record<string, NleAssetReference>>;
-  /** Optional keyframed parameter animation tracks evaluated on this Process's enclosing clock. */
+  /** Optional keyframed parameter animation tracks evaluated on this Operator's enclosing clock. */
   readonly animations?: NleAnimationMap;
-  /** Optional item-local active window. Outside this range the Process is bypassed. */
-  readonly activeRange?: TemporalRange;
-  /** Optional item-local target coordinates selecting the package Operator's Control clock. Omit for static Processes. */
+  /** Optional target coordinates selecting the package Operator's Control clock. Omit for static Operators. */
   readonly controlTime?: NleProcessControlTime;
 };
+
+/** Picture Operator Process attached to a Picture Present (item-local clock + optional Power Window mask). */
+export type NlePictureProcess = NleOperatorCallBase & {
+  /** Optional self-contained Picture selection mask (Power Window). */
+  readonly mask?: NleEffectMask;
+  /** Optional item-local active window. Outside this range the Process is bypassed. */
+  readonly activeRange?: TemporalRange;
+};
+
+/** Audio Operator Process attached to an Audio Present (item-local clock). */
+export type NleAudioItemProcess = NleOperatorCallBase & {
+  /** Optional item-local active window. Outside this range the Process is bypassed. */
+  readonly activeRange?: TemporalRange;
+};
+
+/** Audio Operator Process attached to an Audio Track (Composition clock). */
+export type NleAudioTrackProcess = NleOperatorCallBase & {
+  /** Optional Composition-clock active window. Outside this range the Process is bypassed. */
+  readonly activeRange?: TemporalRange;
+};
+
+/** Audio Operator Process attached to an Audio Bus, optionally modulated by auxiliary Bus inputs (e.g. sidechain). */
+export type NleAudioBusProcess = NleAudioTrackProcess & {
+  /** Auxiliary Bus IDs mapped by operator input port name (e.g. `{ sidechain: "dialogue" }`). */
+  readonly busInputs?: Readonly<Record<string, string>>;
+};
+
+export type NleAudioProcess = NleAudioItemProcess | NleAudioTrackProcess | NleAudioBusProcess;
+export type NleProcess = NlePictureProcess | NleAudioProcess;
 
 type NleTimelineItemBase = {
   readonly id: string;
@@ -192,34 +272,31 @@ type NlePresentBase = NleTimelineItemBase & {
   readonly sourceTime: NleTimeMapping;
 };
 
+/** Visible origin and full extent of the clock on which a nested Composition's sourceTime was authored. */
+export type NleCompositionSourceWindow = {
+  readonly start: ExactTemporalValue;
+  readonly duration: ExactTemporalValue;
+  /** Boundaries between the original source clock and independent outward extensions. */
+  readonly boundaries?: readonly ExactTemporalValue[];
+};
+
 export type NleMediaPictureItem = NlePresentBase & {
   readonly source: "media";
   readonly asset: NleMediaReference;
-  readonly picture: NleMediaPictureAppearance;
-  readonly audio?: never;
+  readonly reconstruction?: NlePictureReconstruction;
+  readonly picture: NlePictureAppearance;
 };
-
-export type NleMediaAudioItem = NlePresentBase & {
-  readonly source: "media";
-  readonly asset: NleMediaReference;
-  readonly picture?: never;
-  readonly audio: NleAudioAppearance;
-};
-
-export type NleMediaItem = NleMediaPictureItem | NleMediaAudioItem;
 
 /** A fixed read of one sampled video frame, held throughout the occurrence. */
 export type NleMediaFrameItem = NlePresentBase & {
   readonly source: "media-frame";
   readonly asset: NleMediaReference;
-  readonly picture: NleMediaPictureAppearance;
-  readonly audio?: never;
+  readonly reconstruction?: NlePictureReconstruction;
+  readonly picture: NlePictureAppearance;
 };
 
 export type NleComponentItem = NlePresentBase & {
   readonly source: "component";
-  readonly picture: NlePictureAppearance;
-  readonly audio?: never;
   readonly component: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly parameterRefs?: readonly string[];
@@ -231,7 +308,60 @@ export type NleComponentItem = NlePresentBase & {
   readonly sourceSize?: NleCanvas;
   /** Optional source-side clock duration declared before sourceTime remapping. */
   readonly sourceDuration?: ExactTemporalValue;
+  readonly picture: NlePictureAppearance;
 };
+
+export type NleCompositionPictureItem = NlePresentBase & {
+  readonly source: "composition";
+  readonly composition: string;
+  readonly sourceWindow?: NleCompositionSourceWindow;
+  readonly picture: NlePictureAppearance;
+};
+
+export type NlePicturePresentItem =
+  | NleMediaPictureItem
+  | NleMediaFrameItem
+  | NleComponentItem
+  | NleCompositionPictureItem;
+
+/** Programme-scoped Picture processing over the Picture accumulated below this Track position. */
+export type NleOperatorAdjustItem = NleTimelineItemBase & NleOperatorCallBase & {
+  readonly kind: "adjust";
+  readonly mask?: NleEffectMask;
+};
+
+export type NleAdjustItem = NleOperatorAdjustItem;
+export type NlePictureItem = NlePicturePresentItem | NleAdjustItem;
+
+/** Common mixing fields owned directly by an Audio Present (item-local clock). */
+export type NleAudioItemAppearance = {
+  /** First-class linear Item gain (>= 0). Defaults to 1. */
+  readonly gain?: number;
+  /** First-class stereo pan in [-1, 1] (-1 left, 0 center, +1 right). Defaults to 0. */
+  readonly pan?: number;
+  /** Optional keyframed animation tracks overriding base gain/pan in Item-local time. */
+  readonly animations?: NleAudioAnimations;
+  /** Occurrence-local Audio processing, ordered inner-to-outer. */
+  readonly processes?: readonly NleAudioItemProcess[];
+};
+
+export type NleMediaAudioItem = NlePresentBase & NleAudioItemAppearance & {
+  readonly source: "media";
+  readonly asset: NleMediaReference;
+};
+
+export type NleCompositionAudioItem = NlePresentBase & NleAudioItemAppearance & {
+  readonly source: "composition";
+  readonly composition: string;
+  readonly sourceWindow?: NleCompositionSourceWindow;
+};
+
+export type NleAudioItem = NleMediaAudioItem | NleCompositionAudioItem;
+
+export type NleMediaItem = NleMediaPictureItem | NleMediaAudioItem;
+export type NleCompositionItem = NleCompositionPictureItem | NleCompositionAudioItem;
+export type NlePresentItem = NlePicturePresentItem | NleAudioItem;
+export type NleItem = NlePictureItem | NleAudioItem;
 
 export type NleParameterGroup = {
   readonly id: string;
@@ -241,48 +371,12 @@ export type NleParameterGroup = {
 export type NleParameterRecord = {
   readonly id: string;
   readonly name: string;
-  /** Whether this record targets a Component (default) or an Operator (Process/Adjust). */
+  /** Whether this record targets a Component (default) or an Operator (Process/Adjust/Transition). */
   readonly target?: "component" | "operator";
   readonly component: PackageSymbol;
   readonly group: string;
   readonly parameters: Readonly<Record<string, unknown>>;
 };
-
-/** One occurrence of another Composition definition owned by the same NLE Project. */
-type NleCompositionItemBase = NlePresentBase & {
-  readonly source: "composition";
-  readonly composition: string;
-  /** Visible origin and full extent of the clock on which sourceTime was authored. */
-  readonly sourceWindow?: {
-    readonly start: ExactTemporalValue;
-    readonly duration: ExactTemporalValue;
-    /** Boundaries between the original source clock and independent outward extensions. */
-    readonly boundaries?: readonly ExactTemporalValue[];
-  };
-};
-
-export type NleCompositionPictureItem = NleCompositionItemBase & {
-  readonly picture: NlePictureAppearance;
-  readonly audio?: never;
-};
-
-export type NleCompositionAudioItem = NleCompositionItemBase & {
-  readonly picture?: never;
-  readonly audio: NleAudioAppearance;
-};
-
-export type NleCompositionItem = NleCompositionPictureItem | NleCompositionAudioItem;
-
-export type NlePresentItem = NleMediaItem | NleMediaFrameItem | NleComponentItem | NleCompositionItem;
-
-/** Programme-scoped Picture processing over the Picture accumulated below this Track position. */
-export type NleOperatorAdjustItem = NleTimelineItemBase & Omit<NleProcess, "activeRange"> & {
-  readonly kind: "adjust";
-};
-
-export type NleAdjustItem = NleOperatorAdjustItem;
-
-export type NleItem = NlePresentItem | NleAdjustItem;
 
 export type NleAdjustTrackRole = "filter" | "effect";
 const componentTrackRoles = ["component", "text", "subtitle", "sticker", "shape"] as const;
@@ -304,23 +398,21 @@ export function isNleVisualComponentTrackRole(role: NleTrackRole): boolean {
   return role === "component" || role === "sticker" || role === "shape";
 }
 
-type NleTrackBase = {
+export type NlePictureTrack = {
   readonly id: string;
   /** User-authored label; an unnamed Track is presented by its role in the reader's locale. */
   readonly name?: string;
-  readonly enabled: boolean;
-  /** Picture Tracks and their Items are ordered back-to-front; Audio Tracks are ordered top-to-bottom. */
-  readonly items: readonly NleItem[];
-};
-
-export type NlePictureTrack = NleTrackBase & {
-  readonly kind: "picture";
   readonly role: NlePictureTrackRole;
+  readonly enabled: boolean;
+  /** Picture Items on this Track. Track order within `composition.picture.tracks` defines back-to-front Z-order. */
+  readonly items: readonly NlePictureItem[];
 };
 
-export type NleAudioTrack = NleTrackBase & {
-  readonly kind: "audio";
-  readonly role: "audio";
+export type NleAudioTrack = {
+  readonly id: string;
+  /** User-authored label; an unnamed Track is presented as an Audio Track in the reader's locale. */
+  readonly name?: string;
+  readonly enabled: boolean;
   /** Primary Audio Bus receiving this Track's summed signal. Defaults to "master". */
   readonly audioBus?: string;
   /** First-class linear Track fader gain (>= 0). Defaults to 1. */
@@ -332,16 +424,27 @@ export type NleAudioTrack = NleTrackBase & {
   /** Optional parallel sends into other declared Audio Buses in this Composition. */
   readonly sends?: readonly NleAudioSend[];
   /** Ordered Audio Processes evaluated over this Track's summed signal before fader and routing. */
-  readonly processes?: readonly NleProcess[];
+  readonly processes?: readonly NleAudioTrackProcess[];
+  readonly items: readonly NleAudioItem[];
 };
 
 export type NleTrack = NlePictureTrack | NleAudioTrack;
 
-/** Audio Operator applied to a named Audio Bus, optionally modulated by auxiliary Bus inputs (e.g. sidechain). */
-export type NleAudioBusProcess = NleProcess & {
-  /** Auxiliary Bus IDs mapped by operator input port name (e.g. `{ sidechain: "dialogue" }`). */
-  readonly busInputs?: Readonly<Record<string, string>>;
-};
+export function isNlePictureTrack(track: NleTrack): track is NlePictureTrack {
+  return "role" in track;
+}
+
+export function isNleAudioTrack(track: NleTrack): track is NleAudioTrack {
+  return !("role" in track);
+}
+
+export function isNlePictureItem(item: NleItem): item is NlePictureItem {
+  return item.kind === "adjust" || "picture" in item;
+}
+
+export function isNleAudioItem(item: NleItem): item is NleAudioItem {
+  return item.kind === "present" && !("picture" in item);
+}
 
 /**
  * Composition-local Audio mixing bus. Non-master buses route to `output` (defaulting to "master");
@@ -365,8 +468,8 @@ export type NleAudioBus = {
   readonly processes?: readonly NleAudioBusProcess[];
 };
 
-/** Picture or Audio handoff centered on the common boundary of two adjacent Items on the same Track. */
-export type NleTransition = {
+/** Open-operator Picture Transition centered on the common cut of two adjacent Picture Presents on one Picture Track. */
+export type NlePictureTransition = {
   readonly id: string;
   readonly name?: string;
   /** Whether this Transition is active during evaluation. Defaults to true. */
@@ -383,33 +486,47 @@ export type NleTransition = {
   readonly animations?: NleAnimationMap;
 };
 
-export type NleMatteMode = "alpha" | "luma";
+export const nleAudioCrossfadeCurves = ["equal-power", "linear"] as const;
+export type NleAudioCrossfadeCurve = typeof nleAudioCrossfadeCurves[number];
 
-/** Picture Present or Adjust target, weighted by a Picture Present sampled only as a source. */
-export type NleMatte = {
+/** First-class acoustic Crossfade centered on the common cut of two adjacent Audio Presents on one Audio Track. */
+export type NleAudioCrossfade = {
   readonly id: string;
-  readonly content: string;
-  readonly matte: string;
-  readonly mode?: NleMatteMode;
-  readonly invert?: boolean;
+  /** Whether this Crossfade is active during evaluation. Defaults to true. */
   readonly enabled?: boolean;
+  readonly outgoing: string;
+  readonly incoming: string;
+  readonly duration: ExactTemporalValue;
+  /** Acoustic fade curve. Defaults to "equal-power". */
+  readonly curve?: NleAudioCrossfadeCurve;
 };
 
-/** Composition-local membership for linked Item movement. */
+/** Composition-local membership for linked Item movement (including cross-medium AV pairing). */
 export type NleEditGroup = {
   readonly id: string;
   readonly items: readonly string[];
 };
 
+export type NlePictureComposition = {
+  readonly canvas: NleCanvas;
+  /** Picture Tracks ordered back-to-front (Z-order). */
+  readonly tracks: readonly NlePictureTrack[];
+  readonly transitions: readonly NlePictureTransition[];
+};
+
+export type NleAudioComposition = {
+  /** Audio Tracks mixed linearly into declared Audio Buses (array order is presentation order only). */
+  readonly tracks: readonly NleAudioTrack[];
+  /** Composition-local Audio mixing buses forming an acyclic DAG rooted at "master". */
+  readonly buses: readonly NleAudioBus[];
+  readonly crossfades: readonly NleAudioCrossfade[];
+};
+
 export type NleComposition = {
   readonly id: string;
   readonly name: string;
-  readonly canvas: NleCanvas;
-  readonly tracks: readonly NleTrack[];
-  /** Optional Audio mixing buses forming an acyclic DAG rooted at "master". */
-  readonly audioBuses?: readonly NleAudioBus[];
-  readonly transitions: readonly NleTransition[];
-  readonly mattes: readonly NleMatte[];
+  readonly picture: NlePictureComposition;
+  readonly audio: NleAudioComposition;
   readonly groups: readonly NleEditGroup[];
 };
 
@@ -417,14 +534,10 @@ export type NleProject = {
   readonly format: typeof nleProjectFormat;
   readonly id: string;
   readonly name: string;
-  /** Default preview, lowering and delivery entry. */
   readonly rootComposition: string;
-  /** Frame grid for addressing edits and sampling the editor preview. Item times remain exact. */
   readonly editRate: TemporalRate;
-  /** Document-wide named parameter groups. */
   readonly parameterRecords?: readonly NleParameterRecord[];
   readonly compositions: readonly NleComposition[];
 };
 
-/** File-persistent Media facts accepted by the pure materialization planner. */
 export type NleMediaInterpretation = MediaInterpretation;

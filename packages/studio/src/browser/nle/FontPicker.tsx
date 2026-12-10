@@ -16,6 +16,7 @@ const fontGroups = [
 ] as const;
 
 function fontName(source: string) {
+  if (source.startsWith("asset:")) return source.slice("asset:".length);
   if (source.startsWith("./")) return source.split("/").at(-1)!.replace(/\.[^.]+$/u, "");
   if (source.startsWith("@")) return source.split("/").at(-1)!.replace(/(^|-)([a-z])/gu, (_, boundary, letter) =>
     (boundary === "-" ? " " : "") + letter.toUpperCase());

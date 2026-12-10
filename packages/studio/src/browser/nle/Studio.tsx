@@ -1,3 +1,4 @@
+import { subscribeApplicationEvents } from "../api.js";
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { Dialog } from "@base-ui/react/dialog";
@@ -98,7 +99,7 @@ import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { useAssetDrag } from "./useAssetDrag.js";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import { cardToActivation, catalogDragId, defaultCatalogTab, type StudioCatalogActivation } from "./catalogDrag.js";
+import { cardToActivation, catalogDragId, defaultCatalogTab, stockAssetDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
@@ -359,17 +360,23 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const [globalLibrary, setGlobalLibrary] = useState<StudioGlobalLibraryProjection>();
   const [ensuringKey, setEnsuringKey] = useState<string>();
   const [previewExpanded, setPreviewExpanded] = useState(false);
+  const refreshGlobalLibrary = useCallback(async () => {
+    const next = await readGlobalLibrary();
+    if (next !== undefined) setGlobalLibrary(next);
+  }, []);
   useEffect(() => {
     let active = true;
     void readGlobalLibrary().then(result => {
       if (active && result !== undefined) setGlobalLibrary(result);
     });
-    return () => { active = false; };
-  }, []);
-  const refreshGlobalLibrary = useCallback(async () => {
-    const next = await readGlobalLibrary();
-    if (next !== undefined) setGlobalLibrary(next);
-  }, []);
+    const unsubscribe = subscribeApplicationEvents(() => {
+      if (active) void refreshGlobalLibrary();
+    }, { kinds: new Set(["library.changed", "settings.changed"]) });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [refreshGlobalLibrary]);
   const reviewing = mode === "comments";
   const activeReviewComposition = session?.timeline.scene.composition;
   const review = useReviewComments(reviewing ? activeReviewComposition : undefined);
@@ -938,8 +945,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     ...operationContext, kind: "transition.resize", transition, duration: studioPositionTime(durationFrames, scene.editRate),
   });
   const place = (operation: NleStudioOperation, afterGestures = false, run = perform) => run(async () => {
-    const receipt = await operate(afterGestures
-      ? { ...operation, expectedProjectRevision: currentGestureTimeline().status.projectRevision } : operation);
+    const expectedProjectRevision = afterGestures
+      ? currentGestureTimeline().status.projectRevision
+      : (sessionRef.current?.status.projectRevision ?? operation.expectedProjectRevision);
+    const receipt = await operate({ ...operation, expectedProjectRevision });
     await acceptReceipt(receipt, typeof receipt.result?.item === "string" ? receipt.result.item : undefined);
     if ((operation.kind === "transition.materialize" || operation.kind === "transition.replace")
       && typeof receipt.result?.transition === "string") selectTransition(receipt.result.transition);
@@ -981,7 +990,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setFrame(0);
   };
   const catalogOperationContext = () => ({
-    ...operationContext, expectedProjectRevision: sessionRef.current?.status.projectRevision ?? operationContext.expectedProjectRevision,
+    ...operationContext,
+    expectedProjectRevision: sessionRef.current?.status.projectRevision ?? operationContext.expectedProjectRevision,
   });
   const placement = (drop?: MediaDrop) => ({ ...catalogOperationContext(), at: drop?.at ?? editTime(drop?.frame ?? frame),
     ...(drop?.target === undefined ? {} : { target: drop.target }) });
@@ -1005,64 +1015,55 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const item = receipt.result?.item;
     return acceptReceipt(receipt, typeof item === "string" ? item : undefined);
   };
-  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string) => {
+  const applyLutAssetInSession = async (
+    initialSession: NleStudioOpenProjection,
+    lutPath: string,
+    targetItem?: string,
+  ) => {
+    let current = initialSession;
     const targets = targetItem !== undefined ? [targetItem] : processTargets("picture", selection).map(item => item.id);
+    const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
+    if (!hasColorFine) {
+      const projectId = studioProjectId();
+      if (projectId !== undefined) {
+        await ensureGlobalLibraryPackage({ projectId, package: "@hypit/color-fine" });
+        await refreshGlobalLibrary();
+        current = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
+        storeSession(current);
+      }
+    }
+    const baseCtx = {
+      composition: current.timeline.scene.composition,
+      expectedProjectRevision: current.status.projectRevision,
+    };
+    if (targets.length > 0) {
+      const receipt = await operate({
+        ...baseCtx,
+        kind: "process.materialize",
+        package: "@hypit/color-fine",
+        offering: "grade",
+        items: targets,
+        assets: { lut: lutPath },
+      });
+      await acceptReceipt(receipt, targets[0]);
+    } else {
+      const receipt = await operate({
+        ...baseCtx,
+        kind: "adjust.materialize",
+        package: "@hypit/color-fine",
+        offering: "grade",
+        at: editTime(frameRef.current),
+        assets: { lut: lutPath },
+      });
+      const targetId = typeof receipt.result?.item === "string" ? receipt.result.item : undefined;
+      await acceptReceipt(receipt, targetId);
+    }
+  };
+  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string) => {
     void perform(async () => {
-      let current = sessionRef.current;
+      const current = sessionRef.current;
       if (current === undefined) return;
-      const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
-      if (!hasColorFine) {
-        const projectId = studioProjectId();
-        if (projectId !== undefined) {
-          await ensureGlobalLibraryPackage({ projectId, package: "@hypit/color-fine" });
-          await refreshGlobalLibrary();
-          current = await refreshOpen(current, { status: current.status, invalidated: ["catalog"] });
-          storeSession(current);
-        }
-      }
-      const rev = current.status.projectRevision;
-      let targetId: string | undefined;
-      let nextRevision = rev;
-      if (targets.length > 0) {
-        const receipt = await operate({
-          ...operationContext,
-          expectedProjectRevision: rev,
-          kind: "process.materialize",
-          package: "@hypit/color-fine",
-          offering: "grade",
-          items: targets,
-        });
-        nextRevision = receipt.status.projectRevision;
-        targetId = targets[0];
-        await acceptReceipt(receipt, targetId);
-      } else {
-        const receipt = await operate({
-          ...operationContext,
-          expectedProjectRevision: rev,
-          kind: "adjust.materialize",
-          package: "@hypit/color-fine",
-          offering: "grade",
-          at: editTime(frame),
-        });
-        nextRevision = receipt.status.projectRevision;
-        targetId = typeof receipt.result?.item === "string" ? receipt.result.item : undefined;
-        await acceptReceipt(receipt, targetId);
-      }
-      if (targetId === undefined) return;
-      const insp = await readInspector(targetId);
-      const lutSection = targets.length > 0
-        ? [...insp.scene.processes].reverse().flatMap(p => p.sections).find(s => s.fields.some(f => f.id === "path"))
-        : insp.scene.sections.find(s => s.fields.some(f => f.id === "path"));
-      if (lutSection !== undefined) {
-        await acceptReceipt(await sendCommand({
-          kind: "inspector.edit",
-          expectedProjectRevision: nextRevision,
-          item: targetId,
-          section: lutSection.id,
-          field: "path",
-          value: entry.id,
-        }));
-      }
+      await applyLutAssetInSession(current, entry.id, targetItem);
     });
   };
 
@@ -1087,8 +1088,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         storeSession(refreshed);
         const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
         if (activated !== undefined) {
-          await activateCatalogEntryDirect(cardToActivation(activated, card, locale, prepared.resolvedAssets),
-            drop, operation => operation());
+          await activateCatalogEntryDirect(cardToActivation(activated, card, locale, prepared.resolvedAssets), drop, operation => operation());
         }
       } finally {
         setEnsuringKey(prev => prev === key ? undefined : prev);
@@ -1096,7 +1096,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     });
   };
 
-  const ensureAndPlaceGlobalAsset = (card: StudioGlobalLibraryAssetCard) => {
+  const ensureAndPlaceGlobalAsset = (card: StudioGlobalLibraryAssetCard, drop?: MediaDrop) => {
     const key = card.id;
     const projectId = studioProjectId();
     void perform(async () => {
@@ -1112,13 +1112,32 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         if (current === undefined || prepared.kind !== "asset") return;
         const refreshed = await refreshOpen(current, { status: current.status, invalidated: ["media", "media-library"] });
         storeSession(refreshed);
-        if (prepared.adoptedPath !== undefined && card.assetKind === "audio") {
-          const at: MediaPlacementAt = {
+        if (prepared.adoptedPath === undefined) return;
+        if (card.assetKind === "lut") {
+          await applyLutAssetInSession(refreshed, prepared.adoptedPath, drop?.item);
+          return;
+        }
+        if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
+          const baseCtx = {
             composition: refreshed.timeline.scene.composition,
             expectedProjectRevision: refreshed.status.projectRevision,
-            at: editTime(Math.max(0, frameRef.current)),
           };
-          await acceptMediaPlacement(await placeMediaOnNewTracks([prepared.adoptedPath], at));
+          if (drop?.target !== undefined) {
+            const receipt = await operate({
+              kind: "media.drop",
+              ...baseCtx,
+              media: prepared.adoptedPath,
+              at: drop.at ?? editTime(drop.frame),
+              target: drop.target,
+            });
+            await acceptMediaPlacement(receipt);
+          } else {
+            const at: MediaPlacementAt = {
+              ...baseCtx,
+              at: editTime(Math.max(0, frameRef.current)),
+            };
+            await acceptMediaPlacement(await placeMediaOnNewTracks([prepared.adoptedPath], at));
+          }
         }
       } finally {
         setEnsuringKey(prev => prev === key ? undefined : prev);
@@ -1233,14 +1252,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     return scene.tracks.flatMap(track => track.items.filter(item =>
       candidates.has(item.id) && item.kind === "present" && item.signals[medium]));
   };
-  const materializeProcess = (entry: StudioCatalogActivation, target: string | undefined, run: typeof perform) => {
+  const materializeProcess = (entry: StudioCatalogActivation, target?: string, run = perform) => {
     const items = target === undefined ? selection : [target];
     const afterGestures = target !== undefined;
     if (items.length === 0) return;
     return run(async () => {
       const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
       const receipt = await operate({
-        ...operationContext,
+        ...catalogOperationContext(),
         kind: "process.materialize",
         package: entry.package,
         offering: entry.offering,
@@ -1261,11 +1280,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       await acceptReceipt(receipt, target);
     }, { afterGestures });
   };
-  const materializeTrackProcess = (entry: StudioCatalogActivation, trackId: string, afterGestures: boolean, run: typeof perform) => {
-    return run(async () => {
+  const materializeTrackProcess = (entry: StudioCatalogActivation, trackId: string, afterGestures = false, run = perform) =>
+    run(async () => {
       const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
       const receipt = await operate({
-        ...operationContext,
+        ...catalogOperationContext(),
         kind: "track-process.materialize",
         package: entry.package,
         offering: entry.offering,
@@ -1282,12 +1301,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       setInspectorTabRequest({ id: "process", target: trackId, token });
       await acceptReceipt(receipt, undefined, { waitForInspector: true });
     }, { afterGestures });
-  };
-  const materializeBusProcess = (entry: StudioCatalogActivation, busId: string, afterGestures: boolean, run: typeof perform) => {
-    return run(async () => {
+  const materializeBusProcess = (entry: StudioCatalogActivation, busId: string, afterGestures = false, run = perform) =>
+    run(async () => {
       const status = (afterGestures ? currentGestureTimeline() : sessionRef.current!).status;
       const receipt = await operate({
-        ...operationContext,
+        ...catalogOperationContext(),
         kind: "bus-process.materialize",
         package: entry.package,
         offering: entry.offering,
@@ -1304,9 +1322,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       setInspectorTabRequest({ id: "mix", target: scene.composition, token });
       await acceptReceipt(receipt, undefined, { waitForInspector: true });
     }, { afterGestures });
-  };
-  const materializeAdjust = (entry: Extract<StudioCatalogActivation, { kind: "adjust" }>,
-    drop: MediaDrop | undefined, run: typeof perform) => {
+  const materializeAdjust = (entry: Extract<StudioCatalogActivation, { kind: "adjust" }>, drop: MediaDrop | undefined, run: typeof perform) => {
     if (entry.onItem !== undefined && drop?.item !== undefined) return materializeProcess(entry, drop.item, run);
     return place({
       ...placement(drop),
@@ -1327,17 +1343,16 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setTransitionSelection(id);
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   };
-  const materializeSelectedTransition = (entry: Extract<StudioCatalogActivation, { kind: "transition" }>,
-    drop: MediaDrop | undefined, run: typeof perform) => {
-    const cuts = transitionCuts(scene, entry.medium);
+  const materializeSelectedTransition = (entry: Extract<StudioCatalogActivation, { kind: "transition" }>, drop: MediaDrop | undefined, run: typeof perform) => {
+    const cuts = transitionCuts(scene);
     const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
       && (selection.length === 0 || selection.includes(cut.outgoing) || selection.includes(cut.incoming)));
     const cut = drop !== undefined ? drop.transitionCut : selection.length === 2
       ? cuts.find(value => selection.includes(value.outgoing) && selection.includes(value.incoming))
       : selection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
-    const activeMatchesMedium = activeTransition !== undefined
-      && scene.transitions.some(value => value.id === activeTransition && value.medium === entry.medium);
-    const transitionId = drop === undefined ? (activeMatchesMedium ? activeTransition : undefined) ?? cut?.transition : cut?.transition;
+    const activeValid = activeTransition !== undefined
+      && scene.transitions.some(value => value.id === activeTransition);
+    const transitionId = drop === undefined ? (activeValid ? activeTransition : undefined) ?? cut?.transition : cut?.transition;
     const offering = {
       ...catalogOperationContext(),
       package: entry.package,
@@ -1674,16 +1689,19 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
 
   const handleSubmitCompose = () => {
-    if (reviewState.kind !== "compose" || !review.loaded || review.busy || playbackEnd <= 0) return;
+    if (reviewState.kind !== "compose" || !review.loaded || playbackEnd <= 0) return;
     if (reviewState.text.trim().length === 0 && reviewState.marks.length === 0) return;
-    const { anchor, text, marks } = reviewState;
+    const submitted = reviewState;
+    setReviewState(initialReviewState);
     void review.edit({
       kind: "add",
-      at: anchor,
-      text,
-      ...(marks.length > 0 ? { marks } : {}),
+      at: submitted.anchor,
+      text: submitted.text,
+      ...(submitted.marks.length > 0 ? { marks: submitted.marks } : {}),
     }).then(ok => {
-      if (ok) setReviewState(initialReviewState);
+      if (!ok) {
+        setReviewState(current => (current.kind === "review" ? submitted : current));
+      }
     });
   };
 
@@ -1757,6 +1775,16 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const selectTimeline = (ids: readonly string[]) => { showProgramme(); select(ids); };
   dropAsset.current = drop => {
+    if (drop.id.startsWith(stockAssetDragPrefix)) {
+      const matchedAssetCard = (globalLibrary?.cards ?? []).find(
+        (card): card is StudioGlobalLibraryAssetCard =>
+          card.kind === "asset" && stockAssetDragId(card.id) === drop.id,
+      );
+      if (matchedAssetCard !== undefined) {
+        ensureAndPlaceGlobalAsset(matchedAssetCard, drop);
+      }
+      return;
+    }
     const matchedCard = (globalLibrary?.cards ?? []).find(
       (card): card is StudioGlobalLibraryPackageCard =>
         card.kind !== "asset" && `catalog:${card.kind}:${card.package}:${card.offering}:${card.id}` === drop.id,
@@ -1767,7 +1795,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         prepareAndActivateGlobalCard(matchedCard, drop);
         return;
       }
-      void activateCatalogEntryDirect(cardToActivation(base, matchedCard, locale), drop);
+      activateCatalogEntryDirect(cardToActivation(base, matchedCard, locale), drop);
       return;
     }
     const entry = session.catalog.entries.find(item => catalogDragId(item) === drop.id);
@@ -2020,7 +2048,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     inspectorPages = [{ id: "audio-track", label: t("studio.audioTrack"), content:
       attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTrack")}</p>
         : <AudioTrackInspector scene={attributes.scene} buses={compositionBusOptions} disabled={trackDisabled}
-          onUpdate={patch => transact([{ kind: "track.update", id: trackId, ...patch }])}/> }];
+          onUpdate={patch => transact([{ kind: "audio-track.update", id: trackId, ...patch }])}/> }];
     if (attributes !== undefined && attributes.scene.processes.length > 0) {
       inspectorPages.push({ id: "process", label: t("studio.processing"), content:
         <AudioTrackProcessInspector trackId={trackId} processes={attributes.scene.processes} disabled={trackDisabled}
@@ -2205,7 +2233,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       </Notice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
-        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
+        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} editRate={scene.editRate} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
           processSignals={{
             audio: selection.length > 0 && processTargets("audio", selection).length === selection.length,
             picture: selection.length > 0 && processTargets("picture", selection).length === selection.length,
@@ -2220,14 +2248,15 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           onEnsureGlobalAsset={ensureAndPlaceGlobalAsset}
           onPreviewMedia={previewAsset} onOpenMediaFolder={showProgramme}
           onBeginMediaDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "media", entry }, onClick)}
-          onBeginPresetDrag={(event, entry) => assetDrag.start(event, { kind: "catalog", entry }, () => activateCatalogEntry(entry))}/></motion.div></AnimatePresence></aside>
+          onBeginPresetDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "catalog", entry }, onClick ?? (() => activateCatalogEntry(entry)))}/></motion.div></AnimatePresence></aside>
         <PanelResizeHandle side="bin" label={t("resize.binPanel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
+          canvas={currentComposition.canvas} canvasDisabled={editingDisabled}
+          onCanvas={canvas => { void transact([{ kind: "composition.update", id: scene.composition, canvas }]); }}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
           transport={previewTransport} onTransport={changePreviewTransport}
           onPrerenderSegments={programme.prerenderHeavySegments} onClearSegmentCache={programme.clearSegmentCache}
-          rendererInfo={programme.rendererInfo}
           progress={playbackProgress}
           {...(reviewing ? { review: {
             compositions: session.timeline.compositions.map(comp => ({
@@ -2258,7 +2287,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               previous: () => { if (previousReviewEntry !== undefined) handleSelectReviewComment(previousReviewEntry); },
               next: () => { if (nextReviewEntry !== undefined) handleSelectReviewComment(nextReviewEntry); },
             },
-            disabled: playbackEnd <= 0 || review.busy,
+            disabled: playbackEnd <= 0 || (reviewState.kind === "edit" && review.busy),
           } } : {})}
           programme={{ playheadClock, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
             toggle: togglePlayback,
@@ -2309,7 +2338,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               end={playbackEnd}
               playing={playing}
               canPlay={canPlayProgramme}
-              disabled={playbackEnd <= 0 || review.busy}
+              disabled={playbackEnd <= 0 || (reviewState.kind === "edit" && review.busy)}
               state={reviewState}
               activeColor={activeReviewColor}
               comments={visibleReviewComments}
@@ -2405,14 +2434,22 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onSplit={split}
         onRemove={removeSelection}
         onItemEnabled={(id, enabled) => transact([{ kind: "item.update", id, enabled }])}
-        onTrackEnabled={(track, enabled) => transact([{ kind: "track.update", id: track, enabled }])}
+        onTrackEnabled={(track, enabled) => {
+          const kind = scene.tracks.find(candidate => candidate.id === track)?.kind === "audio"
+            ? "audio-track.update"
+            : "picture-track.update";
+          transact([{ kind, id: track, enabled }]);
+        }}
         onTrackLocked={(track, locked) => place({ ...operationContext, kind: "track-lock.set", track, locked })}
         onTrackLayoutLinked={(track, linked) => place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
         canvasDragging={canvasDragging}
         onCompositionCreate={(name, canvas) => void perform(async () => {
           const id = `composition-${crypto.randomUUID()}`;
           const result = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,
-            commands: [{ kind: "composition.add", composition: { id, name, canvas, tracks: [], transitions: [], mattes: [], groups: [] } }] });
+            commands: [{
+              kind: "composition.add",
+              composition: { id, name, picture: { canvas, tracks: [], transitions: [] }, audio: { tracks: [], buses: [], crossfades: [] }, groups: [] },
+            }] });
           await openCreatedComposition(id, result);
         })}
         onCompositionMove={(id, before) => commitTimelineEdit(current => sendCommand({
@@ -2461,8 +2498,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onEnterComposition={item => navigate({ ...operationContext, kind: "composition.enter", item, at: editTime(frame) })}
         onReturnComposition={() => navigate({ ...operationContext, kind: "composition.return" })}
         onCompound={items => place({ ...operationContext, kind: "composition.compound", items, name: t("comp.compoundName") })}
-        onBindMatte={(content, source) => place({ ...operationContext, kind: "matte.bind", content, source })}
-        onRemoveMatte={matte => place({ ...operationContext, kind: "matte.remove", matte })}
         onEditGroup={editGroup}
         exportControl={<ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>}
         onUndo={() => replay("undo")}

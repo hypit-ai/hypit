@@ -46,6 +46,7 @@ import {
   type CompiledNleAnimatedTrack,
   type NleAnimatedVec2,
   type NleAnimationMap,
+  type NleAssetReference,
   type NleCanvas,
   type NleComponentTrackRole,
   type NlePictureLayout,
@@ -364,7 +365,11 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly layout?: NlePictureLayout | ((canvas: NleCanvas) => NlePictureLayout);
   readonly props?: S;
   readonly presets?: readonly SdkComponentPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorFormDraft;
+  readonly inspector?: (
+    props: InferSchema<S>,
+    text: NleInspectorText,
+    assets?: Readonly<Record<string, NleAssetReference>>,
+  ) => NleInspectorFormDraft;
   readonly render: (ctx: SdkComponentRenderContext<S>) => SdkComponentRenderResult;
 } & ComponentRoleFields<S>;
 
@@ -392,7 +397,11 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly processTiming?: false;
   readonly props?: S;
   readonly presets?: readonly SdkProcessPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorOperatorDraft;
+  readonly inspector?: (
+    props: InferSchema<S>,
+    text: NleInspectorText,
+    assets?: Readonly<Record<string, NleAssetReference>>,
+  ) => NleInspectorOperatorDraft;
 } & (
   | {
       readonly medium?: "picture";
@@ -429,7 +438,11 @@ export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly onItem?: boolean;
   readonly props?: S;
   readonly presets?: readonly SdkAdjustPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => NleInspectorOperatorDraft;
+  readonly inspector?: (
+    props: InferSchema<S>,
+    text: NleInspectorText,
+    assets?: Readonly<Record<string, NleAssetReference>>,
+  ) => NleInspectorOperatorDraft;
   readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
 };
 
@@ -456,17 +469,13 @@ export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly duration?: SdkDuration;
   readonly props?: S;
   readonly presets?: readonly SdkTransitionPreset<S>[];
-  readonly inspector?: (props: InferSchema<S>, text: NleInspectorText) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
-} & (
-  | {
-      readonly medium?: "picture";
-      readonly render: (ctx: SdkTransitionRenderContext<S>) => NlePictureTransitionEffect;
-    }
-  | {
-      readonly medium: "audio";
-      readonly render: (ctx: SdkTransitionRenderContext<S>) => NleAudioEffect;
-    }
-);
+  readonly inspector?: (
+    props: InferSchema<S>,
+    text: NleInspectorText,
+    assets?: Readonly<Record<string, NleAssetReference>>,
+  ) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
+  readonly render: (ctx: SdkTransitionRenderContext<S>) => NlePictureTransitionEffect;
+};
 
 export type HypitSdkDescriptor = {
   readonly hypitSdkKind: "component" | "process" | "adjust" | "transition" | "pack";
@@ -648,7 +657,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.inspector !== undefined
-          ? { project: ({ item }, text) => spec.inspector!(readSchemaValues(schema, item.parameters), text) }
+          ? { project: ({ item }, text) => spec.inspector!(readSchemaValues(schema, item.parameters), text, item.assets) }
           : hasSchemaFields
             ? {
                 project: ({ item }, text) => {
@@ -790,7 +799,7 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
         ...(busInputs === undefined || busInputs.length === 0 ? {} : { busInputs }),
         ...(spec.inspector !== undefined
-          ? { project: ({ parameters }, text) => spec.inspector!(readSchemaValues(schema, parameters), text) }
+          ? { project: ({ parameters, process }, text) => spec.inspector!(readSchemaValues(schema, parameters), text, process.assets) }
           : hasSchemaFields
             ? {
                 project: ({ parameters }, text) => {
@@ -903,7 +912,7 @@ export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
         ...(spec.inspector !== undefined
-          ? { project: ({ parameters }, text) => spec.inspector!(readSchemaValues(schema, parameters), text) }
+          ? { project: ({ parameters, process }, text) => spec.inspector!(readSchemaValues(schema, parameters), text, process.assets) }
           : hasSchemaFields
             ? {
                 project: ({ parameters }, text) => {
@@ -979,7 +988,6 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
 ): HypitSdkDescriptor {
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
-  const medium = spec.medium ?? "picture";
   return {
     hypitSdkKind: "transition",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -997,7 +1005,7 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.inspector !== undefined
-          ? { project: ({ transition }, text) => spec.inspector!(readSchemaValues(schema, transition.parameters), text) }
+          ? { project: ({ transition }, text) => spec.inspector!(readSchemaValues(schema, transition.parameters), text, transition.assets) }
           : hasSchemaFields
             ? {
                 project: ({ transition }, text) => {
@@ -1012,41 +1020,23 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
               }
             : {}),
       };
-      const render: NleRenderContribution = medium === "audio"
-        ? {
-            audioTransitions: [{
-              symbol: spec.id,
-              render(value, context) {
-                const props = readSchemaValues(schema, value.parameters);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
-                const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
-                return (spec as Extract<SdkTransitionSpec<S>, { readonly medium: "audio" }>).render({
-                  id: value.id,
-                  props,
-                  animated,
-                  domain: context.domain,
-                  ...(context.resources === undefined ? {} : { resources: context.resources }),
-                });
-              },
-            }],
-          }
-        : {
-            transitions: [{
-              symbol: spec.id,
-              render(value, context) {
-                const props = readSchemaValues(schema, value.parameters);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
-                const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
-                return (spec as Extract<SdkTransitionSpec<S>, { readonly medium?: "picture" }>).render({
-                  id: value.id,
-                  props,
-                  animated,
-                  domain: context.domain,
-                  ...(context.resources === undefined ? {} : { resources: context.resources }),
-                });
-              },
-            }],
-          };
+      const render: NleRenderContribution = {
+        transitions: [{
+          symbol: spec.id,
+          render(value, context) {
+            const props = readSchemaValues(schema, value.parameters);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
+            const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
+            return spec.render({
+              id: value.id,
+              props,
+              animated,
+              domain: context.domain,
+              ...(context.resources === undefined ? {} : { resources: context.resources }),
+            });
+          },
+        }],
+      };
 
       const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
       const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
@@ -1058,7 +1048,6 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
           ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
           ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
           value: {
-            medium,
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
             duration: normalizeDuration(preset.duration ?? spec.duration, 1),
@@ -1103,7 +1092,6 @@ function mergeHypitPackages(
   const renderPictureProcesses: NonNullable<NleRenderContribution["pictureProcesses"]>[number][] = [];
   const renderAudioProcesses: NonNullable<NleRenderContribution["audioProcesses"]>[number][] = [];
   const renderTransitions: NonNullable<NleRenderContribution["transitions"]>[number][] = [];
-  const renderAudioTransitions: NonNullable<NleRenderContribution["audioTransitions"]>[number][] = [];
   const renderReconstructions: NonNullable<NleRenderContribution["pictureReconstructions"]>[number][] = [];
   const extraContributions: HypitPackageModule["contributions"][number][] = [];
   const catalog: HypitPackageCatalogOffering[] = [];
@@ -1129,7 +1117,6 @@ function mergeHypitPackages(
         renderPictureProcesses.push(...(val.pictureProcesses ?? []));
         renderAudioProcesses.push(...(val.audioProcesses ?? []));
         renderTransitions.push(...(val.transitions ?? []));
-        renderAudioTransitions.push(...(val.audioTransitions ?? []));
         renderReconstructions.push(...(val.pictureReconstructions ?? []));
       } else {
         extraContributions.push(contribution);
@@ -1173,7 +1160,6 @@ function mergeHypitPackages(
     ...(renderPictureProcesses.length === 0 ? {} : { pictureProcesses: renderPictureProcesses }),
     ...(renderAudioProcesses.length === 0 ? {} : { audioProcesses: renderAudioProcesses }),
     ...(renderTransitions.length === 0 ? {} : { transitions: renderTransitions }),
-    ...(renderAudioTransitions.length === 0 ? {} : { audioTransitions: renderAudioTransitions }),
     ...(renderReconstructions.length === 0 ? {} : { pictureReconstructions: renderReconstructions }),
   };
   if (Object.keys(render).length > 0) {

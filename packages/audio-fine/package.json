@@ -2,7 +2,7 @@
   "name": "@hypit/audio-fine",
   "version": "0.1.0",
   "private": true,
-  "description": "Baseline audio fades, gain, tone filters, sidechain ducking, and crossfade transitions for Hypit",
+  "description": "Baseline audio gain, tone filters, EQ, dynamics, reverb, denoise, loudness, and sidechain ducking processes for Hypit",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "exports": {
@@ -13,6 +13,7 @@
     }
   },
   "files": [
+    "src",
     "dist",
     "README.md",
     "LICENSE"

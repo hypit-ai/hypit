@@ -4,6 +4,7 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
   HtmlPictureSpatialProgram,
@@ -21,8 +22,9 @@ import type {
 } from "@hypit/temporal/algebra";
 import type { LocalSpatialDomain, SpatialMap, SpatialRegion } from "./spatial.js";
 
+export type MediaSourceContent = { readonly kind: "media"; readonly media: ResolvedMedia; readonly assetPath?: string };
 export type SourceContent =
-  | { readonly kind: "media"; readonly media: ResolvedMedia; readonly assetPath?: string }
+  | MediaSourceContent
   | { readonly kind: "visual"; readonly visual: HtmlContentVisual };
 
 export type ResolvedSource = {
@@ -47,13 +49,20 @@ export type OccurrencePlacement = {
   readonly active: TemporalRange;
 };
 
-export type Occurrence = {
+export type PictureOccurrence = {
   readonly id: string;
   readonly content: SourceContent;
   readonly domain: LocalTemporalDomain;
   readonly placement: OccurrencePlacement;
-  readonly picture?: PictureRead;
-  readonly audio?: TemporalMap;
+  readonly picture: PictureRead;
+};
+
+export type AudioOccurrence = {
+  readonly id: string;
+  readonly content: MediaSourceContent;
+  readonly domain: LocalTemporalDomain;
+  readonly placement: OccurrencePlacement;
+  readonly audio: TemporalMap;
 };
 
 export type CompositionRead = {
@@ -74,13 +83,19 @@ export type PictureNode =
   | { readonly kind: "restrict"; readonly input: PictureNodeId; readonly range: TemporalRange }
   | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion }
   | { readonly kind: "remap"; readonly input: PictureNodeId; readonly mapping: SpatialMap }
-  | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[] }
+  | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[]; readonly isolate?: boolean }
   | { readonly kind: "composite"; readonly input: PictureNodeId; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
   | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId;
       readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
   | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
       readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[];
       readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
+  | {
+      readonly kind: "path-mask";
+      readonly pathMask: HtmlPicturePathMaskProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly spatialDomain: LocalSpatialDomain;
+    }
   | {
       readonly kind: "rgb-transfer";
       readonly input: PictureNodeId;
@@ -130,6 +145,7 @@ export type NlePicturePlacementPart = {
 export type PictureGraph = {
   readonly nodes: Readonly<Record<PictureNodeId, PictureNode>>;
   readonly root: PictureNodeId;
+  readonly occurrences: Readonly<Record<string, PictureOccurrence>>;
   readonly placements?: Readonly<Record<PictureNodeId, NlePicturePlacementPart>>;
 };
 
@@ -160,6 +176,7 @@ export type AudioGraph = {
   readonly nodes: Readonly<Record<AudioNodeId, AudioNode>>;
   /** The closed delivered mix of this Composition ("master" Bus output). */
   readonly root: AudioNodeId;
+  readonly occurrences: Readonly<Record<string, AudioOccurrence>>;
   /** Per-Bus output nodes for this Composition (includes "master" and every declared Bus). */
   readonly buses?: Readonly<Record<string, AudioNodeId>>;
 };
@@ -180,7 +197,6 @@ export type CompilationGraph = {
   readonly id: string;
   readonly domain: LocalTemporalDomain;
   readonly pictureDomain?: LocalSpatialDomain;
-  readonly occurrences: Readonly<Record<string, Occurrence>>;
   readonly picture?: PictureGraph;
   readonly audio?: AudioGraph;
   readonly transitionPictureRoom?: NleTransitionPictureRoom;

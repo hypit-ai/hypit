@@ -39,7 +39,6 @@ type HypitFrameProgramApi = {
   readonly revision: number;
   readonly supportsSegmentDecode?: boolean;
   update(update: unknown): unknown;
-  getRendererInfo?(): { readonly backend: "webgpu" | "webgl2"; readonly htmlRasterizer: "html-in-canvas" | "svg-foreign-object" } | undefined;
   getDeviceState?(): "idle" | "ready" | "recovering" | "failed";
   onDeviceState?(listener: (detail: DeviceStateDetail) => void): () => void;
   recoverDevice?(): boolean;
@@ -156,24 +155,9 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
   let prefetchController: AbortController | undefined;
   let lastPresentedFrame: number | undefined;
   let lastWasPlaying = false;
-  let lastRendererKey = "";
 
   const report = (value: ProgrammeToParentMessage): void => {
     parent.postMessage(value, location.origin);
-  };
-
-  const reportRendererInfo = (): void => {
-    const info = player.getRendererInfo?.();
-    if (!info) return;
-    const key = `${generation}:${info.backend}:${info.htmlRasterizer}`;
-    if (key === lastRendererKey) return;
-    lastRendererKey = key;
-    report({
-      kind: "programme-renderer",
-      generation,
-      backend: info.backend,
-      htmlRasterizer: info.htmlRasterizer,
-    });
   };
 
   player.onDeviceState?.((detail) => {
@@ -204,7 +188,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
         recovered: Boolean(detail.recovered),
         gpuBusy: false,
       });
-      reportRendererInfo();
       if (detail.recovered) {
         if (deferredRequest) {
           const resume = deferredRequest;
@@ -336,7 +319,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
         await confirmInstallation(controller.signal);
         await install(next.generation, next.base, next.frame, controller.signal);
         report({ kind: "programme-installed", generation, revision: player.revision });
-        reportRendererInfo();
       } catch (error) {
         if (!controller.signal.aborted) {
           const message = error instanceof Error ? error.message : String(error);
@@ -411,7 +393,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
         }
       }
       lastPresentedFrame = frame;
-      reportRendererInfo();
       if (request.kind === "programme-seek" && !controller.signal.aborted && !request.internal) {
         report({
           kind: "programme-presented",

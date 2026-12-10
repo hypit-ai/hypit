@@ -1,3 +1,4 @@
+import type { NleAssetReference } from "@hypit/nle";
 import type {
   NleInspectorFieldDraft,
   NleInspectorFormDraft,
@@ -135,16 +136,10 @@ export function editColorFine(operation: unknown, current: Readonly<Record<strin
     }
     return checked({ ...grade, curves: { ...curves, [name]: points } });
   }
-  if (edit.group === "lut" && edit.field === "path" && typeof edit.value === "string") {
-    const { lut, ...rest } = grade;
-    const path = edit.value.trim();
-    if (path === "") {
-      return checked(rest);
-    }
-    return checked({ ...rest, lut: { path, amount: lut?.amount ?? 1 } });
-  }
-  if (edit.group === "lut" && edit.field === "amount" && grade.lut !== undefined) {
-    return checked({ ...grade, lut: { ...grade.lut, amount: edit.value as number } });
+  if (edit.group === "lut" && edit.field === "amount") {
+    const amount = edit.value as number;
+    const { lut: _previous, ...rest } = grade;
+    return checked(amount === 1 ? rest : { ...rest, lut: { amount } });
   }
   throw new Error("Color Fine edit is invalid.");
 }
@@ -184,15 +179,24 @@ function curvePlot(grade: ColorFineParameters, names: readonly ColorFineCurveNam
   } };
 }
 
-export function projectColorFine(parameters: Readonly<Record<string, unknown>>, text: Text): readonly NleInspectorSubSectionDraft[] {
+export function projectColorFine(
+  parameters: Readonly<Record<string, unknown>>,
+  assets: Readonly<Record<string, NleAssetReference>> | undefined,
+  text: Text,
+): readonly NleInspectorSubSectionDraft[] {
   assertColorFineParameters(parameters);
   const grade: ColorFineParameters = parameters.hsl === undefined ? { ...neutralColorFineParameters(), ...parameters } : parameters;
+  const lutPath = assets?.lut?.path ?? "";
   const lutFields: NleInspectorFieldDraft[] = [{
-    id: "path", label: text("grade.lut.path", "LUT"), control: "asset-input", assetKinds: ["lut"], value: grade.lut?.path ?? "",
-    operation: value => ({ group: "lut", field: "path", value }),
+    id: "lut",
+    label: text("grade.lut.path", "LUT"),
+    control: "asset-input",
+    assetSlot: "lut",
+    assetKinds: ["lut"],
+    value: lutPath,
   }];
-  if (grade.lut !== undefined) lutFields.push({
-    id: "amount", label: text("grade.lut.amount", "Amount"), control: "number", value: grade.lut.amount * 100,
+  if (lutPath !== "") lutFields.push({
+    id: "amount", label: text("grade.lut.amount", "Amount"), control: "number", value: (grade.lut?.amount ?? 1) * 100,
     minimum: 0, maximum: 100, step: 1, unit: "%", slider: { origin: 0 },
     operation: value => ({ group: "lut", field: "amount", value: Number(value) / 100 }),
   });

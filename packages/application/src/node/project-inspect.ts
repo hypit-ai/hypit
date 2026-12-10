@@ -327,7 +327,7 @@ export async function inspectProjectComponents(
     const title = item.titleMessage !== undefined
       ? host.packages.message(item.package, locale, item.titleMessage, item.title)
       : item.title;
-    const medium = value.medium === "picture" || value.medium === "audio" ? value.medium : undefined;
+    const medium = kind === "process" && (value.medium === "picture" || value.medium === "audio") ? value.medium : undefined;
     const scopes = Array.isArray(value.scopes) && value.scopes.every(s => s === "item" || s === "track" || s === "bus")
       ? value.scopes as readonly ("item" | "track" | "bus")[]
       : undefined;

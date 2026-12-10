@@ -202,29 +202,33 @@ async function findProjectCoverFile(root: string): Promise<{ readonly path: stri
       return { path: candidate, contentType, size: info.size };
     }
   }
-  for (const base of [join(root, ".hypit", "cache", "media"), join(root, "assets")]) {
-    const entries = await readdir(base, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries.slice(0, 32)) {
-      const full = join(base, entry.name);
-      if (entry.isFile()) {
-        const contentType = coverContentType(full);
-        if (contentType === undefined) continue;
-        const info = await stat(full).catch(() => undefined);
-        if (info !== undefined && info.isFile() && info.size > 0) return { path: full, contentType, size: info.size };
-      } else if (entry.isDirectory()) {
-        const nested = await readdir(full, { withFileTypes: true }).catch(() => []);
-        for (const item of nested.slice(0, 16)) {
-          if (!item.isFile()) continue;
-          const filePath = join(full, item.name);
-          const contentType = coverContentType(filePath);
-          if (contentType === undefined) continue;
-          const info = await stat(filePath).catch(() => undefined);
-          if (info !== undefined && info.isFile() && info.size > 0) return { path: filePath, contentType, size: info.size };
-        }
+  let best: { readonly path: string; readonly contentType: string; readonly size: number; readonly mtimeMs: number } | undefined;
+  const consider = async (filePath: string) => {
+    const contentType = coverContentType(filePath);
+    if (contentType === undefined) return;
+    const info = await stat(filePath).catch(() => undefined);
+    if (info === undefined || !info.isFile() || info.size <= 0) return;
+    if (best === undefined || info.mtimeMs > best.mtimeMs) {
+      best = { path: filePath, contentType, size: info.size, mtimeMs: info.mtimeMs };
+    }
+  };
+  const assetsRoot = join(root, "assets");
+  const entries = await readdir(assetsRoot, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries.slice(0, 48)) {
+    if (entry.name.startsWith(".") || entry.name === "library") continue;
+    const full = join(assetsRoot, entry.name);
+    if (entry.isFile()) {
+      await consider(full);
+    } else if (entry.isDirectory()) {
+      const nested = await readdir(full, { withFileTypes: true }).catch(() => []);
+      for (const item of nested.slice(0, 16)) {
+        if (!item.isFile() || item.name.startsWith(".")) continue;
+        await consider(join(full, item.name));
       }
     }
   }
-  return undefined;
+  if (best === undefined) return undefined;
+  return { path: best.path, contentType: best.contentType, size: best.size };
 }
 
 function parseWorkspaceMode(raw: string | null | undefined): ProjectWorkspaceMode | undefined {
@@ -568,7 +572,7 @@ export class NodeApplicationServer {
       return true;
     }
     if (request.method === "POST" && url.pathname === "/api/application/account/refresh") {
-      const account = await this.application.refreshAccount(AbortSignal.timeout(5_000));
+      const account = await this.application.refreshAccount(AbortSignal.timeout(5_000), { force: true });
       await this.application.refreshExecution(AbortSignal.timeout(2_000)).catch(() => undefined);
       sendJson(response, 200, { account });
       return true;
@@ -704,7 +708,6 @@ export class NodeApplicationServer {
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
-        ...(typeof body.storageOrigin === "string" ? { storageOrigin: body.storageOrigin } : {}),
       });
       sendJson(response, 200, updated);
       return true;
@@ -777,6 +780,12 @@ export class NodeApplicationServer {
       }
       if (parts.length === 1 && request.method === "DELETE") {
         await this.application.unregisterProject(projectId);
+        response.writeHead(204, { "cache-control": "no-store" });
+        response.end();
+        return true;
+      }
+      if (parts.length === 2 && parts[1] === "trash" && request.method === "POST") {
+        await this.application.trashProject(projectId);
         response.writeHead(204, { "cache-control": "no-store" });
         response.end();
         return true;
@@ -1216,6 +1225,8 @@ export class NodeApplicationServer {
     const pathname = url.pathname;
     const isSpaRoute = pathname === "/new-tab"
       || pathname === "/new-tab/"
+      || pathname === "/projects"
+      || pathname === "/projects/"
       || pathname === "/settings"
       || pathname === "/settings/"
       || /^\/projects\/[^/]+(?:\/(?:canvas|timeline|comments))?\/?$/u.test(pathname);
@@ -1354,7 +1365,11 @@ export class NodeApplicationServer {
       if (projectId !== undefined) {
         const lease = await this.application.openProject({ id: projectId });
         try {
-          const result = await library.components.adoptToProject(packageName, lease.host, version);
+          const result = await library.components.adoptToProject(
+            packageName,
+            lease.host,
+            version === undefined ? undefined : { version },
+          );
           sendJson(response, 200, result);
         } finally {
           await lease.close().catch(() => undefined);

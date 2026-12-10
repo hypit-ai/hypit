@@ -117,6 +117,7 @@ export async function observeNodeProjectFonts(project: Pick<ProjectHostContext, 
     if (entries.has(source)) continue;
     const parsed = readProjectFontSource(source);
     switch (parsed.kind) {
+      case "asset": add({ source, label: parsed.slot, kind: "file", availability: "available" }); break;
       case "file": addFile(source, true); break;
       case "fontsource": addPackage(source, true); break;
       case "family": add({ source, label: source, kind: "family",

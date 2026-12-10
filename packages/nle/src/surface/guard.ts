@@ -15,15 +15,21 @@ type LocatedItem = LocatedTrack & {
 
 function findTrack(project: NleProject, id: string): LocatedTrack | undefined {
   for (const composition of project.compositions) {
-    const track = composition.tracks.find((candidate) => candidate.id === id);
-    if (track !== undefined) return { composition, track };
+    const pictureTrack = composition.picture.tracks.find((candidate) => candidate.id === id);
+    if (pictureTrack !== undefined) return { composition, track: pictureTrack };
+    const audioTrack = composition.audio.tracks.find((candidate) => candidate.id === id);
+    if (audioTrack !== undefined) return { composition, track: audioTrack };
   }
   return undefined;
 }
 
 function findItem(project: NleProject, id: string): LocatedItem | undefined {
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) {
+    for (const track of composition.picture.tracks) {
+      const item = track.items.find((candidate) => candidate.id === id);
+      if (item !== undefined) return { composition, track, item };
+    }
+    for (const track of composition.audio.tracks) {
       const item = track.items.find((candidate) => candidate.id === id);
       if (item !== undefined) return { composition, track, item };
     }
@@ -34,14 +40,18 @@ function findItem(project: NleProject, id: string): LocatedItem | undefined {
 function parameterRecordTracks(project: NleProject, id: string): readonly LocatedTrack[] {
   const result: LocatedTrack[] = [];
   for (const composition of project.compositions) {
-    for (const track of composition.tracks) {
-      if ((track.kind === "audio" && (track.processes ?? []).some(process => process.parameterRefs?.includes(id) === true))
-        || track.items.some(item => {
-          if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
-          if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
-          return [...(item.picture?.processes ?? []), ...(item.audio?.processes ?? [])]
-            .some(process => process.parameterRefs?.includes(id) === true);
-        })) {
+    for (const track of composition.picture.tracks) {
+      if (track.items.some(item => {
+        if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
+        if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
+        return (item.picture.processes ?? []).some(process => process.parameterRefs?.includes(id) === true);
+      })) {
+        result.push({ composition, track });
+      }
+    }
+    for (const track of composition.audio.tracks) {
+      if ((track.processes ?? []).some(process => process.parameterRefs?.includes(id) === true)
+        || track.items.some(item => (item.processes ?? []).some(process => process.parameterRefs?.includes(id) === true))) {
         result.push({ composition, track });
       }
     }
@@ -49,15 +59,18 @@ function parameterRecordTracks(project: NleProject, id: string): readonly Locate
   return result;
 }
 
-function relationItems(project: NleProject, kind: "transition" | "matte", id: string): readonly string[] {
+function transitionItems(project: NleProject, id: string): readonly string[] {
   for (const composition of project.compositions) {
-    if (kind === "transition") {
-      const relation = composition.transitions.find((candidate) => candidate.id === id);
-      if (relation !== undefined) return [relation.outgoing, relation.incoming];
-    } else {
-      const relation = composition.mattes.find((candidate) => candidate.id === id);
-      if (relation !== undefined) return [relation.content, relation.matte];
-    }
+    const relation = composition.picture.transitions.find((candidate) => candidate.id === id);
+    if (relation !== undefined) return [relation.outgoing, relation.incoming];
+  }
+  return [];
+}
+
+function crossfadeItems(project: NleProject, id: string): readonly string[] {
+  for (const composition of project.compositions) {
+    const relation = composition.audio.crossfades.find((candidate) => candidate.id === id);
+    if (relation !== undefined) return [relation.outgoing, relation.incoming];
   }
   return [];
 }
@@ -82,27 +95,37 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "composition.add":
     case "composition.move":
     case "composition.update":
-    case "track.add":
+    case "picture-track.add":
+    case "audio-track.add":
     case "audio-bus.add":
     case "audio-bus.replace":
     case "audio-bus.remove":
       return [];
     case "composition.remove": {
       const composition = project.compositions.find((candidate) => candidate.id === command.id);
-      return composition === undefined ? [] : composition.tracks.map((track) => ({ composition, track }));
+      return composition === undefined
+        ? []
+        : [...composition.picture.tracks, ...composition.audio.tracks].map((track) => ({ composition, track }));
     }
-    case "track.move":
-    case "track.update":
-    case "track.remove":
+    case "picture-track.move":
+    case "picture-track.update":
+    case "picture-track.remove":
+    case "audio-track.move":
+    case "audio-track.update":
+    case "audio-track.remove":
       return tracks([command.id]);
-    case "track-process.add":
-    case "track-process.move":
-    case "track-process.replace":
-    case "track-process.retime":
-    case "track-process.remove":
+    case "audio-track-process.add":
+    case "audio-track-process.move":
+    case "audio-track-process.replace":
+    case "audio-track-process.retime":
+    case "audio-track-process.remove":
       return tracks([command.track]);
-    case "item.add":
+    case "picture-item.add":
+    case "audio-item.add":
       return tracks([command.track]);
+    case "picture-item.replace":
+    case "audio-item.replace":
+      return items([command.item.id]);
     case "item.update":
     case "item.trim":
     case "item.slip":
@@ -117,38 +140,39 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       return items([command.left, command.right]);
     case "item.ripple-trim":
       return items([command.id, ...command.scope]);
-    case "item.split": {
-      const target = findItem(project, command.id);
-      if (target === undefined) return [];
-      const matte = target.composition.mattes.find(relation => relation.content === command.id);
-      return matte === undefined ? [target] : [target, ...items([matte.matte])];
-    }
-    case "process.add":
-    case "process.move":
-    case "process.replace":
-    case "process.retime":
-    case "process.remove":
+    case "item.split":
+      return items([command.id]);
+    case "picture-process.add":
+    case "picture-process.move":
+    case "picture-process.replace":
+    case "picture-process.retime":
+    case "picture-process.remove":
+    case "audio-item-process.add":
+    case "audio-item-process.move":
+    case "audio-item-process.replace":
+    case "audio-item-process.retime":
+    case "audio-item-process.remove":
       return items([command.item]);
-    case "transition.add":
+    case "picture-transition.add":
       return items([command.transition.outgoing, command.transition.incoming]);
-    case "transition.replace":
+    case "picture-transition.replace":
       return items([
-        ...relationItems(project, "transition", command.transition.id),
+        ...transitionItems(project, command.transition.id),
         command.transition.outgoing,
         command.transition.incoming,
       ]);
-    case "transition.remove":
-      return items(relationItems(project, "transition", command.id));
-    case "matte.add":
-      return items([command.matte.content, command.matte.matte]);
-    case "matte.replace":
+    case "picture-transition.remove":
+      return items(transitionItems(project, command.id));
+    case "audio-crossfade.add":
+      return items([command.crossfade.outgoing, command.crossfade.incoming]);
+    case "audio-crossfade.replace":
       return items([
-        ...relationItems(project, "matte", command.matte.id),
-        command.matte.content,
-        command.matte.matte,
+        ...crossfadeItems(project, command.crossfade.id),
+        command.crossfade.outgoing,
+        command.crossfade.incoming,
       ]);
-    case "matte.remove":
-      return items(relationItems(project, "matte", command.id));
+    case "audio-crossfade.remove":
+      return items(crossfadeItems(project, command.id));
     case "group.add":
     case "group.link":
       return items(command.group.items);
@@ -159,8 +183,6 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       const group = project.compositions.find(value => value.id === command.composition)?.groups.find(value => value.id === id);
       return group === undefined ? [] : items(group.items);
     }
-    case "item.replace":
-      return items([command.item.id]);
     case "item.remove":
       return items(command.ids);
     default:
@@ -194,7 +216,7 @@ export function assertNleProjectEditAllowed(
   };
   const completed = applyNleTransaction(project, transaction);
   for (const command of transaction.commands) {
-    if (command.kind === "item.add") {
+    if (command.kind === "picture-item.add" || command.kind === "audio-item.add") {
       capabilityByItem?.set(command.item.id, { item: command.item.id, move: true, trimStart: true, trimEnd: true, split: true });
     } else if (command.kind === "item.move") requireCapability(command.ids, "move");
     else if (command.kind === "item.trim" || command.kind === "item.ripple-trim") {

@@ -5,19 +5,39 @@ import {
 import { sealNleProject } from "./project.js";
 import { nleLinearTimeMapping } from "./source-time.js";
 import {
-  defaultNleEditRate, nleProjectFormat, type NleAudioAnimations, type NleAudioBus, type NleAudioSend, type NleComposition, type NleEditGroup, type NleItem,
-  type NleMatte, type NleMediaAudioItem, type NleMediaItem, type NleMediaPictureItem, type NleComponentItem,
-  type NleParameterRecord, type NlePictureTrackRole, type NlePresentItem, type NleProcess, type NleProject, type NleTrack, type NleTransition,
+  defaultNleEditRate, nleProjectFormat,
+  type NleAudioAnimations,
+  type NleAudioBus,
+  type NleAudioCrossfade,
+  type NleAudioItem,
+  type NleAudioSend,
+  type NleAudioTrack,
+  type NleAudioTrackProcess,
+  type NleComponentItem,
+  type NleComposition,
+  type NleEditGroup,
+  type NleMediaAudioItem,
+  type NleMediaItem,
+  type NleMediaPictureItem,
+  type NleParameterRecord,
+  type NlePictureItem,
+  type NlePictureTrack,
+  type NlePictureTrackRole,
+  type NlePictureTransition,
+  type NlePresentItem,
+  type NleProject,
 } from "./types.js";
 
 type Declaration =
   | { readonly kind: "composition"; readonly value: NleComposition }
   | { readonly kind: "parameter-record"; readonly value: NleParameterRecord }
-  | { readonly kind: "track"; readonly value: NleTrack }
+  | { readonly kind: "picture-track"; readonly value: NlePictureTrack }
+  | { readonly kind: "audio-track"; readonly value: NleAudioTrack }
   | { readonly kind: "audio-bus"; readonly value: NleAudioBus }
-  | { readonly kind: "item"; readonly value: NleItem }
-  | { readonly kind: "transition"; readonly value: NleTransition }
-  | { readonly kind: "matte"; readonly value: NleMatte }
+  | { readonly kind: "picture-item"; readonly value: NlePictureItem }
+  | { readonly kind: "audio-item"; readonly value: NleAudioItem }
+  | { readonly kind: "picture-transition"; readonly value: NlePictureTransition }
+  | { readonly kind: "audio-crossfade"; readonly value: NleAudioCrossfade }
   | { readonly kind: "group"; readonly value: NleEditGroup };
 type Children = Declaration | readonly Children[] | null | undefined | false;
 
@@ -41,13 +61,19 @@ export namespace jsx {
 
 export function Composition({ children, id, name = id, width, height }:
   ElementProps & { readonly id: string; readonly name?: string; readonly width: number; readonly height: number }): Declaration {
-  const tracks: NleTrack[] = [], audioBuses: NleAudioBus[] = [], transitions: NleTransition[] = [], mattes: NleMatte[] = [], groups: NleEditGroup[] = [];
+  const pictureTracks: NlePictureTrack[] = [];
+  const pictureTransitions: NlePictureTransition[] = [];
+  const audioTracks: NleAudioTrack[] = [];
+  const audioBuses: NleAudioBus[] = [];
+  const audioCrossfades: NleAudioCrossfade[] = [];
+  const groups: NleEditGroup[] = [];
   for (const entry of collect(children)) {
     switch (entry.kind) {
-      case "track": tracks.push(entry.value); break;
+      case "picture-track": pictureTracks.push(entry.value); break;
+      case "picture-transition": pictureTransitions.push(entry.value); break;
+      case "audio-track": audioTracks.push(entry.value); break;
       case "audio-bus": audioBuses.push(entry.value); break;
-      case "transition": transitions.push(entry.value); break;
-      case "matte": mattes.push(entry.value); break;
+      case "audio-crossfade": audioCrossfades.push(entry.value); break;
       case "group": groups.push(entry.value); break;
       default: throw new Error(`Composition ${id} cannot contain ${entry.kind}.`);
     }
@@ -55,50 +81,71 @@ export function Composition({ children, id, name = id, width, height }:
   return {
     kind: "composition",
     value: {
-      id, name, canvas: { width, height }, tracks,
-      ...(audioBuses.length === 0 ? {} : { audioBuses }),
-      transitions, mattes, groups,
+      id,
+      name,
+      picture: { canvas: { width, height }, tracks: pictureTracks, transitions: pictureTransitions },
+      audio: { tracks: audioTracks, buses: audioBuses, crossfades: audioCrossfades },
+      groups,
     },
   };
 }
 
-export function Track(props: ElementProps & (
-  | { readonly id: string; readonly kind: "picture"; readonly role: NlePictureTrackRole; readonly name?: string; readonly enabled?: boolean }
-  | { readonly id: string; readonly kind: "audio"; readonly role: "audio"; readonly name?: string; readonly enabled?: boolean;
-      readonly audioBus?: string; readonly gain?: number; readonly pan?: number; readonly animations?: NleAudioAnimations;
-      readonly sends?: readonly NleAudioSend[]; readonly processes?: readonly NleProcess[] }
-)): Declaration {
+export function PictureTrack(props: ElementProps & {
+  readonly id: string;
+  readonly role: NlePictureTrackRole;
+  readonly name?: string;
+  readonly enabled?: boolean;
+}): Declaration {
   const items = collect(props.children).map(entry => {
-    if (entry.kind !== "item") throw new Error(`Track ${props.id} cannot contain ${entry.kind}.`);
+    if (entry.kind !== "picture-item") throw new Error(`Picture Track ${props.id} cannot contain ${entry.kind}.`);
     return entry.value;
   });
-  const enabled = props.enabled ?? true;
-  const name = props.name ?? props.id;
-  if (props.kind === "audio") {
-    return {
-      kind: "track",
-      value: {
-        id: props.id, name, kind: "audio", role: "audio", enabled,
-        ...(props.audioBus === undefined ? {} : { audioBus: props.audioBus }),
-        ...(props.gain === undefined ? {} : { gain: props.gain }),
-        ...(props.pan === undefined ? {} : { pan: props.pan }),
-        ...(props.animations === undefined ? {} : { animations: props.animations }),
-        ...(props.sends === undefined ? {} : { sends: props.sends }),
-        ...(props.processes === undefined ? {} : { processes: props.processes }),
-        items,
-      },
-    };
-  }
-  return { kind: "track", value: { id: props.id, name, kind: "picture", role: props.role, enabled, items } };
+  return {
+    kind: "picture-track",
+    value: { id: props.id, name: props.name ?? props.id, role: props.role, enabled: props.enabled ?? true, items },
+  };
+}
+
+export function AudioTrack(props: ElementProps & {
+  readonly id: string;
+  readonly name?: string;
+  readonly enabled?: boolean;
+  readonly audioBus?: string;
+  readonly gain?: number;
+  readonly pan?: number;
+  readonly animations?: NleAudioAnimations;
+  readonly sends?: readonly NleAudioSend[];
+  readonly processes?: readonly NleAudioTrackProcess[];
+}): Declaration {
+  const items = collect(props.children).map(entry => {
+    if (entry.kind !== "audio-item") throw new Error(`Audio Track ${props.id} cannot contain ${entry.kind}.`);
+    return entry.value;
+  });
+  return {
+    kind: "audio-track",
+    value: {
+      id: props.id,
+      name: props.name ?? props.id,
+      enabled: props.enabled ?? true,
+      ...(props.audioBus === undefined ? {} : { audioBus: props.audioBus }),
+      ...(props.gain === undefined ? {} : { gain: props.gain }),
+      ...(props.pan === undefined ? {} : { pan: props.pan }),
+      ...(props.animations === undefined ? {} : { animations: props.animations }),
+      ...(props.sends === undefined ? {} : { sends: props.sends }),
+      ...(props.processes === undefined ? {} : { processes: props.processes }),
+      items,
+    },
+  };
 }
 
 export function ParameterRecord({ value }: { readonly value: NleParameterRecord }): Declaration {
   return { kind: "parameter-record", value };
 }
 export function AudioBus({ value }: { readonly value: NleAudioBus }): Declaration { return { kind: "audio-bus", value }; }
-export function Item({ value }: { readonly value: NleItem }): Declaration { return { kind: "item", value }; }
-export function Transition({ value }: { readonly value: NleTransition }): Declaration { return { kind: "transition", value }; }
-export function Matte({ value }: { readonly value: NleMatte }): Declaration { return { kind: "matte", value }; }
+export function PictureItem({ value }: { readonly value: NlePictureItem }): Declaration { return { kind: "picture-item", value }; }
+export function AudioItem({ value }: { readonly value: NleAudioItem }): Declaration { return { kind: "audio-item", value }; }
+export function Transition({ value }: { readonly value: NlePictureTransition }): Declaration { return { kind: "picture-transition", value }; }
+export function AudioCrossfade({ value }: { readonly value: NleAudioCrossfade }): Declaration { return { kind: "audio-crossfade", value }; }
 export function Group({ value }: { readonly value: NleEditGroup }): Declaration { return { kind: "group", value }; }
 
 type PresentProperties<T extends NlePresentItem> = T extends unknown ? Omit<T, "kind" | "source" | "start" | "duration" | "enabled" | "sourceTime"> & {
@@ -107,20 +154,34 @@ type PresentProperties<T extends NlePresentItem> = T extends unknown ? Omit<T, "
   readonly sourceTime?: T["sourceTime"];
   readonly enabled?: boolean;
 } : never;
+export function mediaPictureItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
+  PresentProperties<NleMediaPictureItem>): NleMediaPictureItem {
+  return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "media" };
+}
+export function mediaAudioItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
+  PresentProperties<NleMediaAudioItem>): NleMediaAudioItem {
+  return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "media" };
+}
 export function mediaItem(props: PresentProperties<NleMediaPictureItem>): NleMediaPictureItem;
 export function mediaItem(props: PresentProperties<NleMediaAudioItem>): NleMediaAudioItem;
-export function mediaItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
-  PresentProperties<NleMediaItem>): NleMediaItem {
-  return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "media" } as NleMediaItem;
+export function mediaItem(props: PresentProperties<NleMediaItem>): NleMediaItem {
+  return "picture" in props
+    ? mediaPictureItem(props as PresentProperties<NleMediaPictureItem>)
+    : mediaAudioItem(props as PresentProperties<NleMediaAudioItem>);
 }
 export function componentItem({ at, duration, enabled = true, sourceTime = nleLinearTimeMapping(duration), ...props }:
   PresentProperties<NleComponentItem>): NleComponentItem {
   return { ...props, start: at, duration, enabled, sourceTime, kind: "present", source: "component" };
 }
-export function Media(props: PresentProperties<NleMediaItem>): Declaration {
-  return Item({ value: mediaItem(props as PresentProperties<NleMediaPictureItem>) });
+export function PictureMedia(props: PresentProperties<NleMediaPictureItem>): Declaration {
+  return PictureItem({ value: mediaPictureItem(props) });
 }
-export function Component(props: PresentProperties<NleComponentItem>): Declaration { return Item({ value: componentItem(props) }); }
+export function AudioMedia(props: PresentProperties<NleMediaAudioItem>): Declaration {
+  return AudioItem({ value: mediaAudioItem(props) });
+}
+export function Component(props: PresentProperties<NleComponentItem>): Declaration {
+  return PictureItem({ value: componentItem(props) });
+}
 
 export type CompositionSource<Inputs> = (inputs: Inputs) => Children;
 export function defineComposition<Inputs>(compose: CompositionSource<Inputs>): CompositionSource<Inputs> { return compose; }

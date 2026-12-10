@@ -80,7 +80,6 @@ export type NleStudioAdjustOffering = {
 };
 
 export type NleStudioTransitionOfferingValue = {
-  readonly medium: "picture" | "audio";
   readonly operator: PackageSymbol;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration: ExactTemporalValue;
@@ -174,7 +173,7 @@ function adjustOffering(entry: ProjectPackageCatalogResolution): NleStudioAdjust
   assert(Object.keys(value).every(field => [...fields, "onItem"].includes(field))
     && fields.every(field => Object.hasOwn(value, field)),
   `${label} fields are invalid.`);
-  assert(acceptsNleAdjustTrackRole(value.role, "picture"), `${label} role is invalid.`);
+  assert(acceptsNleAdjustTrackRole(value.role), `${label} role is invalid.`);
   assertPackageSymbol(value.operator as PackageSymbol, `${label} Operator`);
   const operator = value.operator as PackageSymbol;
   assert(operator.package === entry.package, `${label} Operator must be owned by its package.`);
@@ -244,10 +243,9 @@ function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTr
   assert(entry.value !== null && typeof entry.value === "object" && !Array.isArray(entry.value),
     `${label} value must be an object.`);
   const value = entry.value as Readonly<Record<string, unknown>>;
-  assert(Object.keys(value).length === 4
-    && ["medium", "operator", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
+  assert(Object.keys(value).length === 3
+    && ["operator", "parameters", "duration"].every((field) => Object.hasOwn(value, field)),
     `${label} fields are invalid.`);
-  assert(value.medium === "picture" || value.medium === "audio", `${label} medium is invalid.`);
   assertPackageSymbol(value.operator as PackageSymbol, `${label} Operator`);
   const operator = value.operator as PackageSymbol;
   assert(operator.package === entry.package, `${label} Operator must be owned by its package.`);
@@ -261,7 +259,6 @@ function transitionOffering(entry: ProjectPackageCatalogResolution): NleStudioTr
     id: entry.id,
     title: entry.title,
     value: {
-      medium: value.medium,
       operator: structuredClone(operator),
       parameters: structuredClone(value.parameters),
       duration: structuredClone(value.duration as ExactTemporalValue),

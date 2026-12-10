@@ -30,6 +30,7 @@ export type HtmlVisualExecutionTelemetry = {
   readonly hardwareGpu?: boolean;
   readonly timings?: HtmlVideoExecutionTimings;
   readonly fallbackReason?: string;
+  readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
 };
 
 export type WebCodecsWorkerExportRequest = {

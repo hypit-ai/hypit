@@ -9,10 +9,13 @@ export { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 export {
   defaultGlobalLibraryCatalogUrl,
   extractTarGzSafely,
+  isEngineVersionSatisfied,
   openNodeApplicationLibrary,
+  parseCatalogIndex,
   type BundledLibraryPackage,
   type NodeApplicationLibraryService,
   type OpenNodeApplicationLibraryOptions,
+  type ParseCatalogIndexOptions,
 } from "./library/index.js";
 export type { NodeApplicationAssetLibrary } from "./library/assets.js";
 export type { NodeApplicationComponentLibrary } from "./library/components.js";

@@ -312,12 +312,11 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         const staticKey = deps.getStaticSignature(frame);
         const timestamp = timestampAt(ordinal);
         const duration = Math.max(1, timestampAt(ordinal + 1) - timestamp);
-        let vf: VideoFrame;
         if (staticKey !== null && staticKey === lastStaticKey && cachedStaticFrame !== null) {
           staticReuseFrames += 1;
           const encSubmitStart = performance.now();
           ensureEncoderConfigured();
-          vf = new VideoFrame(cachedStaticFrame, { timestamp, duration });
+          const vf = new VideoFrame(cachedStaticFrame, { timestamp, duration });
           try {
             encoder.encode(vf, { keyFrame: ordinal % gop === 0 });
           } finally {
@@ -346,7 +345,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
         const encSubmitStart = performance.now();
         ensureEncoderConfigured();
-        vf = new VideoFrame(rendered.canvas, { timestamp, duration, alpha: "discard" });
+        const vf = new VideoFrame(rendered.canvas, { timestamp, duration, alpha: "discard" });
         if (staticKey !== null && nextStatic === staticKey) {
           cachedStaticFrame = vf;
           try {
