@@ -1,18 +1,34 @@
 import type { PictureOutputColorimetry } from "../types.js";
 
-export type WebCodecsExportRequest = {
-  readonly startFrame: number;
-  readonly endFrameExclusive: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fps: number;
-  readonly bitrate: number;
-  readonly gopFrames: number;
-  readonly uploadChunkUrl: string;
-  readonly progressUrl?: string;
-};
+export type BrowserVisualExportSink = "encoded-h264" | "raw-rgba";
 
-export type WebCodecsExportTimings = {
+export type BrowserVisualExportRequest =
+  | {
+      readonly sink: "encoded-h264";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly width: number;
+      readonly height: number;
+      readonly fps: number;
+      readonly bitrate: number;
+      readonly gopFrames: number;
+      readonly uploadChunkUrl: string;
+      readonly progressUrl?: string;
+    }
+  | {
+      readonly sink: "raw-rgba";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly width: number;
+      readonly height: number;
+      readonly fps: number;
+      readonly alpha: "opaque" | "straight";
+      readonly background?: string;
+      readonly uploadChunkUrl: string;
+      readonly progressUrl?: string;
+    };
+
+export type BrowserVisualExportTimings = {
   readonly decodeMs: number;
   readonly renderMs: number;
   readonly encodeMs: number;
@@ -25,29 +41,51 @@ export type WebCodecsExportTimings = {
   readonly htmlLeafRasterizations?: number;
 };
 
-export type WebCodecsExportResult = {
+export type BrowserVisualExportResult = {
+  readonly sink: BrowserVisualExportSink;
   readonly encodedFrames: number;
-  readonly codec: string;
+  readonly codec?: string;
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
-  readonly timings: WebCodecsExportTimings;
+  readonly timings: BrowserVisualExportTimings;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly encoderFallback?: string;
 };
 
-export type WebCodecsFrameRenderResult = {
+export type BrowserCanvasRenderResult = {
   readonly canvas: HTMLCanvasElement;
   readonly decodeMs: number;
   readonly renderMs: number;
   readonly tierCUsed: boolean;
 };
 
-export type WebCodecsExportDeps = {
+export type BrowserPackRenderResult = {
+  readonly decodeMs: number;
+  readonly renderMs: number;
+  readonly tierCUsed: boolean;
+};
+
+export type BrowserVisualExportDeps = {
   readonly renderFrameToCanvas: (
     frame: number,
     signal: AbortSignal,
     nextPrefetchFrame?: number,
-  ) => Promise<WebCodecsFrameRenderResult>;
+  ) => Promise<BrowserCanvasRenderResult>;
+  readonly renderFrameToPackSlot: (
+    frame: number,
+    slot: 0 | 1,
+    alpha: "opaque" | "straight",
+    background: string | undefined,
+    allowRecover: boolean,
+    signal: AbortSignal,
+    nextPrefetchFrame?: number,
+  ) => Promise<BrowserPackRenderResult>;
+  readonly readPackedSlot: (
+    slot: 0 | 1,
+    dst: Uint8Array,
+    signal: AbortSignal,
+  ) => Promise<number>;
+  readonly discardPackedSlot: (slot: 0 | 1) => void;
   readonly clearPrefetch?: () => void;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
@@ -63,18 +101,24 @@ export type WebCodecsExportDeps = {
 };
 
 /**
- * Self-contained browser zero-copy WebCodecs H.264 Annex-B export driver.
- * Pulls frames directly from the unified WebGL2 presentation canvas (`new VideoFrame(canvas)`),
- * tries hardware encoding first (VideoToolbox / NVENC / AMF / QSV / MF / VAAPI) with automatic
- * runtime retry across profiles and graceful zero-copy software WebCodecs (`prefer-software`) fallback,
- * streaming compressed Annex-B chunks over local HTTP.
+ * Self-contained browser visual export driver supporting two orthogonal output sinks over the
+ * unified frame preparation, 1-frame decode prefetch, and static-frame reuse loop:
+ * - `encoded-h264`: zero-copy `new VideoFrame(canvas)` -> WebCodecs VideoEncoder Annex-B stream
+ * - `raw-rgba`: GPU unpremultiply pack pass -> double-buffered WebGL2 PBO async readback ->
+ *   streaming raw RGBA frames (with zero-body static-frame repeat signals) straight to FFmpeg.
  * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
  */
-export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
+export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   const MAX_ENCODE_QUEUE = 6;
-  const MAX_INFLIGHT_UPLOAD_BYTES = 16 * 1024 * 1024;
+  const MAX_INFLIGHT_H264_BYTES = 16 * 1024 * 1024;
   const CHUNK_BATCH_BYTES = 512 * 1024;
   const CHUNK_BATCH_FRAMES = 16;
+  const RAW_BUFFER_POOL_SIZE = 3;
+  const MAX_INFLIGHT_RAW_UPLOADS = 2;
+  const RAW_STATIC_REPEAT_FLUSH = 16;
+
+  type EncodedH264Request = Extract<BrowserVisualExportRequest, { readonly sink: "encoded-h264" }>;
+  type RawRgbaRequest = Extract<BrowserVisualExportRequest, { readonly sink: "raw-rgba" }>;
 
   type EncoderCandidate = {
     readonly config: VideoEncoderConfig;
@@ -82,7 +126,49 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     readonly label: string;
   };
 
-  async function collectEncoderCandidates(input: WebCodecsExportRequest): Promise<EncoderCandidate[]> {
+  function buildTimings(
+    totalFrames: number,
+    totalDecodeMs: number,
+    totalRenderMs: number,
+    totalEncodeMs: number,
+    tierCFrames: number,
+    staticReuseFrames: number,
+  ): BrowserVisualExportTimings {
+    const decodeStats = deps.getDecodeStats?.();
+    const renderStats = deps.getRenderStats?.();
+    return {
+      decodeMs: Number((totalDecodeMs / totalFrames).toFixed(2)),
+      renderMs: Number((totalRenderMs / totalFrames).toFixed(2)),
+      encodeMs: Number((totalEncodeMs / totalFrames).toFixed(2)),
+      tierCFrames,
+      staticReuseFrames,
+      ...(decodeStats === undefined ? {} : {
+        decoderResets: decodeStats.decoderResets,
+        decoderMode: decodeStats.decoderMode,
+        peakSurfaces: decodeStats.peakInFlightSurfaces,
+      }),
+      ...(renderStats === undefined ? {} : {
+        htmlLeafRasterizations: renderStats.htmlLeafRasterizations,
+      }),
+    };
+  }
+
+  function createProgressReporter(progressUrl: string | undefined, totalFrames: number) {
+    let lastProgressAt = 0;
+    return (completedFrames: number, force = false): void => {
+      if (!progressUrl) return;
+      const now = performance.now();
+      if (!force && now - lastProgressAt < 120) return;
+      lastProgressAt = now;
+      void fetch(progressUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ completedFrames, totalFrames }),
+      }).catch(() => undefined);
+    };
+  }
+
+  async function collectEncoderCandidates(input: EncodedH264Request): Promise<EncoderCandidate[]> {
     if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return [];
     // H.264 4:2:0 requires even dimensions.
     if (input.width < 2 || input.height < 2 || (input.width & 1) !== 0 || (input.height & 1) !== 0) {
@@ -131,12 +217,12 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     return supported;
   }
 
-  async function runAttempt(
-    input: WebCodecsExportRequest,
+  async function runEncodedH264Attempt(
+    input: EncodedH264Request,
     selected: EncoderCandidate,
     resetStream: boolean,
     signal: AbortSignal,
-  ): Promise<WebCodecsExportResult> {
+  ): Promise<BrowserVisualExportResult> {
     const totalFrames = input.endFrameExclusive - input.startFrame;
     const timestampAt = (ordinal: number): number => Math.round((ordinal * 1e6) / input.fps);
     const gop = Math.max(1, Math.round(input.gopFrames));
@@ -272,25 +358,14 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       // lets broken hardware encoders fail fast on frame 0 without wasting decoded frames.
       while (failure === null && !signal.aborted
         && (encoder.encodeQueueSize >= (encodedCount === 0 ? 1 : MAX_ENCODE_QUEUE)
-          || inFlightUploadBytes >= MAX_INFLIGHT_UPLOAD_BYTES)) {
+          || inFlightUploadBytes >= MAX_INFLIGHT_H264_BYTES)) {
         await new Promise<void>((resolve) => waiters.add(resolve));
       }
       if (failure !== null) throw failure;
       signal.throwIfAborted();
     };
 
-    let lastProgressAt = 0;
-    const reportProgress = (completedFrames: number, force = false): void => {
-      if (!input.progressUrl) return;
-      const now = performance.now();
-      if (!force && now - lastProgressAt < 120) return;
-      lastProgressAt = now;
-      void fetch(input.progressUrl, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ completedFrames, totalFrames }),
-      }).catch(() => undefined);
-    };
+    const reportProgress = createProgressReporter(input.progressUrl, totalFrames);
 
     let lastStaticKey: string | null = null;
     let cachedStaticFrame: VideoFrame | null = null;
@@ -377,29 +452,14 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       if (encodedCount !== totalFrames) {
         throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
       }
-      const decodeStats = deps.getDecodeStats?.();
-      const renderStats = deps.getRenderStats?.();
       return {
+        sink: "encoded-h264",
         encodedFrames: encodedCount,
         codec: selected.config.codec,
         hardwareEncoder: selected.hardware,
         bytesWritten,
         ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
-        timings: {
-          decodeMs: Number((totalDecodeMs / totalFrames).toFixed(2)),
-          renderMs: Number((totalRenderMs / totalFrames).toFixed(2)),
-          encodeMs: Number((totalEncodeMs / totalFrames).toFixed(2)),
-          tierCFrames,
-          staticReuseFrames,
-          ...(decodeStats === undefined ? {} : {
-            decoderResets: decodeStats.decoderResets,
-            decoderMode: decodeStats.decoderMode,
-            peakSurfaces: decodeStats.peakInFlightSurfaces,
-          }),
-          ...(renderStats === undefined ? {} : {
-            htmlLeafRasterizations: renderStats.htmlLeafRasterizations,
-          }),
-        },
+        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, tierCFrames, staticReuseFrames),
       };
     } finally {
       if (cachedStaticFrame !== null) {
@@ -418,14 +478,236 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     }
   }
 
+  async function runRawRgbaAttempt(
+    input: RawRgbaRequest,
+    signal: AbortSignal,
+  ): Promise<BrowserVisualExportResult> {
+    const totalFrames = input.endFrameExclusive - input.startFrame;
+    const frameBytes = input.width * input.height * 4;
+    if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) {
+      throw new Error("Raw RGBA export dimensions are invalid.");
+    }
+
+    const freeBuffers: Uint8Array[] = Array.from({ length: RAW_BUFFER_POOL_SIZE }, () => new Uint8Array(frameBytes));
+    let failure: unknown = null;
+    let inFlightUploads = 0;
+    let uploadedFrames = 0;
+    let submittedFrames = 0;
+    let bytesWritten = 0;
+    let uploadChain: Promise<void> = Promise.resolve();
+    const waiters = new Set<() => void>();
+    const notify = (): void => {
+      for (const wake of waiters) wake();
+      waiters.clear();
+    };
+
+    const abortListener = () => {
+      if (failure === null) failure = signal.reason ?? new DOMException("Export aborted.", "AbortError");
+      notify();
+    };
+    signal.addEventListener("abort", abortListener, { once: true });
+
+    const waitUploadSlot = async (requireBuffer: boolean): Promise<void> => {
+      while (failure === null && !signal.aborted
+        && (inFlightUploads >= MAX_INFLIGHT_RAW_UPLOADS || (requireBuffer && freeBuffers.length === 0))) {
+        await new Promise<void>((resolve) => waiters.add(resolve));
+      }
+      if (failure !== null) throw failure;
+      signal.throwIfAborted();
+    };
+
+    const enqueueBufferUpload = (buf: Uint8Array, byteLength: number): void => {
+      inFlightUploads += 1;
+      const payload = byteLength === buf.byteLength ? buf : buf.subarray(0, byteLength);
+      uploadChain = uploadChain.then(async () => {
+        if (failure !== null) return;
+        signal.throwIfAborted();
+        const res = await fetch(input.uploadChunkUrl, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: payload as unknown as BodyInit,
+          signal,
+        });
+        if (!res.ok) throw new Error(`Export raw frame upload failed (${res.status}).`);
+        bytesWritten += byteLength;
+        uploadedFrames += 1;
+      }).catch((err: unknown) => {
+        if (failure === null) failure = err;
+      }).finally(() => {
+        freeBuffers.push(buf);
+        inFlightUploads = Math.max(0, inFlightUploads - 1);
+        notify();
+      });
+    };
+
+    const enqueueRepeatUpload = (count: number): void => {
+      if (count <= 0) return;
+      const sep = input.uploadChunkUrl.includes("?") ? "&" : "?";
+      inFlightUploads += 1;
+      uploadChain = uploadChain.then(async () => {
+        if (failure !== null) return;
+        signal.throwIfAborted();
+        const res = await fetch(`${input.uploadChunkUrl}${sep}repeat=${count}`, {
+          method: "POST",
+          headers: { "content-type": "application/octet-stream" },
+          body: new Uint8Array(0),
+          signal,
+        });
+        if (!res.ok) throw new Error(`Export static frame repeat failed (${res.status}).`);
+        bytesWritten += frameBytes * count;
+        uploadedFrames += count;
+      }).catch((err: unknown) => {
+        if (failure === null) failure = err;
+      }).finally(() => {
+        inFlightUploads = Math.max(0, inFlightUploads - 1);
+        notify();
+      });
+    };
+
+    const reportProgress = createProgressReporter(input.progressUrl, totalFrames);
+
+    let pendingSlot: (0 | 1) | null = null;
+    let nextSlot: 0 | 1 = 0;
+    let pendingRepeats = 0;
+    let lastStaticKey: string | null = null;
+    let hasSentAnyFrame = false;
+    let totalDecodeMs = 0;
+    let totalRenderMs = 0;
+    let totalEncodeMs = 0;
+    let tierCFrames = 0;
+    let staticReuseFrames = 0;
+    deps.resetDecodeStats?.();
+    deps.resetRenderStats?.();
+
+    const drainPendingSlot = async (): Promise<void> => {
+      if (pendingSlot === null) return;
+      const slotToDrain = pendingSlot;
+      pendingSlot = null;
+      const readStart = performance.now();
+      await waitUploadSlot(true);
+      const buf = freeBuffers.pop()!;
+      try {
+        const readLen = await deps.readPackedSlot(slotToDrain, buf, signal);
+        enqueueBufferUpload(buf, readLen);
+      } catch (err) {
+        freeBuffers.push(buf);
+        throw err;
+      }
+      totalEncodeMs += performance.now() - readStart;
+      hasSentAnyFrame = true;
+      submittedFrames += 1;
+      reportProgress(submittedFrames, submittedFrames === totalFrames);
+    };
+
+    const flushPendingRepeats = async (): Promise<void> => {
+      if (pendingRepeats <= 0) return;
+      const count = pendingRepeats;
+      pendingRepeats = 0;
+      const waitStart = performance.now();
+      await waitUploadSlot(false);
+      enqueueRepeatUpload(count);
+      totalEncodeMs += performance.now() - waitStart;
+      submittedFrames += count;
+      reportProgress(submittedFrames, submittedFrames === totalFrames);
+    };
+
+    try {
+      for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
+        if (failure !== null) throw failure;
+        signal.throwIfAborted();
+
+        const frame = input.startFrame + ordinal;
+        const staticKey = deps.getStaticSignature(frame);
+        if (staticKey !== null && staticKey === lastStaticKey && (hasSentAnyFrame || pendingSlot !== null)) {
+          // Ensure the base frame is drained & uploaded before repeating it on the host sink.
+          if (pendingSlot !== null) await drainPendingSlot();
+          staticReuseFrames += 1;
+          pendingRepeats += 1;
+          if (pendingRepeats >= RAW_STATIC_REPEAT_FLUSH) {
+            await flushPendingRepeats();
+          }
+          continue;
+        }
+
+        if (pendingRepeats > 0) {
+          await flushPendingRepeats();
+        }
+
+        const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
+        const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
+        const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+          ? nextFrame
+          : undefined;
+
+        const slot: 0 | 1 = nextSlot;
+        nextSlot = slot === 0 ? 1 : 0;
+        const rendered = await deps.renderFrameToPackSlot(
+          frame,
+          slot,
+          input.alpha,
+          input.background,
+          pendingSlot === null,
+          signal,
+          prefetchTarget,
+        );
+        totalDecodeMs += rendered.decodeMs;
+        totalRenderMs += rendered.renderMs;
+        if (rendered.tierCUsed) tierCFrames += 1;
+        if (failure !== null) throw failure;
+        signal.throwIfAborted();
+
+        // Previous frame's PBO DMA ran concurrently with this frame's decode + draw; drain it now.
+        if (pendingSlot !== null) {
+          await drainPendingSlot();
+        }
+        pendingSlot = slot;
+        lastStaticKey = staticKey;
+      }
+
+      if (pendingSlot !== null) {
+        await drainPendingSlot();
+      }
+      if (pendingRepeats > 0) {
+        await flushPendingRepeats();
+      }
+      const flushStart = performance.now();
+      await uploadChain;
+      totalEncodeMs += performance.now() - flushStart;
+      if (failure !== null) throw failure;
+      signal.throwIfAborted();
+
+      if (uploadedFrames !== totalFrames) {
+        throw new Error(`Raw RGBA export produced ${uploadedFrames} of ${totalFrames} frames.`);
+      }
+      return {
+        sink: "raw-rgba",
+        encodedFrames: uploadedFrames,
+        hardwareEncoder: false,
+        bytesWritten,
+        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, tierCFrames, staticReuseFrames),
+      };
+    } finally {
+      pendingSlot = null;
+      deps.discardPackedSlot(0);
+      deps.discardPackedSlot(1);
+      deps.clearPrefetch?.();
+      signal.removeEventListener("abort", abortListener);
+      await uploadChain.catch(() => undefined);
+    }
+  }
+
   return {
     async exportRange(
-      input: WebCodecsExportRequest,
+      input: BrowserVisualExportRequest,
       signal: AbortSignal,
-    ): Promise<WebCodecsExportResult> {
+    ): Promise<BrowserVisualExportResult> {
       signal.throwIfAborted();
       const totalFrames = input.endFrameExclusive - input.startFrame;
-      if (totalFrames <= 0) throw new Error("WebCodecs export frame range is empty.");
+      if (totalFrames <= 0) throw new Error("Visual export frame range is empty.");
+
+      if (input.sink === "raw-rgba") {
+        return await runRawRgbaAttempt(input, signal);
+      }
 
       const candidates = await collectEncoderCandidates(input);
       if (candidates.length === 0) {
@@ -440,7 +722,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         signal.throwIfAborted();
         const candidate = candidates[index]!;
         try {
-          const result = await runAttempt(input, candidate, index > 0, signal);
+          const result = await runEncodedH264Attempt(input, candidate, index > 0, signal);
           if (priorFailures.length > 0) {
             return { ...result, encoderFallback: priorFailures.join("; ") };
           }

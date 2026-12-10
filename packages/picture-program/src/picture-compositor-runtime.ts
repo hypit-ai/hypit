@@ -50,6 +50,26 @@ void main() {
   gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
 }`;
 
+const rgbaPackFragmentSource = `
+precision highp float;
+uniform sampler2D u_tex;
+uniform vec4 u_bgRgba;
+uniform int u_straightAlpha;
+in vec2 v_uv;
+out vec4 fragColor;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 fg = texelFetch(u_tex, p, 0);
+  vec4 comp = fg + u_bgRgba * (1.0 - fg.a);
+  if (u_straightAlpha == 0) {
+    fragColor = vec4(clamp(comp.rgb, 0.0, 1.0), 1.0);
+    return;
+  }
+  float a = clamp(comp.a, 0.0, 1.0);
+  vec3 straight = a > 1e-6 ? clamp(comp.rgb / a, 0.0, 1.0) : vec3(0.0);
+  fragColor = vec4(straight, a);
+}`;
+
 const videoNormFragmentSource = `
 precision highp float;
 uniform sampler2D u_tex;
@@ -1143,6 +1163,7 @@ function createPictureCompositor(canvas, epoch = 0) {
   const rgbProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(rgbTransferFragmentSource)}, 'rgb-transfer');
   const blurProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(detailBlurFragmentSource)}, 'detail-blur');
   const detailProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(detailFragmentSource)}, 'detail');
+  const rgbaPackProg = compileProgram('#version 300 es\n' + ${JSON.stringify(fullscreenVertexSource)}, '#version 300 es\n' + ${JSON.stringify(rgbaPackFragmentSource)}, 'rgba-pack');
 
   const loc = (p, names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
   const blitLoc = loc(blitProg, ['u_mvp', 'u_quadRect', 'u_uvRect', 'u_tex', 'u_opacity', 'u_useClip', 'u_clipRect']);
@@ -1157,6 +1178,138 @@ function createPictureCompositor(canvas, epoch = 0) {
   ]);
   const blurLoc = loc(blurProg, ['sourceTex', 'texelStep']);
   const detailLoc = loc(detailProg, ['picture', 'fineBlur', 'coarseBlur', 'sharpen', 'clarity', 'vignetteAmount', 'vignetteTarget', 'grainAmount', 'grainScale', 'grainSeed', 'region', 'reference']);
+  const rgbaPackLoc = loc(rgbaPackProg, ['u_tex', 'u_bgRgba', 'u_straightAlpha']);
+
+  let packSurf = null;
+  const pboSlots = [
+    { pbo: null, sync: null, byteLength: 0 },
+    { pbo: null, sync: null, byteLength: 0 },
+  ];
+  let yieldChannel = null;
+  const yieldQueue = [];
+  function yieldMacrotask(signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
+      if (disposed || gl.isContextLost()) { reject(createContextLostError('yieldMacrotask')); return; }
+      if (!yieldChannel) {
+        yieldChannel = new MessageChannel();
+        yieldChannel.port1.onmessage = () => {
+          const batch = yieldQueue.splice(0);
+          for (const fn of batch) fn();
+        };
+      }
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        reject(signal.reason);
+      };
+      const onTick = () => {
+        if (settled) return;
+        settled = true;
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      yieldQueue.push(onTick);
+      if (yieldQueue.length === 1) yieldChannel.port2.postMessage(null);
+    });
+  }
+  function ensurePackSurface(width, height) {
+    if (packSurf && packSurf.width === width && packSurf.height === height) return packSurf;
+    if (packSurf) {
+      gl.deleteFramebuffer(packSurf.fbo);
+      gl.deleteTexture(packSurf.tex);
+      packSurf = null;
+    }
+    const tex = gl.createTexture();
+    const fbo = gl.createFramebuffer();
+    if (!tex || !fbo) {
+      if (tex) gl.deleteTexture(tex);
+      if (fbo) gl.deleteFramebuffer(fbo);
+      throw createContextLostError('pack-surface-alloc');
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    setTexParams(gl.TEXTURE_2D, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    packSurf = { fbo, tex, width, height };
+    return packSurf;
+  }
+  function startPboReadback(slotIndex, fbo, width, height) {
+    const slot = pboSlots[slotIndex];
+    if (!slot) throw new Error('Invalid PBO readback slot ' + slotIndex);
+    if (slot.sync) {
+      try { gl.deleteSync(slot.sync); } catch {}
+      slot.sync = null;
+    }
+    const byteLength = width * height * 4;
+    if (!slot.pbo) {
+      slot.pbo = gl.createBuffer();
+      if (!slot.pbo) throw createContextLostError('pbo-alloc');
+      slot.byteLength = 0;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.pixelStorei(gl.PACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.PACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.PACK_SKIP_ROWS, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+    if (slot.byteLength !== byteLength) {
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ);
+      slot.byteLength = byteLength;
+    }
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    slot.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    assertAlive('startPboReadback');
+  }
+  async function readPackedSlot(slotIndex, dst, signal) {
+    assertAlive('readPackedSlot-enter');
+    const slot = pboSlots[slotIndex];
+    if (!slot || !slot.pbo || slot.byteLength <= 0) throw new Error('Missing PBO readback slot ' + slotIndex);
+    if (slot.sync) {
+      const sync = slot.sync;
+      slot.sync = null;
+      try {
+        while (true) {
+          signal?.throwIfAborted();
+          assertAlive('waitGlSync');
+          const status = gl.clientWaitSync(sync, 0, 0);
+          if (status === gl.ALREADY_SIGNALED || status === gl.CONDITION_SATISFIED) break;
+          if (status === gl.WAIT_FAILED) {
+            assertAlive('waitGlSync-failed');
+            break;
+          }
+          await yieldMacrotask(signal);
+        }
+      } finally {
+        if (!disposed && !gl.isContextLost()) {
+          try { gl.deleteSync(sync); } catch {}
+        }
+      }
+    }
+    signal?.throwIfAborted();
+    assertAlive('readPackedSlot-before-read');
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, slot.pbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, dst, 0, slot.byteLength);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    assertAlive('readPackedSlot-after-read');
+    return slot.byteLength;
+  }
+  function discardPackedSlot(slotIndex) {
+    const slot = pboSlots[slotIndex];
+    if (!slot || !slot.sync) return;
+    const sync = slot.sync;
+    slot.sync = null;
+    if (!disposed && !gl.isContextLost()) {
+      try { gl.deleteSync(sync); } catch {}
+    }
+  }
 
   const setTexParams = (target, filter = gl.LINEAR) => {
     gl.texParameteri(target, gl.TEXTURE_MIN_FILTER, filter);
@@ -2581,7 +2734,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     }
   }
 
-  async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null) {
+  async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null, packOutput = null) {
     assertAlive('renderFrame-enter');
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
@@ -3513,7 +3666,9 @@ function createPictureCompositor(canvas, epoch = 0) {
 
     // Compose directly to the presentation framebuffer when the compiled DAG requires no backdrop blend
     // and no async HTML leaf rasterization; otherwise compose offscreen and blit synchronously.
-    const bgRgba = overrideBgRgba ?? (alpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(background));
+    const effectiveAlpha = packOutput ? packOutput.alpha : alpha;
+    const effectiveBackground = packOutput?.background ?? background;
+    const bgRgba = overrideBgRgba ?? (effectiveAlpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(effectiveBackground));
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
     await preRasterizeHtmlLeaves(comp.root, canvasRegion, rootDensity);
     try {
@@ -3522,6 +3677,33 @@ function createPictureCompositor(canvas, epoch = 0) {
         await renderIntoTarget(comp.root, overrideTargetSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
         signal?.throwIfAborted();
         assertAlive('renderFrame-override-commit');
+        return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
+      }
+      if (packOutput !== null) {
+        const rootSurf = acquireSurface(pixelW, pixelH, canvasRegion);
+        try {
+          // Evaluate over transparent alpha first (preserving source-atop/stencil/HSL semantics),
+          // then composite over bgRgba and unpremultiply into top-left origin straight RGBA8 in one pass.
+          clearTarget(rootSurf.fbo, pixelW, pixelH, [0, 0, 0, 0]);
+          await renderIntoTarget(comp.root, rootSurf.fbo, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, rootDensity, false);
+          signal?.throwIfAborted();
+          assertAlive('renderFrame-pack-post-render');
+          const pack = ensurePackSurface(pixelW, pixelH);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, pack.fbo);
+          gl.viewport(0, 0, pixelW, pixelH);
+          gl.disable(gl.BLEND);
+          gl.disable(gl.SCISSOR_TEST);
+          gl.useProgram(rgbaPackProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, rootSurf.tex);
+          gl.uniform1i(rgbaPackLoc.u_tex, 0);
+          gl.uniform4f(rgbaPackLoc.u_bgRgba, bgRgba[0], bgRgba[1], bgRgba[2], bgRgba[3]);
+          gl.uniform1i(rgbaPackLoc.u_straightAlpha, effectiveAlpha === 'straight' ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          startPboReadback(packOutput.pboSlot, pack.fbo, pixelW, pixelH);
+        } finally {
+          releaseSurface(rootSurf);
+        }
         return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
       }
       if (presentToScreen && comp.canRenderDirectToScreen === true) {
@@ -3617,12 +3799,26 @@ function createPictureCompositor(canvas, epoch = 0) {
       for (const entry of customPrograms.values()) gl.deleteProgram(entry.program);
       if (canvasSurfaceFbo) gl.deleteFramebuffer(canvasSurfaceFbo);
       if (hicFbo) gl.deleteFramebuffer(hicFbo);
+      if (packSurf) { gl.deleteFramebuffer(packSurf.fbo); gl.deleteTexture(packSurf.tex); }
+      for (const slot of pboSlots) {
+        if (slot.sync) { try { gl.deleteSync(slot.sync); } catch {} }
+        if (slot.pbo) gl.deleteBuffer(slot.pbo);
+      }
       if (emptyLut) gl.deleteTexture(emptyLut);
-      for (const p of [blitProg, videoNormProg, blendProg, matteProg, alphaMixProg, pathMaskBlurProg, rgbProg, blurProg, detailProg]) {
+      for (const p of [blitProg, videoNormProg, blendProg, matteProg, alphaMixProg, pathMaskBlurProg, rgbProg, blurProg, detailProg, rgbaPackProg]) {
         if (p) gl.deleteProgram(p);
       }
       bindCorrection.clear();
     }
+    if (yieldChannel) {
+      yieldChannel.port1.onmessage = null;
+      try { yieldChannel.port1.close(); yieldChannel.port2.close(); } catch {}
+      yieldChannel = null;
+    }
+    const remainingYields = yieldQueue.splice(0);
+    for (const fn of remainingYields) fn();
+    packSurf = null;
+    for (const slot of pboSlots) { slot.pbo = null; slot.sync = null; slot.byteLength = 0; }
     externalTex = null;
     externalTexW = 0;
     externalTexH = 0;
@@ -3655,7 +3851,7 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   return {
     epoch, isAlive, dispose,
-    renderFrame, getGpuInfo, staticSignatureAt,
+    renderFrame, readPackedSlot, discardPackedSlot, getGpuInfo, staticSignatureAt,
     presentExternalSource, precompileShaders,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
     resetRenderStats, getRenderStats,

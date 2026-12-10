@@ -1,5 +1,5 @@
 import { createDisplaySurface } from "./browser/display-surface.js";
-import { createWebCodecsExporter } from "./browser/webcodecs-exporter.js";
+import { createBrowserVisualExporter } from "./browser/visual-exporter.js";
 import { createWebCodecsVideoPool } from "./browser/webcodecs-video-pool.js";
 import { htmlLeafRasterizerRuntime } from "./html-leaf-rasterizer.js";
 import { pictureSpaceRuntime } from "./picture-space-runtime.js";
@@ -970,15 +970,16 @@ async function prepareFrameForCapture(frame,signal){
     throw error;
   }
 }
-async function renderCompositorFrameForCapture(frame,signal,density,presentToScreen){
+async function renderCompositorFrameForCapture(frame,signal,density,presentToScreen,packOutput=null,allowRecover=true){
   gpuDevice.setMode('headless');
-  for(let attempt=0;attempt<2;attempt+=1){
+  const maxAttempts=allowRecover?2:1;
+  for(let attempt=0;attempt<maxAttempts;attempt+=1){
     const comp=await gpuDevice.ensureReady(signal);
     try{
-      await comp.renderFrame(frame,signal,density,null,presentToScreen);
+      await comp.renderFrame(frame,signal,density,null,presentToScreen,null,null,packOutput);
       return;
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0){
+      if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0&&allowRecover){
         gpuDevice.markLost(error.message||'capture-render');
         continue;
       }
@@ -986,7 +987,7 @@ async function renderCompositorFrameForCapture(frame,signal,density,presentToScr
     }
   }
 }
-const webcodecsExporter=(${createWebCodecsExporter.toString()})({
+const visualExporter=(${createBrowserVisualExporter.toString()})({
   async renderFrameToCanvas(frame,signal,nextPrefetchFrame){
     const decodeStart=performance.now();
     const prepared=await prepareFrameForCapture(frame,signal);
@@ -994,12 +995,32 @@ const webcodecsExporter=(${createWebCodecsExporter.toString()})({
     if(nextPrefetchFrame!==undefined)startCapturePrefetch(nextPrefetchFrame,signal);
     try{
       const renderStart=performance.now();
-      await renderCompositorFrameForCapture(frame,signal,1,true);
+      await renderCompositorFrameForCapture(frame,signal,1,true,null,true);
       const renderMs=performance.now()-renderStart;
       return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
     }finally{
       prepared.release();
     }
+  },
+  async renderFrameToPackSlot(frame,slot,alpha,background,allowRecover,signal,nextPrefetchFrame){
+    const decodeStart=performance.now();
+    const prepared=await prepareFrameForCapture(frame,signal);
+    const decodeMs=performance.now()-decodeStart;
+    if(nextPrefetchFrame!==undefined)startCapturePrefetch(nextPrefetchFrame,signal);
+    try{
+      const renderStart=performance.now();
+      await renderCompositorFrameForCapture(frame,signal,1,false,{alpha,background,pboSlot:slot},allowRecover);
+      const renderMs=performance.now()-renderStart;
+      return {decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
+    }finally{
+      prepared.release();
+    }
+  },
+  readPackedSlot(slot,dst,signal){
+    return getCompositor().readPackedSlot(slot,dst,signal);
+  },
+  discardPackedSlot(slot){
+    try{gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(slot);}catch{}
   },
   clearPrefetch(){clearCapturePrefetch();},
   getStaticSignature(frame){
@@ -1051,15 +1072,15 @@ window.__hypitFrameProgram={
       if(captureController===controller)captureController=undefined;
     }
   },
-  async exportWebCodecs(request){
+  async exportVisualRange(request){
     const controller=new AbortController();
     captureController=controller;
     const signal=controller.signal;
     captureSequentialMode=true;
     try{
-      return await webcodecsExporter.exportRange(request,signal);
+      return await visualExporter.exportRange(request,signal);
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportWebCodecs');
+      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportVisualRange');
       throw error;
     }finally{
       clearCapturePrefetch();

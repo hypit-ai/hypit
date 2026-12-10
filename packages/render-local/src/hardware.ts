@@ -176,12 +176,12 @@ export function computeH264TargetBitrate(
 }
 
 /**
- * Determine the safe concurrent WebCodecs hardware encoder worker budget for this host:
- * - Apple Silicon (darwin/arm64): 2 concurrent hardware VideoToolbox encoders;
+ * Determine the safe concurrent visual export worker budget for this host:
+ * - Apple Silicon (darwin/arm64): 2 concurrent hardware VideoToolbox / multi-worker lanes;
  * - NVIDIA NVENC (win32/linux): capped strictly at <= 2 concurrent sessions;
  * - Intel iGPU / software / unknown: 1 (single warm worker avoids contention).
  */
-export function parallelWebCodecsBudget(options: {
+export function parallelExportBudget(options: {
   readonly requested?: number | "auto";
   readonly gpuRenderer?: string;
 } = {}): number {
@@ -206,18 +206,22 @@ export function buildLocalH264EncoderArgs(input: {
   readonly fps: number;
   readonly gopFrames?: number;
   readonly vfPrefix?: string;
+  readonly faststart?: boolean;
+  readonly threads?: number;
 }): BuiltH264EncoderArgs {
   const bitrate = computeH264TargetBitrate(input.quality, input.width, input.height, input.fps);
   const gopArgs = input.gopFrames === undefined
     ? []
     : ["-g", String(Math.max(1, Math.round(input.gopFrames))), "-bf", "0", "-video_track_timescale", "90000"];
+  const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
   const colorTags = [
     ...gopArgs,
+    ...threadArgs,
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
     "-color_range", "tv",
-    "-movflags", "+faststart",
+    ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
   ];
   const colorFilter = input.vfPrefix === undefined
     ? "scale=in_range=pc:out_range=tv:out_color_matrix=bt709"
@@ -310,9 +314,14 @@ export function buildLocalVideoFormatEncoderArgs(input: {
   readonly format: Exclude<HtmlVideoFormat, "mp4">;
   readonly alpha: "opaque" | "straight";
   readonly quality: HtmlRasterRequest["quality"];
+  readonly faststart?: boolean;
+  readonly threads?: number;
+  readonly videoTrackTimescale?: number;
 }): BuiltVideoFormatEncoderArgs {
   const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709";
+  const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
   const colorTags = [
+    ...threadArgs,
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
@@ -334,8 +343,9 @@ export function buildLocalVideoFormatEncoderArgs(input: {
         "-vendor", "apl0",
         ...(input.alpha === "straight" ? ["-alpha_bits", "16"] : []),
         "-qscale:v", String(qscale),
+        ...(input.videoTrackTimescale === undefined ? [] : ["-video_track_timescale", String(input.videoTrackTimescale)]),
         ...colorTags,
-        "-movflags", "+faststart",
+        ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
       ],
     };
   }

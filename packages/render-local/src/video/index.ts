@@ -474,7 +474,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       audioPending = false;
       return value;
     });
-    const audioPathPromise = format === "mp4" && plan.audio !== undefined
+    const audioPathPromise = plan.audio !== undefined
       ? audioTask.then(value => value?.resource.address)
       : undefined;
     void audioPathPromise?.catch(() => undefined);

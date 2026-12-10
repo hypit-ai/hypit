@@ -9,7 +9,7 @@ import type {
 } from "@hypit/picture-program/video";
 import type { GpuRendererInfo } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
-import type { ExportStreamHandle } from "./server.js";
+import type { ExportStreamHandle, ExportStreamTarget } from "./server.js";
 import type { LocalWarmRenderWorker } from "./warm-worker.js";
 
 export type HtmlRenderProgress = {
@@ -33,21 +33,38 @@ export type HtmlVisualExecutionTelemetry = {
   readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
 };
 
-export type WebCodecsWorkerExportRequest = {
-  readonly startFrame: number;
-  readonly endFrameExclusive: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fps: number;
-  readonly bitrate: number;
-  readonly gopFrames: number;
-  readonly uploadChunkUrl: string;
-  readonly progressUrl?: string;
-};
+export type WorkerVisualExportSink = "encoded-h264" | "raw-rgba";
 
-export type WebCodecsWorkerExportResult = {
+export type WorkerVisualExportRequest =
+  | {
+      readonly sink: "encoded-h264";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly width: number;
+      readonly height: number;
+      readonly fps: number;
+      readonly bitrate: number;
+      readonly gopFrames: number;
+      readonly uploadChunkUrl: string;
+      readonly progressUrl?: string;
+    }
+  | {
+      readonly sink: "raw-rgba";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly width: number;
+      readonly height: number;
+      readonly fps: number;
+      readonly alpha: "opaque" | "straight";
+      readonly background?: string;
+      readonly uploadChunkUrl: string;
+      readonly progressUrl?: string;
+    };
+
+export type WorkerVisualExportResult = {
+  readonly sink: WorkerVisualExportSink;
   readonly encodedFrames: number;
-  readonly codec: string;
+  readonly codec?: string;
   readonly hardwareEncoder: boolean;
   readonly bytesWritten: number;
   readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
@@ -68,8 +85,8 @@ export type LocalHtmlRenderOptions = {
   readonly cache?: HtmlVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
   readonly smartRender?: boolean;
-  /** Parallel WebCodecs export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
-  readonly parallelWebCodecs?: number | "auto";
+  /** Parallel visual export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
+  readonly parallelExportWorkers?: number | "auto";
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
@@ -106,7 +123,7 @@ export type StagedHtmlProgram = StagedHtmlFiles & {
   readonly url: string;
   readonly registerExportStream: (
     token: string,
-    destinationFile: string,
+    target: ExportStreamTarget,
     onProgress?: (progress: HtmlRenderProgress) => void,
   ) => ExportStreamHandle;
   readonly tierCSpawns?: () => number;
@@ -118,11 +135,11 @@ export type HtmlFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
   readonly update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => Promise<void>;
   readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
-  /** Zero-copy GPU WebCodecs export directly from the unified WebGL2 presentation canvas. */
-  readonly exportWebCodecs: (
-    request: WebCodecsWorkerExportRequest,
+  /** Unified browser visual export supporting `encoded-h264` (WebCodecs) and `raw-rgba` (GPU pack + PBO readback). */
+  readonly exportVisualRange: (
+    request: WorkerVisualExportRequest,
     signal?: AbortSignal,
-  ) => Promise<WebCodecsWorkerExportResult>;
+  ) => Promise<WorkerVisualExportResult>;
   /** Optional fast sibling page opened inside the same warm browser process for parallel chunk export. */
   readonly openSibling?: (input: {
     readonly url: string;

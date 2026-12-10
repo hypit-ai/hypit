@@ -28,7 +28,12 @@ export type PictureCompositorHandle = {
     outputDensity?: number,
     policy?: unknown,
     presentToScreen?: boolean,
+    overrideTargetSurf?: unknown,
+    overrideBgRgba?: readonly [number, number, number, number] | null,
+    packOutput?: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly pboSlot: 0 | 1 } | null,
   ): Promise<unknown>;
+  readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal: AbortSignal): Promise<number>;
+  discardPackedSlot?(slotIndex: 0 | 1): void;
 };
 
 export type DisplaySurfaceDeps = {

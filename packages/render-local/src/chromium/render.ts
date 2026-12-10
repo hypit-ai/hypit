@@ -19,8 +19,8 @@ function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
   return {
     update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => page.update(update),
     capture: (frame: number, transparent: boolean, callSignal?: AbortSignal) => page.capture(frame, transparent, callSignal),
-    exportWebCodecs: (exportReq: import("../types.js").WebCodecsWorkerExportRequest, callSignal?: AbortSignal) =>
-      page.exportWebCodecs(exportReq, callSignal),
+    exportVisualRange: (exportReq: import("../types.js").WorkerVisualExportRequest, callSignal?: AbortSignal) =>
+      page.exportVisualRange(exportReq, callSignal),
     openSibling: async (siblingInput: {
       readonly url: string;
       readonly width: number;

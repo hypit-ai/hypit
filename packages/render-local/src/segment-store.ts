@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -20,8 +18,8 @@ import type {
   HtmlVideoEncoder,
 } from "@hypit/picture-program/video";
 import { HardwareGate } from "./hardware-gate.js";
-import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { remuxAnnexBToMp4, renderHtmlVisualLocally } from "./render.js";
+import { computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { remuxAnnexBToMp4, renderHtmlVisualLocally, runRawRgbaExportChunk } from "./render.js";
 import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
@@ -282,6 +280,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const tmpMedia = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.mov`);
     const tmpMeta = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.json`);
 
+    this.#preemptBackground("Preempted by subtree cache render.");
     try {
       await renderHtmlVisualLocally({
         backend: this.#warmWorker.backend,
@@ -297,6 +296,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           ...(this.#options.ffprobePath === undefined ? {} : { ffprobePath: this.#options.ffprobePath }),
           ...(this.#options.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#options.remuxCacheRoot }),
           ...(this.#options.indexVideoFrames === undefined ? {} : { indexVideoFrames: this.#options.indexVideoFrames }),
+          warmWorker: this.#warmWorker,
           format: "mov-prores4444",
           ...(signal === undefined ? {} : { signal }),
         },
@@ -676,61 +676,30 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.json`);
       const gopFrames = Math.min(15, Math.max(1, slice.frameCount));
 
-      const encodeWithFfmpegFallback = async (encoder: HtmlVideoEncoder): Promise<void> => {
-        const encoderArgs = buildLocalH264EncoderArgs({
+      const encodeWithRawRgbaFallback = async (encoder: HtmlVideoEncoder, hardwareEncoder: boolean): Promise<void> => {
+        await runRawRgbaExportChunk({
+          worker,
+          request: {
+            program,
+            picture: { alpha: "opaque", matte: program.canvas.background },
+            quality: job.quality,
+            range: { startFrame: slice.startFrame, endFrameExclusive: slice.startFrame + slice.frameCount },
+          },
+          staged: stage,
+          destination: tmpMedia,
+          format: "mp4",
           encoder,
-          quality: job.quality,
-          width,
-          height,
-          fps,
+          hardwareEncoder,
           gopFrames,
+          faststart: true,
+          options: {
+            ffmpegPath,
+            onProgress: (progress) => {
+              options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+            },
+          },
+          signal,
         });
-        const ffmpeg = spawn(ffmpegPath, [
-          "-hide_banner", "-loglevel", "error", "-y",
-          ...encoderArgs.inputArgs,
-          "-f", "image2pipe",
-          "-framerate", `${program.frameRate.numerator}/${program.frameRate.denominator}`,
-          "-i", "pipe:0",
-          "-frames:v", String(slice.frameCount), "-an",
-          ...encoderArgs.outputArgs,
-          tmpMedia,
-        ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
-
-        let stderr = "";
-        ffmpeg.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-        const exited = once(ffmpeg, "exit") as Promise<[number | null]>;
-        const abort = () => { ffmpeg.kill("SIGTERM"); };
-        signal.addEventListener("abort", abort, { once: true });
-
-        try {
-          let cachedStillBytes: Uint8Array | undefined;
-          for (let offset = 0; offset < slice.frameCount; offset += 1) {
-            signal.throwIfAborted();
-            const frame = slice.startFrame + offset;
-            const bytes = job.kind === "still" && cachedStillBytes !== undefined
-              ? cachedStillBytes
-              : await worker.capture(frame, false, signal);
-            if (job.kind === "still" && cachedStillBytes === undefined) cachedStillBytes = bytes;
-            signal.throwIfAborted();
-            if (!ffmpeg.stdin.write(bytes)) {
-              await once(ffmpeg.stdin, "drain");
-            }
-            options?.onProgress?.(completedFramesPrefix + offset + 1);
-          }
-          ffmpeg.stdin.end();
-          const [code] = await exited;
-          signal.throwIfAborted();
-          if (code !== 0) {
-            throw new Error(`Segment encoder (${encoder}) exited with code ${code}: ${stderr.trim() || "unknown error"}`);
-          }
-        } catch (error) {
-          ffmpeg.stdin.destroy();
-          ffmpeg.kill("SIGTERM");
-          await exited.catch(() => undefined);
-          throw error;
-        } finally {
-          signal.removeEventListener("abort", abort);
-        }
       };
 
       let usedEncoder: HtmlVideoEncoder = "webcodecs";
@@ -739,11 +708,12 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       let usedHardwareEncoder = true;
       try {
         const token = randomUUID();
-        const exportStream = stage.registerExportStream(token, tmpH264, (progress) => {
+        const exportStream = stage.registerExportStream(token, { kind: "file", path: tmpH264 }, (progress) => {
           options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
         });
         try {
-          const summary = await worker.exportWebCodecs({
+          const summary = await worker.exportVisualRange({
+            sink: "encoded-h264",
             startFrame: slice.startFrame,
             endFrameExclusive: slice.startFrame + slice.frameCount,
             width,
@@ -777,13 +747,13 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           usedEncoder = probed.encoder;
           usedHardwareEncoder = probed.hardware;
           try {
-            await encodeWithFfmpegFallback(probed.encoder);
+            await encodeWithRawRgbaFallback(probed.encoder, probed.hardware);
           } catch (fallbackError) {
             if (signal.aborted || isAbortError(fallbackError) || probed.encoder === "libx264") throw fallbackError;
             await unlink(tmpMedia).catch(() => undefined);
             usedEncoder = "libx264";
             usedHardwareEncoder = false;
-            await encodeWithFfmpegFallback("libx264");
+            await encodeWithRawRgbaFallback("libx264", false);
           }
         } finally {
           await unlink(tmpH264).catch(() => undefined);

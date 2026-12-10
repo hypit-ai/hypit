@@ -1,9 +1,8 @@
-import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
-import { once } from "node:events";
+import { createReadStream, createWriteStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import type { HtmlRenderProgress } from "./types.js";
 
 const mediaTypes: Readonly<Record<string, string>> = {
@@ -19,6 +18,10 @@ function stagedPath(root: string, pathname: string): string | undefined {
   return path === root || path.startsWith(boundary) ? path : undefined;
 }
 
+export type ExportStreamTarget =
+  | { readonly kind: "file"; readonly path: string }
+  | { readonly kind: "pipe"; readonly writable: Writable; readonly frameBytes: number };
+
 export type ExportStreamHandle = {
   readonly uploadChunkUrl: string;
   readonly progressUrl: string;
@@ -27,14 +30,40 @@ export type ExportStreamHandle = {
 };
 
 type ActiveExportStream = {
-  readonly destinationFile: string;
-  file: WriteStream;
+  readonly target: ExportStreamTarget;
+  writable: Writable;
+  readonly lastFrame?: Buffer;
+  hasLastFrame: boolean;
   readonly onProgress?: (progress: HtmlRenderProgress) => void;
   closed: boolean;
   error: unknown;
 };
 
-/** Serve one request-local Programme, Tier C RGBA source frames, and receive streaming WebCodecs H.264 export chunks. */
+async function writeChunkWithBackpressure(entry: ActiveExportStream, buf: Buffer): Promise<void> {
+  const stream = entry.writable;
+  if (entry.closed || entry.error !== undefined || stream.destroyed || stream.writableEnded) {
+    throw entry.error ?? new Error("Export stream closed before write completed.");
+  }
+  if (stream.write(buf)) return;
+  await new Promise<void>((resolveWrite, rejectWrite) => {
+    const cleanup = () => {
+      stream.off("drain", onDrain);
+      stream.off("error", onError);
+      stream.off("close", onClose);
+    };
+    const onDrain = () => { cleanup(); resolveWrite(); };
+    const onError = (err: unknown) => { cleanup(); rejectWrite(err); };
+    const onClose = () => {
+      cleanup();
+      rejectWrite(entry.error ?? new Error("Export stream closed while waiting for drain."));
+    };
+    stream.once("drain", onDrain);
+    stream.once("error", onError);
+    stream.once("close", onClose);
+  });
+}
+
+/** Serve one request-local Programme, Tier C RGBA source frames, and receive streaming visual export chunks. */
 export async function serveHtmlProgram(root: string, sourceFrames?: {
   readonly read: (source: string, outputFrame: number, signal?: AbortSignal) => Promise<{
     readonly stream: Readable;
@@ -49,7 +78,7 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
   readonly url: string;
   readonly registerExportStream: (
     token: string,
-    destinationFile: string,
+    target: ExportStreamTarget,
     onProgress?: (progress: HtmlRenderProgress) => void,
   ) => ExportStreamHandle;
   close(): Promise<void>;
@@ -67,21 +96,64 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
           if (entry === undefined || entry.closed) { response.writeHead(404).end(); return; }
           if (entry.error !== undefined) { response.writeHead(500).end(); return; }
           if (parsedUrl.searchParams.get("reset") === "1") {
-            const previous = entry.file;
+            if (entry.target.kind !== "file") {
+              for await (const _chunk of request) { /* drain */ }
+              response.writeHead(400).end();
+              return;
+            }
+            const previous = entry.writable;
             previous.destroy();
-            const nextFile = createWriteStream(entry.destinationFile);
+            const nextFile = createWriteStream(entry.target.path);
             nextFile.on("error", (err) => { entry.error = err; });
-            entry.file = nextFile;
+            entry.writable = nextFile;
             for await (const _chunk of request) { /* drain empty reset body */ }
             response.writeHead(204).end();
             return;
           }
-          for await (const chunk of request) {
-            if (entry.closed || entry.error !== undefined) { response.writeHead(499).end(); return; }
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (!entry.file.write(buf)) {
-              await once(entry.file, "drain");
+          const repeatParam = parsedUrl.searchParams.get("repeat");
+          if (repeatParam !== null) {
+            for await (const _chunk of request) { /* drain empty repeat body */ }
+            const repeatCount = Number(repeatParam);
+            if (
+              entry.target.kind !== "pipe"
+              || entry.lastFrame === undefined
+              || !entry.hasLastFrame
+              || !Number.isSafeInteger(repeatCount)
+              || repeatCount <= 0
+            ) {
+              response.writeHead(400).end();
+              return;
             }
+            try {
+              for (let i = 0; i < repeatCount; i += 1) {
+                await writeChunkWithBackpressure(entry, entry.lastFrame);
+              }
+            } catch {
+              if (!response.destroyed) response.writeHead(500).end();
+              return;
+            }
+            response.writeHead(204).end();
+            return;
+          }
+          let copied = 0;
+          const captureFrame = entry.target.kind === "pipe" ? entry.lastFrame : undefined;
+          const expectedFrameBytes = entry.target.kind === "pipe" ? entry.target.frameBytes : 0;
+          try {
+            for await (const chunk of request) {
+              if (entry.closed || entry.error !== undefined) { response.writeHead(499).end(); return; }
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              if (captureFrame !== undefined && copied + buf.byteLength <= expectedFrameBytes) {
+                buf.copy(captureFrame, copied);
+              }
+              copied += buf.byteLength;
+              await writeChunkWithBackpressure(entry, buf);
+            }
+          } catch {
+            if (!response.destroyed) response.writeHead(500).end();
+            return;
+          }
+          if (captureFrame !== undefined && copied === expectedFrameBytes) {
+            entry.hasLastFrame = true;
           }
           response.writeHead(204).end();
           return;
@@ -195,18 +267,23 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
 
   const registerExportStream = (
     token: string,
-    destinationFile: string,
+    target: ExportStreamTarget,
     onProgress?: (progress: HtmlRenderProgress) => void,
   ): ExportStreamHandle => {
-    const file = createWriteStream(destinationFile);
+    const writable = target.kind === "file" ? createWriteStream(target.path) : target.writable;
     const entry: ActiveExportStream = {
-      destinationFile,
-      file,
+      target,
+      writable,
+      ...(target.kind === "pipe" ? { lastFrame: Buffer.allocUnsafe(target.frameBytes) } : {}),
+      hasLastFrame: false,
       ...(onProgress === undefined ? {} : { onProgress }),
       closed: false,
       error: undefined,
     };
-    file.on("error", (err) => { entry.error = err; });
+    const onStreamError = (err: unknown) => {
+      if (entry.error === undefined) entry.error = err;
+    };
+    writable.on("error", onStreamError);
     exportStreams.set(token, entry);
     return {
       uploadChunkUrl: new URL(`/__hypit_export/chunk/${encodeURIComponent(token)}`, baseUrl).href,
@@ -215,21 +292,26 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
         if (entry.closed) return;
         entry.closed = true;
         exportStreams.delete(token);
+        const current = entry.writable;
         await new Promise<void>((resolveClose, rejectClose) => {
           if (entry.error !== undefined) {
-            file.destroy();
+            current.destroy();
             rejectClose(entry.error);
             return;
           }
-          file.once("error", rejectClose);
-          file.end(() => resolveClose());
+          if (current.destroyed || current.writableFinished) {
+            resolveClose();
+            return;
+          }
+          current.once("error", rejectClose);
+          current.end(() => resolveClose());
         });
       },
       abort() {
         if (entry.closed) return;
         entry.closed = true;
         exportStreams.delete(token);
-        file.destroy();
+        entry.writable.destroy();
       },
     };
   };
@@ -240,7 +322,7 @@ export async function serveHtmlProgram(root: string, sourceFrames?: {
     close: async () => {
       for (const entry of exportStreams.values()) {
         entry.closed = true;
-        entry.file.destroy();
+        entry.writable.destroy();
       }
       exportStreams.clear();
       await new Promise<void>((resolveClose, reject) => {

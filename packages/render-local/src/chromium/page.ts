@@ -181,22 +181,22 @@ export class ChromiumHtmlPage {
     return Buffer.from(result.data, "base64");
   }
 
-  async exportWebCodecs(
-    request: import("../types.js").WebCodecsWorkerExportRequest,
+  async exportVisualRange(
+    request: import("../types.js").WorkerVisualExportRequest,
     signal?: AbortSignal,
-  ): Promise<import("../types.js").WebCodecsWorkerExportResult> {
+  ): Promise<import("../types.js").WorkerVisualExportResult> {
     signal?.throwIfAborted();
     const exported = this.#evaluate(
-      `window.__hypitFrameProgram.exportWebCodecs(${JSON.stringify(request)})`,
+      `window.__hypitFrameProgram.exportVisualRange(${JSON.stringify(request)})`,
       true,
     );
     const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const value = await exported as import("../types.js").WebCodecsWorkerExportResult | undefined;
+      const value = await exported as import("../types.js").WorkerVisualExportResult | undefined;
       signal?.throwIfAborted();
       if (value === undefined || typeof value.encodedFrames !== "number") {
-        throw new Error("Chromium WebCodecs export returned no summary.");
+        throw new Error("Chromium visual export returned no summary.");
       }
       return value;
     } finally {

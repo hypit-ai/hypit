@@ -74,6 +74,8 @@ export type PlanDeliveryExecutionInput = {
   readonly quality: HtmlRasterRequest["quality"];
   readonly format: HtmlVideoFormat;
   readonly alpha: "opaque" | "straight";
+  /** Allow stream-copy passthrough and cached MP4 segment reuse (true for opaque WebCodecs MP4). */
+  readonly allowEncodedReuse?: boolean;
   readonly smartRender?: boolean;
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly cache?: HtmlVideoDeliveryCacheHint;
@@ -483,9 +485,9 @@ export async function extractPassthroughMp4Segment(input: {
 }
 
 /**
- * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent WebCodecs export.
+ * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent export.
  */
-export function splitParallelWebCodecsChunks(
+export function splitParallelChunks(
   span: HtmlFrameSpan,
   fps: number,
   workerCount: number,
@@ -516,7 +518,7 @@ export function splitParallelWebCodecsChunks(
 }
 
 /**
- * Split a parallelizable GPU span into GOP-aligned dynamic work-stealing chunks for concurrent WebCodecs export.
+ * Split a parallelizable GPU span into GOP-aligned dynamic work-stealing chunks for concurrent export.
  * Keeping chunk granularity at >= 1 closed GOP (2s) with a bounded chunk count balances uneven heavy/light
  * timeline sections across persistent workers without excessive encoder restarts.
  */
@@ -530,7 +532,7 @@ export function splitWorkStealingGopChunks(
   if (count <= 1) return [span];
   const gop = Math.max(1, Math.round(fps * 2));
   if (total < gop * 2) {
-    return splitParallelWebCodecsChunks(span, fps, count);
+    return splitParallelChunks(span, fps, count);
   }
   const maxChunks = Math.min(16, Math.max(count * 4, 8));
   const gopCount = Math.floor(total / gop);
@@ -600,10 +602,11 @@ export async function concatBinaryFiles(
 }
 
 /**
- * Losslessly splice closed-GOP MP4 segments sharing identical codec/colorimetry into one faststart MP4
- * via FFmpeg's concat demuxer (`-c:v copy`, zero re-encoding).
+ * Losslessly splice homogeneous closed-GOP/intra-frame video segments (MP4, ProRes 4444 MOV, or VP9 Alpha WebM)
+ * via FFmpeg's concat demuxer (`-c:v copy`, zero re-encoding), optionally muxing audio in the same pass.
  */
-export async function concatMp4SegmentsLosslessly(input: {
+export async function concatMediaSegmentsLosslessly(input: {
+  readonly format: HtmlVideoFormat;
   readonly segmentPaths: readonly string[];
   readonly destination: string;
   readonly ffmpegPath: string;
@@ -611,9 +614,17 @@ export async function concatMp4SegmentsLosslessly(input: {
   readonly signal?: AbortSignal;
 }): Promise<void> {
   if (input.segmentPaths.length === 0) {
-    throw new Error("Cannot concat an empty list of MP4 segments.");
+    throw new Error("Cannot concat an empty list of media segments.");
   }
   input.signal?.throwIfAborted();
+  const audioArgs = input.audioPath === undefined
+    ? ["-an", "-c:v", "copy"]
+    : input.format === "mov-prores4444"
+      ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s24le"]
+      : input.format === "webm-vp9"
+        ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libopus", "-b:a", "192k"]
+        : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"];
+  const containerArgs = input.format === "webm-vp9" ? [] : ["-movflags", "+faststart"];
   if (input.segmentPaths.length === 1) {
     if (input.audioPath === undefined) {
       await copyFile(input.segmentPaths[0]!, input.destination);
@@ -622,12 +633,8 @@ export async function concatMp4SegmentsLosslessly(input: {
     await execFileAsync(input.ffmpegPath, [
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
       "-i", input.segmentPaths[0]!,
-      "-i", input.audioPath,
-      "-map", "0:v:0",
-      "-map", "1:a:0",
-      "-c:v", "copy",
-      "-c:a", "aac",
-      "-movflags", "+faststart",
+      ...audioArgs,
+      ...containerArgs,
       input.destination,
     ], {
       timeout: 180_000,
@@ -644,10 +651,8 @@ export async function concatMp4SegmentsLosslessly(input: {
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
       "-f", "concat", "-safe", "0",
       "-i", listPath,
-      ...(input.audioPath === undefined
-        ? ["-an", "-c:v", "copy"]
-        : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"]),
-      "-movflags", "+faststart",
+      ...audioArgs,
+      ...containerArgs,
       input.destination,
     ];
     await execFileAsync(input.ffmpegPath, args, {
@@ -661,7 +666,7 @@ export async function concatMp4SegmentsLosslessly(input: {
 }
 
 /**
- * Stage 3 Execution Planner: maps a compiled PictureProgram + delivery range + RenderCache
+ * Stage 3 Execution Planner: maps any compiled PictureProgram + delivery range + RenderCache
  * into an ordered sequence of `passthrough-copy`, `cached-segment`, `gpu-sequential-run`, and `gpu-parallel-chunk` segments.
  */
 export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
@@ -671,10 +676,13 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
     return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
   }
 
+  const allowEncodedReuse = input.allowEncodedReuse ?? (format === "mp4" && alpha !== "straight");
+
   // Stage 3 Smart Render: lossless H.264 stream-copy on unmodified IDR-aligned spans (zero re-encoding).
   const allowSmartRender = input.smartRender ?? (quality !== "draft");
   if (
-    allowSmartRender
+    allowEncodedReuse
+    && allowSmartRender
     && format === "mp4"
     && alpha !== "straight"
     && program.videoSources.length > 0
@@ -701,7 +709,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
   let expectedCodec: string | undefined;
   let expectedColorimetry: PictureOutputColorimetry | undefined;
 
-  if (format === "mp4" && alpha !== "straight" && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
+  if (allowEncodedReuse && format === "mp4" && alpha !== "straight" && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
     const candidates = cache.segments
       .filter(seg =>
         seg.startFrame >= range.startFrame
