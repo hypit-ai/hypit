@@ -768,7 +768,11 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
   }
 
   function getGpuInfo() {
-    return { ...gpuInfoObj, backend: 'webgpu' };
+    return {
+      ...gpuInfoObj,
+      backend: 'webgpu',
+      htmlRasterizer: canUseHtmlInCanvas ? 'html-in-canvas' : 'svg-foreign-object',
+    };
   }
 
   function segmentAt(frame) {

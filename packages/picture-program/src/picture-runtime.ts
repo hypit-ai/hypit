@@ -1006,6 +1006,16 @@ window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
   getGpuInfo(){return getCompositor().getGpuInfo();},
+  getRendererInfo(){
+    try{
+      const comp=gpuDevice.getCurrentCompositor();
+      if(!comp)return undefined;
+      const info=comp.getGpuInfo?.();
+      const backend=info?.backend==='webgpu'?'webgpu':'webgl2';
+      const htmlRasterizer=info?.htmlRasterizer==='html-in-canvas'?'html-in-canvas':'svg-foreign-object';
+      return {backend,htmlRasterizer};
+    }catch{return undefined;}
+  },
   async ensureGpuReady(){
     gpuDevice.setMode('headless');
     if(sharedWebGpuState.status==='pending')await webgpuReadyPromise;

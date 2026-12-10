@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { nleStudioPreviewTierScale, programmeAudioSampleRate } from "@hypit/nle/session/shared";
 import type {
   NleStudioProgrammeProjection,
+  NleStudioProgrammeRendererInfo,
   NleStudioRenderSegmentsProjection,
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
@@ -50,6 +51,7 @@ export function useProgrammePreview(
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
   const [deviceStatus, setDeviceStatus] = useState<{ generation: string; state: "recovering" | "failed"; message: string }>();
   const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
+  const [rendererInfo, setRendererInfo] = useState<NleStudioProgrammeRendererInfo>();
   const mounted = useRef(new Map<string, Mounted>());
   const sequence = useRef(0);
   const waiters = useRef(new Map<number, { resolve: () => void; reject: (error: Error) => void }>());
@@ -134,6 +136,13 @@ export function useProgrammePreview(
         mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
         return;
       }
+      if (data.kind === "programme-renderer" && shared !== undefined) {
+        setRendererInfo(prev =>
+          prev?.backend === data.backend && prev.htmlRasterizer === data.htmlRasterizer
+            ? prev
+            : { backend: data.backend, htmlRasterizer: data.htmlRasterizer });
+        return;
+      }
       if (data.kind === "programme-device-state" && shared !== undefined && typeof data.generation === "string") {
         if (data.state === "ready") {
           setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
@@ -212,9 +221,9 @@ export function useProgrammePreview(
   const visibleGeneration = visible?.generation;
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
-    if (programme === undefined) { setSurface(undefined); setDeviceStatus(undefined); setGpuBusyGeneration(undefined); mounted.current.clear(); updating.current = undefined; }
+    if (programme === undefined) { setSurface(undefined); setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setRendererInfo(undefined); mounted.current.clear(); updating.current = undefined; }
     else if (surface === undefined || surface.composition !== programme.composition) {
-      mounted.current.clear(); updating.current = undefined; setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
+      mounted.current.clear(); updating.current = undefined; setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setRendererInfo(undefined); setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
     }
   }, [programme, surface]);
   useEffect(() => {
@@ -407,6 +416,7 @@ export function useProgrammePreview(
     const latest = current.current.programme;
     setDeviceStatus(undefined);
     setGpuBusyGeneration(undefined);
+    setRendererInfo(undefined);
     setError(undefined);
     if (latest === undefined) return;
     mounted.current.clear();
@@ -421,7 +431,7 @@ export function useProgrammePreview(
 
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
+    visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, rendererInfo, recoverPreview, sourceExtent,
     prerenderHeavySegments, clearSegmentCache,
     mountRevision,
     documents: surface === undefined ? [] : [surface],

@@ -492,6 +492,8 @@ const zhCN: NleMessages = {
   "monitor.cache": "缓存",
   "monitor.prerender": "预渲染",
   "monitor.clearCache": "清除缓存",
+  "monitor.renderer": "渲染引擎",
+  "monitor.renderer.svgFallback": "SVG 回退",
   "monitor.restorePreview": "恢复预览",
   "monitor.expandPreview": "放大预览",
   "monitor.cannotPreview": "无法预览素材：{title}",

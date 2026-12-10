@@ -1219,7 +1219,13 @@ function createPictureCompositor(canvas, epoch = 0) {
       renderer = String(gl.getParameter(gl.RENDERER) || '');
     }
     const software = /(swiftshader|llvmpipe|softpipe|basic render driver|software rasterizer|subzero)/i.test(renderer);
-    return { vendor, renderer, hardwareAccelerated: renderer.length > 0 && !software };
+    return {
+      vendor,
+      renderer,
+      hardwareAccelerated: renderer.length > 0 && !software,
+      backend: 'webgl2',
+      htmlRasterizer: canUseHtmlInCanvas ? 'html-in-canvas' : 'svg-foreign-object',
+    };
   }
 
   function staticSignatureAt(frame) {

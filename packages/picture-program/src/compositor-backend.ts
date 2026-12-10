@@ -2,12 +2,14 @@ import type { PictureCompositorDocument } from "./gpu-compositor.js";
 import type { HtmlRgbTransfer } from "./rgb-transfer.js";
 
 export type CompositorBackendKind = "webgpu" | "webgl2";
+export type CompositorHtmlRasterizerKind = "html-in-canvas" | "svg-foreign-object";
 
 export type CompositorGpuInfo = {
   readonly vendor: string;
   readonly renderer: string;
   readonly hardwareAccelerated: boolean;
   readonly backend?: CompositorBackendKind;
+  readonly htmlRasterizer?: CompositorHtmlRasterizerKind;
 };
 
 type WebGpuSourceHint = {
