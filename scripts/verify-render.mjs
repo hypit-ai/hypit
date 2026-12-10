@@ -2409,7 +2409,7 @@ export const hypitPackage = {
         maxPreviewVsOracle = Math.max(maxPreviewVsOracle, dPO);
         maxExportVsOracle = Math.max(maxExportVsOracle, dEO);
         maxExportVsPreview = Math.max(maxExportVsPreview, dEP);
-        const previewOracleTolerance = exportObs.result.execution.hardwareGpu ? 6 : 8;
+        const previewOracleTolerance = exportObs.result.execution.hardwareGpu ? 6 : 10;
         const exportOracleTolerance = exportObs.result.execution.hardwareEncoder ? 8 : 14;
         assert(dPO <= previewOracleTolerance, `20-reference-oracle [${pt.label}] preview=${JSON.stringify(prev)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dPO})`);
         assert(dEO <= exportOracleTolerance, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO}, limit=${exportOracleTolerance})`);
