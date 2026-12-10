@@ -363,7 +363,10 @@ function initWebGpuDevice() {
         sharedWebGpuState = { status: 'unavailable', device: null, info: null, format: 'bgra8unorm', disabled: true };
         return sharedWebGpuState;
       }
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      const adapter = await Promise.race([
+        navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }),
+        new Promise(resolve => setTimeout(() => resolve(null), 5000)),
+      ]);
       if (!adapter) {
         sharedWebGpuState = { status: 'unavailable', device: null, info: null, format: 'bgra8unorm', disabled: true };
         return sharedWebGpuState;
@@ -1855,20 +1858,31 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     const sx = width / region.width, sy = height / region.height;
     const fineRadius = Math.max(0.75, Math.min(reference.width * sx, reference.height * sy) / 720);
 
-    const runBlur = (srcView, radius, dstW, dstH) => {
-      const tmp = acquireSurface(dstW, dstH, region);
-      const dst = acquireSurface(dstW, dstH, region);
-      blurU[0] = radius / width; blurU[1] = 0; blurU[2] = dstW; blurU[3] = dstH;
+    const runBlur = (srcView, radius, scale = 1) => {
+      const bw = scale < 1 ? Math.max(2, Math.round(width * scale)) : width;
+      const bh = scale < 1 ? Math.max(2, Math.round(height * scale)) : height;
+      const effRadius = radius * (bw / width);
+      let inputView = srcView;
+      let downSurf = null;
+      if (bw !== width || bh !== height) {
+        downSurf = acquireSurface(bw, bh, region);
+        clearTarget(downSurf.view, [0, 0, 0, 0]);
+        drawQuad(downSurf.view, offscreenFmt, region, bw, bh, srcView, region, mat4Identity(), 1, null, 'none');
+        inputView = downSurf.view;
+      }
+      const tmp = acquireSurface(bw, bh, region);
+      const dst = acquireSurface(bw, bh, region);
+      blurU[0] = effRadius / bw; blurU[1] = 0; blurU[2] = bw; blurU[3] = bh;
       const uH = writeUniformSlot(blurU);
       const encB = ensureEncoder();
       const bgH = device.createBindGroup({
         layout: blurPipe.getBindGroupLayout(0),
-        entries: [{ binding: 0, resource: uH }, { binding: 1, resource: linearSampler }, { binding: 2, resource: srcView }],
+        entries: [{ binding: 0, resource: uH }, { binding: 1, resource: linearSampler }, { binding: 2, resource: inputView }],
       });
       const pH = encB.beginRenderPass({ colorAttachments: [{ view: tmp.view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-      pH.setViewport(0, 0, dstW, dstH, 0, 1); pH.setPipeline(blurPipe); pH.setBindGroup(0, bgH); pH.draw(3); pH.end();
+      pH.setViewport(0, 0, bw, bh, 0, 1); pH.setPipeline(blurPipe); pH.setBindGroup(0, bgH); pH.draw(3); pH.end();
 
-      blurU[0] = 0; blurU[1] = radius / height; blurU[2] = dstW; blurU[3] = dstH;
+      blurU[0] = 0; blurU[1] = effRadius / bh; blurU[2] = bw; blurU[3] = bh;
       const uV = writeUniformSlot(blurU);
       const encV = ensureEncoder();
       const bgV = device.createBindGroup({
@@ -1876,16 +1890,15 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         entries: [{ binding: 0, resource: uV }, { binding: 1, resource: linearSampler }, { binding: 2, resource: tmp.view }],
       });
       const pV = encV.beginRenderPass({ colorAttachments: [{ view: dst.view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
-      pV.setViewport(0, 0, dstW, dstH, 0, 1); pV.setPipeline(blurPipe); pV.setBindGroup(0, bgV); pV.draw(3); pV.end();
+      pV.setViewport(0, 0, bw, bh, 0, 1); pV.setPipeline(blurPipe); pV.setBindGroup(0, bgV); pV.draw(3); pV.end();
       releaseSurface(tmp);
+      if (downSurf) releaseSurface(downSurf);
       return dst;
     };
 
-    const fineSurf = sharpen !== 0 ? runBlur(graded.view, fineRadius, width, height) : null;
-    const coarseShift = (width >= 2160 || height >= 2160) ? 2 : 1;
-    const coarseW = Math.max(2, width >> coarseShift);
-    const coarseH = Math.max(2, height >> coarseShift);
-    const coarseSurf = clarity !== 0 ? runBlur(graded.view, fineRadius * 4, coarseW, coarseH) : null;
+    const coarseScale = (width >= 320 && height >= 180) ? (fineRadius * 4 >= 6 ? 0.25 : 0.5) : 1;
+    const fineSurf = sharpen !== 0 ? runBlur(graded.view, fineRadius, 1) : null;
+    const coarseSurf = clarity !== 0 ? runBlur(graded.view, fineRadius * 4, coarseScale) : null;
     const out = acquireSurface(width, height, region);
 
     detailF32[0] = sharpen; detailF32[1] = clarity;

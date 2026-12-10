@@ -277,6 +277,7 @@ export function buildLocalH264EncoderArgs(input: {
         outputArgs: [
           "-vf", colorFilter, "-pix_fmt", "yuv420p",
           "-c:v", "h264_mf", "-b:v", String(bitrate),
+          "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
           ...colorTags,
         ],
       };

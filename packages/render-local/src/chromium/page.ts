@@ -115,7 +115,7 @@ export class ChromiumHtmlPage {
     let rejectReadiness!: (error: unknown) => void;
     const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
     const abort = () => rejectReadiness(input.signal?.reason);
-    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 30_000).unref();
+    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 60_000).unref();
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {
