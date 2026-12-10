@@ -115,16 +115,20 @@ export function pictureNodeSpatialDomains(
       case "over": domain = commonDomain(node.inputs.map(domainOf), `Picture over ${id}`); break;
       case "alpha-mask": domain = commonDomain([domainOf(node.content), domainOf(node.matte)], `Picture alpha mask ${id}`); break;
       case "alpha-mix": domain = commonDomain(pictureInputs(node).map(domainOf), `Picture alpha mix ${id}`); break;
-      case "shader":
+      case "shader": {
+        const inputDomains = Object.values(node.inputs).map(domainOf);
         domain = node.spatialDomain !== undefined
           ? node.spatialDomain
-          : commonDomain(Object.values(node.inputs).map(domainOf), `Picture shader ${id}`);
+          : commonDomain(inputDomains, `Picture shader ${id}`);
         break;
-      case "canvas":
+      }
+      case "canvas": {
+        const inputDomains = Object.values(node.inputs).map(domainOf);
         domain = node.spatialDomain !== undefined
           ? node.spatialDomain
-          : commonDomain(Object.values(node.inputs).map(domainOf), `Picture canvas ${id}`);
+          : commonDomain(inputDomains, `Picture canvas ${id}`);
         break;
+      }
     }
     domains.set(id, domain);
     return domain;
