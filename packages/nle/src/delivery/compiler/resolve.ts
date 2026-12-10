@@ -4,6 +4,10 @@ import {
   assertHtmlCanvasVisual,
   assertHtmlContentVisual,
   assertHtmlPictureAnimatedParams,
+  assertHtmlPictureBorderProgram,
+  assertHtmlPictureDissolveProgram,
+  assertHtmlPictureDropShadowProgram,
+  assertHtmlPictureGaussianBlurProgram,
   assertHtmlPicturePathMaskProgram,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
@@ -335,8 +339,27 @@ export function createNleRenderResolver(
             assertHtmlPicturePathMaskProgram(rendered.pathMask, `Process ${process.id} pathMask`);
             return rendered;
           }
+          if ("gaussianBlur" in rendered) {
+            assertHtmlPictureGaussianBlurProgram(rendered.gaussianBlur, `Process ${process.id} gaussianBlur`);
+            return rendered;
+          }
+          if ("dropShadow" in rendered) {
+            assertHtmlPictureDropShadowProgram(rendered.dropShadow, `Process ${process.id} dropShadow`);
+            return rendered;
+          }
+          if ("border" in rendered) {
+            assertHtmlPictureBorderProgram(rendered.border, `Process ${process.id} border`);
+            return rendered;
+          }
+          if ("mediaMatte" in rendered) {
+            assertMediaInputs({ matte: rendered.mediaMatte.matte }, `Process ${process.id}`);
+            if (rendered.mediaMatte.animatedParams !== undefined) {
+              assertHtmlPictureAnimatedParams(rendered.mediaMatte.animatedParams, `Process ${process.id} animatedParams`);
+            }
+            return rendered;
+          }
           if ("rgbTransfer" in rendered) return rendered;
-          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, temporal, or pathMask).`);
+          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, temporal, pathMask, gaussianBlur, dropShadow, border, or mediaMatte).`);
         });
         return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {
@@ -407,7 +430,11 @@ export function createNleRenderResolver(
           }
           return effect;
         }
-        throw new Error(`Transition ${value.id} must return a GPU shader or canvas effect.`);
+        if ("dissolve" in effect) {
+          assertHtmlPictureDissolveProgram(effect.dissolve, `Transition ${value.id} dissolve`);
+          return effect;
+        }
+        throw new Error(`Transition ${value.id} must return a GPU shader, canvas, or dissolve effect.`);
       });
     },
     resolvePictureReconstruction(value: NlePictureReconstruction,

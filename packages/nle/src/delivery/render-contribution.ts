@@ -4,6 +4,10 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPictureBorderProgram,
+  HtmlPictureDissolveProgram,
+  HtmlPictureDropShadowProgram,
+  HtmlPictureGaussianBlurProgram,
   HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
@@ -128,12 +132,52 @@ export type NlePicturePathMaskEffect = {
   readonly controls?: readonly string[];
 };
 
+export type NlePictureGaussianBlurEffect = {
+  readonly gaussianBlur: HtmlPictureGaussianBlurProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureDropShadowEffect = {
+  readonly dropShadow: HtmlPictureDropShadowProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureBorderEffect = {
+  readonly border: HtmlPictureBorderProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureMediaMatteEffect = {
+  readonly mediaMatte: {
+    readonly matte: NlePictureMediaInput;
+    readonly mode?: "alpha" | "luma";
+    readonly invert?: boolean;
+    readonly feather?: number;
+    readonly featherParam?: string;
+    readonly maxFeather?: number;
+    readonly opacity?: number;
+    readonly opacityParam?: string;
+    readonly opacityScale?: number;
+    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  };
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureDissolveEffect = {
+  readonly dissolve: HtmlPictureDissolveProgram;
+  readonly controls?: readonly string[];
+};
+
 export type NlePictureProcessEffect =
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
   | NlePictureCanvasEffect
   | NlePictureTemporalEffect
   | NlePicturePathMaskEffect
+  | NlePictureGaussianBlurEffect
+  | NlePictureDropShadowEffect
+  | NlePictureBorderEffect
+  | NlePictureMediaMatteEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
         readonly lut?: {
@@ -149,7 +193,10 @@ export type NlePictureProcessEffect =
       readonly data?: unknown;
     };
 
-export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanvasEffect;
+export type NlePictureTransitionEffect =
+  | NlePictureShaderEffect
+  | NlePictureCanvasEffect
+  | NlePictureDissolveEffect;
 
 /** One declarative GPU-composited layer inside a multi-layer `scene` component output. */
 export type NleComponentSceneLayer = {

@@ -364,7 +364,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           if (presentedBySegment && lastWasPlaying) prefetchUpcomingSegment(frame, seg);
         } catch (error) {
           const err = error as { code?: string } | null;
-          if (err?.code === "WEBGL_CONTEXT_LOST") throw error;
+          if (err?.code === "GPU_DEVICE_LOST") throw error;
           presentedBySegment = false;
         }
       }
@@ -435,7 +435,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       }
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
-      if (err?.code === "WEBGL_CONTEXT_LOST" && player.getDeviceState?.() === "recovering") {
+      if (err?.code === "GPU_DEVICE_LOST" && player.getDeviceState?.() === "recovering") {
         if (request.kind === "programme-seek" && !request.internal) deferredRequest = request;
       } else if (!controller.signal.aborted && !request.internal) {
         report({

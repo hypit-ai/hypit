@@ -68,7 +68,7 @@ export class HardwareGate {
     };
   }
 
-  /** Update a foreground interactive lease (playback, scrubbing, edit cooldown, or WebGL recovery). */
+  /** Update a foreground interactive lease (playback, scrubbing, edit cooldown, or WebGPU recovery). */
   setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
     if (this.#closed) return;
     const now = Date.now();

@@ -3,6 +3,10 @@ import type { MediaResource, PictureInterpretation } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureAnimatedParams,
+  assertHtmlPictureBorderProgram,
+  assertHtmlPictureDissolveProgram,
+  assertHtmlPictureDropShadowProgram,
+  assertHtmlPictureGaussianBlurProgram,
   assertHtmlPicturePathMaskProgram,
   assertHtmlPictureShaderProgram,
   assertHtmlPictureSpatialProgram,
@@ -11,6 +15,10 @@ import {
   shaderUsesTimeUniforms,
   type HtmlPictureAnimatedTrack,
   type HtmlPictureBlendMode,
+  type HtmlPictureBorderProgram,
+  type HtmlPictureDissolveProgram,
+  type HtmlPictureDropShadowProgram,
+  type HtmlPictureGaussianBlurProgram,
   type HtmlPicturePathMaskProgram,
   type HtmlPictureShaderProgram,
   type HtmlPictureSpatialProgram,
@@ -69,6 +77,11 @@ export type HtmlPictureElement =
       readonly matte: HtmlPictureElement;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     })
   | (HtmlRasterPicture & {
       readonly kind: "alpha-mix";
@@ -76,6 +89,36 @@ export type HtmlPictureElement =
       readonly matte: HtmlPictureElement;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "gaussian-blur";
+      readonly content: HtmlPictureElement;
+      readonly blur: HtmlPictureGaussianBlurProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "drop-shadow";
+      readonly content: HtmlPictureElement;
+      readonly shadow: HtmlPictureDropShadowProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "border";
+      readonly content: HtmlPictureElement;
+      readonly border: HtmlPictureBorderProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "dissolve";
+      readonly outgoing: HtmlPictureElement;
+      readonly incoming: HtmlPictureElement;
+      readonly dissolve: HtmlPictureDissolveProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "path-mask";
@@ -487,17 +530,76 @@ export function computeHtmlPictureSegments(input: {
       }
       if (node.kind === "alpha-mask") {
         temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
-        activeParts.push(["alpha-mask", nodeId, node.reference, node.mode, node.invert]);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["alpha-mask", nodeId, node.reference, node.mode, node.invert, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, controlKeys]);
         visit(node.content);
         visit(node.matte);
         return;
       }
       if (node.kind === "alpha-mix") {
         temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
-        activeParts.push(["alpha-mix", nodeId, node.reference, node.mode, node.invert]);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["alpha-mix", nodeId, node.reference, node.mode, node.invert, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, controlKeys]);
         visit(node.content);
         visit(node.effect);
         visit(node.matte);
+        return;
+      }
+      if (node.kind === "gaussian-blur") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "gaussian-blur", nodeId, node.reference, node.radius, node.radiusParam, node.channel, node.edgeMode,
+          node.opacity, node.opacityParam, node.opacityScale, node.scale, node.outset, node.animatedParams, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "drop-shadow") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "drop-shadow", nodeId, node.reference, node.color, node.colorParam, node.opacity, node.opacityParam,
+          node.opacityScale, node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
+          node.blur, node.blurParam, node.scale, node.outset, node.animatedParams, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "border") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "border", nodeId, node.reference, node.color, node.colorParam, node.width, node.widthParam,
+          node.animatedParams, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "dissolve") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["dissolve", nodeId, node.reference, node.durationSeconds, node.easing, node.control, controlKeys]);
+        visit(node.outgoing);
+        visit(node.incoming);
         return;
       }
       if (node.kind === "path-mask") {
@@ -636,7 +738,8 @@ function collectArtifacts(root: HtmlPictureElement): {
     if (element.kind === "box") element.children.forEach(visit);
     else if (element.kind === "alpha-mask") { visit(element.content); visit(element.matte); }
     else if (element.kind === "alpha-mix") { visit(element.content); visit(element.effect); visit(element.matte); }
-    else if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") visit(element.content);
+    else if (element.kind === "rgb-transfer" || element.kind === "gaussian-blur" || element.kind === "drop-shadow" || element.kind === "border" || element.kind === "spatial" || element.kind === "temporal") visit(element.content);
+    else if (element.kind === "dissolve") { visit(element.outgoing); visit(element.incoming); }
     else if (element.kind === "shader") {
       for (const dependency of element.dependencies ?? []) {
         add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
@@ -730,7 +833,15 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         && [raster.width, raster.height].every(value => Number.isSafeInteger(value) && value > 0),
       `HTML Picture ${element.id} raster extent is invalid.`);
       validate(element.content);
-      if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
+      if (element.kind === "alpha-mask" || element.kind === "alpha-mix") {
+        validate(element.matte);
+        if (element.opacity !== undefined) {
+          assert(typeof element.opacity === "number" && Number.isFinite(element.opacity) && element.opacity >= 0 && element.opacity <= 1,
+            `HTML Picture ${element.id} ${element.kind} opacity must lie in [0, 1].`);
+        }
+        assertHtmlPictureAnimatedParams(element.animatedParams, `HTML Picture ${element.id} animatedParams`);
+        validateControls(element.id, element.controlPositions);
+      }
       if (element.kind === "alpha-mix") validate(element.effect);
       if (element.kind === "rgb-transfer") {
         const { transfer, evaluate, controlPositions, animatedParams } = element;
@@ -749,6 +860,23 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       }
     } else if (element.kind === "path-mask") {
       assertHtmlPicturePathMaskProgram(element.pathMask, `HTML Picture ${element.id} path-mask`);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "gaussian-blur") {
+      assertHtmlPictureGaussianBlurProgram(element.blur, `HTML Picture ${element.id} gaussian-blur`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "drop-shadow") {
+      assertHtmlPictureDropShadowProgram(element.shadow, `HTML Picture ${element.id} drop-shadow`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "border") {
+      assertHtmlPictureBorderProgram(element.border, `HTML Picture ${element.id} border`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "dissolve") {
+      assertHtmlPictureDissolveProgram(element.dissolve, `HTML Picture ${element.id} dissolve`);
+      validate(element.outgoing);
+      validate(element.incoming);
       validateControls(element.id, element.controlPositions);
     } else if (element.kind === "spatial") {
       assertHtmlPictureSpatialProgram(element.spatial);
@@ -947,14 +1075,21 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     if (element.kind === "alpha-mask") {
       const content = render(element.content);
       const matte = render(element.matte);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "alpha-mask",
         content: resolveElementDomId(element.content.id),
         matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
+        ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+        ...(element.opacityParam !== undefined ? { opacityParam: element.opacityParam } : {}),
+        ...(element.opacityScale !== undefined ? { opacityScale: element.opacityScale } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
-        contract: { temporal: "static" },
+        contract: { temporal },
       };
       return `<div ${common}>${content}${matte}</div>`;
     }
@@ -962,6 +1097,8 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const content = render(element.content);
       const effect = render(element.effect);
       const matte = render(element.matte);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "alpha-mix",
         content: resolveElementDomId(element.content.id),
@@ -969,10 +1106,104 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
+        ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+        ...(element.opacityParam !== undefined ? { opacityParam: element.opacityParam } : {}),
+        ...(element.opacityScale !== undefined ? { opacityScale: element.opacityScale } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
-        contract: { temporal: "static" },
+        contract: { temporal },
       };
       return `<div ${common}>${content}${effect}${matte}</div>`;
+    }
+    if (element.kind === "gaussian-blur") {
+      const content = render(element.content);
+      const b = element.blur;
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(b.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "gaussian-blur",
+        input: resolveElementDomId(element.content.id),
+        radius: b.radius,
+        ...(b.radiusParam !== undefined ? { radiusParam: b.radiusParam } : {}),
+        ...(b.channel !== undefined ? { channel: b.channel } : {}),
+        ...(b.edgeMode !== undefined ? { edgeMode: b.edgeMode } : {}),
+        ...(b.opacity !== undefined ? { opacity: b.opacity } : {}),
+        ...(b.opacityParam !== undefined ? { opacityParam: b.opacityParam } : {}),
+        ...(b.opacityScale !== undefined ? { opacityScale: b.opacityScale } : {}),
+        ...(b.scale !== undefined ? { scale: b.scale } : {}),
+        ...(b.outset !== undefined ? { outset: b.outset } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(b.animatedParams !== undefined ? { animatedParams: b.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "drop-shadow") {
+      const content = render(element.content);
+      const s = element.shadow;
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(s.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "drop-shadow",
+        input: resolveElementDomId(element.content.id),
+        color: s.color,
+        ...(s.colorParam !== undefined ? { colorParam: s.colorParam } : {}),
+        opacity: s.opacity,
+        ...(s.opacityParam !== undefined ? { opacityParam: s.opacityParam } : {}),
+        ...(s.opacityScale !== undefined ? { opacityScale: s.opacityScale } : {}),
+        offset: s.offset,
+        ...(s.offsetParam !== undefined ? { offsetParam: s.offsetParam } : {}),
+        ...(s.offsetXParam !== undefined ? { offsetXParam: s.offsetXParam } : {}),
+        ...(s.offsetYParam !== undefined ? { offsetYParam: s.offsetYParam } : {}),
+        blur: s.blur,
+        ...(s.blurParam !== undefined ? { blurParam: s.blurParam } : {}),
+        ...(s.scale !== undefined ? { scale: s.scale } : {}),
+        ...(s.outset !== undefined ? { outset: s.outset } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(s.animatedParams !== undefined ? { animatedParams: s.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "border") {
+      const content = render(element.content);
+      const br = element.border;
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(br.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "border",
+        input: resolveElementDomId(element.content.id),
+        color: br.color,
+        ...(br.colorParam !== undefined ? { colorParam: br.colorParam } : {}),
+        width: br.width,
+        ...(br.widthParam !== undefined ? { widthParam: br.widthParam } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(br.animatedParams !== undefined ? { animatedParams: br.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "dissolve") {
+      const outgoing = render(element.outgoing);
+      const incoming = render(element.incoming);
+      const d = element.dissolve;
+      const controls = internControls(element.controlPositions);
+      compositorNodes[domId] = {
+        kind: "dissolve",
+        outgoing: resolveElementDomId(element.outgoing.id),
+        incoming: resolveElementDomId(element.incoming.id),
+        durationSeconds: d.durationSeconds,
+        ...(d.easing !== undefined ? { easing: d.easing } : {}),
+        ...(d.control !== undefined ? { control: d.control } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        reference,
+        contract: { temporal: "pure" },
+      };
+      return `<div ${common}>${outgoing}${incoming}</div>`;
     }
     if (element.kind === "path-mask") {
       const pm = element.pathMask;
@@ -1280,7 +1511,8 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
   if (element.kind === "box") return element.children;
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "gaussian-blur" || element.kind === "drop-shadow" || element.kind === "border" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
+  if (element.kind === "dissolve") return [element.outgoing, element.incoming];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   if (element.kind === "canvas") return (element.inputs ?? []).map(entry => entry.element);
   return [];
@@ -1296,7 +1528,8 @@ function ownElement(element: HtmlPictureElement): HtmlPictureElement {
     children: [],
   });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
-  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "rgb-transfer" || element.kind === "gaussian-blur" || element.kind === "drop-shadow" || element.kind === "border" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "dissolve") return { ...element, outgoing: placeholder(element.outgoing), incoming: placeholder(element.incoming) };
   if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
   if (element.kind === "canvas" && element.inputs !== undefined) {
     return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };

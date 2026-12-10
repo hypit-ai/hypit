@@ -926,6 +926,81 @@ function pictureEffectNode(
       mode: "alpha",
       ...(effect.pathMask.invert ? { invert: true } : {}),
     };
+  } else if ("gaussianBlur" in effect) {
+    const controlNames = mergeAnimatedControlNames(effect.controls, effect.gaussianBlur.animatedParams);
+    const controlMappings = controlNames === undefined || controlNames.length === 0 ? undefined : controls(controlNames);
+    nodes[id] = {
+      kind: "gaussian-blur",
+      input,
+      blur: effect.gaussianBlur,
+      ...(controlMappings === undefined ? {} : { controlMappings }),
+    };
+  } else if ("dropShadow" in effect) {
+    const controlNames = mergeAnimatedControlNames(effect.controls, effect.dropShadow.animatedParams);
+    const controlMappings = controlNames === undefined || controlNames.length === 0 ? undefined : controls(controlNames);
+    nodes[id] = {
+      kind: "drop-shadow",
+      input,
+      shadow: effect.dropShadow,
+      ...(controlMappings === undefined ? {} : { controlMappings }),
+    };
+  } else if ("border" in effect) {
+    const controlNames = mergeAnimatedControlNames(effect.controls, effect.border.animatedParams);
+    const controlMappings = controlNames === undefined || controlNames.length === 0 ? undefined : controls(controlNames);
+    nodes[id] = {
+      kind: "border",
+      input,
+      border: effect.border,
+      ...(controlMappings === undefined ? {} : { controlMappings }),
+    };
+  } else if ("mediaMatte" in effect) {
+    const mm = effect.mediaMatte;
+    const rawMatteId = lowerMediaInputNode({
+      prefix: `${id}:matte`,
+      mediaInput: mm.matte,
+      occurrences,
+      nodes,
+      parent,
+      start: context.scope.start,
+      duration: context.scope.duration,
+      targetDomain,
+      defaultFit: "fill",
+    });
+    const maxFeather = mm.maxFeather ?? mm.feather ?? 0;
+    const controlNames = mergeAnimatedControlNames(effect.controls, mm.animatedParams);
+    const controlMappings = controlNames === undefined || controlNames.length === 0 ? undefined : controls(controlNames);
+    let matteId = rawMatteId;
+    let mode: "alpha" | "luma" = mm.mode ?? "alpha";
+    if (maxFeather > PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
+      matteId = `${id}:matte-blur`;
+      const blurScale = gaussianBlurDownsampleScale(maxFeather);
+      nodes[matteId] = {
+        kind: "gaussian-blur",
+        input: rawMatteId,
+        blur: {
+          radius: mm.feather ?? 0,
+          ...(mm.featherParam === undefined ? {} : { radiusParam: mm.featherParam }),
+          channel: mode,
+          edgeMode: "zero",
+          ...(blurScale < 1 ? { scale: blurScale } : {}),
+          ...(mm.animatedParams === undefined ? {} : { animatedParams: mm.animatedParams }),
+        },
+        ...(controlMappings === undefined ? {} : { controlMappings }),
+      };
+      mode = "alpha";
+    }
+    nodes[id] = {
+      kind: "alpha-mask",
+      content: input,
+      matte: matteId,
+      mode,
+      ...(mm.invert ? { invert: true } : {}),
+      ...(mm.opacity === undefined ? {} : { opacity: mm.opacity }),
+      ...(mm.opacityParam === undefined ? {} : { opacityParam: mm.opacityParam }),
+      ...(mm.opacityScale === undefined ? {} : { opacityScale: mm.opacityScale }),
+      ...(controlMappings === undefined ? {} : { controlMappings }),
+      ...(mm.animatedParams === undefined ? {} : { animatedParams: mm.animatedParams }),
+    };
   } else if ("shader" in effect) {
     const extraInputs = lowerNamedMediaInputs({
       prefix: id,
@@ -963,96 +1038,12 @@ function pictureEffectNode(
       spatialDomain: targetDomain,
     };
   } else {
-    throw new Error(`NLE Picture effect ${id} must be a GPU effect (rgbTransfer, spatial, shader, canvas, temporal, or pathMask).`);
+    throw new Error(`NLE Picture effect ${id} must be a GPU effect (rgbTransfer, spatial, shader, canvas, temporal, pathMask, gaussianBlur, dropShadow, border, or mediaMatte).`);
   }
   return id;
 }
 
 const EFFECT_MASK_OPACITY_EPSILON = 1e-6;
-
-const effectMediaMaskDirectFragment = `
-uniform sampler2D u_matte;
-uniform float u_channel;
-uniform float u_opacity;
-void main() {
-  vec4 px = texture(u_matte, v_uv);
-  float m = px.a;
-  if (u_channel > 0.5) {
-    vec3 rgb = px.a > 1e-6 ? px.rgb / px.a : vec3(0.0);
-    m = dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * px.a;
-  }
-  float a = clamp(m * u_opacity, 0.0, 1.0);
-  fragColor = vec4(a, a, a, a);
-}`;
-
-const effectMediaMaskBlurXFragment = `
-uniform sampler2D u_matte;
-uniform float u_channel;
-uniform float u_feather;
-float sampleMatte(vec2 uv) {
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
-  vec4 px = texture(u_matte, uv);
-  if (u_channel > 0.5) {
-    vec3 rgb = px.a > 1e-6 ? px.rgb / px.a : vec3(0.0);
-    return dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * px.a;
-  }
-  return px.a;
-}
-void main() {
-  if (u_feather <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) {
-    float a = sampleMatte(v_uv);
-    fragColor = vec4(a, a, a, a);
-    return;
-  }
-  float sigma = max(u_feather * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float acc = sampleMatte(v_uv);
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
-    if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.z, 1.0);
-    acc += (sampleMatte(vec2(v_uv.x + off, v_uv.y)) + sampleMatte(vec2(v_uv.x - off, v_uv.y))) * w;
-    wSum += 2.0 * w;
-  }
-  float a = clamp(acc / wSum, 0.0, 1.0);
-  fragColor = vec4(a, a, a, a);
-}`;
-
-const effectMediaMaskBlurYFragment = `
-uniform sampler2D u_blurX;
-uniform float u_feather;
-uniform float u_opacity;
-void main() {
-  if (u_feather <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) {
-    float a = clamp(texture(u_blurX, v_uv).a * u_opacity, 0.0, 1.0);
-    fragColor = vec4(a, a, a, a);
-    return;
-  }
-  float sigma = max(u_feather * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float acc = texture(u_blurX, v_uv).a;
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
-    if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.w, 1.0);
-    float a1 = (v_uv.y + off <= 1.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y + off)).a : 0.0;
-    float a2 = (v_uv.y - off >= 0.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y - off)).a : 0.0;
-    acc += (a1 + a2) * w;
-    wSum += 2.0 * w;
-  }
-  float a = clamp((acc / wSum) * u_opacity, 0.0, 1.0);
-  fragColor = vec4(a, a, a, a);
-}`;
 
 function compileMaskAnimations(
   animations: NleAnimationMap | undefined,
@@ -1191,10 +1182,9 @@ function applyEffectMask(
   const maxFeather = mask.animations?.feather !== undefined
     ? computeNleNumberTrackBounds(mask.animations.feather as NleNumberAnimatedTrack, context.scope.duration).max
     : feather;
-  const needsFilter = maxFeather > PICTURE_GAUSSIAN_BLUR.zeroEpsilon
-    || Math.abs(opacity - 1) > EFFECT_MASK_OPACITY_EPSILON
-    || hasAnim;
-  if (!needsFilter) {
+  const hasOpacity = Math.abs(opacity - 1) > EFFECT_MASK_OPACITY_EPSILON || animatedParams?.opacity !== undefined;
+  const controlMappings = hasAnim ? scopeTimeControlMapping(id, context, parent, itemClock) : undefined;
+  if (maxFeather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
     nodes[id] = {
       kind: "alpha-mix",
       input,
@@ -1203,61 +1193,34 @@ function applyEffectMask(
       ranges: [maskRange],
       mode: channel,
       ...(mask.invert ? { invert: true } : {}),
+      ...(hasOpacity ? { opacity } : {}),
+      ...(animatedParams?.opacity === undefined ? {} : { opacityParam: "opacity" }),
+      ...(hasAnim ? { animatedParams } : {}),
+      ...(controlMappings === undefined ? {} : { controlMappings }),
     };
     return id;
   }
 
-  const filterId = `${id}:media-filter`;
-  const channelFlag = channel === "luma" ? 1 : 0;
-  const bindings: Record<string, string> = {};
-  if (animatedParams?.opacity !== undefined) bindings.u_opacity = "opacity";
-  if (maxFeather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
-    nodes[filterId] = {
-      kind: "shader",
-      inputs: { matte: rawMatteId },
-      shader: {
-        passes: [{
-          id: "mask",
-          fragment: effectMediaMaskDirectFragment,
-          inputs: { u_matte: "matte" },
-        }],
-        uniforms: { u_channel: channelFlag, u_opacity: opacity },
-        ...(hasAnim ? { animatedParams } : {}),
-        ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
-      },
-      controlMappings: hasAnim ? scopeTimeControlMapping(filterId, context, parent, itemClock) : {},
-    };
-  } else {
-    if (animatedParams?.feather !== undefined) bindings.u_feather = "feather";
-    const blurScale = gaussianBlurDownsampleScale(maxFeather);
-    const pad = gaussianBlurSupportRadius(maxFeather);
-    const outset = pad > 0 ? { top: pad, right: pad, bottom: pad, left: pad } : undefined;
-    nodes[filterId] = {
-      kind: "shader",
-      inputs: { matte: rawMatteId },
-      shader: {
-        passes: [
-          {
-            id: "blurX",
-            fragment: effectMediaMaskBlurXFragment,
-            inputs: { u_matte: "matte" },
-            ...(blurScale < 1 ? { scale: blurScale } : {}),
-            ...(outset === undefined ? {} : { outset }),
-          },
-          {
-            id: "blurY",
-            fragment: effectMediaMaskBlurYFragment,
-            inputs: { u_blurX: "blurX" },
-            ...(blurScale < 1 ? { scale: blurScale } : {}),
-          },
-        ],
-        uniforms: { u_channel: channelFlag, u_feather: feather, u_opacity: opacity },
-        ...(hasAnim ? { animatedParams } : {}),
-        ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
-      },
-      controlMappings: hasAnim ? scopeTimeControlMapping(filterId, context, parent, itemClock) : {},
-    };
-  }
+  const filterId = `${id}:media-blur`;
+  const blurScale = gaussianBlurDownsampleScale(maxFeather);
+  const pad = gaussianBlurSupportRadius(maxFeather);
+  const outset = pad > 0 ? { top: pad, right: pad, bottom: pad, left: pad } : undefined;
+  nodes[filterId] = {
+    kind: "gaussian-blur",
+    input: rawMatteId,
+    blur: {
+      radius: feather,
+      ...(animatedParams?.feather === undefined ? {} : { radiusParam: "feather" }),
+      channel,
+      edgeMode: "zero",
+      ...(hasOpacity ? { opacity } : {}),
+      ...(animatedParams?.opacity === undefined ? {} : { opacityParam: "opacity" }),
+      ...(blurScale < 1 ? { scale: blurScale } : {}),
+      ...(outset === undefined ? {} : { outset }),
+      ...(hasAnim ? { animatedParams } : {}),
+    },
+    ...(hasAnim ? { controlMappings: scopeTimeControlMapping(filterId, context, parent, itemClock) } : {}),
+  };
   nodes[id] = {
     kind: "alpha-mix",
     input,
@@ -2178,29 +2141,40 @@ function lowerPictureComposition(
       outgoing: pictureRootOf(value.outgoing),
       incoming: pictureRootOf(value.incoming),
     };
-    const extraInputs = lowerNamedMediaInputs({
-      prefix: applied,
-      mediaInputs: effect.mediaInputs,
-      occurrences,
-      nodes: pictureNodes,
-      parent: domain,
-      start,
-      duration: value.duration,
-      targetDomain: pictureDomain,
-    });
-    const allInputs = { ...extraInputs, ...inputs };
-    const animParams = "shader" in effect ? effect.shader.animatedParams : effect.animatedParams;
-    const controlMappings = linearControlMappings(value.id, mergeAnimatedControlNames(effect.controls, animParams), start, transitionDomain.duration);
-    pictureNodes[applied] = "shader" in effect
-      ? { kind: "shader", shader: effect.shader, inputs: allInputs, controlMappings }
-      : {
-          kind: "canvas",
-          visual: effect.canvas,
-          inputs: allInputs,
-          controlMappings,
-          ...(effect.animatedParams === undefined ? {} : { animatedParams: effect.animatedParams }),
-          spatialDomain: pictureDomain,
-        };
+    if ("dissolve" in effect) {
+      const controlMappings = linearControlMappings(value.id, effect.controls ?? [effect.dissolve.control ?? "progress"], start, transitionDomain.duration);
+      pictureNodes[applied] = {
+        kind: "dissolve",
+        outgoing: inputs.outgoing,
+        incoming: inputs.incoming,
+        dissolve: effect.dissolve,
+        controlMappings,
+      };
+    } else {
+      const extraInputs = lowerNamedMediaInputs({
+        prefix: applied,
+        mediaInputs: effect.mediaInputs,
+        occurrences,
+        nodes: pictureNodes,
+        parent: domain,
+        start,
+        duration: value.duration,
+        targetDomain: pictureDomain,
+      });
+      const allInputs = { ...extraInputs, ...inputs };
+      const animParams = "shader" in effect ? effect.shader.animatedParams : effect.animatedParams;
+      const controlMappings = linearControlMappings(value.id, mergeAnimatedControlNames(effect.controls, animParams), start, transitionDomain.duration);
+      pictureNodes[applied] = "shader" in effect
+        ? { kind: "shader", shader: effect.shader, inputs: allInputs, controlMappings }
+        : {
+            kind: "canvas",
+            visual: effect.canvas,
+            inputs: allInputs,
+            controlMappings,
+            ...(effect.animatedParams === undefined ? {} : { animatedParams: effect.animatedParams }),
+            spatialDomain: pictureDomain,
+          };
+    }
     pictureNodes[restricted] = {
       kind: "restrict",
       input: applied,

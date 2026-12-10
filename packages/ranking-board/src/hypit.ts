@@ -16,21 +16,6 @@ const popDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 3 } } a
 const stageDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } as const;
 const fadeDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 4 } } as const;
 
-const cardRoundingFragment = `
-uniform sampler2D u_signal;
-uniform float u_radius;
-void main() {
-  vec2 pos = u_region.xy + v_uv * u_region.zw;
-  vec2 halfSize = u_reference.zw * 0.5;
-  vec2 center = u_reference.xy + halfSize;
-  float r = clamp(u_radius, 0.0, min(halfSize.x, halfSize.y));
-  vec2 q = abs(pos - center) - (halfSize - vec2(r));
-  float d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-  float px = max(u_region.z / u_resolution.x, u_region.w / u_resolution.y);
-  float mask = 1.0 - smoothstep(-0.5 * px, 0.5 * px, d);
-  fragColor = texture(u_signal, v_uv) * mask;
-}`;
-
 const cardMotionEvaluator = `
 const seconds = v => v === undefined ? 0 : Number(v.ticks) * v.timeBase.numerator / v.timeBase.denominator;
 const clamp = x => Math.max(0, Math.min(1, x));
@@ -77,6 +62,7 @@ return frame => {
   return {
     transform: Array.from(m.toFloat64Array()),
     opacity,
+    ...(data.cardRadius > 0 ? { clip: 'reference', clipRadius: data.cardRadius } : {}),
   };
 };`;
 
@@ -202,15 +188,6 @@ const tierBoard = defineComponent({
     ];
 
     const columns = new Map<string, number>();
-    const roundingProcess = cardRadius > 0
-      ? [{
-          shader: {
-            passes: [{ id: "round", fragment: cardRoundingFragment, inputs: { u_signal: "signal" } }],
-            uniforms: { u_radius: cardRadius },
-            spatial: { clip: "reference" as const },
-          },
-        }]
-      : undefined;
 
     for (const [index, entry] of props.entries.entries()) {
       const column = columns.get(entry.tier) ?? 0;
@@ -245,7 +222,6 @@ const tierBoard = defineComponent({
 `,
               },
             },
-        ...(roundingProcess === undefined ? {} : { processes: roundingProcess }),
         controls: ["time"],
         spatial: {
           evaluate: cardMotionEvaluator,
@@ -255,6 +231,7 @@ const tierBoard = defineComponent({
             width,
             height,
             cardSize,
+            cardRadius,
             entrance: entry.entrance,
             exit: entry.exit,
             stageXRatio: props.stage.position[0] / 100,

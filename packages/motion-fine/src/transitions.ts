@@ -23,32 +23,22 @@ const wipeDirectionField = p.select({
   ],
 });
 
-const dissolveFragment = `
-uniform sampler2D u_outgoing;
-uniform sampler2D u_incoming;
-uniform float u_progress;
-void main() {
-  vec4 outPx = texture(u_outgoing, v_uv);
-  vec4 inPx = texture(u_incoming, v_uv);
-  fragColor = outPx * (1.0 - u_progress) + inPx * u_progress;
-}`;
-
 const wipeFragment = `
-uniform sampler2D u_outgoing;
-uniform sampler2D u_incoming;
-uniform float u_progress;
-uniform float u_softness;
-uniform vec2 u_axis;
-uniform float u_reverse;
-void main() {
-  vec4 outPx = texture(u_outgoing, v_uv);
-  vec4 inPx = texture(u_incoming, v_uv);
-  float coord = dot(v_uv, u_axis);
-  if (u_reverse > 0.5) coord = 1.0 - coord;
-  float soft = max(0.001, u_softness);
-  float edge = u_progress * (1.0 + soft) - soft * 0.5;
-  float mixAmount = 1.0 - smoothstep(edge - soft * 0.5, edge + soft * 0.5, coord);
-  fragColor = mix(outPx, inPx, clamp(mixAmount, 0.0, 1.0));
+struct Params {
+  u_progress: f32,
+  u_softness: f32,
+  u_axis: vec2<f32>,
+  u_reverse: f32,
+};
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let outPx = textureSampleLevel(u_outgoing, samp, in.uv, 0.0);
+  let inPx = textureSampleLevel(u_incoming, samp, in.uv, 0.0);
+  var coord = dot(in.uv, u.u_axis);
+  if (u.u_reverse > 0.5) { coord = 1.0 - coord; }
+  let soft = max(0.001, u.u_softness);
+  let edge = u.u_progress * (1.0 + soft) - soft * 0.5;
+  let mixAmount = 1.0 - smoothstep(edge - soft * 0.5, edge + soft * 0.5, coord);
+  return mix(outPx, inPx, clamp(mixAmount, 0.0, 1.0));
 }`;
 
 const transitionHelpers = `
@@ -67,19 +57,19 @@ export const dissolveTransition = defineTransition({
   props: {
     easing: easingField,
   },
-  render: ({ props, domain }) => ({
-    controls: ["progress"],
-    shader: {
-      passes: [{ id: "dissolve", fragment: dissolveFragment, inputs: { u_outgoing: "outgoing", u_incoming: "incoming" } }],
-      data: { easing: props.easing, domainDuration: domain.duration },
-      evaluate: `${transitionHelpers}
-const duration = Math.max(1e-6, seconds(data.domainDuration));
-return frame => {
-  const p = ease(Math.max(0, Math.min(1, control('progress', frame) / duration)), data.easing);
-  return { uniforms: { u_progress: p } };
-};`,
-    },
-  }),
+  render: ({ props, domain }) => {
+    const durationSeconds = Math.max(
+      1e-6,
+      (Number(domain.duration.ticks) * domain.duration.timeBase.numerator) / domain.duration.timeBase.denominator,
+    );
+    return {
+      controls: ["progress"],
+      dissolve: {
+        durationSeconds,
+        easing: props.easing,
+      },
+    };
+  },
 });
 
 export const wipeTransition = defineTransition({

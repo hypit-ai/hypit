@@ -1,7 +1,5 @@
 import {
-  PICTURE_GAUSSIAN_BLUR,
   defineProcess,
-  gaussianBlurDownsampleScale,
   gaussianBlurSupportRadius,
   msg,
   p,
@@ -154,104 +152,6 @@ export const vectorMaskProcess = defineProcess({
   },
 });
 
-const mediaMatteDirectFragment = `
-uniform sampler2D u_signal;
-uniform sampler2D u_matte;
-uniform float u_channel;
-uniform float u_invert;
-uniform float u_opacity;
-void main() {
-  vec4 content = texture(u_signal, v_uv);
-  vec4 matte = texture(u_matte, v_uv);
-  float m = matte.a;
-  if (u_channel > 0.5) {
-    vec3 rgb = matte.a > 1e-6 ? matte.rgb / matte.a : vec3(0.0);
-    m = dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * matte.a;
-  }
-  m = clamp(m * u_opacity, 0.0, 1.0);
-  if (u_invert > 0.5) m = 1.0 - m;
-  fragColor = content * m;
-}`;
-
-const mediaMatteBlurXFragment = `
-uniform sampler2D u_matte;
-uniform float u_channel;
-uniform float u_feather;
-float sampleMatte(vec2 uv) {
-  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 0.0;
-  vec4 px = texture(u_matte, uv);
-  if (u_channel > 0.5) {
-    vec3 rgb = px.a > 1e-6 ? px.rgb / px.a : vec3(0.0);
-    return dot(rgb, vec3(0.2126, 0.7152, 0.0722)) * px.a;
-  }
-  return px.a;
-}
-void main() {
-  if (u_feather <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) {
-    float a = sampleMatte(v_uv);
-    fragColor = vec4(a, a, a, a);
-    return;
-  }
-  float sigma = max(u_feather * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float acc = sampleMatte(v_uv);
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
-    if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.z, 1.0);
-    acc += (sampleMatte(vec2(v_uv.x + off, v_uv.y)) + sampleMatte(vec2(v_uv.x - off, v_uv.y))) * w;
-    wSum += 2.0 * w;
-  }
-  float a = clamp(acc / wSum, 0.0, 1.0);
-  fragColor = vec4(a, a, a, a);
-}`;
-
-const mediaMatteBlurYFragment = `
-uniform sampler2D u_blurX;
-uniform float u_feather;
-void main() {
-  if (u_feather <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) {
-    fragColor = texture(u_blurX, v_uv);
-    return;
-  }
-  float sigma = max(u_feather * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float acc = texture(u_blurX, v_uv).a;
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i++) {
-    if (i > taps) break;
-    float d = stepPx * float(i);
-    float w = exp(-0.5 * (d * d) * invSigma2);
-    float off = d / max(u_region.w, 1.0);
-    float a1 = (v_uv.y + off <= 1.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y + off)).a : 0.0;
-    float a2 = (v_uv.y - off >= 0.0) ? texture(u_blurX, vec2(v_uv.x, v_uv.y - off)).a : 0.0;
-    acc += (a1 + a2) * w;
-    wSum += 2.0 * w;
-  }
-  float a = clamp(acc / wSum, 0.0, 1.0);
-  fragColor = vec4(a, a, a, a);
-}`;
-
-const mediaMatteFeatheredCompositeFragment = `
-uniform sampler2D u_signal;
-uniform sampler2D u_blurY;
-uniform float u_invert;
-uniform float u_opacity;
-void main() {
-  vec4 content = texture(u_signal, v_uv);
-  float m = clamp(texture(u_blurY, v_uv).a * u_opacity, 0.0, 1.0);
-  if (u_invert > 0.5) m = 1.0 - m;
-  fragColor = content * m;
-}`;
-
 export const mediaMatteProcess = defineProcess({
   id: "media-matte",
   title: msg("mediaMatte.title", "Media Matte"),
@@ -341,66 +241,19 @@ export const mediaMatteProcess = defineProcess({
         speed: props.timing.speed,
       },
     };
-    const channelInt = props.channel === "luma" ? 1 : 0;
-    const invertInt = props.invert ? 1 : 0;
     const maxFeather = animated.numberBounds("feather", props.feather).max;
-    const bindings: Record<string, string | { readonly param: string; readonly scale?: number }> = {};
-    if (animated.has("opacity")) bindings.u_opacity = { param: "opacity", scale: 0.01 };
-
-    if (maxFeather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
-      return {
-        ...(animated.any ? { controls: ["time"] } : {}),
-        mediaInputs: { matte: matteInput },
-        shader: {
-          passes: [{
-            id: "matte",
-            fragment: mediaMatteDirectFragment,
-            inputs: { u_signal: "signal", u_matte: "matte" },
-          }],
-          uniforms: {
-            u_channel: channelInt,
-            u_invert: invertInt,
-            u_opacity: props.opacity / 100,
-          },
-          ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
-          ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
-        },
-      };
-    }
-
-    if (animated.has("feather")) bindings.u_feather = "feather";
-    const blurScale = gaussianBlurDownsampleScale(maxFeather);
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
-      mediaInputs: { matte: matteInput },
-      shader: {
-        passes: [
-          {
-            id: "blurX",
-            fragment: mediaMatteBlurXFragment,
-            inputs: { u_matte: "matte" },
-            ...(blurScale < 1 ? { scale: blurScale } : {}),
-          },
-          {
-            id: "blurY",
-            fragment: mediaMatteBlurYFragment,
-            inputs: { u_blurX: "blurX" },
-            ...(blurScale < 1 ? { scale: blurScale } : {}),
-          },
-          {
-            id: "composite",
-            fragment: mediaMatteFeatheredCompositeFragment,
-            inputs: { u_signal: "signal", u_blurY: "blurY" },
-          },
-        ],
-        uniforms: {
-          u_channel: channelInt,
-          u_invert: invertInt,
-          u_feather: props.feather,
-          u_opacity: props.opacity / 100,
-        },
+      mediaMatte: {
+        matte: matteInput,
+        mode: props.channel,
+        ...(props.invert ? { invert: true } : {}),
+        feather: props.feather,
+        ...(animated.has("feather") ? { featherParam: "feather" } : {}),
+        maxFeather,
+        opacity: props.opacity / 100,
+        ...(animated.has("opacity") ? { opacityParam: "opacity", opacityScale: 0.01 } : {}),
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
-        ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
       },
     };
   },

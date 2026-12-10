@@ -2,7 +2,7 @@
  * Standalone browser HTML leaf rasterizer module embedded in compiled picture programme documents.
  *
  * Decoupled from GPU backend implementation via thin texture upload callbacks (`deps`),
- * supporting both the zero-serialization HTML-in-Canvas fast path (`texElementSubImage2D`
+ * supporting both the zero-serialization HTML-in-Canvas fast path (`drawElementImageToTexture`
  * with explicit target dimensions and standard WebIDL dictionary feature detection)
  * and the optimized SVG `<foreignObject>` path (font/CSS caching, `MutationObserver`
  * dirty tracking, embedded `<canvas>`/`<video>` live-collection tracking, and LRU/dynamic texture reuse).

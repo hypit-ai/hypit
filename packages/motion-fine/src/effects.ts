@@ -1,117 +1,32 @@
 import {
-  PICTURE_GAUSSIAN_BLUR,
   defineAdjust,
   gaussianBlurDownsampleScale,
   msg,
   p,
 } from "@hypit/nle/sdk";
 
-const blurXFragment = `
-uniform sampler2D u_signal;
-uniform float u_blur;
-void main() {
-  if (u_blur <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) { fragColor = texture(u_signal, v_uv); return; }
-  float sigma = max(u_blur * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float invW = 1.0 / max(u_region.z, 1.0);
-  float g = 1.0;
-  float gStep = exp(-0.5 * stepPx * stepPx * invSigma2);
-  float gStep2 = gStep * gStep;
-  vec4 acc = texture(u_signal, v_uv);
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i += 2) {
-    if (i > taps) break;
-    g *= gStep; gStep *= gStep2;
-    float w1 = g;
-    float d1 = stepPx * float(i);
-    if (i + 1 <= taps) {
-      g *= gStep; gStep *= gStep2;
-      float w2 = g;
-      float d2 = stepPx * float(i + 1);
-      float wPair = w1 + w2;
-      float off = ((d1 * w1 + d2 * w2) / max(wPair, 1e-6)) * invW;
-      vec4 s1 = texture(u_signal, vec2(clamp(v_uv.x + off, 0.0, 1.0), v_uv.y));
-      vec4 s2 = texture(u_signal, vec2(clamp(v_uv.x - off, 0.0, 1.0), v_uv.y));
-      acc += (s1 + s2) * wPair;
-      wSum += 2.0 * wPair;
-    } else {
-      float off = d1 * invW;
-      vec4 s1 = texture(u_signal, vec2(clamp(v_uv.x + off, 0.0, 1.0), v_uv.y));
-      vec4 s2 = texture(u_signal, vec2(clamp(v_uv.x - off, 0.0, 1.0), v_uv.y));
-      acc += (s1 + s2) * w1;
-      wSum += 2.0 * w1;
-    }
-  }
-  fragColor = acc / wSum;
-}`;
-
-const blurYFragment = `
-uniform sampler2D u_blurX;
-uniform float u_blur;
-void main() {
-  if (u_blur <= ${PICTURE_GAUSSIAN_BLUR.zeroEpsilon}) { fragColor = texture(u_blurX, v_uv); return; }
-  float sigma = max(u_blur * ${PICTURE_GAUSSIAN_BLUR.sigmaRatio}, ${PICTURE_GAUSSIAN_BLUR.minSigma});
-  float maxRadius = sigma * ${PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier}.0;
-  int taps = clamp(int(ceil(maxRadius * max(u_density, ${PICTURE_GAUSSIAN_BLUR.minDensity}))), 1, ${PICTURE_GAUSSIAN_BLUR.maxTaps});
-  float stepPx = maxRadius / float(taps);
-  float invSigma2 = 1.0 / (sigma * sigma);
-  float invH = 1.0 / max(u_region.w, 1.0);
-  float g = 1.0;
-  float gStep = exp(-0.5 * stepPx * stepPx * invSigma2);
-  float gStep2 = gStep * gStep;
-  vec4 acc = texture(u_blurX, v_uv);
-  float wSum = 1.0;
-  for (int i = 1; i <= ${PICTURE_GAUSSIAN_BLUR.maxTaps}; i += 2) {
-    if (i > taps) break;
-    g *= gStep; gStep *= gStep2;
-    float w1 = g;
-    float d1 = stepPx * float(i);
-    if (i + 1 <= taps) {
-      g *= gStep; gStep *= gStep2;
-      float w2 = g;
-      float d2 = stepPx * float(i + 1);
-      float wPair = w1 + w2;
-      float off = ((d1 * w1 + d2 * w2) / max(wPair, 1e-6)) * invH;
-      vec4 s1 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y + off, 0.0, 1.0)));
-      vec4 s2 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y - off, 0.0, 1.0)));
-      acc += (s1 + s2) * wPair;
-      wSum += 2.0 * wPair;
-    } else {
-      float off = d1 * invH;
-      vec4 s1 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y + off, 0.0, 1.0)));
-      vec4 s2 = texture(u_blurX, vec2(v_uv.x, clamp(v_uv.y - off, 0.0, 1.0)));
-      acc += (s1 + s2) * w1;
-      wSum += 2.0 * w1;
-    }
-  }
-  fragColor = acc / wSum;
-}`;
-
 const chromaticFragment = `
-uniform sampler2D u_signal;
-uniform vec2 u_shift;
-uniform float u_intensity;
-void main() {
-  vec4 center = texture(u_signal, v_uv);
-  if (u_intensity <= 0.001) { fragColor = center; return; }
-  vec2 delta = u_shift / max(u_region.zw, vec2(1.0));
-  vec4 rSample = texture(u_signal, clamp(v_uv + delta, 0.0, 1.0));
-  vec4 bSample = texture(u_signal, clamp(v_uv - delta, 0.0, 1.0));
-  vec4 split = vec4(rSample.r, center.g, bSample.b, max(center.a, max(rSample.a, bSample.a)));
-  fragColor = mix(center, split, clamp(u_intensity, 0.0, 1.0));
+struct Params {
+  u_shift: vec2<f32>,
+  u_intensity: f32,
+};
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let center = textureSampleLevel(u_signal, samp, in.uv, 0.0);
+  if (u.u_intensity <= 0.001) { return center; }
+  let delta = u.u_shift / max(b.u_region.zw, vec2<f32>(1.0));
+  let rSample = textureSampleLevel(u_signal, samp, clamp(in.uv + delta, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let bSample = textureSampleLevel(u_signal, samp, clamp(in.uv - delta, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+  let split = vec4<f32>(rSample.r, center.g, bSample.b, max(center.a, max(rSample.a, bSample.a)));
+  return mix(center, split, clamp(u.u_intensity, 0.0, 1.0));
 }`;
 
 const pixelateFragment = `
-uniform sampler2D u_signal;
-uniform float u_cellSize;
-void main() {
-  if (u_cellSize <= 1.0) { fragColor = texture(u_signal, v_uv); return; }
-  vec2 cells = max(vec2(1.0), u_region.zw / u_cellSize);
-  vec2 snapped = (floor(v_uv * cells) + 0.5) / cells;
-  fragColor = texture(u_signal, clamp(snapped, 0.0, 1.0));
+struct Params { u_cellSize: f32, };
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  if (u.u_cellSize <= 1.0) { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }
+  let cells = max(vec2<f32>(1.0), b.u_region.zw / u.u_cellSize);
+  let snapped = (floor(in.uv * cells) + 0.5) / cells;
+  return textureSampleLevel(u_signal, samp, clamp(snapped, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 }`;
 
 /** Pure adjust effect (no onItem / never Present): 2-pass Gaussian blur across lower tracks. */
@@ -131,15 +46,14 @@ export const blurEffect = defineAdjust({
     const isAnimated = animated.has("radius");
     return {
       ...(isAnimated ? { controls: ["time"] } : {}),
-      shader: {
-        passes: [
-          { id: "blurX", fragment: blurXFragment, inputs: { u_signal: "signal" }, ...(blurScale < 1 ? { scale: blurScale } : {}) },
-          { id: "blurY", fragment: blurYFragment, inputs: { u_blurX: "blurX" }, ...(blurScale < 1 ? { scale: blurScale } : {}) },
-        ],
-        uniforms: { u_blur: props.radius },
+      gaussianBlur: {
+        radius: props.radius,
+        channel: "rgba",
+        edgeMode: "clamp",
+        ...(blurScale < 1 ? { scale: blurScale } : {}),
         ...(isAnimated ? {
+          radiusParam: "radius",
           animatedParams: animated.compilePictureParams(["radius"]),
-          uniformBindings: { u_blur: "radius" },
         } : {}),
       },
     };

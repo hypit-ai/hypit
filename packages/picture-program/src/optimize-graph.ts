@@ -75,8 +75,12 @@ function compositorChildIds(node: PictureCompositorNode): readonly string[] {
     case "crop":
     case "remap":
     case "rgb-transfer":
+    case "gaussian-blur":
+    case "drop-shadow":
+    case "border":
     case "spatial":
     case "temporal": return [node.input];
+    case "dissolve": return [node.outgoing, node.incoming];
     case "alpha-mask": return [node.content, node.matte];
     case "alpha-mix": return [node.content, node.effect, node.matte];
     case "shader": return Object.values(node.inputs);
@@ -224,11 +228,23 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         break;
       }
       case "rgb-transfer":
+      case "gaussian-blur":
+      case "drop-shadow":
+      case "border":
       case "spatial":
       case "temporal": {
         const nextInput = simplify(raw.input);
         if (nextInput !== raw.input) {
           next = { ...raw, input: nextInput };
+          working[id] = next;
+        }
+        break;
+      }
+      case "dissolve": {
+        const nextOut = simplify(raw.outgoing);
+        const nextIn = simplify(raw.incoming);
+        if (nextOut !== raw.outgoing || nextIn !== raw.incoming) {
+          next = { ...raw, outgoing: nextOut, incoming: nextIn };
           working[id] = next;
         }
         break;
@@ -418,10 +434,37 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         ];
         break;
       case "alpha-mask":
-        payload = ["alpha-mask", node.reference, spans[id], node.mode, node.invert, computeSubtreeSig(node.content), computeSubtreeSig(node.matte)];
+        payload = ["alpha-mask", node.reference, spans[id], node.mode, node.invert, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, computeSubtreeSig(node.content), computeSubtreeSig(node.matte)];
         break;
       case "alpha-mix":
-        payload = ["alpha-mix", node.reference, spans[id], node.mode, node.invert, computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte)];
+        payload = ["alpha-mix", node.reference, spans[id], node.mode, node.invert, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte)];
+        break;
+      case "gaussian-blur":
+        payload = [
+          "gaussian-blur", node.reference, spans[id], node.radius, node.radiusParam, node.channel, node.edgeMode,
+          node.opacity, node.opacityParam, node.opacityScale, node.scale, node.outset, node.animatedParams,
+          computeSubtreeSig(node.input),
+        ];
+        break;
+      case "drop-shadow":
+        payload = [
+          "drop-shadow", node.reference, spans[id], node.color, node.colorParam, node.opacity, node.opacityParam,
+          node.opacityScale, node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
+          node.blur, node.blurParam, node.scale, node.outset, node.animatedParams,
+          computeSubtreeSig(node.input),
+        ];
+        break;
+      case "border":
+        payload = [
+          "border", node.reference, spans[id], node.color, node.colorParam, node.width, node.widthParam,
+          node.animatedParams, computeSubtreeSig(node.input),
+        ];
+        break;
+      case "dissolve":
+        payload = [
+          "dissolve", node.reference, spans[id], node.durationSeconds, node.easing, node.control,
+          computeSubtreeSig(node.outgoing), computeSubtreeSig(node.incoming),
+        ];
         break;
       case "path-mask":
         payload = [
