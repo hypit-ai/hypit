@@ -57,6 +57,57 @@ function nonNegativeInteger(value: number, subject: string): number {
   return value;
 }
 
+/** SQLite's `auto_vacuum` value for INCREMENTAL. */
+const incrementalAutoVacuum = 2;
+/** SQLite result codes for a database another connection holds locked. */
+const lockedCodes = new Set([5, 6]);
+
+/**
+ * Let the file give back the pages of finished Builds. Each Build stores its facts and payloads
+ * here and deletes them once it completes; without auto_vacuum those pages stay as free space
+ * and a long-used Runtime file grows to hundreds of megabytes that hold a few kilobytes of state.
+ * A new file takes the mode before its first table. An existing file converts only through one
+ * VACUUM, which also drops the free space already there; when another connection holds the file,
+ * the conversion waits for the next open instead of failing it.
+ */
+function enableIncrementalVacuum(database: DatabaseSync): void {
+  const current = database.prepare("PRAGMA auto_vacuum").get() as Row | undefined;
+  if (current?.auto_vacuum === incrementalAutoVacuum) return;
+  database.exec("PRAGMA auto_vacuum = INCREMENTAL");
+  const tables = database.prepare("SELECT count(*) AS count FROM sqlite_schema").get() as Row | undefined;
+  if (tables?.count === 0) return;
+  try {
+    database.exec("VACUUM");
+  } catch (error) {
+    const code = (error as { errcode?: unknown }).errcode;
+    if (typeof code !== "number" || !lockedCodes.has(code)) throw error;
+  }
+}
+
+/** Largest write-ahead log, in bytes, SQLite leaves on disk once a checkpoint has copied it back. */
+const walSizeLimitBytes = 4 * 1024 * 1024;
+
+/**
+ * Copy the write-ahead log into the database file and empty it, without waiting for readers. In
+ * WAL mode the pages `incremental_vacuum` frees leave the database file only when a checkpoint
+ * copies the log back, and the log itself keeps its peak size until it is truncated. A Worker
+ * keeps its connection open between Builds, and the automatic checkpoint after a commit gives up
+ * while another connection is reading, so both files otherwise stay at their largest. With no
+ * busy wait a TRUNCATE checkpoint that meets a reader proceeds as a PASSIVE one, and the next
+ * Build retries; `journal_size_limit` then caps the log when it is reused.
+ */
+function checkpointWithoutWaiting(database: DatabaseSync, busyTimeoutMs: number): void {
+  database.exec("PRAGMA busy_timeout = 0");
+  try {
+    database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  } catch (error) {
+    const code = (error as { errcode?: unknown }).errcode;
+    if (typeof code !== "number" || !lockedCodes.has(code)) throw error;
+  } finally {
+    database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+  }
+}
+
 function transaction<T>(database: DatabaseSync, body: () => T): T {
   database.exec("BEGIN IMMEDIATE");
   try {
@@ -951,6 +1002,8 @@ export class SqliteRuntimeState {
   readonly catalog: BuildCatalog;
   readonly submissions: PendingBuildStore;
   readonly #database: DatabaseSync;
+  /** The busy wait restored after a checkpoint that must not wait. */
+  readonly #busyTimeoutMs: number;
 
   constructor(path: string, options: SqliteRuntimeStateOptions = {}) {
     assert(path.trim().length > 0, "SQLite path must not be empty");
@@ -964,10 +1017,13 @@ export class SqliteRuntimeState {
         : new DatabaseSync(absolute);
     this.path = absolute;
     this.#database = database;
-    this.#database.exec(`PRAGMA busy_timeout = ${positiveInteger(options.busyTimeoutMs ?? 5_000, "busyTimeoutMs")}`);
+    this.#busyTimeoutMs = positiveInteger(options.busyTimeoutMs ?? 5_000, "busyTimeoutMs");
+    this.#database.exec(`PRAGMA busy_timeout = ${this.#busyTimeoutMs}`);
+    if (!options.readOnly) enableIncrementalVacuum(this.#database);
     if (!options.readOnly || emptyReadOnly) {
       this.#database.exec("PRAGMA journal_mode = WAL");
       this.#database.exec("PRAGMA synchronous = NORMAL");
+      this.#database.exec(`PRAGMA journal_size_limit = ${walSizeLimitBytes}`);
     }
     if (!options.readOnly || emptyReadOnly) this.#database.exec(`
       CREATE TABLE IF NOT EXISTS hypit_builds (
@@ -1078,7 +1134,7 @@ export class SqliteRuntimeState {
 
   /** Remove the complete active Runtime aggregate in one transaction, deleting its root last. */
   async removeActiveBuild(build: string): Promise<import("./execution.js").BuildCompletion> {
-    return transaction(this.#database, () => {
+    const completion = transaction(this.#database, () => {
       const row = this.#database.prepare("SELECT * FROM hypit_executions WHERE build_id = ?").get(build) as Row | undefined;
       if (row === undefined) throw new Error(`Execution ${build} does not exist`);
       const current = parseExecutionSnapshot(row);
@@ -1091,8 +1147,12 @@ export class SqliteRuntimeState {
       this.#database.prepare("DELETE FROM hypit_build_catalog WHERE build_id = ?").run(build);
       this.#database.prepare("DELETE FROM hypit_builds WHERE build_id = ?").run(build);
       this.#database.prepare("DELETE FROM hypit_executions WHERE build_id = ?").run(build);
+      // Hand the finished Build's pages back to the file system; a no-op until the file is incremental.
+      this.#database.exec("PRAGMA incremental_vacuum");
       return { build, ...current.decision };
     });
+    checkpointWithoutWaiting(this.#database, this.#busyTimeoutMs);
+    return completion;
   }
 
   close(): void {
