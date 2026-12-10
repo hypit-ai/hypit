@@ -1255,31 +1255,94 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     return false;
   }
 
-  function serializeElementAttrs(el) {
-    const attrs = el.attributes;
-    if (!attrs || attrs.length === 0) return '';
-    let out = '';
-    for (let i = 0; i < attrs.length; i++) {
-      const a = attrs[i];
-      if (a.name === 'id') continue;
-      out += a.name + '=' + a.value + ';';
+  const leafObservers = new Map(); // nodeId -> { el, observer, dirty }
+  function isRealMutationRecord(rec) {
+    if (rec.type === 'attributes') {
+      return rec.target.getAttribute(rec.attributeName) !== rec.oldValue;
     }
-    return out;
+    if (rec.type === 'characterData') {
+      return rec.target.data !== rec.oldValue;
+    }
+    if (rec.type === 'childList') {
+      if (rec.removedNodes.length === 1 && rec.addedNodes.length === 1) {
+        const rem = rec.removedNodes[0];
+        const add = rec.addedNodes[0];
+        if (rem.nodeType === 3 && add.nodeType === 3 && rem.data === add.data) return false;
+      }
+      return true;
+    }
+    return true;
+  }
+
+  function ensureLeafObserver(nodeId, el) {
+    let entry = leafObservers.get(nodeId);
+    if (entry && entry.el === el) {
+      const records = entry.observer.takeRecords();
+      if (!entry.dirty && records.length > 0) {
+        for (let i = 0; i < records.length; i++) {
+          if (isRealMutationRecord(records[i])) { entry.dirty = true; break; }
+        }
+      }
+      return entry;
+    }
+    if (entry) {
+      try { entry.observer.disconnect(); } catch {}
+    }
+    const created = { el, observer: null, dirty: true };
+    const observer = new MutationObserver(records => {
+      if (created.dirty) return;
+      for (let i = 0; i < records.length; i++) {
+        if (isRealMutationRecord(records[i])) { created.dirty = true; break; }
+      }
+    });
+    observer.observe(el, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeOldValue: true,
+      characterData: true,
+      characterDataOldValue: true,
+    });
+    created.observer = observer;
+    leafObservers.set(nodeId, created);
+    return created;
+  }
+
+  function resetLeafObserverDirty(entry) {
+    if (!entry) return;
+    entry.observer.takeRecords();
+    entry.dirty = false;
+  }
+
+  function disconnectLeafObserver(nodeId) {
+    const entry = leafObservers.get(nodeId);
+    if (!entry) return;
+    try { entry.observer.disconnect(); } catch {}
+    leafObservers.delete(nodeId);
+  }
+
+  function clearLeafObservers() {
+    for (const entry of leafObservers.values()) {
+      try { entry.observer.disconnect(); } catch {}
+    }
+    leafObservers.clear();
   }
 
   async function rasterizeHtmlLeaf(nodeId, node, density, signal) {
     const el = document.getElementById(nodeId);
     if (!el) return null;
+    const leafObs = node.hasSetup ? ensureLeafObserver(nodeId, el) : null;
     const refW = node.reference.width, refH = node.reference.height;
     let padL = Math.max(0, Math.ceil(node.outset?.left ?? 0));
     let padR = Math.max(0, Math.ceil(node.outset?.right ?? 0));
     let padT = Math.max(0, Math.ceil(node.outset?.top ?? 0));
     let padB = Math.max(0, Math.ceil(node.outset?.bottom ?? 0));
-    const staticSvgPad = !node.hasSetup ? svgPadCache.get(nodeId) : undefined;
-    if (staticSvgPad !== undefined) {
-      if (staticSvgPad !== null) {
-        padL = Math.max(padL, staticSvgPad[0]); padT = Math.max(padT, staticSvgPad[1]);
-        padR = Math.max(padR, staticSvgPad[2]); padB = Math.max(padB, staticSvgPad[3]);
+    const canReuseSvgPad = !node.hasSetup || (!leafObs.dirty && state.document.styles === cachedFontCatalogStylesRef);
+    const cachedSvgPad = canReuseSvgPad ? svgPadCache.get(nodeId) : undefined;
+    if (cachedSvgPad !== undefined) {
+      if (cachedSvgPad !== null) {
+        padL = Math.max(padL, cachedSvgPad[0]); padT = Math.max(padT, cachedSvgPad[1]);
+        padR = Math.max(padR, cachedSvgPad[2]); padB = Math.max(padB, cachedSvgPad[3]);
       }
     } else if (el.querySelector('svg') !== null) {
       let svgL = 0, svgT = 0, svgR = 0, svgB = 0;
@@ -1296,8 +1359,8 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       } catch {}
       padL = Math.max(padL, svgL); padT = Math.max(padT, svgT);
       padR = Math.max(padR, svgR); padB = Math.max(padB, svgB);
-      if (!node.hasSetup) svgPadCache.set(nodeId, [svgL, svgT, svgR, svgB]);
-    } else if (!node.hasSetup) {
+      svgPadCache.set(nodeId, [svgL, svgT, svgR, svgB]);
+    } else {
       svgPadCache.set(nodeId, null);
     }
     const totalW = refW + padL + padR, totalH = refH + padT + padB;
@@ -1314,27 +1377,24 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
-    let cacheKey;
+    const metaKey = nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss;
+    let staticCacheKey = null;
     if (!node.hasSetup) {
       const refKey = refW + 'x' + refH + '|' + padKey + '|' + fontKey;
       const cachedKey = staticLeafKeyCache.get(nodeId);
-      if (cachedKey && cachedKey.refKey === refKey) cacheKey = cachedKey.key;
+      if (cachedKey && cachedKey.refKey === refKey) staticCacheKey = cachedKey.key;
       else {
-        cacheKey = nodeId + '|' + refKey + '|' + rawLeafCss + '|' + (state.document.nodes[nodeId]?.html || '');
-        staticLeafKeyCache.set(nodeId, { refKey, key: cacheKey });
+        staticCacheKey = metaKey + '|' + (state.document.nodes[nodeId]?.html || '');
+        staticLeafKeyCache.set(nodeId, { refKey, key: staticCacheKey });
       }
+      const hit = touchLeafCache(staticCacheKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
+      if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
     } else {
-      cacheKey = nodeId + '|' + refW + 'x' + refH + '|' + padKey + '|' + fontKey + '|' + rawLeafCss + '|'
-        + serializeElementAttrs(el) + '|' + el.innerHTML;
-    }
-    if (node.hasSetup) {
       const dyn = dynamicLeafTextures.get(nodeId);
-      if (dyn && dyn.key === cacheKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
+      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
         return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
       }
     }
-    const hit = touchLeafCache(cacheKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
-    if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
     // Flush any pending command encoder BEFORE awaiting async paint/decode so GPUExternalTexture never expires!
     flushEncoder();
     if (canUseHtmlInCanvas) {
@@ -1356,7 +1416,8 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
               entry = createUploadTexture(hw, hh);
               dynamicLeafTextures.set(nodeId, entry);
             }
-            entry.key = cacheKey;
+            entry.metaKey = metaKey;
+            entry.key = null;
             entry.hic = true;
           } else {
             entry = createUploadTexture(hw, hh);
@@ -1366,7 +1427,9 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
           device.queue.drawElementImageToTexture({ source: targetEl }, { texture: entry.tex, premultipliedAlpha: true });
           statHtmlLeafRasterizations += 1;
           if (!isDynamic) {
-            putLeafCache(cacheKey, nodeId, entry.tex, entry.view, hw, hh);
+            putLeafCache(staticCacheKey, nodeId, entry.tex, entry.view, hw, hh);
+          } else {
+            resetLeafObserverDirty(leafObs);
           }
           return { tex: entry.tex, view: entry.view, width: hw, height: hh, region, pooled: false };
         }
@@ -1426,6 +1489,15 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       ? rawLeafCss
       : (resolvedInlineCss.get(rawLeafCss) ?? await inlineCssUrls(rawLeafCss, signal));
     const xhtml = xmlSerializer.serializeToString(clone);
+    const dynamicContentKey = node.hasSetup ? (metaKey + '|' + xhtml) : null;
+    if (node.hasSetup) {
+      const dyn = dynamicLeafTextures.get(nodeId);
+      if (dyn && !dyn.hic && dyn.key === dynamicContentKey && dyn.width >= pw && dyn.height >= ph) {
+        dyn.metaKey = metaKey;
+        resetLeafObserverDirty(leafObs);
+        return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
+      }
+    }
 
     const safeCss = ('*{box-sizing:border-box}html,body{margin:0;padding:0;background:transparent}' + fontCss + '\n' + leafCss).replaceAll(']]>', ']]]]><![CDATA[>');
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + pw + '" height="' + ph + '" viewBox="0 0 ' + totalW + ' ' + totalH + '">'
@@ -1458,19 +1530,25 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       let dyn = dynamicLeafTextures.get(nodeId);
       if (dyn && dyn.width === pw && dyn.height === ph) {
         uploadExternalToTexture(dyn, svgRasterCanvas, false);
-        dyn.key = cacheKey;
+        dyn.metaKey = metaKey;
+        dyn.key = dynamicContentKey;
+        dyn.hic = false;
+        resetLeafObserverDirty(leafObs);
         return { tex: dyn.tex, view: dyn.view, width: pw, height: ph, region, pooled: false };
       }
       if (dyn) pendingTexturesToDestroy.push(dyn.tex);
       const entry = createUploadTexture(pw, ph);
       uploadExternalToTexture(entry, svgRasterCanvas, false);
-      entry.key = cacheKey;
+      entry.metaKey = metaKey;
+      entry.key = dynamicContentKey;
+      entry.hic = false;
       dynamicLeafTextures.set(nodeId, entry);
+      resetLeafObserverDirty(leafObs);
       return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
     }
     const entry = createUploadTexture(pw, ph);
     uploadExternalToTexture(entry, svgRasterCanvas, false);
-    putLeafCache(cacheKey, nodeId, entry.tex, entry.view, pw, ph);
+    putLeafCache(staticCacheKey, nodeId, entry.tex, entry.view, pw, ph);
     return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
   }
 
@@ -2394,6 +2472,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     const dyn = dynamicLeafTextures.get(nodeId);
     if (dyn) { pendingTexturesToDestroy.push(dyn.tex); dynamicLeafTextures.delete(nodeId); }
     staticLeafKeyCache.delete(nodeId);
+    disconnectLeafObserver(nodeId);
     const canvasEntry = canvasTextures.get(nodeId);
     if (canvasEntry) { pendingTexturesToDestroy.push(canvasEntry.tex); canvasTextures.delete(nodeId); }
     const img = imageTextures.get(nodeId);
@@ -2408,6 +2487,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     for (const entry of dynamicLeafTextures.values()) pendingTexturesToDestroy.push(entry.tex);
     dynamicLeafTextures.clear();
     staticLeafKeyCache.clear();
+    clearLeafObservers();
     cachedFontCatalogStylesRef = null;
     leafTextureBytes = 0;
     svgPadCache.clear();
@@ -2430,6 +2510,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     }
     for (const [id, entry] of dynamicLeafTextures) if (!liveNodeIds.has(id)) { pendingTexturesToDestroy.push(entry.tex); dynamicLeafTextures.delete(id); }
     for (const id of staticLeafKeyCache.keys()) if (!liveNodeIds.has(id)) staticLeafKeyCache.delete(id);
+    for (const id of [...leafObservers.keys()]) if (!liveNodeIds.has(id)) disconnectLeafObserver(id);
     for (const [id, entry] of canvasTextures) if (!liveNodeIds.has(id)) { pendingTexturesToDestroy.push(entry.tex); canvasTextures.delete(id); }
     for (const [id, entry] of imageTextures) if (!liveNodeIds.has(id)) { pendingTexturesToDestroy.push(entry.tex); imageTextures.delete(id); }
     for (const [id, entry] of videoTextures) if (!liveSourceIds.has(id)) { pendingTexturesToDestroy.push(entry.tex); videoTextures.delete(id); }
@@ -2455,6 +2536,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
     leafTextureLru.clear();
     dynamicLeafTextures.clear();
     staticLeafKeyCache.clear();
+    clearLeafObservers();
     cachedFontCatalogStylesRef = null;
     resolvedInlineCss.clear();
     leafTextureBytes = 0;
