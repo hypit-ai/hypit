@@ -460,6 +460,7 @@ const ko: NleMessages = {
   "studio.selectedCount": "{count}개 선택됨",
   "studio.timeline": "타임라인",
   "studio.loadingClip": "클립 속성 불러오는 중",
+  "studio.unsupportedClip": "지원되지 않음",
   "studio.processing": "효과",
   "studio.conflictTitle": "다른 앱에서 파일이 변경되었습니다",
   "studio.conflictDescription": "저장되지 않은 변경 사항이 있습니다. 파일 버전을 사용하면 변경 사항과 실행 취소 기록이 삭제됩니다.",

@@ -481,6 +481,7 @@ export const nleEn = {
   "studio.selectedCount": "{count} selected",
   "studio.timeline": "Timeline",
   "studio.loadingClip": "Loading clip properties",
+  "studio.unsupportedClip": "Not supported",
   "studio.processing": "Processing",
   "studio.conflictTitle": "File changed in another application",
   "studio.conflictDescription": "Your changes are unsaved. Using the file version discards those changes and clears undo history.",

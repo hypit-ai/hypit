@@ -460,6 +460,7 @@ const zhTW: NleMessages = {
   "studio.selectedCount": "已選 {count} 項",
   "studio.timeline": "時間軸",
   "studio.loadingClip": "正在讀取片段屬性",
+  "studio.unsupportedClip": "不支援",
   "studio.processing": "處理",
   "studio.conflictTitle": "檔案已被其他程式修改",
   "studio.conflictDescription": "目前變更尚未儲存。使用檔案中的版本將捨棄未儲存變更並清除復原紀錄。",

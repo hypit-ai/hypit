@@ -460,6 +460,7 @@ const zhCN: NleMessages = {
   "studio.selectedCount": "已选 {count} 项",
   "studio.timeline": "时间线",
   "studio.loadingClip": "正在读取片段属性",
+  "studio.unsupportedClip": "不支持",
   "studio.processing": "处理",
   "studio.conflictTitle": "文件已被其他程序修改",
   "studio.conflictDescription": "当前改动尚未保存。使用文件中的版本会丢弃未保存的改动，并清空撤销记录。",

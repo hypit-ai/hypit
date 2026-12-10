@@ -460,6 +460,7 @@ const es: NleMessages = {
   "studio.selectedCount": "{count} seleccionados",
   "studio.timeline": "Línea de tiempo",
   "studio.loadingClip": "Cargando propiedades del clip",
+  "studio.unsupportedClip": "No compatible",
   "studio.processing": "Procesamiento",
   "studio.conflictTitle": "El archivo cambió en otra aplicación",
   "studio.conflictDescription": "Tienes cambios sin guardar. Usar la versión del archivo descartará tus cambios y el historial.",

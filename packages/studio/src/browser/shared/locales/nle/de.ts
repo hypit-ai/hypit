@@ -460,6 +460,7 @@ const de: NleMessages = {
   "studio.selectedCount": "{count} ausgewählt",
   "studio.timeline": "Zeitleiste",
   "studio.loadingClip": "Clipeigenschaften werden geladen",
+  "studio.unsupportedClip": "Nicht unterstützt",
   "studio.processing": "Effekte",
   "studio.conflictTitle": "Datei in anderer Anwendung geändert",
   "studio.conflictDescription": "Deine Änderungen sind ungespeichert. Das Laden der Dateiversion verwirft sie samt Verlauf.",

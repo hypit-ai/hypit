@@ -243,6 +243,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setSelectedAudioTrack(id);
   }, []);
   const [inspector, setInspector] = useState<Awaited<ReturnType<typeof readInspector>> & { readonly revision: number }>();
+  const [unsupportedInspectorItem, setUnsupportedInspectorItem] = useState<string>();
   const [frame, updateFrame] = useState(0);
   const [frameGrid, setFrameGrid] = useState(() => { try { return localStorage.getItem("hypit.nle.frame-grid") !== "false"; } catch { return true; } });
   const changeFrameGrid = (value: boolean) => {
@@ -600,6 +601,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     selectionRef.current = ids;
     setSelection(ids);
     setInspector(undefined);
+    setUnsupportedInspectorItem(undefined);
   }, [setAudioTrackSelection, setTransitionSelection]);
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {
@@ -635,7 +637,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         if (isCurrent()) setTransitionInspector({ scene, revision });
       } else if (item !== undefined) {
         const next = await readInspector(item);
-        if (isCurrent()) setInspector({ ...next, revision });
+        if (isCurrent()) {
+          setUnsupportedInspectorItem(undefined);
+          setInspector({ ...next, revision });
+        }
       } else if (audioTrack !== undefined) {
         const next = await readTrackInspector(audioTrack);
         if (isCurrent()) setTrackInspector({ scene: next, revision });
@@ -644,7 +649,14 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         if (isCurrent()) setAudioMixInspector({ scene: next, revision });
       }
     } catch (error) {
-      if (isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
+      if (!isCurrent()) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (item !== undefined && /NLE Inspector section .+ must contain fields, collections, a curve plot or color wheels\./.test(message)) {
+        setInspector(undefined);
+        setUnsupportedInspectorItem(item);
+        return;
+      }
+      setFailure(message);
     }
   }, [selectItems, setAudioTrackSelection, setTransitionSelection]);
 
@@ -2139,7 +2151,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           : { ...operationContext, kind: "component-media.bind", item, slot, media }));
       }) };
     inspectorPages = [{ id: selectedTrack.role, label: t(inspectorRoleKeys[selectedTrack.role]), content:
-      itemInspector === undefined ? <p className="nle-empty" role="status">{t("studio.loadingClip")}</p>
+      unsupportedInspectorItem === inspectorTarget ? <p className="nle-empty" role="status">{t("studio.unsupportedClip")}</p>
+        : itemInspector === undefined ? <p className="nle-empty" role="status">{t("studio.loadingClip")}</p>
         : <ItemInspector item={inspectorTarget} role={selectedTrack.role} sections={itemInspector.scene.sections.filter(section =>
             !isPictureInspectorSection(section))}
             parameterTitle={namedParameters ? itemInspector.scene.title : undefined} componentMedia={componentMedia}

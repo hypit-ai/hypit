@@ -460,6 +460,7 @@ const fr: NleMessages = {
   "studio.selectedCount": "{count} sélectionné(s)",
   "studio.timeline": "Chronologie",
   "studio.loadingClip": "Chargement des propriétés du plan",
+  "studio.unsupportedClip": "Non pris en charge",
   "studio.processing": "Traitement",
   "studio.conflictTitle": "Fichier modifié dans une autre application",
   "studio.conflictDescription": "Vos modifications ne sont pas enregistrées. Charger la version du fichier les effacera ainsi que l’historique.",

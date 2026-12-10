@@ -460,6 +460,7 @@ const ja: NleMessages = {
   "studio.selectedCount": "{count}件を選択中",
   "studio.timeline": "タイムライン",
   "studio.loadingClip": "クリップ属性を読み込み中",
+  "studio.unsupportedClip": "非対応",
   "studio.processing": "エフェクト",
   "studio.conflictTitle": "ファイルが他のアプリで変更されました",
   "studio.conflictDescription": "未保存の変更があります。ファイルのバージョンを使うと未保存の変更と履歴が失われます。",
