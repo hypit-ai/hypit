@@ -1880,6 +1880,10 @@ function createPictureCompositor(canvas, epoch = 0) {
       pw = Math.max(1, Math.floor(pw * k));
       ph = Math.max(1, Math.floor(ph * k));
     }
+    const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const minReqW = Math.max(1, Math.floor(pw * 0.95));
+    const minReqH = Math.max(1, Math.floor(ph * 0.95));
+    const hicCoversDensity = canUseHtmlInCanvas && totalW * dpr >= minReqW && totalH * dpr >= minReqH;
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
@@ -1893,17 +1897,17 @@ function createPictureCompositor(canvas, epoch = 0) {
         staticCacheKey = metaKey + '|' + (state.document.nodes[nodeId]?.html || '');
         staticLeafKeyCache.set(nodeId, { refKey, key: staticCacheKey });
       }
-      const hit = touchLeafCache(staticCacheKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
+      const hit = touchLeafCache(staticCacheKey, hicCoversDensity ? minReqW : pw, hicCoversDensity ? minReqH : ph);
       if (hit) {
         return { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false };
       }
     } else {
       const dyn = dynamicLeafTextures.get(nodeId);
-      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
+      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= (dyn.hic ? minReqW : pw) && dyn.height >= (dyn.hic ? minReqH : ph)) {
         return { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
       }
     }
-    if (canUseHtmlInCanvas) {
+    if (hicCoversDensity) {
       try {
         const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
         await waitDrawablePaint(canvas, signal);
@@ -1912,7 +1916,7 @@ function createPictureCompositor(canvas, epoch = 0) {
         const defSize = canvas.getElementImageDefaultSize(targetEl);
         const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
         const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
-        if (hw > 0 && hh > 0) {
+        if (hw >= minReqW && hh >= minReqH) {
           const isDynamic = node.hasSetup;
           let tex;
           let needsAlloc = true;

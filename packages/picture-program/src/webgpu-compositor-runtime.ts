@@ -1374,6 +1374,10 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
       pw = Math.max(1, Math.floor(pw * k));
       ph = Math.max(1, Math.floor(ph * k));
     }
+    const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
+    const minReqW = Math.max(1, Math.floor(pw * 0.95));
+    const minReqH = Math.max(1, Math.floor(ph * 0.95));
+    const hicCoversDensity = canUseHtmlInCanvas && totalW * dpr >= minReqW && totalH * dpr >= minReqH;
     const fontKey = fontCatalogMeta();
     const rawLeafCss = state.document.styles[nodeId] || '';
     const padKey = padL + ',' + padT + ',' + padR + ',' + padB;
@@ -1387,17 +1391,17 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         staticCacheKey = metaKey + '|' + (state.document.nodes[nodeId]?.html || '');
         staticLeafKeyCache.set(nodeId, { refKey, key: staticCacheKey });
       }
-      const hit = touchLeafCache(staticCacheKey, canUseHtmlInCanvas ? 1 : pw, canUseHtmlInCanvas ? 1 : ph);
+      const hit = touchLeafCache(staticCacheKey, hicCoversDensity ? minReqW : pw, hicCoversDensity ? minReqH : ph);
       if (hit) return { tex: hit.tex, view: hit.view, width: hit.width, height: hit.height, region, pooled: false };
     } else {
       const dyn = dynamicLeafTextures.get(nodeId);
-      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && (dyn.hic || (dyn.width >= pw && dyn.height >= ph))) {
+      if (!leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= (dyn.hic ? minReqW : pw) && dyn.height >= (dyn.hic ? minReqH : ph)) {
         return { tex: dyn.tex, view: dyn.view, width: dyn.width, height: dyn.height, region, pooled: false };
       }
     }
     // Flush any pending command encoder BEFORE awaiting async paint/decode so GPUExternalTexture never expires!
     flushEncoder();
-    if (canUseHtmlInCanvas) {
+    if (hicCoversDensity) {
       try {
         const targetEl = ensureDrawableTarget(nodeId, el, refW, refH, padL, padT, padR, padB);
         await waitDrawablePaint(canvas, signal);
@@ -1406,7 +1410,7 @@ function createWebGpuPictureCompositor(canvas, epoch, device, gpuInfoObj, presen
         const defSize = canvas.getElementImageDefaultSize(targetEl);
         const hw = Math.min(maxTexSize, Math.max(1, Math.round(defSize.width)));
         const hh = Math.min(maxTexSize, Math.max(1, Math.round(defSize.height)));
-        if (hw > 0 && hh > 0) {
+        if (hw >= minReqW && hh >= minReqH) {
           let entry;
           const isDynamic = node.hasSetup;
           if (isDynamic) {
