@@ -29,7 +29,8 @@ const { openNodeHypitApplication } = await import(pathToFileURL(join(repoRoot, "
 const { DEFAULT_PICTURE_OUTPUT_BACKGROUND } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
 const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
-const { openLocalRenderRuntime } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
+const { LocalWarmRenderWorker, openLocalRenderRuntime, renderHtmlVisualLocally } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
+const { chromiumHtmlBackend } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/chromium/index.js")).href);
 const { NleStudioProgramme, previewCanvas } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/programme.js")).href);
 const { captionItemsFromTokens, captionStylePresets } = await import(pathToFileURL(join(repoRoot, "packages/text-fine/dist/caption/authoring.js")).href);
 
@@ -1745,6 +1746,7 @@ export const hypitPackage = {
       await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(updated), "utf8");
 
       // 16a. ProRes 4444 MOV (straight alpha + 24-bit PCM audio)
+      const warmBefore16 = renderRuntime.warmWorkerStats();
       const movStart = performance.now();
       const movHandle = await delivery.start({
         document: "timeline.svml",
@@ -1762,6 +1764,9 @@ export const hypitPackage = {
         },
       });
       const movRes = await awaitDelivery(movHandle, "16a-alpha-prores4444");
+      const warmAfter16a = renderRuntime.warmWorkerStats();
+      assert(warmAfter16a.launches === warmBefore16.launches && warmAfter16a.reuses > warmBefore16.reuses,
+        `16a-alpha-prores4444: expected warm worker reuse without cold Chromium launch, before=${JSON.stringify(warmBefore16)} after=${JSON.stringify(warmAfter16a)}`);
       const movProbe = await probeMedia(movRes.resource.address);
       assert(movRes.resource.mediaType === "video/quicktime", `16a-alpha-prores4444: expected video/quicktime, got ${movRes.resource.mediaType}`);
       assert(movProbe.video?.codec_name === "prores" && movProbe.video?.profile === "4444",
@@ -1774,13 +1779,70 @@ export const hypitPackage = {
       assert(movAlpha.totalPixels === 640 * 360 && movAlpha.minAlpha === 0 && movAlpha.maxAlpha === 255
         && movAlpha.transparentPixels > 100_000 && movAlpha.opaquePixels > 1_000,
       `16a-alpha-prores4444: expected real transparent+opaque alpha channel, got ${JSON.stringify(movAlpha)}`);
+      assert(movRes.execution.timings !== undefined && movRes.execution.timings.staticReuseFrames >= 25,
+        `16a-alpha-prores4444: expected raw-rgba staticReuseFrames >= 25 for static logo overlay, got ${JSON.stringify(movRes.execution.timings)}`);
+
+      // Verify exact top-left orientation and straight-alpha parity against PNG reference oracle.
+      const oracle16Comp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: updated,
+        composition: updated.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const oracle16Prog = oracle16Comp.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [0],
+        canvas: { width: 640, height: 360, background: "#000000", alpha: "straight" },
+      });
+      const oracle16Png = await renderRuntime.video.capture({
+        program: oracle16Prog,
+        frames: [0],
+        picture: { alpha: "straight" },
+      });
+      const oracle16PngPath = join(workDir, "oracle-16a-f0.png");
+      await writeFile(oracle16PngPath, oracle16Png);
+      const [{ stdout: oracleRgba }, { stdout: movRgba }] = await Promise.all([
+        execFileAsync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", oracle16PngPath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" }),
+        execFileAsync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", movRes.resource.address, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" }),
+      ]);
+      assert(oracleRgba.length === 640 * 360 * 4 && movRgba.length === oracleRgba.length,
+        `16a-alpha-prores4444: RGBA size mismatch oracle=${oracleRgba.length} mov=${movRgba.length}`);
+      let rgbDiffSum = 0;
+      let alphaDiffSum = 0;
+      let opaqueCount = 0;
+      for (let i = 0; i < oracleRgba.length; i += 4) {
+        const oa = oracleRgba[i + 3];
+        const ma = movRgba[i + 3];
+        alphaDiffSum += Math.abs(oa - ma);
+        if (oa > 16 || ma > 16) {
+          opaqueCount += 1;
+          rgbDiffSum += Math.abs(oracleRgba[i] - movRgba[i])
+            + Math.abs(oracleRgba[i + 1] - movRgba[i + 1])
+            + Math.abs(oracleRgba[i + 2] - movRgba[i + 2]);
+        }
+      }
+      const alphaMad = alphaDiffSum / (640 * 360);
+      const visibleRgbMad = rgbDiffSum / Math.max(1, opaqueCount * 3);
+      assert(alphaMad < 2.0 && visibleRgbMad < 6.0,
+        `16a-alpha-prores4444: pixel/alpha parity drift vs PNG oracle (alphaMad=${alphaMad.toFixed(2)}, visibleRgbMad=${visibleRgbMad.toFixed(2)})`);
+
       const movMs = Math.round(performance.now() - movStart);
-      console.log(`  PASS 16a-alpha-prores4444 | 30f | ${(movMs / 1000).toFixed(2)}s | prores_ks(4444/${movProbe.video?.pix_fmt}) | alpha=[${movAlpha.minAlpha}..${movAlpha.maxAlpha}] (${movAlpha.transparentPixels} transp / ${movAlpha.opaquePixels} opaque)`);
+      console.log(`  PASS 16a-alpha-prores4444 | 30f | ${(movMs / 1000).toFixed(2)}s | prores_ks(4444/${movProbe.video?.pix_fmt}) | staticReuse=${movRes.execution.timings.staticReuseFrames} | oracleMAD(a=${alphaMad.toFixed(2)},rgb=${visibleRgbMad.toFixed(2)}) | alpha=[${movAlpha.minAlpha}..${movAlpha.maxAlpha}]`);
       results.push({
         name: "16a-alpha-prores4444",
         frames: 30, wallMs: movMs, fps: movRes.execution.throughputFps ?? 0,
         capture: movRes.execution.capture, encoder: "prores_ks(4444)",
-        decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
+        decMode: movRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: movRes.execution.timings?.decodeMs ?? 0,
+        renderMs: movRes.execution.timings?.renderMs ?? 0,
+        encodeMs: movRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(movRes.execution.timings?.tierCFrames ?? 0),
+        resets: movRes.execution.timings?.decoderResets ?? 0,
+        surf: movRes.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: movRes.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: movRes.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
       });
 
       // 16b. WebM VP9 Alpha (straight alpha + Opus audio)
@@ -1802,6 +1864,9 @@ export const hypitPackage = {
           },
         });
         const webmRes = await awaitDelivery(webmHandle, "16b-alpha-vp9-webm");
+        const warmAfter16b = renderRuntime.warmWorkerStats();
+        assert(warmAfter16b.launches === warmBefore16.launches && warmAfter16b.reuses > warmAfter16a.reuses,
+          `16b-alpha-vp9-webm: expected warm worker reuse without cold launch, after16a=${JSON.stringify(warmAfter16a)} after16b=${JSON.stringify(warmAfter16b)}`);
         const webmProbe = await probeMedia(webmRes.resource.address);
         assert(webmRes.resource.mediaType === "video/webm", `16b-alpha-vp9-webm: expected video/webm, got ${webmRes.resource.mediaType}`);
         assert(webmProbe.video?.codec_name === "vp9"
@@ -1814,12 +1879,21 @@ export const hypitPackage = {
           && webmAlpha.transparentPixels > 100_000 && webmAlpha.opaquePixels > 1_000,
         `16b-alpha-vp9-webm: expected real transparent+opaque alpha channel, got ${JSON.stringify(webmAlpha)}`);
         const webmMs = Math.round(performance.now() - webmStart);
-        console.log(`  PASS 16b-alpha-vp9-webm | 30f | ${(webmMs / 1000).toFixed(2)}s | libvpx-vp9(alpha_mode=1) | alpha=[${webmAlpha.minAlpha}..${webmAlpha.maxAlpha}] (${webmAlpha.transparentPixels} transp / ${webmAlpha.opaquePixels} opaque)`);
+        console.log(`  PASS 16b-alpha-vp9-webm | 30f | ${(webmMs / 1000).toFixed(2)}s | libvpx-vp9(alpha_mode=1) | staticReuse=${webmRes.execution.timings?.staticReuseFrames ?? 0} | alpha=[${webmAlpha.minAlpha}..${webmAlpha.maxAlpha}] (${webmAlpha.transparentPixels} transp / ${webmAlpha.opaquePixels} opaque)`);
         results.push({
           name: "16b-alpha-vp9-webm",
           frames: 30, wallMs: webmMs, fps: webmRes.execution.throughputFps ?? 0,
           capture: webmRes.execution.capture, encoder: "libvpx-vp9(alpha)",
-          decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
+          decMode: webmRes.execution.timings?.decoderMode ?? "-",
+          decodeMs: webmRes.execution.timings?.decodeMs ?? 0,
+          renderMs: webmRes.execution.timings?.renderMs ?? 0,
+          encodeMs: webmRes.execution.timings?.encodeMs ?? 0,
+          tierC: String(webmRes.execution.timings?.tierCFrames ?? 0),
+          resets: webmRes.execution.timings?.decoderResets ?? 0,
+          surf: webmRes.execution.timings?.peakSurfaces ?? 0,
+          htmlRast: webmRes.execution.timings?.htmlLeafRasterizations ?? 0,
+          staticReuse: webmRes.execution.timings?.staticReuseFrames ?? 0,
+          minYavg: 0, maxYdif: 0,
         });
       }
     }
@@ -2649,7 +2723,16 @@ export const hypitPackage = {
         name: "21b-sequential-alpha-single-worker",
         frames: 60, wallMs: seqWallMs, fps: seqRes.execution.throughputFps ?? 0,
         capture: seqRes.execution.capture, encoder: "prores_ks(4444)",
-        decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0, tierC: "-", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
+        decMode: seqRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: seqRes.execution.timings?.decodeMs ?? 0,
+        renderMs: seqRes.execution.timings?.renderMs ?? 0,
+        encodeMs: seqRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(seqRes.execution.timings?.tierCFrames ?? 0),
+        resets: seqRes.execution.timings?.decoderResets ?? 0,
+        surf: seqRes.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: seqRes.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: seqRes.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
       });
     }
 
@@ -3063,7 +3146,11 @@ export const hypitPackage = {
         .find(([, node]) => node.kind === "canvas-leaf");
       assert(canvasNodeEntry !== undefined, "23c-subtree-cache: missing canvas-leaf node");
       const [canvasNodeId] = canvasNodeEntry;
+      const warmBeforeSubtree = renderRuntime.warmWorkerStats();
       const subtreeHit = await renderRuntime.segmentStore.cacheSubtree(cacheScope, cpProg, canvasNodeId);
+      const warmAfterSubtree = renderRuntime.warmWorkerStats();
+      assert(warmAfterSubtree.launches === warmBeforeSubtree.launches && warmAfterSubtree.reuses > warmBeforeSubtree.reuses,
+        `23c-subtree-cache: expected warm worker reuse without cold Chromium launch, before=${JSON.stringify(warmBeforeSubtree)} after=${JSON.stringify(warmAfterSubtree)}`);
       assert(subtreeHit.frameCount === 60 && subtreeHit.interpretation.picture.alphaMode === "straight",
         `23c-subtree-cache: unexpected cached subtree metadata ${JSON.stringify(subtreeHit)}`);
 
@@ -3302,22 +3389,197 @@ export const hypitPackage = {
       assert(parStats.frameCount === 180 && parStats.minYavg >= 18 && parStats.maxYdif > 0.2,
         `24b-parallel-180f: invalid signalstats ${JSON.stringify(parStats)}`);
 
+      // 24c. Partial cache hit (first 60f cached) + long uncached parallelizable gap (180f) -> parallel work-stealing + lossless splice
+      const partialBase = createNleProject({
+        id: "p24c-partial-cache-parallel",
+        name: "24c-partial-cache-parallel",
+        canvas: { width: 640, height: 360 },
+      });
+      const partialProject = {
+        ...partialBase,
+        compositions: [{
+          ...partialBase.compositions[0],
+          picture: {
+            ...partialBase.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c24c-1", assets.classicAv, 0, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  mediaItem("c24c-2", assets.classicAv, 2, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  mediaItem("c24c-3", assets.classicAv, 5, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                ],
+              },
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c24c-grade", kind: "adjust",
+                  start: sec(0), duration: sec(8), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  parameters: { exposure: 0.15, contrast: 0.08 },
+                }],
+              },
+            ],
+          },
+          audio: {
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [
+                audioMediaItem("c24c-a1", assets.classicAv, 0, 3),
+                audioMediaItem("c24c-a2", assets.classicAv, 3, 3),
+                audioMediaItem("c24c-a3", assets.classicAv, 6, 2),
+              ],
+            }],
+            buses: [],
+            crossfades: [],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(partialProject), "utf8");
+      const partialComp = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: partialProject,
+        composition: partialProject.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const partialPlan = partialComp.planSegments({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        quality: "standard",
+      });
+      const firstPartialSeg = partialPlan.segments[0];
+      assert(firstPartialSeg !== undefined && firstPartialSeg.startFrame === 0 && firstPartialSeg.frameCount > 0 && firstPartialSeg.frameCount <= 60,
+        `24c-partial-cache-parallel: expected first segment <= 60f, got ${JSON.stringify(firstPartialSeg)}`);
+      const partialScope = projectRenderCacheScope(host);
+      await renderRuntime.segmentStore.renderImmediate({
+        scope: partialScope,
+        signature: firstPartialSeg.signature,
+        kind: firstPartialSeg.kind === "still" ? "still" : "video",
+        width: 640,
+        height: 360,
+        frameCount: firstPartialSeg.frameCount,
+        frameRate: { numerator: 30, denominator: 1 },
+        quality: "standard",
+        compileProgram: async () => partialComp.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          frames: Array.from({ length: firstPartialSeg.frameCount }, (_, i) => firstPartialSeg.startFrame + i),
+          canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        }),
+      });
+      const partialHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/24c-partial-cache-parallel.mp4",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      });
+      const partialRes = await awaitDelivery(partialHandle, "24c-partial-cache-parallel");
+      assert(partialRes.execution.capture === "webcodecs",
+        `24c-partial-cache-parallel: expected webcodecs capture, got ${partialRes.execution.capture}`);
+      assert((partialRes.execution.timings?.cachedSegmentFrames ?? 0) === firstPartialSeg.frameCount,
+        `24c-partial-cache-parallel: expected cachedSegmentFrames=${firstPartialSeg.frameCount}, got ${partialRes.execution.timings?.cachedSegmentFrames}`);
+      const partialWorkers = partialRes.execution.timings?.parallelWorkers ?? 1;
+      if (process.platform === "darwin" && process.arch === "arm64") {
+        assert(partialWorkers === 2,
+          `24c-partial-cache-parallel: expected parallelWorkers=2 on uncached 180f+ gap, got ${partialWorkers}`);
+      }
+      const partialProbe = await probeMedia(partialRes.resource.address);
+      assert(Number(partialProbe.video?.nb_read_frames) === 240 && partialProbe.audio !== undefined,
+        `24c-partial-cache-parallel: expected 240f + audio, got ${JSON.stringify(partialProbe)}`);
+      assert(partialProbe.video?.color_space === "bt709" && partialProbe.video?.color_range === "tv",
+        `24c-partial-cache-parallel: expected bt709 tv metadata, got ${partialProbe.video?.color_space}/${partialProbe.video?.color_range}`);
+      const partialStats = await probeSignalStats(partialRes.resource.address);
+      assert(partialStats.frameCount === 240 && partialStats.minYavg >= 18 && partialStats.maxYdif > 0.2,
+        `24c-partial-cache-parallel: invalid signalstats ${JSON.stringify(partialStats)}`);
+
+      // 24d. 180-frame (6s) parallel raw-rgba ProRes 4444 straight-alpha MOV + single-pass audio concat
+      const parAlphaBase = createNleProject({
+        id: "p24d-parallel-prores-alpha",
+        name: "24d-parallel-prores-alpha",
+        canvas: { width: 640, height: 360 },
+      });
+      const parAlphaProject = {
+        ...parAlphaBase,
+        compositions: [{
+          ...parAlphaBase.compositions[0],
+          picture: {
+            ...parAlphaBase.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [
+                mediaItem("c24d-1", assets.classicAv, 0, 3, { layout: { x: 80, y: 45, width: 480, height: 270, fit: "fill" } }),
+                mediaItem("c24d-2", assets.classicAv, 3, 3, { layout: { x: 80, y: 45, width: 480, height: 270, fit: "fill" } }),
+              ],
+            }],
+          },
+          audio: {
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [
+                audioMediaItem("c24d-a1", assets.classicAv, 0, 3),
+                audioMediaItem("c24d-a2", assets.classicAv, 3, 3),
+              ],
+            }],
+            buses: [],
+            crossfades: [],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(parAlphaProject), "utf8");
+      const parAlphaHandle = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/24d-parallel-prores4444.mov",
+        profile: {
+          picture: {
+            width: 640, height: 360,
+            frameRate: { numerator: 30, denominator: 1 },
+            background: "#000000",
+            quality: "draft",
+            alpha: "straight",
+            format: "mov-prores4444",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      });
+      const parAlphaRes = await awaitDelivery(parAlphaHandle, "24d-parallel-prores-alpha");
+      assert(parAlphaRes.execution.capture === "frame-buffer" && parAlphaRes.execution.encoder === "prores_ks",
+        `24d-parallel-prores-alpha: expected frame-buffer/prores_ks, got ${parAlphaRes.execution.capture}/${parAlphaRes.execution.encoder}`);
+      const parAlphaWorkers = parAlphaRes.execution.timings?.parallelWorkers ?? 1;
+      if (process.platform === "darwin" && process.arch === "arm64") {
+        assert(parAlphaWorkers === 2, `24d-parallel-prores-alpha: expected parallelWorkers=2 on Apple Silicon, got ${parAlphaWorkers}`);
+      }
+      const parAlphaProbe = await probeMedia(parAlphaRes.resource.address);
+      assert(Number(parAlphaProbe.video?.nb_read_frames) === 180 && parAlphaProbe.video?.profile === "4444"
+        && String(parAlphaProbe.video?.pix_fmt).startsWith("yuva") && parAlphaProbe.audio?.codec_name === "pcm_s24le",
+        `24d-parallel-prores-alpha: invalid stream ${JSON.stringify(parAlphaProbe)}`);
+      const parAlphaStats = await probeAlphaStats(parAlphaRes.resource.address);
+      assert(parAlphaStats.minAlpha === 0 && parAlphaStats.maxAlpha === 255
+        && parAlphaStats.transparentPixels > 80_000 && parAlphaStats.opaquePixels > 100_000,
+        `24d-parallel-prores-alpha: unexpected alpha stats ${JSON.stringify(parAlphaStats)}`);
+
       const c24WallMs = Math.round(performance.now() - c24T0);
-      console.log(`  PASS 24-parallel-webcodecs-and-smart-render | smartCopy=90f (${smartRes.execution.throughputFps} fps, maxMAD=${maxRoughMad.toFixed(2)}) | parallel=180f (${parRes.execution.throughputFps} fps, workers=${workersUsed}) | ${(c24WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 24-parallel-webcodecs-and-smart-render | smartCopy=90f (${smartRes.execution.throughputFps} fps, maxMAD=${maxRoughMad.toFixed(2)}) | parallel=180f (${parRes.execution.throughputFps} fps, workers=${workersUsed}) | partialCacheParallel=240f (cached=${firstPartialSeg.frameCount}f, workers=${partialWorkers}, ${partialRes.execution.throughputFps} fps) | parallelProResAlpha=180f (workers=${parAlphaWorkers}, ${parAlphaRes.execution.throughputFps} fps) | ${(c24WallMs / 1000).toFixed(2)}s`);
       results.push({
         name: "24-parallel-webcodecs-and-smart-render",
-        frames: 270, wallMs: c24WallMs, fps: parRes.execution.throughputFps ?? 0,
-        capture: parRes.execution.capture, encoder: `copy+wc(${workersUsed}w)`,
-        decMode: parRes.execution.timings?.decoderMode ?? "-",
-        decodeMs: parRes.execution.timings?.decodeMs ?? 0,
-        renderMs: parRes.execution.timings?.renderMs ?? 0,
-        encodeMs: parRes.execution.timings?.encodeMs ?? 0,
-        tierC: String(parRes.execution.timings?.tierCFrames ?? 0),
-        resets: parRes.execution.timings?.decoderResets ?? 0,
-        surf: parRes.execution.timings?.peakSurfaces ?? 0,
+        frames: 690, wallMs: c24WallMs, fps: partialRes.execution.throughputFps ?? 0,
+        capture: partialRes.execution.capture, encoder: `copy+cache+wc/pr(${partialWorkers}w)`,
+        decMode: partialRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: partialRes.execution.timings?.decodeMs ?? 0,
+        renderMs: partialRes.execution.timings?.renderMs ?? 0,
+        encodeMs: partialRes.execution.timings?.encodeMs ?? 0,
+        tierC: String(partialRes.execution.timings?.tierCFrames ?? 0),
+        resets: partialRes.execution.timings?.decoderResets ?? 0,
+        surf: partialRes.execution.timings?.peakSurfaces ?? 0,
         htmlRast: 0,
         staticReuse: 0,
-        minYavg: parStats.minYavg, maxYdif: parStats.maxYdif,
+        minYavg: partialStats.minYavg, maxYdif: partialStats.maxYdif,
       });
     }
 
@@ -4737,6 +4999,459 @@ export const hypitPackage = {
         tierC: "0", resets: 0, surf: res31.execution.timings?.peakSurfaces ?? 0,
         htmlRast: rasts31, staticReuse: res31.execution.timings?.staticReuseFrames ?? 0,
         minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 32: Double-buffered PBO + ?repeat=N state-machine boundaries (1-frame + static/dynamic alternation in raw-rgba ProRes 4444)
+    {
+      const c32T0 = performance.now();
+      const warmBefore32 = renderRuntime.warmWorkerStats();
+      const base32 = createNleProject({ id: "case-32-raw-pbo", name: "32-raw-pbo-transitions", canvas: { width: 640, height: 360 } });
+      // Alternating: [static 15f] -> [dynamic 10f] -> [static 15f] -> [dynamic 10f] = 50f @ 30fps
+      const proj32 = {
+        ...base32,
+        compositions: [{
+          ...base32.compositions[0],
+          picture: {
+            ...base32.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1-media", role: "picture", enabled: true,
+                items: [
+                  {
+                    ...mediaItem("c32-d1", assets.classicAv, 0, 1, { layout: { x: 100, y: 60, width: 440, height: 240, fit: "fill" } }),
+                    start: sec(15, 30), duration: sec(10, 30), sourceTime: linearMap(10, 30, 0, 30),
+                  },
+                  {
+                    ...mediaItem("c32-d2", assets.classicAv, 0, 1, { layout: { x: 100, y: 60, width: 440, height: 240, fit: "fill" } }),
+                    start: sec(40, 30), duration: sec(10, 30), sourceTime: linearMap(10, 30, 30, 30),
+                  },
+                ],
+              },
+              {
+                id: "v1-static", role: "component", enabled: true,
+                items: [
+                  {
+                    id: "c32-s1", kind: "present", source: "component",
+                    component: { package: customPkgName, symbol: "mg-static-slide" },
+                    start: sec(0, 30), duration: sec(15, 30), enabled: true, sourceTime: linearMap(15, 30),
+                    parameters: {},
+                    picture: { layout: { x: 80, y: 80, width: 480, height: 200, fit: "contain" } },
+                  },
+                  {
+                    id: "c32-s2", kind: "present", source: "component",
+                    component: { package: customPkgName, symbol: "mg-static-slide" },
+                    start: sec(25, 30), duration: sec(15, 30), enabled: true, sourceTime: linearMap(15, 30),
+                    parameters: {},
+                    picture: { layout: { x: 80, y: 80, width: 480, height: 200, fit: "contain" } },
+                  },
+                ],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj32), "utf8");
+
+      // 32a. 1-frame ProRes 4444 straight-alpha export (exercises single-frame post-loop PBO drain)
+      const h32a = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/32a-single-frame.mov",
+        range: { start: sec(0, 30), end: sec(1, 30) },
+        profile: {
+          picture: {
+            width: 640, height: 360, frameRate: { numerator: 30, denominator: 1 },
+            background: "#000000", quality: "standard", alpha: "straight", format: "mov-prores4444",
+          },
+        },
+      });
+      const res32a = await awaitDelivery(h32a, "32a-single-frame");
+      const probe32a = await probeMedia(res32a.resource.address);
+      assert(Number(probe32a.video?.nb_read_frames) === 1 && probe32a.video?.profile === "4444"
+        && String(probe32a.video?.pix_fmt).startsWith("yuva"),
+        `32a-single-frame: invalid 1-frame ProRes 4444 stream ${JSON.stringify(probe32a)}`);
+      const alpha32a = await probeAlphaStats(res32a.resource.address);
+      assert(alpha32a.minAlpha === 0 && alpha32a.maxAlpha === 255 && alpha32a.transparentPixels > 50_000 && alpha32a.opaquePixels > 5_000,
+        `32a-single-frame: unexpected 1-frame alpha stats ${JSON.stringify(alpha32a)}`);
+
+      // 32b. 50-frame alternating static/dynamic ProRes 4444 straight alpha
+      const h32b = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/32b-pbo-alternating.mov",
+        profile: {
+          picture: {
+            width: 640, height: 360, frameRate: { numerator: 30, denominator: 1 },
+            background: "#000000", quality: "standard", alpha: "straight", format: "mov-prores4444",
+          },
+        },
+      });
+      const res32b = await awaitDelivery(h32b, "32b-pbo-alternating");
+      const probe32b = await probeMedia(res32b.resource.address);
+      assert(Number(probe32b.video?.nb_read_frames) === 50,
+        `32b-pbo-alternating: expected 50 frames, got ${probe32b.video?.nb_read_frames}`);
+      const static32b = res32b.execution.timings?.staticReuseFrames ?? 0;
+      assert(static32b >= 25,
+        `32b-pbo-alternating: expected >=25 static repeats across both static islands, got ${static32b}`);
+      const warmAfter32 = renderRuntime.warmWorkerStats();
+      assert(warmAfter32.launches === warmBefore32.launches && warmAfter32.reuses >= warmBefore32.reuses + 2,
+        `32-raw-pbo: expected warm worker reuse without cold launch, before=${JSON.stringify(warmBefore32)} after=${JSON.stringify(warmAfter32)}`);
+
+      const decodeRgba32 = async (fIdx) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error", "-i", res32b.resource.address,
+          "-vf", `select=eq(n\\,${fIdx})`, "-vsync", "0", "-frames:v", "1",
+          "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
+        return stdout;
+      };
+      const [rf0, rf14, rf15, rf24, rf25, rf39, rf40, rf49] = await Promise.all(
+        [0, 14, 15, 24, 25, 39, 40, 49].map(decodeRgba32),
+      );
+      const rgbaPsnr = (a, b) => {
+        let mse = 0;
+        for (let i = 0; i < a.length; i += 1) { const d = a[i] - b[i]; mse += d * d; }
+        mse /= Math.max(1, a.length);
+        return mse === 0 ? 99 : Number((10 * Math.log10((255 * 255) / mse)).toFixed(2));
+      };
+      // Static islands stay identical end-to-end; exact transition frames switch immediately with zero 1-frame lag.
+      assert(rgbaPsnr(rf0, rf14) >= 45 && rgbaPsnr(rf25, rf39) >= 45,
+        `32b-pbo-alternating: static island drift psnr(0,14)=${rgbaPsnr(rf0, rf14)} psnr(25,39)=${rgbaPsnr(rf25, rf39)}`);
+      assert(rgbaPsnr(rf14, rf15) < 25 && rgbaPsnr(rf24, rf25) < 25 && rgbaPsnr(rf39, rf40) < 25,
+        `32b-pbo-alternating: missed transition boundary psnr(14,15)=${rgbaPsnr(rf14, rf15)} psnr(24,25)=${rgbaPsnr(rf24, rf25)} psnr(39,40)=${rgbaPsnr(rf39, rf40)}`);
+      assert(rgbaPsnr(rf15, rf24) < 35 && rgbaPsnr(rf40, rf49) < 35,
+        `32b-pbo-alternating: dynamic island appeared frozen psnr(15,24)=${rgbaPsnr(rf15, rf24)} psnr(40,49)=${rgbaPsnr(rf40, rf49)}`);
+      for (const [label, buf] of [["f0", rf0], ["f15", rf15], ["f25", rf25], ["f49", rf49]]) {
+        const cornerAlpha = buf[(5 * 640 + 5) * 4 + 3];
+        assert(cornerAlpha === 0, `32b-pbo-alternating ${label}: expected transparent corner alpha=0, got ${cornerAlpha}`);
+      }
+      const c32WallMs = Math.round(performance.now() - c32T0);
+      console.log(`  PASS 32-raw-rgba-pbo-transitions-and-1f | 1f+50f prores4444 | staticReuse=${static32b} | transitions exact | ${(c32WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "32-raw-rgba-pbo-transitions-and-1f",
+        frames: 51, wallMs: c32WallMs, fps: res32b.execution.throughputFps ?? 0,
+        capture: res32b.execution.capture, encoder: "prores_ks(4444)",
+        decMode: res32b.execution.timings?.decoderMode ?? "-",
+        decodeMs: res32b.execution.timings?.decodeMs ?? 0,
+        renderMs: res32b.execution.timings?.renderMs ?? 0,
+        encodeMs: res32b.execution.timings?.encodeMs ?? 0,
+        tierC: String(res32b.execution.timings?.tierCFrames ?? 0),
+        resets: res32b.execution.timings?.decoderResets ?? 0,
+        surf: res32b.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res32b.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: static32b,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 33: Cross-sink equivalence — encoded-h264 (WebCodecs) vs raw-rgba (FFmpeg libx264 fallback)
+    {
+      const c33T0 = performance.now();
+      const base33 = createNleProject({ id: "case-33-cross-sink", name: "33-cross-sink-parity", canvas: { width: 640, height: 360 } });
+      const proj33 = {
+        ...base33,
+        compositions: [{
+          ...base33.compositions[0],
+          picture: {
+            ...base33.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [mediaItem("c33-v", assets.classicAv, 0, 1, { layout: { x: 40, y: 30, width: 420, height: 240, fit: "fill" } })],
+              },
+              {
+                id: "stk1", role: "sticker", enabled: true,
+                items: [{
+                  id: "c33-logo", kind: "present", source: "component",
+                  component: { package: "@hypit/picture-elements", symbol: "hypit-logo" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { variant: "lockup", color: "#ffffff", accent: "#e4434d" },
+                  picture: { layout: { x: 260, y: 180, width: 320, height: 120, fit: "contain" }, opacity: 0.75 },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj33), "utf8");
+      const h33Wc = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/33-webcodecs.mp4",
+        profile: {
+          picture: { width: 640, height: 360, frameRate: { numerator: 30, denominator: 1 }, background: "#183050", quality: "high" },
+        },
+      });
+      const res33Wc = await awaitDelivery(h33Wc, "33-cross-sink-webcodecs");
+
+      const comp33 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj33,
+        composition: proj33.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const prog33 = comp33.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 640, height: 360, background: "#183050", alpha: "opaque" },
+      });
+      const rawLibx264Path = join(workDir, "33-raw-libx264.mp4");
+      let raw33Detail;
+      const warm33 = new LocalWarmRenderWorker();
+      try {
+        await renderHtmlVisualLocally({
+          backend: chromiumHtmlBackend(),
+          request: { program: prog33, picture: { alpha: "opaque", matte: "#183050" }, quality: "high" },
+          destination: rawLibx264Path,
+          options: {
+            warmWorker: warm33,
+            videoEncoder: "libx264",
+            onExecutionDetail: d => { raw33Detail = d; },
+          },
+        });
+      } finally {
+        await warm33.close();
+      }
+      assert(raw33Detail?.capture === "frame-buffer" && raw33Detail?.encoder === "libx264",
+        `33-cross-sink: expected frame-buffer/libx264, got ${JSON.stringify(raw33Detail)}`);
+      const probe33Raw = await probeMedia(rawLibx264Path);
+      assert(Number(probe33Raw.video?.nb_read_frames) === 30
+        && probe33Raw.video?.color_space === "bt709" && probe33Raw.video?.color_range === "tv",
+        `33-cross-sink: invalid raw libx264 stream ${JSON.stringify(probe33Raw)}`);
+
+      let minPsnr33 = Infinity;
+      let maxMad33 = 0;
+      for (const fIdx of [0, 15, 29]) {
+        const [a, b] = await Promise.all([
+          extractFrameRgb24(res33Wc.resource.address, fIdx),
+          extractFrameRgb24(rawLibx264Path, fIdx),
+        ]);
+        const psnr = computeRgbPsnr(a, b);
+        let sum = 0;
+        for (let i = 0; i < a.length; i += 1) sum += Math.abs(a[i] - b[i]);
+        const mad = sum / Math.max(1, a.length);
+        if (psnr < minPsnr33) minPsnr33 = psnr;
+        if (mad > maxMad33) maxMad33 = mad;
+      }
+      assert(minPsnr33 >= 30 && maxMad33 < 3.0,
+        `33-cross-sink: encoded-h264 vs raw-rgba(libx264) drift minPsnr=${minPsnr33}dB maxMad=${maxMad33.toFixed(2)}`);
+      const c33WallMs = Math.round(performance.now() - c33T0);
+      console.log(`  PASS 33-cross-sink-parity-wc-vs-libx264 | 30f | minPSNR=${minPsnr33}dB maxMAD=${maxMad33.toFixed(2)} | ${(c33WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "33-cross-sink-parity-wc-vs-libx264",
+        frames: 30, wallMs: c33WallMs, fps: res33Wc.execution.throughputFps ?? 0,
+        capture: "frame-buffer", encoder: "wc=libx264",
+        decMode: raw33Detail?.timings?.decoderMode ?? "-",
+        decodeMs: raw33Detail?.timings?.decodeMs ?? 0,
+        renderMs: raw33Detail?.timings?.renderMs ?? 0,
+        encodeMs: raw33Detail?.timings?.encodeMs ?? 0,
+        tierC: String(raw33Detail?.timings?.tierCFrames ?? 0),
+        resets: raw33Detail?.timings?.decoderResets ?? 0,
+        surf: raw33Detail?.timings?.peakSurfaces ?? 0,
+        htmlRast: raw33Detail?.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: raw33Detail?.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 34: Mixed 3-kind plan (sequential + cached + parallel), warm cross-resolution/alpha switch, and mid-export cancel recovery
+    {
+      const c34T0 = performance.now();
+      const warmBefore34 = renderRuntime.warmWorkerStats();
+      // 34a. Single DeliveryExecutionPlan combining gpu-sequential-run [0..30) + cached-segment [30..90) + gpu-parallel-chunk [90..270)
+      const base34 = createNleProject({ id: "case-34-mixed-plan", name: "34-mixed-plan-and-cancel", canvas: { width: 640, height: 360 } });
+      const proj34 = {
+        ...base34,
+        compositions: [{
+          ...base34.compositions[0],
+          picture: {
+            ...base34.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1-media", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c34-mid-cached", assets.classicAv, 1, 2, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  mediaItem("c34-tail-1", assets.classicAv, 3, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                  mediaItem("c34-tail-2", assets.classicAv, 6, 3, { layout: { x: 0, y: 0, width: 640, height: 360, fit: "fill" } }),
+                ],
+              },
+              {
+                id: "v1-seq", role: "component", enabled: true,
+                items: [{
+                  id: "c34-seq", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "sequential-counter" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: {},
+                  picture: { layout: { x: 20, y: 120, width: 600, height: 120, fit: "fill" } },
+                }],
+              },
+              {
+                id: "adj1", role: "filter", enabled: true,
+                items: [{
+                  id: "c34-grade", kind: "adjust",
+                  start: sec(1), duration: sec(8), enabled: true,
+                  operator: { package: "@hypit/color-fine", symbol: "grade" },
+                  parameters: { exposure: 0.12, contrast: 0.06 },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj34), "utf8");
+      const comp34 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj34,
+        composition: proj34.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const segPlan34 = comp34.planSegments({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        quality: "standard",
+      });
+      const midSeg34 = segPlan34.segments.find(seg => seg.startFrame === 30 && seg.endFrameExclusive === 90);
+      assert(midSeg34 !== undefined, `34a-mixed-plan: expected cached candidate segment [30..90), got ${JSON.stringify(segPlan34.segments)}`);
+      const scope34 = projectRenderCacheScope(host);
+      await renderRuntime.segmentStore.renderImmediate({
+        scope: scope34,
+        signature: midSeg34.signature,
+        kind: midSeg34.kind === "still" ? "still" : "video",
+        width: 640, height: 360,
+        frameCount: midSeg34.frameCount,
+        frameRate: { numerator: 30, denominator: 1 },
+        quality: "standard",
+        compileProgram: async () => comp34.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          frames: Array.from({ length: midSeg34.frameCount }, (_, i) => midSeg34.startFrame + i),
+          canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        }),
+      });
+      const h34a = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/34a-mixed-seq-cache-par.mp4",
+        profile: {
+          picture: { width: 640, height: 360, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" },
+        },
+      });
+      const res34a = await awaitDelivery(h34a, "34a-mixed-seq-cache-par");
+      assert((res34a.execution.timings?.cachedSegmentFrames ?? 0) === 60,
+        `34a-mixed-plan: expected cachedSegmentFrames=60, got ${res34a.execution.timings?.cachedSegmentFrames}`);
+      const workers34a = res34a.execution.timings?.parallelWorkers ?? 1;
+      if (process.platform === "darwin" && process.arch === "arm64") {
+        assert(workers34a === 2, `34a-mixed-plan: expected parallelWorkers=2 alongside sequential lane, got ${workers34a}`);
+      }
+      const probe34a = await probeMedia(res34a.resource.address);
+      assert(Number(probe34a.video?.nb_read_frames) === 270,
+        `34a-mixed-plan: expected 270 frames, got ${probe34a.video?.nb_read_frames}`);
+      // Verify sequential-counter monotonic width at f0 (~10px) and f29 (~300px) wasn't disturbed by parallel sibling.
+      const measureBar34 = (rgb) => {
+        let count = 0;
+        for (let x = 20; x < 620; x += 1) {
+          const off = (180 * 640 + x) * 3;
+          if (rgb[off + 1] > 140 && rgb[off] < 90) count += 1;
+        }
+        return count;
+      };
+      const [barF0, barF29] = await Promise.all([
+        extractFrameRgb24(res34a.resource.address, 0).then(measureBar34),
+        extractFrameRgb24(res34a.resource.address, 29).then(measureBar34),
+      ]);
+      assert(Math.abs(barF0 - 10) <= 3 && Math.abs(barF29 - 300) <= 4,
+        `34a-mixed-plan: sequential-counter width drift f0=${barF0}px f29=${barF29}px`);
+
+      // 34b. Warm worker cross-resolution & alpha-mode switching (640x360 opaque -> 960x540 straight ProRes -> 1280x720 opaque MP4)
+      const h34b1 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/34b-resize-960-alpha.mov",
+        range: { start: sec(0), end: sec(10, 30) },
+        profile: {
+          picture: { width: 960, height: 540, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "draft", alpha: "straight", format: "mov-prores4444" },
+        },
+      });
+      const res34b1 = await awaitDelivery(h34b1, "34b-resize-960-alpha");
+      const probe34b1 = await probeMedia(res34b1.resource.address);
+      assert(probe34b1.video?.width === 960 && probe34b1.video?.height === 540 && Number(probe34b1.video?.nb_read_frames) === 10,
+        `34b-resize-960-alpha: unexpected stream ${JSON.stringify(probe34b1)}`);
+      const alpha34b1 = await probeAlphaStats(res34b1.resource.address);
+      assert(alpha34b1.totalPixels === 960 * 540 && alpha34b1.minAlpha === 0 && alpha34b1.maxAlpha === 255,
+        `34b-resize-960-alpha: unexpected alpha stats ${JSON.stringify(alpha34b1)}`);
+
+      const warmAfterResize = renderRuntime.warmWorkerStats();
+      assert(warmAfterResize.launches === warmBefore34.launches,
+        `34b-warm-resize: warm Chromium relaunched unexpectedly (${warmBefore34.launches} -> ${warmAfterResize.launches})`);
+
+      // 34c. Mid-export cancellation + immediate recovery on the same delivery service & warm runtime
+      const cancelDestRel = "exports/34c-cancelled.mov";
+      const cancelDestAbs = join(projRoot, cancelDestRel);
+      const h34c = await delivery.start({
+        document: "timeline.svml",
+        destination: cancelDestRel,
+        profile: {
+          picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high", alpha: "straight", format: "mov-prores4444" },
+        },
+      });
+      let cancelTriggered = false;
+      const unsubCancel = delivery.subscribe(h34c, (obs) => {
+        if (!cancelTriggered && obs.state === "running" && obs.progress.phase === "visual" && obs.progress.completedFrames > 0) {
+          cancelTriggered = true;
+          delivery.cancel(h34c);
+        }
+      });
+      const fallbackCancelTimer = setTimeout(() => {
+        if (!cancelTriggered) { cancelTriggered = true; delivery.cancel(h34c); }
+      }, 250).unref();
+      let cancelTerminal;
+      try {
+        while (true) {
+          const obs = delivery.observe(h34c);
+          if (obs.state !== "queued" && obs.state !== "running") {
+            cancelTerminal = obs;
+            break;
+          }
+          await new Promise(r => setTimeout(r, 20));
+        }
+      } finally {
+        clearTimeout(fallbackCancelTimer);
+        unsubCancel();
+      }
+      assert(cancelTerminal.state === "cancelled",
+        `34c-cancel-recovery: expected cancelled state, got ${cancelTerminal.state}`);
+      const leftoverExists = await stat(cancelDestAbs).then(() => true, () => false);
+      assert(!leftoverExists, `34c-cancel-recovery: cancelled export left partial file at ${cancelDestAbs}`);
+
+      // Immediately run a clean 30f 1280x720 opaque MP4 delivery to prove runtime recovered cleanly.
+      const h34d = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/34d-post-cancel-recovery.mp4",
+        range: { start: sec(1), end: sec(2) },
+        profile: {
+          picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" },
+        },
+      });
+      const res34d = await awaitDelivery(h34d, "34d-post-cancel-recovery");
+      const probe34d = await probeMedia(res34d.resource.address);
+      assert(probe34d.video?.width === 1280 && probe34d.video?.height === 720 && Number(probe34d.video?.nb_read_frames) === 30,
+        `34d-post-cancel-recovery: invalid recovery export ${JSON.stringify(probe34d)}`);
+      const stats34d = await probeSignalStats(res34d.resource.address);
+      assert(stats34d.frameCount === 30 && stats34d.minYavg >= 18 && stats34d.maxYdif > 0.2,
+        `34d-post-cancel-recovery: invalid signalstats ${JSON.stringify(stats34d)}`);
+
+      const c34WallMs = Math.round(performance.now() - c34T0);
+      console.log(`  PASS 34-mixed-plan-resize-and-cancel-recovery | mixed=270f (seq=[${barF0}..${barF29}px]+cached=60f+par=${workers34a}w) | resize=960x540->1280x720 | cancel+recover OK | ${(c34WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "34-mixed-plan-resize-and-cancel-recovery",
+        frames: 310, wallMs: c34WallMs, fps: res34a.execution.throughputFps ?? 0,
+        capture: res34a.execution.capture, encoder: `seq+cache+wc(${workers34a}w)`,
+        decMode: res34a.execution.timings?.decoderMode ?? "-",
+        decodeMs: res34a.execution.timings?.decodeMs ?? 0,
+        renderMs: res34a.execution.timings?.renderMs ?? 0,
+        encodeMs: res34a.execution.timings?.encodeMs ?? 0,
+        tierC: String(res34a.execution.timings?.tierCFrames ?? 0),
+        resets: res34a.execution.timings?.decoderResets ?? 0,
+        surf: res34a.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res34a.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res34a.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats34d.minYavg, maxYdif: stats34d.maxYdif,
       });
     }
 
