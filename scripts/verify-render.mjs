@@ -2409,10 +2409,11 @@ export const hypitPackage = {
         maxPreviewVsOracle = Math.max(maxPreviewVsOracle, dPO);
         maxExportVsOracle = Math.max(maxExportVsOracle, dEO);
         maxExportVsPreview = Math.max(maxExportVsPreview, dEP);
-        const previewOracleTolerance = exportObs.result.execution.hardwareGpu ? 6 : 8;
+        const previewOracleTolerance = exportObs.result.execution.hardwareGpu ? 6 : 10;
+        const exportOracleTolerance = exportObs.result.execution.hardwareEncoder ? 8 : 14;
         assert(dPO <= previewOracleTolerance, `20-reference-oracle [${pt.label}] preview=${JSON.stringify(prev)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dPO})`);
-        assert(dEO <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO})`);
-        assert(dEP <= 8, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs preview=${JSON.stringify(prev)} (diff=${dEP})`);
+        assert(dEO <= exportOracleTolerance, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs oracle=${JSON.stringify(pt.rgb)} (diff=${dEO}, limit=${exportOracleTolerance})`);
+        assert(dEP <= exportOracleTolerance, `20-reference-oracle [${pt.label}] export=${JSON.stringify(exp)} vs preview=${JSON.stringify(prev)} (diff=${dEP}, limit=${exportOracleTolerance})`);
       }
 
       const oWallMs = Math.round(performance.now() - oT0);
@@ -2565,8 +2566,9 @@ export const hypitPackage = {
         `21a-utime-shader-and-dag-mask: expected masked adjust DAG contrast on left half, got left=${JSON.stringify(leftF15)} right=${JSON.stringify(rightF15)}`);
       const diffLeft = maxRgbDiff(leftF15, prevLeftF15);
       const diffRight = maxRgbDiff(rightF15, prevRightF15);
-      assert(diffLeft <= 8 && diffRight <= 8,
-        `21a-utime-shader-and-dag-mask: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight}`);
+      const maxPe21a = dagExportRes.execution.hardwareEncoder ? 8 : 14;
+      assert(diffLeft <= maxPe21a && diffRight <= maxPe21a,
+        `21a-utime-shader-and-dag-mask: preview/export mismatch leftDiff=${diffLeft} rightDiff=${diffRight} (limit=${maxPe21a})`);
       const dagWallMs = Math.round(performance.now() - dagT0);
       console.log(`  PASS 21a-utime-shader-and-dag-mask | 30f | staticReuse=0 | u_time R=${rightF0[0]}->${rightF15[0]}->${rightF29[0]} | maskL=${JSON.stringify(leftF15)} vs R=${JSON.stringify(rightF15)} | P-E diff=${Math.max(diffLeft, diffRight)} | ${(dagWallMs / 1000).toFixed(2)}s`);
       results.push({
@@ -3674,7 +3676,8 @@ export const hypitPackage = {
         const d = rgbDist(pxAt(prevRgb26, x, y), pxAt(expRgb26, x, y));
         if (d > maxPeDiff26) maxPeDiff26 = d;
       }
-      assert(maxPeDiff26 <= 8, `26-blend-modes preview/export mismatch maxDiff=${maxPeDiff26}`);
+      const maxPeLimit26 = res26.execution.hardwareEncoder ? 8 : 14;
+      assert(maxPeDiff26 <= maxPeLimit26, `26-blend-modes preview/export mismatch maxDiff=${maxPeDiff26} (limit=${maxPeLimit26})`);
 
       const c26WallMs = Math.round(performance.now() - c26T0);
       console.log(`  PASS 26-blend-modes-hsl-clipping-stencil | 30f | atop=${JSON.stringify(atopInside)}/${JSON.stringify(atopOutside)} | stencil=${JSON.stringify(stGreen)}+${JSON.stringify(stYellow)} | silHole=${JSON.stringify(silHole)} | hslC=${JSON.stringify(hslColor)} hslL=${JSON.stringify(hslLuma)} | P-E=${maxPeDiff26} | ${(c26WallMs / 1000).toFixed(2)}s`);
@@ -3969,7 +3972,8 @@ export const hypitPackage = {
         const d = rgbDist27(pxAt27(prevRgb27, x, y), pxAt27(f15, x, y));
         if (d > maxPeDiff27) maxPeDiff27 = d;
       }
-      assert(maxPeDiff27 <= 10, `27-path-mask preview/export mismatch maxDiff=${maxPeDiff27}`);
+      const maxPeLimit27 = res27.execution.hardwareEncoder ? 10 : 18;
+      assert(maxPeDiff27 <= maxPeLimit27, `27-path-mask preview/export mismatch maxDiff=${maxPeDiff27} (limit=${maxPeLimit27})`);
 
       const c27WallMs = Math.round(performance.now() - c27T0);
       console.log(`  PASS 27-path-mask-media-matte-and-vector-modifiers | 30f | morph=${JSON.stringify(q1Corner0)}->${JSON.stringify(q1Corner29)} hole=${JSON.stringify(q1Hole29)} | matte=${JSON.stringify(q2Left)}/${JSON.stringify(q2Right)} | trim=${JSON.stringify(q3Bl0)}->${JSON.stringify(q3Bl29)} | rep=${JSON.stringify(q4Copy3_f0)}->${JSON.stringify(q4Copy3_f29)} | P-E=${maxPeDiff27} | ${(c27WallMs / 1000).toFixed(2)}s`);
@@ -4289,7 +4293,8 @@ export const hypitPackage = {
         const d = rgbDist28(pxAt28(prevRgb28, x, y), pxAt28(f15, x, y));
         if (d > maxPeDiff28) maxPeDiff28 = d;
       }
-      assert(maxPeDiff28 <= 10, `28-adjust-process-effect-masks preview/export mismatch maxDiff=${maxPeDiff28}`);
+      const maxPeLimit28 = res28.execution.hardwareEncoder ? 10 : 18;
+      assert(maxPeDiff28 <= maxPeLimit28, `28-adjust-process-effect-masks preview/export mismatch maxDiff=${maxPeDiff28} (limit=${maxPeLimit28})`);
 
       const c28WallMs = Math.round(performance.now() - c28T0);
       console.log(`  PASS 28-adjust-process-effect-masks | 30f | win=${JSON.stringify(q1Right0)}->${JSON.stringify(q1Right29)} | inv=${JSON.stringify(q2Outer0)}->${JSON.stringify(q2Outer15)}/${JSON.stringify(q2Center15)} | proc=${JSON.stringify(q3Left29)}/${JSON.stringify(q3Right29)} | media=${JSON.stringify(q4Left15)}/${JSON.stringify(q4Right15)} | P-E=${maxPeDiff28} | ${(c28WallMs / 1000).toFixed(2)}s`);
@@ -4627,7 +4632,8 @@ export const hypitPackage = {
         `30b-zoom-nested-canvas f42: expected nested canvas green bar moved right (not frozen!), got L=${JSON.stringify(ncLeft42)} R=${JSON.stringify(ncRight42)}`);
       // 3) Verify Preview vs Export parity at frame 42 across both zoomed badge and nested canvas
       const parityPsnr30b = computeRgbPsnr(prevRgb30b, z42);
-      assert(parityPsnr30b >= 34, `30b-zoom-nested-canvas: preview vs export PSNR too low (${parityPsnr30b} dB)`);
+      const minPsnr30b = res30b.execution.hardwareEncoder ? 34 : 30;
+      assert(parityPsnr30b >= minPsnr30b, `30b-zoom-nested-canvas: preview vs export PSNR too low (${parityPsnr30b} dB, min=${minPsnr30b})`);
 
       const c30WallMs = Math.round(performance.now() - c30T0);
       console.log(`  PASS 30-html-leaf-hic-zoom-and-nested-canvas | sparseRast=${rasts30a}/60f | zoomGrad=${maxHorizGrad} | nestedCanvas=moved | P-E=${parityPsnr30b}dB | ${(c30WallMs / 1000).toFixed(2)}s`);

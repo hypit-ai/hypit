@@ -102,7 +102,11 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
   if (process.platform === "win32") {
     return ["--use-gl=angle", "--use-angle=d3d11", ...base];
   }
-  return ["--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan", ...base];
+  return [
+    "--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan",
+    "--disable-dev-shm-usage",
+    ...base,
+  ];
 }
 
 function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {

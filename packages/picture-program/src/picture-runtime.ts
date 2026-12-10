@@ -622,7 +622,6 @@ const gpuDevice=(${createDisplaySurface.toString()})({
   createContextLostError:(stage)=>createContextLostError(stage),
   onInvalidate:()=>{
     disposeCanvasLeaves();
-    try{videoPool?.clear();}catch{}
   },
 });
 const getCompositor=()=>gpuDevice.ensureCompositor();
@@ -999,7 +998,7 @@ const webcodecsExporter=(${createWebCodecsExporter.toString()})({
       const renderStart=performance.now();
       await renderCompositorFrameForCapture(frame,signal,1,true);
       const renderMs=performance.now()-renderStart;
-      return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
+      return {canvas:gpuDevice.getCurrentCompositor()?.getOutputCanvas?.()??document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
     }finally{
       prepared.release();
     }
