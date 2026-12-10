@@ -447,7 +447,7 @@ function pages(path: string): { autoVacuum: number; pageCount: number; freePages
 }
 
 /** Submit, decide and remove one Build whose facts fill many pages, the way a finished render does. */
-async function finishLargeBuild(state: SqliteRuntimeState, build: string): Promise<void> {
+async function finishLargeBuild(state: SqliteRuntimeState, build: string, facts = 200): Promise<void> {
   const request = { build, executionPackages: ["example.component@1"], result: resultLocation } as const;
   await state.submissions.prepare(request, { now: 100 });
   await state.submissions.commit({
@@ -455,7 +455,7 @@ async function finishLargeBuild(state: SqliteRuntimeState, build: string): Promi
     definition: definition(createGreetingBuild()),
     catalog: { source: { path: "/project/main.svml" }, publishedOutputs: [] },
   });
-  for (let index = 0; index < 200; index += 1) {
+  for (let index = 0; index < facts; index += 1) {
     await state.builds.append(build, { command: `frame-${index}`, payload: "x".repeat(8_000) } as unknown as BuildFact);
   }
   await state.execution.requestStop(build, { cause: "user-cancelled", reason: "done" });
@@ -525,6 +525,47 @@ test("an older Runtime file converts while an idle worker connection is reading 
     assert.equal(after.autoVacuum, 2);
     assert.equal(after.freePages, 0);
   } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("a long-lived Worker connection gives the disk space back after a Build finishes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hypit-sqlite-open-worker-"));
+  const path = join(directory, "runtime.sqlite");
+  const state = new SqliteRuntimeState(path);
+  try {
+    // About 10 MB of facts per Build, past both the automatic checkpoint and the log size limit.
+    await finishLargeBuild(state, "large-build", 1_200);
+    await finishLargeBuild(state, "second-build", 1_200);
+    // The Worker keeps its connection open between Builds, so nothing may rely on close() checkpointing.
+    const file = (await stat(path)).size;
+    const wal = (await stat(`${path}-wal`)).size;
+    assert.ok(file < 512 * 1024, `expected the database file to shrink, found ${file} bytes`);
+    assert.ok(wal <= 4 * 1024 * 1024, `expected the write-ahead log to stay bounded, found ${wal} bytes`);
+  } finally {
+    state.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("finishing a Build does not wait for a reader that holds the write-ahead log", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "hypit-sqlite-held-reader-"));
+  const path = join(directory, "runtime.sqlite");
+  const state = new SqliteRuntimeState(path);
+  const reader = new DatabaseSync(path);
+  try {
+    await finishLargeBuild(state, "warm-up");
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM hypit_builds").get();
+    const started = Date.now();
+    await finishLargeBuild(state, "while-read");
+    assert.ok(Date.now() - started < 2_000, "finishing a Build waited on the reader's busy timeout");
+    reader.exec("COMMIT");
+    await finishLargeBuild(state, "after-read");
+    assert.ok((await stat(path)).size < 512 * 1024);
+  } finally {
+    reader.close();
+    state.close();
     await rm(directory, { recursive: true, force: true });
   }
 });
