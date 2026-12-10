@@ -1267,66 +1267,14 @@ function ensureWebGpuDevice(signal) {
       const format = typeof navigator.gpu.getPreferredCanvasFormat === 'function'
         ? navigator.gpu.getPreferredCanvasFormat()
         : 'bgra8unorm';
-      let brokenCanvasSwapchain = false;
-      let brokenCopyExternalImage = false;
-      if (isSoftware && typeof document !== 'undefined') {
-        try {
-          const probeCanvas = document.createElement('canvas');
-          probeCanvas.width = 4; probeCanvas.height = 4;
-          const probeCtx = probeCanvas.getContext('webgpu');
-          if (probeCtx) {
-            probeCtx.configure({ device, format, alphaMode: 'premultiplied', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-            const enc = device.createCommandEncoder();
-            const pass = enc.beginRenderPass({ colorAttachments: [{ view: probeCtx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 1, g: 0, b: 0, a: 1 } }] });
-            pass.end();
-            device.queue.submit([enc.finish()]);
-            await device.queue.onSubmittedWorkDone();
-            const chk2d = document.createElement('canvas');
-            chk2d.width = 4; chk2d.height = 4;
-            const c2 = chk2d.getContext('2d', { willReadFrequently: true });
-            c2.drawImage(probeCanvas, 0, 0);
-            const p2d = c2.getImageData(2, 2, 1, 1).data;
-            if (Math.max(p2d[0], p2d[1], p2d[2]) < 200) brokenCanvasSwapchain = true;
-            if (!brokenCanvasSwapchain && typeof VideoFrame === 'function') {
-              const pvf = new VideoFrame(probeCanvas, { timestamp: 0, alpha: 'discard' });
-              try {
-                const pbuf = new Uint8Array(pvf.allocationSize());
-                await pvf.copyTo(pbuf);
-                if (Math.max(pbuf[0], pbuf[1], pbuf[2]) < 200) brokenCanvasSwapchain = true;
-              } finally {
-                pvf.close();
-              }
-            }
-            try { probeCtx.unconfigure(); } catch {}
-          }
-        } catch {
-          brokenCanvasSwapchain = true;
-        }
-        try {
-          const src2d = document.createElement('canvas');
-          src2d.width = 4; src2d.height = 4;
-          const s2 = src2d.getContext('2d');
-          s2.fillStyle = 'rgb(0, 255, 0)';
-          s2.fillRect(0, 0, 4, 4);
-          const ptex = device.createTexture({ size: [4, 4], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.RENDER_ATTACHMENT });
-          const pbuf = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-          try {
-            device.queue.copyExternalImageToTexture({ source: src2d, flipY: false }, { texture: ptex, premultipliedAlpha: true }, [4, 4]);
-            const enc = device.createCommandEncoder();
-            enc.copyTextureToBuffer({ texture: ptex }, { buffer: pbuf, bytesPerRow: 256 }, [1, 1]);
-            device.queue.submit([enc.finish()]);
-            await pbuf.mapAsync(GPUMapMode.READ);
-            const px = new Uint8Array(pbuf.getMappedRange()).slice(0, 4);
-            pbuf.unmap();
-            if (px[1] < 200) brokenCopyExternalImage = true;
-          } finally {
-            try { ptex.destroy(); } catch {}
-            try { pbuf.destroy(); } catch {}
-          }
-        } catch {
-          brokenCopyExternalImage = true;
-        }
-      }
+      const isLinux = typeof navigator !== 'undefined' && /linux/i.test(navigator.userAgent || '');
+      const forceOffscreen = Boolean(typeof window !== 'undefined' && window.__hypitForceWebGpuOffscreenReadback === true);
+      // On bare-headless Linux SwiftShader (no display/DRM GPU), WebGPU canvas swapchain and
+      // Skia<->Vulkan SharedImage interop (copyExternalImageToTexture / VideoFrame(webgpuCanvas))
+      // produce zero frames or lose the Vulkan device. Keep all rendering in pure offscreen
+      // GPUTextures with writeTexture upload and copyTextureToBuffer -> 2D canvas presentation.
+      const brokenCanvasSwapchain = forceOffscreen || (isSoftware && isLinux);
+      const brokenCopyExternalImage = forceOffscreen || (isSoftware && isLinux);
       sharedWebGpuState = {
         status: 'ready',
         device,
@@ -1375,14 +1323,18 @@ function createPictureCompositor(canvas, epoch = 0) {
   const fmt = sharedWebGpuState.format || 'bgra8unorm';
   const offscreenFmt = 'rgba8unorm';
 
-  const ctx = canvas.getContext('webgpu');
-  if (!ctx) throw new Error('WebGPU canvas context unavailable.');
-  ctx.configure({
-    device,
-    format: fmt,
-    alphaMode: 'premultiplied',
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-  });
+  const brokenCanvasSwapchain = Boolean(gpuInfoObj?.brokenCanvasSwapchain);
+  const brokenCopyExternalImage = Boolean(gpuInfoObj?.brokenCopyExternalImage);
+  const ctx = brokenCanvasSwapchain ? null : canvas.getContext('webgpu');
+  if (!brokenCanvasSwapchain) {
+    if (!ctx) throw new Error('WebGPU canvas context unavailable.');
+    ctx.configure({
+      device,
+      format: fmt,
+      alphaMode: 'premultiplied',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+  }
 
   let disposed = false;
   let lost = false;
@@ -1691,8 +1643,6 @@ function createPictureCompositor(canvas, epoch = 0) {
   let svgRasterCtx = null;
   let externalUploadTex = null;
   let statHtmlLeafRasterizations = 0;
-  const brokenCanvasSwapchain = Boolean(gpuInfoObj?.brokenCanvasSwapchain);
-  const brokenCopyExternalImage = Boolean(gpuInfoObj?.brokenCopyExternalImage);
   const canUseHtmlInCanvas = !brokenCopyExternalImage
     && typeof supportsHtmlInCanvas !== 'undefined'
     && supportsHtmlInCanvas
@@ -4750,7 +4700,7 @@ struct HypitBuiltins {
     flushEncoder();
     if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} readbackBuffer = null; readbackBufferSize = 0; }
     readbackImageData = null;
-    try { ctx.unconfigure(); } catch {}
+    try { ctx?.unconfigure(); } catch {}
     htmlLeafRasterizer.dispose(true);
     if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
     for (const entry of spriteAtlasCache.values()) for (const page of entry.pages) { try { page.tex.destroy(); } catch {} }
