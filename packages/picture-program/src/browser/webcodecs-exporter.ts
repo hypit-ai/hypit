@@ -296,6 +296,71 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
     let lastStaticKey: string | null = null;
     let cachedStaticFrame: VideoFrame | null = null;
+    let i420Scratch: Uint8Array | null = null;
+    const createVideoFrameFromCanvas = (
+      canvas: HTMLCanvasElement,
+      timestamp: number,
+      duration: number,
+    ): VideoFrame => {
+      // On bare-headless Linux SwiftShader, rendered.canvas is the CPU 2D readback canvas
+      // (#hypit-readback-2d). Feeding a CPU 2D canvas directly to software OpenH264 encodes
+      // full-range (0..255) YUV, whereas remuxing emits standard limited-range BT.709 (tv).
+      // Packing the already-CPU RGBA pixels straight into limited-range BT.709 I420 yields
+      // exact broadcast colorimetry (diff <= 1) and avoids Chromium's extra RGB->YUV pass.
+      if (!selected.hardware && canvas.id === "hypit-readback-2d") {
+        const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
+        if (ctx2d) {
+          const w = canvas.width;
+          const h = canvas.height;
+          const cw = (w + 1) >> 1;
+          const ch = (h + 1) >> 1;
+          const ySize = w * h;
+          const uSize = cw * ch;
+          const total = ySize + uSize * 2;
+          if (i420Scratch === null || i420Scratch.length !== total) {
+            i420Scratch = new Uint8Array(total);
+          }
+          const rgba = ctx2d.getImageData(0, 0, w, h).data;
+          for (let y = 0; y < h; y++) {
+            const row = y * w;
+            for (let x = 0; x < w; x++) {
+              const p = (row + x) * 4;
+              const r = rgba[p]!;
+              const g = rgba[p + 1]!;
+              const b = rgba[p + 2]!;
+              i420Scratch[row + x] = Math.round(16 + (0.182586 * r + 0.614231 * g + 0.062007 * b));
+            }
+          }
+          for (let y = 0; y < ch; y++) {
+            const y0 = y * 2;
+            const y1 = Math.min(h - 1, y0 + 1);
+            for (let x = 0; x < cw; x++) {
+              const x0 = x * 2;
+              const x1 = Math.min(w - 1, x0 + 1);
+              const p00 = (y0 * w + x0) * 4;
+              const p01 = (y0 * w + x1) * 4;
+              const p10 = (y1 * w + x0) * 4;
+              const p11 = (y1 * w + x1) * 4;
+              const r = (rgba[p00]! + rgba[p01]! + rgba[p10]! + rgba[p11]!) * 0.25;
+              const g = (rgba[p00 + 1]! + rgba[p01 + 1]! + rgba[p10 + 1]! + rgba[p11 + 1]!) * 0.25;
+              const b = (rgba[p00 + 2]! + rgba[p01 + 2]! + rgba[p10 + 2]! + rgba[p11 + 2]!) * 0.25;
+              const ci = y * cw + x;
+              i420Scratch[ySize + ci] = Math.round(128 + (-0.100644 * r - 0.338572 * g + 0.439216 * b));
+              i420Scratch[ySize + uSize + ci] = Math.round(128 + (0.439216 * r - 0.398942 * g - 0.040274 * b));
+            }
+          }
+          return new VideoFrame(i420Scratch, {
+            format: "I420",
+            codedWidth: w,
+            codedHeight: h,
+            timestamp,
+            duration,
+            colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
+          });
+        }
+      }
+      return new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
+    };
     let totalDecodeMs = 0;
     let totalRenderMs = 0;
     let totalEncodeMs = 0;
@@ -347,7 +412,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
         const encSubmitStart = performance.now();
         ensureEncoderConfigured();
-        const vf = new VideoFrame(rendered.canvas, { timestamp, duration, alpha: "discard" });
+        const vf = createVideoFrameFromCanvas(rendered.canvas, timestamp, duration);
         if (staticKey !== null && nextStatic === staticKey) {
           cachedStaticFrame = vf;
           try {
