@@ -384,6 +384,12 @@ export class ChromiumHtmlPage {
         throw new Error("Chromium visual export returned no summary.");
       }
       return value;
+    } catch (error) {
+      if (signal?.aborted) {
+        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
+        signal.throwIfAborted();
+      }
+      throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
     }
@@ -525,8 +531,14 @@ export class ChromiumHtmlPage {
     const value = await this.#call("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, true) as {
       result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } };
     };
-    if (value.exceptionDetails !== undefined) throw new Error(value.exceptionDetails.exception?.description
-      ?? value.exceptionDetails.text ?? "Chromium page evaluation failed.");
+    if (value.exceptionDetails !== undefined) {
+      const message = value.exceptionDetails.exception?.description
+        ?? value.exceptionDetails.text ?? "Chromium page evaluation failed.";
+      if (message.startsWith("AbortError:")) {
+        throw new DOMException(message.slice("AbortError:".length).trim() || "Chromium operation aborted.", "AbortError");
+      }
+      throw new Error(message);
+    }
     return value.result?.value;
   }
 

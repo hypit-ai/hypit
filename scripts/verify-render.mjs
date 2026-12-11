@@ -28,6 +28,7 @@ const requireHw = process.argv.includes("--require-hw");
 const { openNodeHypitApplication } = await import(pathToFileURL(join(repoRoot, "dist/application-node.js")).href);
 const { DEFAULT_PICTURE_OUTPUT_BACKGROUND } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
+const { openNleStudioProductSession } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/host.js")).href);
 const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const {
   LocalWarmRenderWorker,
@@ -84,7 +85,7 @@ async function detectFfmpegEncoders() {
 async function probeMedia(file) {
   const { stdout } = await execFileAsync("ffprobe", [
     "-v", "error", "-count_frames",
-    "-show_entries", "stream=codec_type,codec_name,profile,pix_fmt,width,height,nb_read_frames,color_primaries,color_transfer,color_space,color_range,sample_rate,channels,duration:stream_tags=alpha_mode",
+    "-show_entries", "stream=codec_type,codec_name,profile,pix_fmt,width,height,nb_read_frames,r_frame_rate,avg_frame_rate,color_primaries,color_transfer,color_space,color_range,sample_rate,channels,duration:stream_tags=alpha_mode",
     "-of", "json", file,
   ], { timeout: 45_000, maxBuffer: 4 * 1024 * 1024 });
   const parsed = JSON.parse(stdout);
@@ -5921,6 +5922,11 @@ export const hypitPackage = {
       const stats34d = await probeSignalStats(res34d.resource.address);
       assert(stats34d.frameCount === 30 && stats34d.minYavg >= 18 && stats34d.maxYdif > 0.2,
         `34d-post-cancel-recovery: invalid signalstats ${JSON.stringify(stats34d)}`);
+      assert((res34d.execution.timings?.decodeMs ?? 0) < 50,
+        `34d-post-cancel-recovery: post-cancel decode stalled (${res34d.execution.timings?.decodeMs}ms/f)`);
+      const warmAfter34d = renderRuntime.warmWorkerStats();
+      assert(warmAfter34d.launches === warmBefore34.launches,
+        `34d-post-cancel-recovery: warm worker relaunched after cancel (${warmBefore34.launches} -> ${warmAfter34d.launches})`);
 
       const c34WallMs = Math.round(performance.now() - c34T0);
       console.log(`  PASS 34-mixed-plan-resize-and-cancel-recovery | mixed=270f (seq=[${barF0}..${barF29}px]+cached=60f+par=${workers34a}w) | resize=960x540->1280x720 | cancel+recover OK | ${(c34WallMs / 1000).toFixed(2)}s`);
@@ -7798,8 +7804,95 @@ export const hypitPackage = {
       const psnr41 = computeRgbPsnr(exp41, prev41);
       assert(psnr41 >= 36, `41-rgba16f: Preview vs Export PSNR too low (${psnr41}dB)`);
 
+      // 5) Cross-primitive & cross-sink precision: rgba16f -> Gaussian blur -> -2.5 EV -> raw-rgba straight-alpha PNG
+      // Verifies blur intermediate surfaces stay rgba16float (center stays ~128 instead of clipped ~116)
+      // and pipeRgbaPack unpremultiplies rgba16float cleanly into straight alpha with zero NaN or dark halo.
+      const w41b = 320, h41b = 180;
+      const midGreyAlphaPath = join(mediaDir, "mid-grey-alpha-sq.png");
+      await ffmpeg([
+        "-f", "lavfi", "-i", `color=c=black@0.0:s=${w41b}x${h41b}:d=0.1,format=rgba`,
+        "-f", "lavfi", "-i", "color=c=#808080:s=80x80:d=0.1,format=rgba",
+        "-filter_complex", "[0:v][1:v]overlay=120:50:format=auto",
+        "-frames:v", "1", midGreyAlphaPath,
+      ]);
+      const midGreyAlphaAsset = await adopt(midGreyAlphaPath, "image/png");
+      const base41b = createNleProject({ id: "case-41b-f16-blur-alpha", name: "Case 41B f16 Blur Raw-RGBA", canvas: { width: w41b, height: h41b } });
+      const proj41b = {
+        ...base41b,
+        compositions: [{
+          ...base41b.compositions[0],
+          picture: {
+            ...base41b.compositions[0].picture,
+            tracks: [{
+              id: "v1-f16-blur-alpha", role: "picture", enabled: true,
+              items: [{
+                id: "c41b-sq", kind: "present", source: "media",
+                asset: { path: midGreyAlphaAsset },
+                start: sec(0), duration: sec(1, 30), enabled: true,
+                sourceTime: linearMap(1, 30),
+                picture: {
+                  layout: { x: 0, y: 0, width: w41b, height: h41b, fit: "fill" },
+                  processes: [
+                    { id: "p-b-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: 2.5 } },
+                    { id: "p-b-blur", enabled: true, operator: { package: "@hypit/motion-fine", symbol: "blur" }, parameters: { radius: 8 } },
+                    { id: "p-b-down", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: -2.5 } },
+                  ],
+                },
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj41b), "utf8");
+      const handle41b = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/41b-f16-blur-alpha.png",
+        profile: {
+          picture: { width: w41b, height: h41b, frameRate: { numerator: 30, denominator: 1 }, format: "png", alpha: "straight", background: "transparent", quality: "high" },
+        },
+      });
+      const res41b = await awaitDelivery(handle41b, "41b-f16-blur-alpha");
+      assert((res41b.execution.timings?.float16Surfaces ?? 0) > 0,
+        `41b-f16-blur-alpha: expected float16Surfaces > 0 through blur + raw-rgba pack, got ${res41b.execution.timings?.float16Surfaces}`);
+      const comp41b = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj41b, composition: proj41b.compositions[0].id, pictureOnly: true,
+      });
+      const prevProg41b = comp41b.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [0],
+        canvas: { width: w41b, height: h41b, background: "transparent", alpha: "straight" },
+      });
+      const prevCap41b = await renderRuntime.video.openCapture({ program: prevProg41b, picture: { alpha: "straight" } });
+      let prevPng41b;
+      try {
+        [prevPng41b] = await prevCap41b.captureFrames([0]);
+      } finally {
+        await prevCap41b.close();
+      }
+      const prevPath41b = join(workDir, "c41b-prev.png");
+      await writeFile(prevPath41b, prevPng41b);
+      const decodeRgba = async (path) => (await execFileAsync("ffmpeg", [
+        "-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+      ], { encoding: "buffer", maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
+      const [expRgba41b, prevRgba41b] = await Promise.all([decodeRgba(res41b.resource.address), decodeRgba(prevPath41b)]);
+      const rgba41bAt = (buf, x, y) => {
+        const off = (y * w41b + x) * 4;
+        return [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+      };
+      const center41b = rgba41bAt(expRgba41b, 160, 90);
+      const corner41b = rgba41bAt(expRgba41b, 10, 10);
+      const edge41b = rgba41bAt(expRgba41b, 120, 90);
+      assert(center41b[3] === 255 && Math.abs(center41b[0] - 128) <= 3 && Math.abs(center41b[1] - 128) <= 3 && Math.abs(center41b[2] - 128) <= 3,
+        `41b-f16-blur-alpha: +2.5EV->blur->-2.5EV center clipped or corrupted (expected ~[128,128,128,255], clipped=116, got ${center41b})`);
+      assert(corner41b[3] === 0,
+        `41b-f16-blur-alpha: expected transparent corner alpha=0, got ${corner41b}`);
+      assert(edge41b[3] > 40 && edge41b[3] < 220 && Math.abs(edge41b[0] - 128) <= 12,
+        `41b-f16-blur-alpha: feathered straight-alpha edge corrupted or premul-darkened (expected ~[128,128,128,midA], got ${edge41b})`);
+      const psnr41b = computeRgbPsnr(expRgba41b, prevRgba41b);
+      assert(psnr41b >= 42, `41b-f16-blur-alpha: raw-rgba PNG vs Preview RGBA PSNR too low (${psnr41b}dB)`);
+
       const c41WallMs = Math.round(performance.now() - c41T0);
-      console.log(`  PASS 41-webgpu-rgba16f-precision | f16Surfaces=${res41.execution.timings?.float16Surfaces} | +2.5/-2.5EV=${hlPrev.join(",")} | -4/+4EV(uniq=${darkHalfUnique.size},err=${maxRampErr}) | shaderHDR=${shPrev.join(",")} | psnr=${psnr41}dB | ${(c41WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 41-webgpu-rgba16f-precision | f16Surfaces=${res41.execution.timings?.float16Surfaces}+${res41b.execution.timings?.float16Surfaces} | +2.5/-2.5EV=${hlPrev.join(",")} | blurAlpha=${center41b.join(",")}/edge=${edge41b.join(",")} | -4/+4EV(uniq=${darkHalfUnique.size},err=${maxRampErr}) | shaderHDR=${shPrev.join(",")} | psnr=${psnr41}/${psnr41b}dB | ${(c41WallMs / 1000).toFixed(2)}s`);
       results.push({
         name: "41-webgpu-rgba16f-precision",
         frames: frames41, wallMs: c41WallMs, fps: res41.execution.throughputFps ?? 0,
@@ -8217,6 +8310,588 @@ export const hypitPackage = {
         staticReuse: res43.execution.timings?.staticReuseFrames ?? 0,
         minYavg: 0, maxYdif: 0,
       });
+    }
+
+    // Case 44: Warm-vs-Cold State-Transition Gauntlet (Frame-0 pixel equivalence across non-integer scale,
+    //          portrait 9:16 orientation flip, WebGL2+rgba16f -> HTML-in-Canvas, and encoded-h264 <-> raw-rgba sinks)
+    {
+      const c44T0 = performance.now();
+      const warmBefore44 = renderRuntime.warmWorkerStats();
+      const decodeRgba44 = async (filePath) => (await execFileAsync("ffmpeg", [
+        "-hide_banner", "-loglevel", "error", "-i", filePath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+      ], { encoding: "buffer", maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })).stdout;
+
+      // Hop A: 480x270 small 16:9 with WebGL2 canvas leaf + rgba16f HDR grade
+      const base44a = createNleProject({ id: "case-44a-small-gl-f16", name: "44A Small GL+f16", canvas: { width: 480, height: 270 } });
+      const proj44a = {
+        ...base44a,
+        compositions: [{
+          ...base44a.compositions[0],
+          picture: {
+            ...base44a.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1-gl", role: "component", enabled: true,
+                items: [{
+                  id: "c44a-gl", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "webgl2-governed-leaf" },
+                  start: sec(0), duration: sec(1, 3), enabled: true, sourceTime: linearMap(1, 3),
+                  parameters: { colorIndex: 2 },
+                  picture: { layout: { x: 0, y: 0, width: 240, height: 270, fit: "fill" } },
+                }],
+              },
+              {
+                id: "v2-f16", role: "component", enabled: true,
+                items: [{
+                  id: "c44a-hdr", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "hdr-ramp" },
+                  start: sec(0), duration: sec(1, 3), enabled: true, sourceTime: linearMap(1, 3),
+                  parameters: {},
+                  picture: {
+                    layout: { x: 240, y: 0, width: 240, height: 270, fit: "fill" },
+                    processes: [
+                      { id: "p44-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: 2.5 } },
+                      { id: "p44-dn", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: -2.5 } },
+                    ],
+                  },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj44a), "utf8");
+      const res44a = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/44a-small-gl-f16.mp4",
+        profile: { picture: { width: 480, height: 270, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard" } },
+      }), "44a-small-gl-f16");
+      assert((res44a.execution.timings?.float16Surfaces ?? 0) > 0, "44a: expected float16Surfaces > 0");
+
+      // Hop B: Non-integer ratio (480/1280 = 3/8) jump to 1280x720 HTML-in-Canvas + Video (encoded-h264)
+      const base44b = createNleProject({ id: "case-44b-landscape-hic", name: "44B Landscape HIC", canvas: { width: 1280, height: 720 } });
+      const proj44b = {
+        ...base44b,
+        compositions: [{
+          ...base44b.compositions[0],
+          picture: {
+            ...base44b.compositions[0].picture,
+            tracks: [
+              { id: "v1", role: "picture", enabled: true, items: [mediaItem("c44b-vid", assets.classicAv, 0, 1, { sourceTime: linearMap(1, 1) })] },
+              {
+                id: "v2", role: "component", enabled: true,
+                items: [{
+                  id: "c44b-mg", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                  start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1, 1),
+                  parameters: { channelIndex: 0 },
+                  picture: { layout: { x: 160, y: 120, width: 960, height: 480, fit: "contain" } },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj44b), "utf8");
+      const res44b = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/44b-landscape-hic.mp4",
+        range: { start: sec(0), end: sec(1, 2) },
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#0b1120", quality: "standard" } },
+      }), "44b-landscape-hic");
+      const comp44b = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj44b, composition: proj44b.compositions[0].id, pictureOnly: true,
+      });
+      const prevCap44b = await renderRuntime.video.openCapture({
+        program: comp44b.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: [0], canvas: { width: 1280, height: 720, background: "#0b1120", alpha: "opaque" } }),
+        picture: { alpha: "opaque", matte: "#0b1120" },
+      });
+      let prevPng44b;
+      try { [prevPng44b] = await prevCap44b.captureFrames([0]); } finally { await prevCap44b.close(); }
+      const prevPath44b = join(workDir, "c44b-prev-f0.png");
+      await writeFile(prevPath44b, prevPng44b);
+      const [exp44bF0, prev44bF0] = await Promise.all([extractFrameRgb24(res44b.resource.address, 0), extractFrameRgb24(prevPath44b, 0)]);
+      const psnr44b = computeRgbPsnr(exp44bF0, prev44bF0);
+      const minH264Psnr44 = res44b.execution.hardwareEncoder ? 32 : 28;
+      assert(psnr44b >= minH264Psnr44,
+        `44b-warm-transition (480x270->1280x720): frame 0 warm export vs cold preview mismatch (PSNR=${psnr44b} dB < ${minH264Psnr44})`);
+
+      // Hop C: Portrait 9:16 orientation flip (1280x720 -> 540x960) + raw-rgba straight-alpha ProRes 4444 with HTML-in-Canvas
+      const base44c = createNleProject({ id: "case-44c-portrait-alpha", name: "44C Portrait Alpha HIC", canvas: { width: 540, height: 960 } });
+      const proj44c = {
+        ...base44c,
+        compositions: [{
+          ...base44c.compositions[0],
+          picture: {
+            ...base44c.compositions[0].picture,
+            tracks: [{
+              id: "v1-portrait", role: "component", enabled: true,
+              items: [{
+                id: "c44c-mg", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                start: sec(0), duration: sec(1, 5), enabled: true, sourceTime: linearMap(1, 5),
+                parameters: { channelIndex: 2 },
+                picture: { layout: { x: 20, y: 300, width: 500, height: 360, fit: "contain" } },
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj44c), "utf8");
+      const res44c = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/44c-portrait-alpha.mov",
+        profile: { picture: { width: 540, height: 960, frameRate: { numerator: 30, denominator: 1 }, format: "mov-prores4444", alpha: "straight", background: "transparent", quality: "high" } },
+      }), "44c-portrait-alpha");
+      const probe44c = await probeMedia(res44c.resource.address);
+      assert(probe44c.video?.width === 540 && probe44c.video?.height === 960 && Number(probe44c.video?.nb_read_frames) === 6,
+        `44c-portrait-alpha: expected 6f @ 540x960, got ${JSON.stringify(probe44c.video)}`);
+      const alpha44c = await probeAlphaStats(res44c.resource.address);
+      assert(alpha44c.minAlpha === 0 && alpha44c.maxAlpha === 255,
+        `44c-portrait-alpha: expected transparent+opaque alpha range, got ${JSON.stringify(alpha44c)}`);
+      const comp44c = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj44c, composition: proj44c.compositions[0].id, pictureOnly: true,
+      });
+      const prevCap44c = await renderRuntime.video.openCapture({
+        program: comp44c.compilePicture({ frameRate: { numerator: 30, denominator: 1 }, frames: [0], canvas: { width: 540, height: 960, background: "transparent", alpha: "straight" } }),
+        picture: { alpha: "straight" },
+      });
+      let prevPng44c;
+      try { [prevPng44c] = await prevCap44c.captureFrames([0]); } finally { await prevCap44c.close(); }
+      const prevPath44c = join(workDir, "c44c-prev-f0.png");
+      await writeFile(prevPath44c, prevPng44c);
+      const [exp44cRgba, prev44cRgba] = await Promise.all([decodeRgba44(res44c.resource.address), decodeRgba44(prevPath44c)]);
+      const psnr44c = computeRgbPsnr(exp44cRgba, prev44cRgba);
+      assert(psnr44c >= 38,
+        `44c-portrait-alpha (1280x720->540x960 raw-rgba): frame 0 warm export vs cold preview RGBA mismatch (PSNR=${psnr44c} dB < 38)`);
+
+      // Hop D: Portrait-to-landscape flip back (540x960 raw-rgba -> 1280x720 encoded-h264)
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj44b), "utf8");
+      const res44d = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/44d-back-to-landscape.mp4",
+        range: { start: sec(0), end: sec(1, 2) },
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#0b1120", quality: "standard" } },
+      }), "44d-back-to-landscape");
+      const exp44dF0 = await extractFrameRgb24(res44d.resource.address, 0);
+      const psnr44d = computeRgbPsnr(exp44dF0, prev44bF0);
+      assert(psnr44d >= minH264Psnr44,
+        `44d-warm-transition (540x960->1280x720): frame 0 warm export vs cold preview mismatch (PSNR=${psnr44d} dB < ${minH264Psnr44})`);
+
+      const warmAfter44 = renderRuntime.warmWorkerStats();
+      assert(warmAfter44.launches === warmBefore44.launches,
+        `44-warm-state-transition-gauntlet: warm worker relaunched unexpectedly (${warmBefore44.launches} -> ${warmAfter44.launches})`);
+      const c44WallMs = Math.round(performance.now() - c44T0);
+      console.log(`  PASS 44-warm-state-transition-gauntlet | 480x270(gl+f16)->1280x720(${psnr44b}dB)->540x960-portrait-prores(${psnr44c}dB)->1280x720(${psnr44d}dB) | warmReuses=+${warmAfter44.reuses - warmBefore44.reuses} | ${(c44WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "44-warm-state-transition-gauntlet",
+        frames: 46, wallMs: c44WallMs, fps: res44d.execution.throughputFps ?? 0,
+        capture: res44d.execution.capture, encoder: "warm-gauntlet(wc+prores)",
+        decMode: res44d.execution.timings?.decoderMode ?? "-",
+        decodeMs: res44d.execution.timings?.decodeMs ?? 0,
+        renderMs: res44d.execution.timings?.renderMs ?? 0,
+        encodeMs: res44d.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: 0, surf: res44d.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res44d.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: 0, minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 45: Fractional Broadcast FPS (30000/1001 = 29.97fps) FSS multi-worker AV parity
+    //          + Multi-Worker FSS encoded-h264 mid-export cancellation & zero-leak recovery
+    {
+      const c45T0 = performance.now();
+      const fps2997 = { numerator: 30000, denominator: 1001 };
+      // Exact 240 frames at 30000/1001 fps = 240 * 1001 / 30000 = 1001/125 s (8.008 s) = 3s + 3s + 251/125s
+      const base45 = createNleProject({ id: "case-45-2997-fss", name: "45 Fractional 29.97 FSS", canvas: { width: 1280, height: 720 } });
+      const proj45 = {
+        ...base45,
+        compositions: [{
+          ...base45.compositions[0],
+          picture: {
+            ...base45.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1-2997", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c45-a", assets.classicAv, 0, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("c45-b", assets.classicAv, 3, 3, { sourceTime: linearMap(3, 1) }),
+                  {
+                    id: "c45-c", kind: "present", source: "media", asset: { path: assets.classicAv },
+                    start: sec(6), duration: sec(251, 125), enabled: true,
+                    sourceTime: linearMap(251, 125),
+                    picture: { layout: fullLayout(1280, 720) },
+                  },
+                ],
+              },
+              {
+                id: "v2-2997-mg", role: "component", enabled: true,
+                items: [{
+                  id: "c45-mg", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                  start: sec(0), duration: sec(1001, 125), enabled: true,
+                  sourceTime: linearMap(1001, 125),
+                  parameters: { channelIndex: 1 },
+                  picture: { layout: { x: 160, y: 120, width: 960, height: 480, fit: "contain" } },
+                }],
+              },
+            ],
+          },
+          audio: {
+            tracks: [{
+              id: "a1-2997", enabled: true,
+              items: [
+                audioMediaItem("c45-aa", assets.classicAv, 0, 3, { sourceTime: linearMap(3, 1) }),
+                audioMediaItem("c45-ab", assets.classicAv, 3, 3, { sourceTime: linearMap(3, 1) }),
+                {
+                  id: "c45-ac", kind: "present", source: "media", asset: { path: assets.classicAv },
+                  start: sec(6), duration: sec(251, 125), enabled: true,
+                  sourceTime: linearMap(251, 125),
+                },
+              ],
+            }],
+            buses: [],
+            crossfades: [],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj45), "utf8");
+      const res45a = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/45a-2997-fss.mp4",
+        profile: {
+          picture: { width: 1280, height: 720, frameRate: fps2997, background: "#0b1120", quality: "standard" },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      }), "45a-2997-fss");
+      const probe45a = await probeMedia(res45a.resource.address);
+      assert(Number(probe45a.video?.nb_read_frames) === 240 && probe45a.audio !== undefined,
+        `45a-2997-fss: expected exact 240f + audio, got ${JSON.stringify(probe45a)}`);
+      const parseRate = (rateStr) => {
+        const [num, den = "1"] = String(rateStr ?? "0/1").split("/");
+        return Number(num) / Math.max(1, Number(den));
+      };
+      const avgFps45a = parseRate(probe45a.video?.avg_frame_rate);
+      assert(Math.abs(avgFps45a - (30000 / 1001)) < 0.05,
+        `45a-2997-fss: expected ~29.97fps avg_frame_rate, got ${probe45a.video?.avg_frame_rate} (${avgFps45a})`);
+      const avDriftSec = Math.abs(Number(probe45a.video?.duration ?? 0) - Number(probe45a.audio?.duration ?? 0));
+      assert(avDriftSec < 0.05,
+        `45a-2997-fss: A/V duration drift too large (${avDriftSec.toFixed(4)}s; v=${probe45a.video?.duration}, a=${probe45a.audio?.duration})`);
+      const expectedBudget45 = parallelExportBudget({
+        gpuRenderer: res45a.execution.gpuRenderer,
+        hardwareGpu: res45a.execution.hardwareGpu,
+        canvasPixels: 1280 * 720,
+      });
+      const expectedWorkers45 = planWorkStealingGopLanes(
+        { startFrame: 0, endFrameExclusive: 240 },
+        fps2997.numerator / fps2997.denominator,
+        expectedBudget45,
+      ).lanes.length;
+      const workers45a = res45a.execution.timings?.parallelWorkers ?? 1;
+      assert(workers45a === expectedWorkers45,
+        `45a-2997-fss: expected ${expectedWorkers45} FSS workers (budget=${expectedBudget45}), got ${workers45a}`);
+
+      const probeFrames45 = [0, 59, 60, 120, 180, 239];
+      const comp45 = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj45, composition: proj45.compositions[0].id, pictureOnly: true,
+      });
+      const prevCap45 = await renderRuntime.video.openCapture({
+        program: comp45.compilePicture({ frameRate: fps2997, frames: probeFrames45, canvas: { width: 1280, height: 720, background: "#0b1120", alpha: "opaque" } }),
+        picture: { alpha: "opaque", matte: "#0b1120" },
+      });
+      let prevPngs45;
+      try { prevPngs45 = await prevCap45.captureFrames(probeFrames45.map((_, i) => i)); } finally { await prevCap45.close(); }
+      const minPsnr45 = res45a.execution.hardwareEncoder ? 32 : 28;
+      let minBoundaryPsnr45 = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < probeFrames45.length; i += 1) {
+        const f = probeFrames45[i];
+        const pngPath = join(workDir, `c45-prev-f${f}.png`);
+        await writeFile(pngPath, prevPngs45[i]);
+        const [expRgb, prevRgb] = await Promise.all([
+          extractFrameRgb24(res45a.resource.address, f),
+          extractFrameRgb24(pngPath, 0),
+        ]);
+        const psnr = computeRgbPsnr(expRgb, prevRgb);
+        minBoundaryPsnr45 = Math.min(minBoundaryPsnr45, psnr);
+        assert(psnr >= minPsnr45,
+          `45a-2997-fss: GOP boundary frame ${f} mismatch (PSNR=${psnr} dB < ${minPsnr45})`);
+      }
+
+      // Part B: Multi-worker FSS encoded-h264 mid-export cancellation + immediate clean recovery
+      // Extend to 360f (12s) so 4 concurrent workers + double-buffered encodePump are guaranteed mid-flight when cancelled.
+      const base45b = createNleProject({ id: "case-45b-fss-cancel", name: "45B FSS Cancel", canvas: { width: 1280, height: 720 } });
+      const proj45b = {
+        ...base45b,
+        compositions: [{
+          ...base45b.compositions[0],
+          picture: {
+            ...base45b.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1-cancel", role: "picture", enabled: true,
+                items: [
+                  mediaItem("c45b-1", assets.classicAv, 0, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("c45b-2", assets.classicAv, 3, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("c45b-3", assets.classicAv, 6, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("c45b-4", assets.classicAv, 9, 3, { sourceTime: linearMap(3, 1) }),
+                ],
+              },
+              {
+                id: "v2-cancel-mg", role: "component", enabled: true,
+                items: [{
+                  id: "c45b-mg", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                  start: sec(0), duration: sec(12), enabled: true, sourceTime: linearMap(12, 1),
+                  parameters: { channelIndex: 3 },
+                  picture: { layout: { x: 160, y: 120, width: 960, height: 480, fit: "contain" } },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj45b), "utf8");
+      const warmBefore45b = renderRuntime.warmWorkerStats();
+      const cancelRel45 = "exports/45b-fss-cancelled.mp4";
+      const cancelAbs45 = join(projRoot, cancelRel45);
+      const h45b = await delivery.start({
+        document: "timeline.svml",
+        destination: cancelRel45,
+        profile: { picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#0b1120", quality: "high" } },
+      });
+      let cancelSent45 = false;
+      const unsub45b = delivery.subscribe(h45b, (obs) => {
+        if (!cancelSent45 && obs.state === "running" && obs.progress.phase === "visual" && obs.progress.completedFrames > 0) {
+          cancelSent45 = true;
+          delivery.cancel(h45b);
+        }
+      });
+      const fallbackTimer45 = setTimeout(() => {
+        if (!cancelSent45) { cancelSent45 = true; delivery.cancel(h45b); }
+      }, 220).unref();
+      let cancelTerm45;
+      try {
+        while (true) {
+          const obs = delivery.observe(h45b);
+          if (obs.state !== "queued" && obs.state !== "running") { cancelTerm45 = obs; break; }
+          await new Promise(r => setTimeout(r, 20));
+        }
+      } finally {
+        clearTimeout(fallbackTimer45);
+        unsub45b();
+      }
+      assert(cancelTerm45.state === "cancelled",
+        `45b-fss-cancel: expected cancelled state, got ${cancelTerm45.state}`);
+      const leftover45b = await stat(cancelAbs45).then(() => true, () => false);
+      assert(!leftover45b, `45b-fss-cancel: cancelled multi-worker MP4 left partial output at ${cancelAbs45}`);
+
+      // Immediate post-cancel recovery on the exact same delivery & warm worker (re-running 240f 29.97fps export)
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj45), "utf8");
+      const res45c = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/45c-post-fss-cancel-recovery.mp4",
+        range: { start: sec(0), end: sec(2) },
+        profile: { picture: { width: 1280, height: 720, frameRate: fps2997, background: "#0b1120", quality: "standard" } },
+      }), "45c-post-fss-cancel-recovery");
+      const probe45c = await probeMedia(res45c.resource.address);
+      assert(Number(probe45c.video?.nb_read_frames) === 60,
+        `45c-post-fss-cancel-recovery: expected 60f, got ${JSON.stringify(probe45c.video)}`);
+      const recRgb45 = await extractFrameRgb24(res45c.resource.address, 0);
+      const prevF0Rgb45 = await extractFrameRgb24(join(workDir, "c45-prev-f0.png"), 0);
+      const recPsnr45 = computeRgbPsnr(recRgb45, prevF0Rgb45);
+      assert(recPsnr45 >= minPsnr45,
+        `45c-post-fss-cancel-recovery: frame 0 recovery PSNR mismatch (${recPsnr45} dB < ${minPsnr45})`);
+      assert((res45c.execution.timings?.decodeMs ?? 0) < 50,
+        `45c-post-fss-cancel-recovery: post-cancel decode stalled (${res45c.execution.timings?.decodeMs}ms/f)`);
+      const warmAfter45b = renderRuntime.warmWorkerStats();
+      assert(warmAfter45b.launches === warmBefore45b.launches,
+        `45b-fss-cancel: warm Chromium relaunched after FSS cancel (${warmBefore45b.launches} -> ${warmAfter45b.launches})`);
+
+      const c45WallMs = Math.round(performance.now() - c45T0);
+      console.log(`  PASS 45-fractional-fps-fss-and-cancel | 240f@29.97fps(${workers45a}w,drift=${(avDriftSec * 1000).toFixed(1)}ms,minPsnr=${minBoundaryPsnr45.toFixed(1)}dB) | fssCancel+recover(${recPsnr45}dB) | ${(c45WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "45-fractional-fps-fss-and-cancel",
+        frames: 300, wallMs: c45WallMs, fps: res45a.execution.throughputFps ?? 0,
+        capture: res45a.execution.capture, encoder: `29.97-fss(${workers45a}w)+cancel`,
+        decMode: res45a.execution.timings?.decoderMode ?? "-",
+        decodeMs: res45a.execution.timings?.decodeMs ?? 0,
+        renderMs: res45a.execution.timings?.renderMs ?? 0,
+        encodeMs: res45a.execution.timings?.encodeMs ?? 0,
+        tierC: "0", resets: res45a.execution.timings?.decoderResets ?? 0,
+        surf: res45a.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res45a.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: 0, minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 46: Persistent rendered picture preview disk cache (#610) & content-addressed invalidation (#615)
+    //          through real NleStudioProductSession across session close/reopen, unrelated edits, and target edits
+    {
+      const c46T0 = performance.now();
+      const previewCacheDir46 = renderRuntime.picturePreviewDirectory(reg.id);
+      await rm(previewCacheDir46, { recursive: true, force: true });
+
+      const badgeItem46 = {
+        id: "c46-badge", kind: "present", source: "component",
+        component: { package: customPkgName, symbol: "anim-badge" },
+        start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+        parameters: { color: "#00ff44", scale: 1 },
+        picture: { layout: { x: 100, y: 80, width: 220, height: 110, fit: "contain" } },
+      };
+      const otherItem46 = {
+        id: "c46-other", kind: "present", source: "component",
+        component: { package: customPkgName, symbol: "mg-static-slide" },
+        start: sec(0), duration: sec(2), enabled: true, sourceTime: linearMap(2, 1),
+        parameters: {},
+        picture: { layout: { x: 0, y: 0, width: 640, height: 360, fit: "contain" } },
+      };
+      const base46 = createNleProject({ id: "case-46-preview-cache", name: "46 Preview Disk Cache", canvas: { width: 640, height: 360 } });
+      const proj46 = {
+        ...base46,
+        compositions: [{
+          ...base46.compositions[0],
+          picture: {
+            ...base46.compositions[0].picture,
+            tracks: [
+              { id: "t1-badge", role: "component", enabled: true, items: [badgeItem46] },
+              { id: "t2-other", role: "component", enabled: true, items: [otherItem46] },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj46), "utf8");
+
+      const awaitSessionPreview = async (session, picSource) => {
+        const started = await session.startAction({
+          kind: "picture.source-preview",
+          target: picSource.target,
+          version: picSource.version,
+          positions: [{ ticks: "0", timeBase: { numerator: 1, denominator: 1 } }],
+          samplesPerSecond: 2,
+        });
+        while (true) {
+          const obs = session.observeAction(started.handle);
+          if (obs.state !== "queued" && obs.state !== "running") {
+            assert(obs.state === "complete", `46-preview-cache: preview action failed (${obs.state}): ${obs.diagnostic ?? "unknown"}`);
+            const resourceUrl = obs.result?.blocks?.[0]?.resource;
+            assert(typeof resourceUrl === "string" && resourceUrl.startsWith("api/resources/"),
+              `46-preview-cache: unexpected preview resource URL ${JSON.stringify(obs.result)}`);
+            const token = decodeURIComponent(resourceUrl.slice("api/resources/".length));
+            return session.resource(token);
+          }
+          await new Promise(r => setTimeout(r, 20));
+        }
+      };
+
+      // 1) Session 1: cold render -> must populate persistent disk cache under previewCacheDir46
+      let openCaptureCalls1 = 0;
+      const countedExec1 = {
+        ...renderRuntime.video,
+        openCapture: (...args) => { openCaptureCalls1 += 1; return renderRuntime.video.openCapture(...args); },
+      };
+      const session1 = await openNleStudioProductSession({
+        project: host,
+        document: "timeline.svml",
+        frameExecutor: countedExec1,
+        delivery,
+        picturePreviewCacheDir: previewCacheDir46,
+        autoSave: false,
+      });
+      let badgeSource1, diskPath1, mtime1, bytes1;
+      try {
+        const tl1 = await session1.observe({ kind: "timeline" });
+        badgeSource1 = tl1.value.previewSources["c46-badge"]?.picture;
+        assert(badgeSource1?.target?.kind === "component" && typeof badgeSource1?.version === "string",
+          `46-preview-cache: expected rendered picture preview source, got ${JSON.stringify(badgeSource1)}`);
+        const res1 = await awaitSessionPreview(session1, badgeSource1);
+        diskPath1 = res1.address;
+        assert(diskPath1.startsWith(previewCacheDir46),
+          `46-preview-cache: preview PNG was not stored in persistent cache dir (${diskPath1} vs ${previewCacheDir46})`);
+        const st1 = await stat(diskPath1);
+        mtime1 = st1.mtimeMs;
+        bytes1 = await readFile(diskPath1);
+        assert(bytes1.length > 100 && openCaptureCalls1 === 1,
+          `46-preview-cache: expected 1 cold capture and non-empty PNG, got calls=${openCaptureCalls1}, bytes=${bytes1.length}`);
+      } finally {
+        await session1.close();
+      }
+
+      // 2) Session 2 (fresh session after close): must hit persistent disk cache with ZERO openCapture calls
+      let openCaptureCalls2 = 0;
+      const countedExec2 = {
+        ...renderRuntime.video,
+        openCapture: (...args) => { openCaptureCalls2 += 1; return renderRuntime.video.openCapture(...args); },
+      };
+      const session2 = await openNleStudioProductSession({
+        project: host,
+        document: "timeline.svml",
+        frameExecutor: countedExec2,
+        delivery,
+        picturePreviewCacheDir: previewCacheDir46,
+        autoSave: false,
+      });
+      try {
+        const tl2 = await session2.observe({ kind: "timeline" });
+        const badgeSource2 = tl2.value.previewSources["c46-badge"]?.picture;
+        assert(badgeSource2?.target?.kind === "component" && badgeSource2.version === badgeSource1.version,
+          `46-preview-cache: content-addressed version changed across clean reopen (${badgeSource1.version} vs ${badgeSource2?.version})`);
+        const res2 = await awaitSessionPreview(session2, badgeSource2);
+        const st2 = await stat(res2.address);
+        const bytes2 = await readFile(res2.address);
+        assert(openCaptureCalls2 === 0,
+          `46-preview-cache: reopened session missed persistent disk cache (openCaptureCalls=${openCaptureCalls2})`);
+        assert(res2.address === diskPath1 && st2.mtimeMs === mtime1 && bytes2.equals(bytes1),
+          `46-preview-cache: reopened session did not reuse exact disk file (${res2.address} vs ${diskPath1})`);
+
+        // 3) Unrelated edit on Track 2 -> c46-badge version MUST remain stable and avoid re-render (#615)
+        const stBeforeUnrelated = (await session2.observe({ kind: "status" })).value;
+        await session2.command({
+          kind: "project.transact",
+          expectedProjectRevision: stBeforeUnrelated.projectRevision,
+          commands: [{ kind: "item.update", id: "c46-other", enabled: false }],
+        });
+        const tl3 = await session2.observe({ kind: "timeline" });
+        const badgeSource3 = tl3.value.previewSources["c46-badge"]?.picture;
+        assert(badgeSource3?.version === badgeSource1.version,
+          `46-preview-cache: unrelated track edit busted c46-badge preview version (${badgeSource1.version} -> ${badgeSource3?.version})`);
+        await awaitSessionPreview(session2, badgeSource3);
+        assert(openCaptureCalls2 === 0,
+          `46-preview-cache: unrelated edit triggered unnecessary capture (calls=${openCaptureCalls2})`);
+
+        // 4) Target edit on c46-badge (#00ff44 green -> #ff1133 red) -> version MUST change, re-render, and update pixels
+        const stBeforeTarget = (await session2.observe({ kind: "status" })).value;
+        await session2.command({
+          kind: "project.transact",
+          expectedProjectRevision: stBeforeTarget.projectRevision,
+          commands: [{
+            kind: "picture-item.replace",
+            item: { ...badgeItem46, parameters: { color: "#ff1133", scale: 1 } },
+          }],
+        });
+        const tl4 = await session2.observe({ kind: "timeline" });
+        const badgeSource4 = tl4.value.previewSources["c46-badge"]?.picture;
+        assert(badgeSource4?.target?.kind === "component" && badgeSource4.version !== badgeSource1.version,
+          `46-preview-cache: target parameter edit failed to invalidate content-addressed version`);
+        const res4 = await awaitSessionPreview(session2, badgeSource4);
+        assert(openCaptureCalls2 === 1 && res4.address !== diskPath1 && res4.address.startsWith(previewCacheDir46),
+          `46-preview-cache: target edit did not re-render into a new disk cache entry (calls=${openCaptureCalls2}, path=${res4.address})`);
+        const [rgb1, rgb4] = await Promise.all([extractFrameRgb24(diskPath1, 0), extractFrameRgb24(res4.address, 0)]);
+        const diffPsnr46 = computeRgbPsnr(rgb1, rgb4);
+        assert(diffPsnr46 < 20,
+          `46-preview-cache: edited red badge pixels did not change vs cached green badge (PSNR=${diffPsnr46} dB)`);
+
+        const c46WallMs = Math.round(performance.now() - c46T0);
+        console.log(`  PASS 46-persistent-preview-cache-and-invalidation | cold(1)->reopenHit(0)->unrelatedStable(0)->targetEdit(1,psnr=${diffPsnr46}dB) | ${(c46WallMs / 1000).toFixed(2)}s`);
+        results.push({
+          name: "46-persistent-preview-cache-and-invalidation",
+          frames: 2, wallMs: c46WallMs, fps: 0,
+          capture: "openCapture+diskCache", encoder: "png-preview",
+          decMode: "-", decodeMs: 0, renderMs: 0, encodeMs: 0,
+          tierC: "0", resets: 0, surf: 0, htmlRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
+        });
+      } finally {
+        await session2.close();
+      }
     }
 
     delivery.close();

@@ -22,7 +22,7 @@ export type LocalWarmRenderWorkerOptions = LocalHtmlRenderOptions & {
 };
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  return error !== null && typeof error === "object" && (error as { name?: unknown }).name === "AbortError";
 }
 
 /**

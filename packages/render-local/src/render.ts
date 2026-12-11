@@ -468,6 +468,9 @@ async function runEncodedH264ExportChunk(input: {
     stream.abort();
     await rm(h264Path, { force: true }).catch(() => undefined);
     if (!keepRawH264) await rm(input.destination, { force: true }).catch(() => undefined);
+    if (input.signal.aborted && !(error instanceof Error && error.message.includes("DevTools connection closed"))) {
+      input.signal.throwIfAborted();
+    }
     throw error;
   } finally {
     if (!keepRawH264) await rm(h264Path, { force: true }).catch(() => undefined);
@@ -616,7 +619,12 @@ export async function runRawRgbaExportChunk(input: {
     abortFfmpeg();
     const exited = await encoderExit.catch(() => [null, null] as const);
     await rm(input.destination, { force: true }).catch(() => undefined);
-    if (input.signal.aborted) throw error;
+    if (input.signal.aborted) {
+      if (!(error instanceof Error && error.message.includes("DevTools connection closed"))) {
+        input.signal.throwIfAborted();
+      }
+      throw error;
+    }
     const ffmpegMsg = diagnostic.trim();
     if (ffmpegMsg.length > 0 && exited[0] !== 0) {
       throw new Error(`HTML visual encoding (${resolvedEncoder}) failed (${exited[0] ?? "signal"}): ${ffmpegMsg}`, {
@@ -1083,7 +1091,9 @@ async function executeDeliveryPlan(input: {
       if (primaryWorker.openSibling !== undefined) {
         await primaryStage.syncDocument?.();
       }
-      await Promise.all(Array.from({ length: activeWorkerCount }, async (_, lane) => {
+      // Wait for every lane (including lane 0 primaryWorker unwind and sibling tab close) to settle
+      // before propagating cancellation or failure so the warm worker is never left mid-frame or leaking tabs.
+      const settled = await Promise.allSettled(Array.from({ length: activeWorkerCount }, async (_, lane) => {
         if (lane === 0) {
           await runLane(0, primaryWorker, primaryStage);
           return;
@@ -1113,6 +1123,13 @@ async function executeDeliveryPlan(input: {
           });
         }
       }));
+      const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (rejected.length > 0) {
+        const transportCrash = rejected.find(r => r.reason instanceof Error && r.reason.message.includes("DevTools connection closed"));
+        if (transportCrash !== undefined) throw transportCrash.reason;
+        if (signal.aborted) signal.throwIfAborted();
+        throw rejected[0]!.reason;
+      }
     };
 
     const canUseWarmWorker = options.warmWorker !== undefined && backend.id === options.warmWorker.backend.id;

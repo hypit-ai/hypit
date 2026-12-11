@@ -1432,10 +1432,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const dec = ensureDecoder(handle, track);
     const inCurrentGopOrAhead = targetDecodeIndex > handle.lastFedDecodeIndex
       && (targetDecodeIndex <= handle.lastFedDecodeIndex + 96 || target.keyIndex <= handle.lastFedDecodeIndex + 1);
+    // WebCodecs VideoDecoder emits frames in strictly monotonic presentation timestamp (PTS) order
+    // echoing EncodedVideoChunk.timestamp exactly. Once `maxEmittedPtsUs` is reached (and `findInRing`
+    // above already missed), any `target.ptsUs <= maxEmittedPtsUs` or `< minRetainedPtsUs` was already
+    // emitted and pruned/evicted and can never emerge from the current pipeline without resetting.
     const stillInReorderPipeline = targetDecodeIndex <= handle.lastFedDecodeIndex
-      && target.ptsUs + toleranceUs >= handle.minRetainedPtsUs
-      && target.ptsUs + toleranceUs >= handle.maxEmittedPtsUs;
+      && target.ptsUs >= handle.minRetainedPtsUs
+      && target.ptsUs > handle.maxEmittedPtsUs;
     const canContinue = !handle.needsKey
+      && !handle.eofFlushed
       && handle.streamStartIndex >= 0
       && targetDecodeIndex >= handle.streamStartIndex
       && (inCurrentGopOrAhead || stillInReorderPipeline);
