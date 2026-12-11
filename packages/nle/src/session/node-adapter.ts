@@ -49,7 +49,7 @@ async function jsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-function observationRequest(value: unknown): NleStudioObservationRequest {
+function singleObservationRequest(value: unknown): import("./protocol.js").NleStudioSingleObservationRequest {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("NLE Studio observation request must be an object.");
   }
@@ -134,9 +134,24 @@ function observationRequest(value: unknown): NleStudioObservationRequest {
   if (keys.length !== 1 || typeof request.kind !== "string" || !kinds.has(request.kind)) {
     throw new Error("NLE Studio observation kind is invalid.");
   }
-  return { kind: request.kind as Exclude<NleStudioObservationRequest["kind"],
+  return { kind: request.kind as Exclude<import("./protocol.js").NleStudioSingleObservationRequest["kind"],
     "inspector" | "component-inputs" | "action" | "timeline-drop" | "media-drop" | "timeline-cuts"
     | "timeline-speed" | "composition-actions" | "transition-inspector" | "track-inspector" | "audio-mix-inspector"> };
+}
+
+function observationRequest(value: unknown): NleStudioObservationRequest {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("NLE Studio observation request must be an object.");
+  }
+  const request = record(value, "NLE Studio observation request");
+  if (request.kind === "batch") {
+    if (Object.keys(request).length !== 2 || !Array.isArray(request.requests)
+      || request.requests.length === 0 || request.requests.length > 32) {
+      throw new Error("NLE Studio batch observation requires 1 to 32 requests.");
+    }
+    return { kind: "batch", requests: request.requests.map(singleObservationRequest) };
+  }
+  return singleObservationRequest(value);
 }
 
 function record(value: unknown, subject: string): Readonly<Record<string, unknown>> {

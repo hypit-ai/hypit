@@ -41,6 +41,8 @@
 }
 .nle-workspace { --media-overlay-background: rgb(0 0 0 / 58%); display: flex; flex: 1; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); color: var(--text); }
 .nle-editor { display: flex; flex: 1; flex-direction: column; gap: 8px; height: 100%; min-height: 0; min-width: 0; padding: 0 8px 8px; color: var(--text); container-type: inline-size; }
+.nle-editor[data-edit-busy],
+.nle-editor[data-edit-busy] * { pointer-events: none !important; }
 .nle-loading { height: 100%; display: flex; justify-content: center; align-items: center; }
 .nle-workspace :is(input, textarea, select) { color: var(--text); }
 .nle-workspace .icon-button { color: var(--text); }

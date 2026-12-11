@@ -11,6 +11,7 @@ import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPlayheadClock, usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type {
+  NleStudioBatchObservationResult,
   NleStudioBusProcessEdit,
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
@@ -23,8 +24,10 @@ import type {
   NleStudioOpenProjection,
   NleStudioOperation,
   NleStudioOperationReceipt,
+  NleStudioPreviewProjection,
   NleStudioProcessEdit,
   NleStudioRenderSegmentsProjection,
+  NleStudioSingleObservationRequest,
   NleStudioTrackProcessEdit,
   NleStudioTransitionCatalogEntry,
 } from "@hypit/nle/session/protocol";
@@ -46,6 +49,7 @@ import {
   readOpen,
   readPreviewSegments,
   refreshOpen,
+  refreshOpenBatch,
   reloadSession,
   resolveStudioUrl,
   saveSession,
@@ -211,7 +215,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const [saveConflict, setSaveConflict] = useState(false);
   const [conflictOpen, setConflictOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [timelineBlocked, setTimelineBlocked] = useState(false);
   const [selection, setSelection] = useState<readonly string[]>([]);
   const [transition, setTransition] = useState<string>();
   const transitionRef = useRef<string | undefined>(undefined);
@@ -434,7 +437,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const inspectorRead = useRef(0);
   const work = useRef<Promise<void>>(Promise.resolve());
   const editsInFlight = useRef(0);
-  const timelineBlockedRef = useRef(false);
+  const busyRef = useRef(false);
   const selectedTransition = session?.timeline.scene.transitions.find(value => value.id === transition);
   const activeTransition = selectedTransition?.id;
   const picture = session?.preview.state === "available" ? session.preview.programme : undefined;
@@ -445,7 +448,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const previewFrame = Math.min(Math.floor(frame), Math.max(0, playbackEnd - 1));
   const editRate = session?.timeline.scene.editRate;
   const canPreview = source === undefined && session !== undefined;
-  const canPlayProgramme = canPreview && !busy && playbackEnd > 0 && picture !== undefined;
+  const canPlayProgramme = canPreview && playbackEnd > 0 && picture !== undefined;
   const requested = playing && !busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
   const previewQuality = usePreviewQuality({
     auto: previewPreference === "auto" && previewTransport === "realtime",
@@ -669,16 +672,15 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const perform = useCallback(async (operation: () => Promise<void>, {
     gesture, afterGestures = false,
   }: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean } = {}) => {
-    if (timelineBlockedRef.current || (gesture === undefined && !afterGestures && editsInFlight.current > 0)) {
+    if (busyRef.current || (gesture === undefined && !afterGestures && editsInFlight.current > 0)) {
       setFailure(nleT("studio.busyEditing"));
       return;
     }
     if (gesture === undefined) {
-      timelineBlockedRef.current = true;
-      setTimelineBlocked(true);
+      busyRef.current = true;
+      setBusy(true);
     }
     editsInFlight.current += 1;
-    if (gesture === undefined) setBusy(true);
     setFailure(undefined); stopPlayback();
     try {
       await enqueue(async () => {
@@ -699,33 +701,194 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     } finally {
       editsInFlight.current -= 1;
       if (gesture === undefined) {
-        timelineBlockedRef.current = false;
-        setTimelineBlocked(false);
+        busyRef.current = false;
+        setBusy(false);
       }
-      if (gesture === undefined) setBusy(false);
     }
   }, [enqueue, storeSession]);
+
+  type InspectorBatchPlan =
+    | { readonly kind: "none" }
+    | { readonly kind: "transition"; readonly transition: string }
+    | { readonly kind: "item"; readonly item: string }
+    | { readonly kind: "track"; readonly track: string }
+    | { readonly kind: "mix" };
+
+  const planInspectorBatch = useCallback((nextItem?: string): {
+    readonly plan: InspectorBatchPlan;
+    readonly requests: readonly NleStudioSingleObservationRequest[];
+    readonly snapshot: { readonly selection: readonly string[]; readonly transition: string | undefined; readonly audioTrack: string | undefined };
+  } => {
+    const snapshot = {
+      selection: selectionRef.current,
+      transition: transitionRef.current,
+      audioTrack: audioTrackRef.current,
+    };
+    if (nextItem !== undefined) {
+      return {
+        plan: { kind: "item", item: nextItem },
+        requests: [{ kind: "inspector", item: nextItem }, { kind: "component-inputs", item: nextItem }],
+        snapshot,
+      };
+    }
+    if (snapshot.transition !== undefined) {
+      return {
+        plan: { kind: "transition", transition: snapshot.transition },
+        requests: [{ kind: "transition-inspector", transition: snapshot.transition }],
+        snapshot,
+      };
+    }
+    if (snapshot.selection.length > 1) {
+      return { plan: { kind: "none" }, requests: [], snapshot };
+    }
+    if (snapshot.selection.length === 1) {
+      const item = snapshot.selection[0]!;
+      return {
+        plan: { kind: "item", item },
+        requests: [{ kind: "inspector", item }, { kind: "component-inputs", item }],
+        snapshot,
+      };
+    }
+    if (snapshot.audioTrack !== undefined) {
+      return {
+        plan: { kind: "track", track: snapshot.audioTrack },
+        requests: [{ kind: "track-inspector", track: snapshot.audioTrack }],
+        snapshot,
+      };
+    }
+    return {
+      plan: { kind: "mix" },
+      requests: [{ kind: "audio-mix-inspector" }],
+      snapshot,
+    };
+  }, []);
+
+  const applyInspectorBatch = useCallback((
+    next: NleStudioOpenProjection,
+    batch: ReturnType<typeof planInspectorBatch>,
+    results: readonly NleStudioBatchObservationResult[],
+    requestLocale: string,
+    explicitItem: string | undefined,
+  ): Promise<void> | undefined => {
+    if (requestLocale !== getActiveLocale()) return refreshInspector(next);
+    if (explicitItem === undefined && (
+      selectionRef.current !== batch.snapshot.selection
+      || transitionRef.current !== batch.snapshot.transition
+      || audioTrackRef.current !== batch.snapshot.audioTrack
+    )) {
+      return refreshInspector(next);
+    }
+    const { scene } = next.timeline;
+    const revision = next.status.projectRevision;
+    inspectorRead.current += 1;
+    const { plan } = batch;
+    switch (plan.kind) {
+      case "none":
+        return undefined;
+      case "transition": {
+        if (!scene.transitions.some(entry => entry.id === plan.transition)) {
+          setTransitionSelection(undefined);
+          return refreshInspector(next);
+        }
+        const entry = results[0];
+        if (entry?.ok && entry.observation.kind === "transition-inspector") {
+          setTransitionInspector({ scene: entry.observation.value, revision });
+          return undefined;
+        }
+        setFailure(entry !== undefined && !entry.ok ? entry.error : "NLE Studio returned an unexpected Transition Inspector observation.");
+        return undefined;
+      }
+      case "item": {
+        if (!scene.tracks.some(track => track.items.some(entry => entry.id === plan.item))) {
+          selectItems([]);
+          return refreshInspector(next);
+        }
+        const sceneResult = results[0];
+        const componentResult = results[1];
+        if (sceneResult?.ok && componentResult?.ok
+          && sceneResult.observation.kind === "inspector"
+          && componentResult.observation.kind === "component-inputs") {
+          setInspector({ scene: sceneResult.observation.value, component: componentResult.observation.value, revision });
+          return undefined;
+        }
+        const error = sceneResult !== undefined && !sceneResult.ok ? sceneResult.error
+          : componentResult !== undefined && !componentResult.ok ? componentResult.error
+          : "NLE Studio returned an unexpected Inspector observation.";
+        setFailure(error);
+        return undefined;
+      }
+      case "track": {
+        if (!scene.tracks.some(track => track.id === plan.track && track.kind === "audio")) {
+          setAudioTrackSelection(undefined);
+          return refreshInspector(next);
+        }
+        const entry = results[0];
+        if (entry?.ok && entry.observation.kind === "track-inspector") {
+          setTrackInspector({ scene: entry.observation.value, revision });
+          return undefined;
+        }
+        setFailure(entry !== undefined && !entry.ok ? entry.error : "NLE Studio returned an unexpected Track Inspector observation.");
+        return undefined;
+      }
+      case "mix": {
+        const entry = results[0];
+        if (entry?.ok && entry.observation.kind === "audio-mix-inspector") {
+          setAudioMixInspector({ scene: entry.observation.value, revision });
+          return undefined;
+        }
+        setFailure(entry !== undefined && !entry.ok ? entry.error : "NLE Studio returned an unexpected Audio Mix Inspector observation.");
+        return undefined;
+      }
+    }
+  }, [refreshInspector, selectItems, setAudioTrackSelection, setTransitionSelection]);
 
   useEffect(() => {
     let active = true;
     let scheduled = false;
     let open = false;
     let latestStatus: NleStudioOpenProjection["status"] | undefined;
-    const pending = new Set<NleStudioInvalidation>();
+    let pendingProject: { revision: number; invalidated: Set<NleStudioInvalidation> } | undefined;
+    const pendingOther = new Set<NleStudioInvalidation>();
     const schedule = () => {
       if (scheduled) return;
       scheduled = true;
       void enqueue(async () => {
         scheduled = false;
         if (!active) return;
-        const invalidated = [...pending];
+        const projectUpdate = pendingProject;
+        pendingProject = undefined;
+        const invalidatedSet = new Set(pendingOther);
+        pendingOther.clear();
         const status = latestStatus;
-        pending.clear();
         latestStatus = undefined;
         const previous = sessionRef.current;
         const reread = open || previous === undefined;
         open = false;
-        let projection = reread ? await readOpen() : await refreshOpen(previous!, { ...(status === undefined ? {} : { status }), invalidated });
+        if (projectUpdate !== undefined && (previous === undefined || projectUpdate.revision > previous.status.projectRevision)) {
+          for (const projection of projectUpdate.invalidated) invalidatedSet.add(projection);
+        }
+        const invalidated = [...invalidatedSet];
+        if (!reread && invalidated.length === 0) {
+          if (status !== undefined && JSON.stringify(status) !== JSON.stringify(previous.status)) {
+            storeSession({ ...previous, status });
+          }
+          return;
+        }
+        const requestLocale = getActiveLocale();
+        const batchPlan = !reread && invalidated.includes("inspector") ? planInspectorBatch() : undefined;
+        let projection: NleStudioOpenProjection;
+        let extra: readonly NleStudioBatchObservationResult[] = [];
+        if (reread) {
+          projection = await readOpen();
+        } else {
+          const refreshed = await refreshOpenBatch(
+            previous!,
+            { ...(status === undefined ? {} : { status }), invalidated },
+            batchPlan?.requests ?? [],
+          );
+          projection = refreshed.session;
+          extra = refreshed.extra;
+        }
         if (previous === undefined && projection.status.draft !== undefined) {
           await drafts.discardUnclaimed(projection.status.draft.id);
           projection = await readOpen();
@@ -736,7 +899,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           history.current = { undo: [], redo: [] };
         }
         storeSession(projection);
-        if (reread || invalidated.includes("inspector")) void refreshInspector(projection);
+        if (reread) {
+          void refreshInspector(projection);
+        } else if (batchPlan !== undefined) {
+          void applyInspectorBatch(projection, batchPlan, extra, requestLocale, undefined);
+        }
       });
     };
     const disconnect = connectStudioEvents({
@@ -753,13 +920,22 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
         latestStatus = event.status;
-        for (const projection of event.invalidated) pending.add(projection);
+        if (event.scope === "product" && (event.kind === "project.transaction" || event.kind === "project.undo" || event.kind === "project.redo")) {
+          const rev = event.status.projectRevision;
+          if (pendingProject === undefined || rev > pendingProject.revision) {
+            pendingProject = { revision: rev, invalidated: new Set(event.invalidated) };
+          } else if (rev === pendingProject.revision) {
+            for (const projection of event.invalidated) pendingProject.invalidated.add(projection);
+          }
+        } else {
+          for (const projection of event.invalidated) pendingOther.add(projection);
+        }
         schedule();
       },
       invalid: error => setFailure(error.message),
     });
     return () => { active = false; disconnect(); };
-  }, [drafts, enqueue, refreshInspector, storeSession]);
+  }, [applyInspectorBatch, drafts, enqueue, planInspectorBatch, refreshInspector, storeSession]);
 
   useEffect(() => {
     if (observedLocale.current === locale) return;
@@ -767,12 +943,17 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     void enqueue(async () => {
       const session = sessionRef.current;
       if (session === undefined || locale !== getActiveLocale()) return;
-      const projection = await refreshOpen(session, { status: session.status, invalidated: ["timeline", "canvas", "catalog"] });
+      const batchPlan = planInspectorBatch();
+      const { session: projection, extra } = await refreshOpenBatch(
+        session,
+        { status: session.status, invalidated: ["timeline", "canvas", "catalog"] },
+        batchPlan.requests,
+      );
       if (locale !== getActiveLocale()) return;
       storeSession(projection);
-      void refreshInspector(projection);
+      void applyInspectorBatch(projection, batchPlan, extra, locale, undefined);
     });
-  }, [enqueue, locale, refreshInspector, storeSession]);
+  }, [applyInspectorBatch, enqueue, locale, planInspectorBatch, storeSession]);
 
   const select = useCallback((ids: readonly string[]) => {
     const previous = selectionRef.current;
@@ -788,22 +969,36 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   });
 
   const acceptReceipt = useCallback(async (receipt: NleStudioOperationReceipt, item?: string, {
-    recordHistory = true, waitForInspector = false,
-  }: { readonly recordHistory?: boolean; readonly waitForInspector?: boolean } = {}) => {
+    recordHistory = true, waitForInspector = false, preview,
+  }: {
+    readonly recordHistory?: boolean;
+    readonly waitForInspector?: boolean;
+    readonly preview?: NleStudioPreviewProjection;
+  } = {}) => {
     const current = sessionRef.current;
     if (current === undefined) return;
-    const next = await refreshOpen(current, receipt);
+    const needsInspector = item !== undefined || receipt.invalidated.includes("inspector");
+    const requestLocale = getActiveLocale();
+    const batchPlan = needsInspector ? planInspectorBatch(item) : undefined;
+    const { session: next, extra } = await refreshOpenBatch(
+      current,
+      receipt,
+      batchPlan?.requests ?? [],
+      preview === undefined ? {} : { preview },
+    );
     if (recordHistory && receipt.projectChanged) editSteps.current += 1;
     storeSession(next);
     if (item !== undefined) selectItems([item]);
-    if (item !== undefined || receipt.invalidated.includes("inspector")) {
-      const refresh = refreshInspector(next);
-      if (waitForInspector) await refresh;
+    if (batchPlan !== undefined) {
+      const fallback = applyInspectorBatch(next, batchPlan, extra, requestLocale, item);
+      if (waitForInspector && fallback !== undefined) await fallback;
     }
-  }, [refreshInspector, selectItems, storeSession]);
+  }, [applyInspectorBatch, planInspectorBatch, selectItems, storeSession]);
 
   const command = useCallback((value: NleEditingSurfaceCommand) => perform(async () => {
-    await acceptReceipt(await sendCommand(value), undefined, {
+    const { receipt, preview } = await sendCommand(value);
+    await acceptReceipt(receipt, undefined, {
+      ...(preview === undefined ? {} : { preview }),
       waitForInspector: value.kind === "inspector.edit" || value.kind === "inspector.list"
         || value.kind === "transition-inspector.edit" || value.kind === "track-inspector.edit"
         || value.kind === "audio-mix-inspector.edit",
@@ -881,7 +1076,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (!activeRef.current) return;
+      if (!activeRef.current || busyRef.current) return;
       keyboard.current(event);
     };
     window.addEventListener("keydown", key);
@@ -897,7 +1092,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   if (session === undefined) return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
   const scene = session.timeline.scene;
-  const editingDisabled = busy;
   const fps = scene.editRate.numerator / scene.editRate.denominator;
   const previewDiagnostic = programme.failure;
   const mediaByPath = new Map(session.media.entries.map(entry => [entry.id, entry] as const));
@@ -929,15 +1123,16 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     return current;
   };
   const commitGestureEdit = (gesture: "timeline" | "inspector",
-    submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt>) =>
+    submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>) =>
     new Promise<number | undefined>(settle => {
       void perform(async () => {
-        const receipt = await submit(currentGestureTimeline());
-        await acceptReceipt(receipt);
+        const outcome = await submit(currentGestureTimeline());
+        const { receipt, preview } = "receipt" in outcome ? outcome : { receipt: outcome, preview: undefined };
+        await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
         settle(receipt.status.projectRevision);
       }, { gesture }).then(() => settle(undefined), () => settle(undefined));
     });
-  const commitTimelineEdit = (submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt>) =>
+  const commitTimelineEdit = (submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>) =>
     commitGestureEdit("timeline", submit).then(() => undefined);
   const commitTimelineGesture = (operation: NleStudioOperation) => commitTimelineEdit(current =>
     operate({ ...operation, expectedProjectRevision: current.status.projectRevision }));
@@ -1159,7 +1354,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       return;
     }
     if (drop.target === undefined || drop.position === undefined) return;
-    if (timelineBlockedRef.current) { setFailure(nleT("studio.busyEditing")); return; }
+    if (busyRef.current) { setFailure(nleT("studio.busyEditing")); return; }
     const request: NleStudioMediaDrop = { kind: "media.drop", ...operationContext, media: entry.id,
       at: drop.at ?? editTime(drop.frame), target: drop.target };
     const key = JSON.stringify(request);
@@ -1812,7 +2007,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const commitCanvasDraft = (draft: CanvasDraft) => {
     const placements = canvasPlacements(session.canvas.layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
     if (placements.length === 0) { drafts.cancel(); return; }
-    if (timelineBlockedRef.current) {
+    if (busyRef.current) {
       setFailure(nleT("studio.busyEditing"));
       drafts.cancel();
       return;
@@ -1831,9 +2026,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         const current = sessionRef.current;
         if (current === undefined || current.canvas.composition !== submission.composition
           || externalEdit.current !== editVersion) throw new Error(nleT("studio.canvasChangedDuringDrag"));
-        const receipt = await sendCommand({ kind: "spatial.edit", expectedProjectRevision: current.status.projectRevision, item: draft.id,
+        const { receipt, preview } = await sendCommand({ kind: "spatial.edit", expectedProjectRevision: current.status.projectRevision, item: draft.id,
           edit: { kind: "frame.transform", from: draft.from, to: draft.frame, anchor: draft.anchor } });
-        await acceptReceipt(receipt);
+        await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
         finish(receipt.projectChanged ? receipt.status.projectRevision : undefined);
       } catch (error) {
         finish();
@@ -1841,7 +2036,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       }
     }, { gesture: "canvas" });
   };
-  const dirty = session.status.projectDirty;
   const showSaveConflict = saveConflict && !conflictOpen;
   const useFileVersion = () => void perform(async () => {
     const receipt = await reloadSession();
@@ -1861,7 +2055,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     try {
       for (let step = 0; step < (entry?.steps ?? 1); step++) {
         const { projectRevision } = sessionRef.current!.status;
-        const receipt = await sendCommand({ kind: direction === "undo" ? "project.undo" : "project.redo",
+        const { receipt } = await sendCommand({ kind: direction === "undo" ? "project.undo" : "project.redo",
           expectedProjectRevision: projectRevision });
         await acceptReceipt(receipt, undefined, { recordHistory: false });
       }
@@ -1947,7 +2141,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       }
       if (event.altKey || event.repeat) return;
       if (event.code === "KeyS") event.preventDefault();
-      if (editingDisabled) return;
       if (event.code === "KeyA") {
         event.preventDefault(); select(editableSelection(scene, scene.tracks.flatMap(track => track.items.map(item => item.id))));
       } else if (event.code === "KeyZ") {
@@ -2006,7 +2199,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       handleDeleteReviewMark(reviewState.selectedMark);
       return;
     }
-    if (!reviewing && !editingDisabled && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition)) {
+    if (!reviewing && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition)) {
       event.preventDefault(); removeSelection();
     }
   };
@@ -2031,7 +2224,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     inspectorPages = [{ id: "transition", label: t("timeline.transition.default"), content:
       attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTransition")}</p>
         : <InspectorParameterSection title={attributes.scene.title} item={id} sections={attributes.scene.sections}
-          disabled={editingDisabled || timelineBlocked || !attributes.scene.editable || attributes.revision !== session.status.projectRevision}
+          disabled={!attributes.scene.editable || attributes.revision !== session.status.projectRevision}
           onEdit={(section, field, value) => {
             if (value === null || typeof value !== "object" || Array.isArray(value) || "ticks" in value || "start" in value)
               void command({ kind: "transition-inspector.edit", transition: id,
@@ -2044,7 +2237,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const trackId = activeAudioTrack.id;
     const attributes = trackInspector?.scene.id === trackId ? trackInspector : undefined;
     inspectorTarget = trackId;
-    const trackDisabled = editingDisabled || timelineBlocked || attributes?.revision !== session.status.projectRevision;
+    const trackDisabled = attributes?.revision !== session.status.projectRevision;
     inspectorPages = [{ id: "audio-track", label: t("studio.audioTrack"), content:
       attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTrack")}</p>
         : <AudioTrackInspector scene={attributes.scene} buses={compositionBusOptions} disabled={trackDisabled}
@@ -2064,7 +2257,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     }
   } else if (selectedProjectItem === undefined || selectedTrack === undefined) {
     const mixAttributes = audioMixInspector?.scene.composition === scene.composition ? audioMixInspector : undefined;
-    const mixDisabled = editingDisabled || timelineBlocked || mixAttributes?.revision !== session.status.projectRevision;
+    const mixDisabled = mixAttributes?.revision !== session.status.projectRevision;
     const createNextBus = () => {
       const used = new Set(scene.audioBuses.map(bus => bus.name));
       let index = scene.audioBuses.filter(bus => bus.id !== defaultNleAudioBusId).length + 1;
@@ -2084,7 +2277,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       { id: "timeline", label: t("studio.timeline"), content:
         <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
           endFrame={playbackEnd}
-          editRate={scene.editRate} disabled={editingDisabled}
+          editRate={scene.editRate} disabled={false}
           onName={name => transact([{ kind: "composition.update", id: scene.composition, name }])}
           onCanvas={canvas => transact([{ kind: "composition.update", id: scene.composition, canvas }])}
           onEditRate={editRate => transact([{ kind: "project.update", editRate }])}/> },
@@ -2122,12 +2315,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       || (selectedProjectItem.kind === "adjust" && (selectedTrack.role === "filter" || selectedTrack.role === "effect"));
     const itemInspector = inspector?.scene.item === inspectorTarget ? inspector : undefined;
     const writes = {
-      disabled: editingDisabled || itemInspector?.revision !== session.status.projectRevision,
+      disabled: itemInspector?.revision !== session.status.projectRevision,
       onEdit: inspectorEdit,
       onTextEdit: inspectorEdit,
       gestures: {
         revision: itemInspector?.revision ?? -1, projectRevision: session.status.projectRevision,
-        editVersion, disabled: editingDisabled || timelineBlocked,
+        editVersion, disabled: false,
         previewCurve: (item, section, curve, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.curve", item, section, curve, edit }),
         previewWheel: (item, section, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.wheel", item, section, edit }),
         submitCurve: (item, section, curve, edit) => commitGestureEdit("inspector", current => sendCommand({
@@ -2150,13 +2343,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       rate={rate} curve={speedCurve} canReverse={selectedProjectItem.signals.picture && !selectedProjectItem.signals.audio}
       frame={frame} editRate={scene.editRate} scope={{ ...operationContext, item: selectedProjectItem.id }}
       duration={selectedProjectItem.durationFrames * scene.editRate.denominator / scene.editRate.numerator} editVersion={editVersion}
-      disabled={editingDisabled || playing || timelineBlocked} onEdit={place}/>;
+      disabled={playing} onEdit={place}/>;
     const canvasPlacementFrame = selectionLayer === undefined ? undefined : pendingCanvas.byItem.get(selectionLayer.id) ?? selectionLayer.layout;
     const pictureExtent = (programme.visible?.generation === picture?.generation ? programme.sourceExtent(inspectorTarget) : undefined)
       ?? selectionLayer?.content;
     const alignment = selectionLayer !== undefined && canvasPlacementFrame !== undefined && <PictureAlignment canvas={session.canvas.canvas}
       frame={canvasFrameBounds(canvasPlacementFrame)}
-      disabled={editingDisabled || canvasDragging || !selectionLayer.affordances.translate}
+      disabled={canvasDragging || !selectionLayer.affordances.translate}
       onTranslate={(x, y) => commitCanvasDraft({ id: selectionLayer.id, from: canvasPlacementFrame, anchor: { x: .5, y: .5 },
         frame: { ...canvasPlacementFrame, x: canvasPlacementFrame.x + x, y: canvasPlacementFrame.y + y } })}/>;
     const component = itemInspector?.component;
@@ -2193,10 +2386,23 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const activeBusOption = focusedBus !== undefined
     ? compositionBusOptions.find(bus => bus.id === focusedBus.id) ?? compositionBusOptions[0]
     : compositionBusOptions[0];
-  return <ProjectAssetsContext.Provider value={session.media.entries}><InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded="true" data-media-drop-blocked={mediaDropBlocked || undefined} onDragOver={event => {
+  const blockWhileBusy = (event: React.SyntheticEvent) => {
+    if (!busyRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  return <ProjectAssetsContext.Provider value={session.media.entries}><InspectorDraftContext.Provider value={previewInspector}><div className="nle-workspace nle-active" data-embedded="true" data-media-drop-blocked={mediaDropBlocked || undefined}
+    onPointerDownCapture={blockWhileBusy}
+    onMouseDownCapture={blockWhileBusy}
+    onClickCapture={blockWhileBusy}
+    onDoubleClickCapture={blockWhileBusy}
+    onKeyDownCapture={blockWhileBusy}
+    onBeforeInputCapture={blockWhileBusy}
+    onSubmitCapture={blockWhileBusy}
+    onDragOver={event => {
     if (!event.dataTransfer.types.includes("Files")) return;
-    const intoTimeline = !editingDisabled && isTimelineFileTarget(event.target);
-    const intoLibrary = !editingDisabled && event.defaultPrevented;
+    const intoTimeline = !busyRef.current && isTimelineFileTarget(event.target);
+    const intoLibrary = !busyRef.current && event.defaultPrevented;
     event.preventDefault();
     event.dataTransfer.dropEffect = intoTimeline || intoLibrary ? "copy" : "none";
     setFileDragOverTimeline(intoTimeline);
@@ -2209,10 +2415,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setFileDragOverTimeline(false);
     if (event.defaultPrevented || event.dataTransfer.files.length === 0) return;
     event.preventDefault();
-    if (!editingDisabled && isTimelineFileTarget(event.target)) {
+    if (!busyRef.current && isTimelineFileTarget(event.target)) {
       importProjectMedia(Array.from(event.dataTransfer.files), null, mediaPlacementAtPlayhead());
     }
-  }}><div className={classes} style={{
+  }}><div className={classes} data-edit-busy={busy || undefined} aria-busy={busy || undefined} style={{
     "--nle-bin-minimum": `${minimumPanelWidths.bin}px`,
     "--nle-bin-preferred": `${panelWidths.bin}px`,
     "--nle-properties-preferred": `${panelWidths.properties}px`,
@@ -2221,8 +2427,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         <Dialog.Portal><Dialog.Backdrop className="studio-dialog-backdrop"/><Dialog.Popup className="studio-dialog nle-editor-dialog">
           <Dialog.Title>{t("studio.conflictTitle")}</Dialog.Title>
           <Dialog.Description>{t("studio.conflictDescription")}</Dialog.Description>
-          <footer><button type="button" className="button" disabled={busy} onClick={() => setConflictOpen(false)}>{t("studio.conflictLater")}</button>
-            <button type="button" className="button primary" disabled={busy} onClick={useFileVersion}>{t("studio.conflictUseFile")}</button></footer>
+          <footer><button type="button" className="button" onClick={() => setConflictOpen(false)}>{t("studio.conflictLater")}</button>
+            <button type="button" className="button primary" onClick={useFileVersion}>{t("studio.conflictUseFile")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
       <Notice closeLabel={t("common.dismissError")} message={!active ? undefined : (showSaveConflict ? t("studio.autosaveConflict") : failure ?? previewDiagnostic)}
@@ -2233,7 +2439,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       </Notice>
       <div className="nle-split-layout" style={{ "--nle-timeline-share": timelineShare } as React.CSSProperties}>
       <div className="nle-upper">
-        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} editRate={scene.editRate} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={editingDisabled} folderDrop={assetDrag.drag?.folder}
+        <aside className="nle-bin"><StudioBinTabs selected={binTab} onSelect={setBinTab}/><AnimatePresence mode="popLayout" initial={false}><motion.div key={binTab} className="nle-bin-body" {...enterMotion(reduced)}><StudioBin tab={binTab} catalog={session.catalog} editRate={scene.editRate} media={session.media} mediaLibrary={session.mediaLibrary} globalLibrary={globalLibrary} ensuringKey={ensuringKey} usedMedia={session.project.usedMedia} disabled={false} folderDrop={assetDrag.drag?.folder}
           processSignals={{
             audio: selection.length > 0 && processTargets("audio", selection).length === selection.length,
             picture: selection.length > 0 && processTargets("picture", selection).length === selection.length,
@@ -2251,7 +2457,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           onBeginPresetDrag={(event, entry, onClick) => assetDrag.start(event, { kind: "catalog", entry }, onClick ?? (() => activateCatalogEntry(entry)))}/></motion.div></AnimatePresence></aside>
         <PanelResizeHandle side="bin" label={t("resize.binPanel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
-          canvas={currentComposition.canvas} canvasDisabled={editingDisabled}
+          canvas={currentComposition.canvas} canvasDisabled={false}
           onCanvas={canvas => { void transact([{ kind: "composition.update", id: scene.composition, canvas }]); }}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
@@ -2360,7 +2566,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               onCancelEdit={handleCancelReviewEdit}
             />}
             {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
-              disabled={editingDisabled || !inActiveProgramme || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
+              disabled={!inActiveProgramme || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
               scope={`${scene.composition}:${editVersion}:${previewFrame}`} sourceExtent={programme.sourceExtent}
               onGesture={setCanvasDragging} onDraft={drawCanvasDraft} onCommit={commitCanvasDraft}/>}
           </div>
@@ -2406,12 +2612,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
         selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
         fileDrop={filePlacement?.composition === scene.composition ? { frame: studioFramePosition(filePlacement.at, scene.editRate), pending: true }
-          : fileDragOverTimeline && !editingDisabled ? { frame, pending: false } : undefined}
+          : fileDragOverTimeline && !busy ? { frame, pending: false } : undefined}
         isSampledMedia={item => mediaForItem(item)?.pictureKind === "signal"}
         onFreeze={(item, position) => place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) })}
         onMove={(intent, continuation) => commitTimelineEdit(current => {
@@ -2445,12 +2651,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         canvasDragging={canvasDragging}
         onCompositionCreate={(name, canvas) => void perform(async () => {
           const id = `composition-${crypto.randomUUID()}`;
-          const result = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,
+          const { receipt } = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,
             commands: [{
               kind: "composition.add",
               composition: { id, name, picture: { canvas, tracks: [], transitions: [] }, audio: { tracks: [], buses: [], crossfades: [] }, groups: [] },
             }] });
-          await openCreatedComposition(id, result);
+          await openCreatedComposition(id, receipt);
         })}
         onCompositionMove={(id, before) => commitTimelineEdit(current => sendCommand({
           kind: "project.transact", expectedProjectRevision: current.status.projectRevision,
@@ -2473,8 +2679,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           void perform(async () => {
             const result = await operate({ ...operationContext, kind: "composition.select", target: session.project.rootComposition });
             await acceptReceipt(result);
-            await acceptReceipt(await sendCommand({ kind: "project.transact",
-              expectedProjectRevision: result.status.projectRevision, commands }));
+            const { receipt } = await sendCommand({ kind: "project.transact",
+              expectedProjectRevision: result.status.projectRevision, commands });
+            await acceptReceipt(receipt);
             selectItems([]); setFrame(0);
           });
         }}
@@ -2499,7 +2706,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         onReturnComposition={() => navigate({ ...operationContext, kind: "composition.return" })}
         onCompound={items => place({ ...operationContext, kind: "composition.compound", items, name: t("comp.compoundName") })}
         onEditGroup={editGroup}
-        exportControl={<ExportVideo session={session} disabled={editingDisabled || dirty || !!saveConflict}/>}
+        exportControl={<ExportVideo session={session} disabled={!!saveConflict}/>}
         onUndo={() => replay("undo")}
         onRedo={() => replay("redo")}/></AnimatePresence></div>
       </div>
