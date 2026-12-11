@@ -5082,14 +5082,19 @@ export const hypitPackage = {
     console.log("[5/5] Verifying ApplicationHost unregisterProject orphan cache cleanup...");
     const fakeProxyDir = join(cacheRoot, "media-proxies", reg.id);
     const fakeSegDir = join(cacheRoot, "render-segments", reg.id);
+    const fakePreviewDir = join(cacheRoot, "picture-previews", reg.id);
     await mkdir(fakeProxyDir, { recursive: true });
     await mkdir(fakeSegDir, { recursive: true });
+    await mkdir(fakePreviewDir, { recursive: true });
     await writeFile(join(fakeProxyDir, "proxy.mp4"), "x");
     await writeFile(join(fakeSegDir, "seg.mp4"), "x");
+    await writeFile(join(fakePreviewDir, "thumb.png"), "x");
     await app.unregisterProject(reg.id);
     const proxyExists = await stat(fakeProxyDir).then(() => true, () => false);
     const segExists = await stat(fakeSegDir).then(() => true, () => false);
-    assert(!proxyExists && !segExists, `Orphan caches survived unregisterProject (proxy=${proxyExists}, seg=${segExists})`);
+    const previewExists = await stat(fakePreviewDir).then(() => true, () => false);
+    assert(!proxyExists && !segExists && !previewExists,
+      `Orphan caches survived unregisterProject (proxy=${proxyExists}, seg=${segExists}, preview=${previewExists})`);
 
     // Format summary table (console + optional GitHub Actions Step Summary)
     const header = "| Case | Frames | Wall | FPS | Encoder | Dec | decMs | rndMs | encMs | TierC | Resets | Surf | HtmlRast | Static |";

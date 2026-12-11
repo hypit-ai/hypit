@@ -214,6 +214,12 @@ export function openNodeHypitApplication(
         segmentScope: project => state.projectByRoot(project.boundary.root)?.id
           ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
       }),
+      ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
+        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(
+          state.projectByRoot(project.boundary.root)?.id
+            ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
+        ),
+      }),
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
     }), createCanvasStudioProductProvider({

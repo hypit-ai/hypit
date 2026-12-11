@@ -2,7 +2,9 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { resolveDefaultChromiumPath } from "../hardware.js";
 import { htmlPictureMeasurementScript, type HtmlCaptureBackend } from "../index.js";
-import { ChromiumHtmlPage } from "./page.js";
+import { ChromiumHtmlPage, SharedChromiumBrowser } from "./page.js";
+
+export { SharedChromiumBrowser };
 
 export async function inspectChromiumExecutable(chromePath?: string): Promise<string> {
   const resolved = await resolveDefaultChromiumPath(chromePath);
@@ -41,14 +43,14 @@ function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
 }
 
 /** Chromium contributes only a frame-capture worker; shared execution owns staging, ordering and encoding. */
-export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
+export function chromiumHtmlBackend(chromePath?: string, sharedBrowser?: SharedChromiumBrowser): HtmlCaptureBackend {
   return {
     id: "hypit.html.chromium",
     mode: "frame-buffer",
     async createWorker(request, staged, options) {
       options.signal?.throwIfAborted();
       const executable = await resolveDefaultChromiumPath(chromePath);
-      const page = await ChromiumHtmlPage.open({
+      const openInput = {
         executable,
         url: staged.url,
         width: request.program.canvas.width,
@@ -57,7 +59,10 @@ export function chromiumHtmlBackend(chromePath?: string): HtmlCaptureBackend {
         selection: "frames" in request
           ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
           : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }],
-      });
+      };
+      const page = sharedBrowser !== undefined
+        ? await sharedBrowser.openPage(openInput)
+        : await ChromiumHtmlPage.open(openInput);
       if (options.signal?.aborted === true) {
         await page.close();
         options.signal.throwIfAborted();

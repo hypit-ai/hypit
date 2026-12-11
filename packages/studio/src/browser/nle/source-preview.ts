@@ -36,14 +36,17 @@ type Request = PreviewSource & { readonly key: string; readonly selection: Selec
 type Demand = Request & { readonly attempted: Set<number> };
 type Lane = "media" | "rendered-picture" | "rendered-audio";
 type Job = { readonly lane: Lane; readonly priority: number; readonly request: Request };
-const laneLimits = { media: 3, "rendered-picture": 1, "rendered-audio": 1 };
+const laneLimits = { media: 4, "rendered-picture": 2, "rendered-audio": 2 };
+const maxConcurrentJobs = 6;
+const maxCacheBytes = 256 * 1024 * 1024;
+const maxCacheKeys = 256;
 const empty: readonly SourcePreviewBlock[] = [];
 const cache = new Map<string, readonly SourcePreviewBlock[]>();
 const listeners = new Map<string, Set<() => void>>();
 const demandsByJob = new Map<string, Map<symbol, Demand>>();
 const running = new Map<string, Job & { readonly controller: AbortController }>();
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
-const retainedBlocks = 192;
+const retainedBlocks = 512;
 let pumpScheduled = false;
 const blockBytes = ({ image, envelope }: SourcePreviewBlock) => {
   const imageBytes = image === undefined ? 0 : previewImageSize(image).width * previewImageSize(image).height * 4;
@@ -89,7 +92,7 @@ export function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: numb
 function trim(): void {
   let bytes = [...cache.values()].flat().reduce((size, block) => size + blockBytes(block), 0);
   for (const [key, blocks] of cache) {
-    if (bytes <= 128 * 1024 * 1024 && cache.size <= 48) break;
+    if (bytes <= maxCacheBytes && cache.size <= maxCacheKeys) break;
     if (listeners.has(key)) continue;
     cache.delete(key);
     for (const block of blocks) bytes -= blockBytes(block);
@@ -251,10 +254,15 @@ function planJob(demands: ReadonlyMap<symbol, Demand>): Job | undefined {
 
 function pump(): void {
   for (const [id, job] of running) {
+    // Keep in-flight fetches alive while the clip remains within the widened overscan window
+    // so partially decoded thumbnails still land in cache rather than restarting from scratch.
+    if (listeners.has(job.request.key)) continue;
     const positions = new Set(requested(job.request.selection));
     const wanted = [...(demandsByJob.get(id)?.values() ?? [])].some(demand => listeners.has(demand.key)
       && requested(demand.selection).some(position => positions.has(position)));
-    if (!wanted) job.controller.abort();
+    if (!wanted && (job.lane === "rendered-picture" || running.size >= maxConcurrentJobs)) {
+      job.controller.abort();
+    }
   }
   const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
   for (const [id, demands] of demandsByJob) {
@@ -269,7 +277,7 @@ function pump(): void {
     if (job.priority === refinementPriority) refining = true;
   }
   for (const { id, job, demands } of jobs.sort((left, right) => left.job.priority - right.job.priority)) {
-    if (running.size >= 4) break;
+    if (running.size >= maxConcurrentJobs) break;
     if (counts[job.lane] >= laneLimits[job.lane] || (job.priority === refinementPriority && refining)) continue;
     const positions = requested(job.request.selection);
     for (const demand of demands.values()) for (const position of positions) demand.attempted.add(position);
