@@ -404,6 +404,16 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           ...(reportedSamples ? {} : { samples }),
         });
         reportedSamples = true;
+        if (!pending) {
+          if (presentedBySegment && seg) {
+            prefetchUpcomingSegment(frame, seg);
+          } else {
+            const nextLocal = frame + 1 - coverage.start;
+            if (nextLocal >= 0 && nextLocal < player.frameCount) {
+              player.warmFrame?.(nextLocal, options);
+            }
+          }
+        }
       }
       if (request.kind === "programme-play" && !controller.signal.aborted) {
         report({

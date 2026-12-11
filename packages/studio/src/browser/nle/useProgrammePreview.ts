@@ -9,7 +9,7 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { resolveStudioUrl, updatePreviewLease } from "./api.js";
 import { nleT } from "./i18n.js";
-import { playProgramme, type ProgrammePlaybackMode } from "./programme-playback.js";
+import { playProgramme, prewarmProgrammeAudio, type ProgrammePlaybackMode } from "./programme-playback.js";
 
 export type ProgrammeDeviceStatus = {
   readonly state: "recovering" | "failed";
@@ -313,18 +313,24 @@ export function useProgrammePreview(
     void fetch(new URL("activate", new URL(resolveStudioUrl(visible.document), location.href)), { method: "POST" }).catch(() => undefined);
   }, [visibleGeneration, visible]);
 
-  const unlockAudio = useCallback(() => {
-    if (typeof AudioContext === "undefined") return;
+  const ensureAudioContext = useCallback(() => {
+    if (typeof AudioContext === "undefined") return undefined;
     if (audio.current === undefined) {
       const context = new AudioContext({ sampleRate: programmeAudioSampleRate });
       const output = context.createGain();
       output.connect(context.destination);
+      output.gain.value = callbacks.current.muted ? 0 : 1;
       audio.current = { context, output };
     }
-    const { context, output } = audio.current;
-    output.gain.value = callbacks.current.muted ? 0 : 1;
-    void context.resume().catch(() => undefined);
+    return audio.current.context;
   }, []);
+
+  const unlockAudio = useCallback(() => {
+    const context = ensureAudioContext();
+    if (context === undefined || audio.current === undefined) return;
+    audio.current.output.gain.value = callbacks.current.muted ? 0 : 1;
+    void context.resume().catch(() => undefined);
+  }, [ensureAudioContext]);
 
   useEffect(() => {
     const value = audio.current;
@@ -336,6 +342,26 @@ export function useProgrammePreview(
   const document = programme?.document;
   const start = ready ? presented.frame : undefined;
   const end = ready ? presented.frameCount : undefined;
+  const prewarmFrame = start ?? target;
+  const prewarmEnd = end ?? Number.MAX_SAFE_INTEGER;
+  useEffect(() => {
+    if (isPlaying || document === undefined || mode !== "realtime" || !(fps > 0)) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void prewarmProgrammeAudio({
+        document,
+        frame: prewarmFrame,
+        end: prewarmEnd,
+        fps,
+        getAudioContext: ensureAudioContext,
+        signal: controller.signal,
+      }).catch(() => undefined);
+    }, 80);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [document, isPlaying, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
   useEffect(() => {
     if (from === undefined || start === undefined || end === undefined || generation === undefined || document === undefined) return;
     const page = mounted.current.get(generation);
