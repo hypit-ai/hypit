@@ -11,6 +11,7 @@ import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges
   type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout } from "./timeline-layout.js";
 import { hitTestTimeline } from "./timeline-hit-test.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type AssetDragSource =
   | { readonly kind: "media"; readonly entry: NleStudioMediaEntry }
@@ -30,7 +31,8 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     if (event.button !== 0 || !event.isPrimary || !scene || busy || (asset !== undefined && asset.state !== "available")) return;
     cancel.current(); event.preventDefault();
     const handle = event.currentTarget, x = event.clientX, y = event.clientY;
-    let moved = false, drop: MediaDrop | undefined, animation = 0;
+    let moved = false, drop: MediaDrop | undefined;
+    let stopAutoScroll = () => {};
     let heldSnap: TimelineSnap | undefined, snapDestination: string | undefined;
     let folder: string | null | undefined;
     let pointer = { x, y, alt: event.altKey }, viewport: HTMLElement | undefined;
@@ -182,17 +184,8 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       }
       locate();
     };
-    const scroll = () => {
-      if (viewport) {
-        const bounds = viewport.getBoundingClientRect();
-        const dx = pointer.x < bounds.left + labelWidth + 24 ? -10 : pointer.x > bounds.right - 24 ? 10 : 0;
-        const dy = pointer.y < bounds.top + rulerHeight + 24 ? -8 : pointer.y > bounds.bottom - 24 ? 8 : 0;
-        if (dx || dy) { viewport.scrollLeft += dx; viewport.scrollTop += dy; locate(); }
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     const clean = () => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       cancel.current = () => undefined; setDrag(undefined);
     };
     const up = (next: PointerEvent) => {
@@ -202,7 +195,15 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       else if (folder !== undefined) moveToFolder(id, folder);
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: clean });
-    animation = requestAnimationFrame(scroll);
+    stopAutoScroll = startEdgeAutoScroll({
+      viewport: () => viewport,
+      pointer: () => pointer,
+      active: () => moved,
+      horizontal: { insetStart: labelWidth },
+      vertical: { insetStart: rulerHeight },
+      requireInsideBounds: true,
+      onScroll: locate,
+    });
   };
   return { drag, start };
 }
