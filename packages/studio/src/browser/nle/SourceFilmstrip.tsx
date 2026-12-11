@@ -124,7 +124,7 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
   readonly source: PreviewSource;
   readonly sourceAt?: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
   readonly sourceSecondsAt?: (pixels: number, spanWidth: number) => number | undefined;
-  readonly tileRatio: number;
+  readonly tileRatio: number | "fill";
   readonly layout?: FilmstripSize;
   readonly active?: boolean;
   readonly interacting?: boolean;
@@ -139,6 +139,7 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const retained = useRef<{ readonly identity: string; readonly samples: readonly FilmstripSamples[] }>(undefined);
+  const paintedIdentity = useRef<string>(undefined);
   const sourceIdentity = source.target === undefined ? JSON.stringify([source.media, source.version ?? source.generation])
     : JSON.stringify(source.target);
   const [presented, setPresented] = useState(false);
@@ -160,10 +161,10 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
     return () => observer.disconnect();
   }, [observeSize]);
 
-  const width = spanHeight * tileRatio;
+  const width = tileRatio === "fill" ? spanWidth : spanHeight * tileRatio;
   const { positions, exactPositions } = useMemo(() => {
     if (width <= 0 || spanWidth <= 0) return { positions: [] as readonly (number | undefined)[], exactPositions: [] as readonly ExactTemporalValue[] };
-    const count = Math.ceil(spanWidth / width);
+    const count = tileRatio === "fill" ? 1 : Math.ceil(spanWidth / width);
     const secs = new Array<number | undefined>(count);
     const exact: ExactTemporalValue[] = [];
     if (sourceSecondsAt !== undefined) {
@@ -184,7 +185,7 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
       }
     }
     return { positions: secs, exactPositions: exact };
-  }, [interacting, sourceAt, sourceSecondsAt, spanWidth, width]);
+  }, [interacting, sourceAt, sourceSecondsAt, spanWidth, tileRatio, width]);
   const selection = useMemo(() => ({ preset: "filmstrip" as const, positions: exactPositions }), [exactPositions]);
   const density = useMemo((): PicturePreviewRate => {
     if (!timed || spanWidth <= 0 || width <= 0) return 2;
@@ -228,7 +229,33 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
 
   useLayoutEffect(() => {
     const element = canvas.current;
-    if (!active || !element || spanWidth <= 0 || spanHeight <= 0 || width <= 0) return;
+    const hasCachedBlocks = coarse.length > 0 || fine.length > 0;
+    if ((!active && !hasCachedBlocks) || !element || spanWidth <= 0 || spanHeight <= 0 || width <= 0) return;
+    const previous = retained.current?.identity === sourceIdentity ? retained.current.samples : [];
+    const previousFine = density > 2 && fine.length === 0 ? previous.filter(entry => entry.density >= density) : [];
+    const previousOther = previousFine.length > 0 ? previous.filter(entry => entry.density < density) : previous;
+    const sources: readonly FilmstripSamples[] = [
+      { density, blocks: fine },
+      ...previousFine,
+      { density: 2 as const, blocks: coarse },
+      ...previousOther,
+    ];
+    const used = new Map<PicturePreviewRate, Set<SourcePreviewBlock>>();
+    let pictures: TimedPictureSample[] | undefined;
+    const resolved: { readonly index: number; readonly sample: PictureSample }[] = [];
+    for (const [index, seconds] of positions.entries()) {
+      if (seconds === undefined) continue;
+      // A resolved gap has a null tile. Only a missing sample borrows a nearby picture.
+      const sample = sampleAt(sources, seconds) ?? nearestPicture(pictures ??= availablePictures(sources), seconds);
+      if (sample === undefined) continue;
+      const blocks = used.get(sample.density) ?? new Set<SourcePreviewBlock>();
+      blocks.add(sample.block);
+      used.set(sample.density, blocks);
+      if (sample.block.image === undefined || sample.tile === null) continue;
+      resolved.push({ index, sample });
+    }
+    // Never clear an already-painted canvas for the same source identity while waiting for replacement frames.
+    if (resolved.length === 0 && paintedIdentity.current === sourceIdentity && fine.length === 0 && coarse.length === 0) return;
     const ratio = window.devicePixelRatio || 1;
     const pixelWidth = Math.min(maxCanvasWidth, Math.ceil(spanWidth * ratio));
     const pixelHeight = Math.ceil(spanHeight * ratio);
@@ -258,20 +285,9 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
     const backdrop = backdropMode === "checker" ? transparencyPattern(context, element, pixelScale, pixelHeight / spanHeight) : null;
     if (backdrop !== null) context.fillStyle = backdrop;
     const aspect = width / spanHeight;
-    const previous = retained.current?.identity === sourceIdentity ? retained.current.samples : [];
-    const sources = [{ density, blocks: fine }, { density: 2 as const, blocks: coarse }, ...previous];
-    const used = new Map<PicturePreviewRate, Set<SourcePreviewBlock>>();
-    let pictures: TimedPictureSample[] | undefined;
     let painted = false;
-    for (const [index, seconds] of positions.entries()) {
-      if (seconds === undefined) continue;
-      // A resolved gap has a null tile. Only a missing sample borrows a nearby picture.
-      const sample = sampleAt(sources, seconds) ?? nearestPicture(pictures ??= availablePictures(sources), seconds);
-      if (sample === undefined) continue;
+    for (const { index, sample } of resolved) {
       const { block, tile } = sample;
-      const blocks = used.get(sample.density) ?? new Set<SourcePreviewBlock>();
-      blocks.add(block);
-      used.set(sample.density, blocks);
       const { image, atlas } = block;
       if (image === undefined || tile === null) continue;
       const left = Math.round(index * width * pixelScale);
@@ -282,26 +298,29 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
       const natural = atlas === undefined ? previewImageSize(image) : undefined;
       const sourceWidth = atlas?.tileWidth ?? natural!.width;
       const sourceHeight = atlas?.tileHeight ?? natural!.height;
-      if (backdrop !== null) context.fillRect(left, 0, right - left, pixelHeight);
       if (fit === "contain") {
-        const pad = Math.round(2 * pixelScale);
+        const pad = backdropMode === "none" ? Math.round(2 * pixelScale) : 0;
         const boxW = Math.max(1, right - left - pad * 2);
         const boxH = Math.max(1, pixelHeight - pad * 2);
         const scale = Math.min(boxW / sourceWidth, boxH / sourceHeight);
         const drawW = sourceWidth * scale;
         const drawH = sourceHeight * scale;
+        const drawX = left + pad + (boxW - drawW) / 2;
+        const drawY = pad + (boxH - drawH) / 2;
+        if (backdrop !== null) context.fillRect(drawX, drawY, drawW, drawH);
         context.drawImage(
           image,
           (tile % columns) * sourceWidth,
           Math.floor(tile / columns) * sourceHeight,
           sourceWidth,
           sourceHeight,
-          left + pad + (boxW - drawW) / 2,
-          pad + (boxH - drawH) / 2,
+          drawX,
+          drawY,
           drawW,
           drawH,
         );
       } else {
+        if (backdrop !== null) context.fillRect(left, 0, right - left, pixelHeight);
         const cropWidth = Math.min(sourceWidth, sourceHeight * aspect);
         const cropHeight = Math.min(sourceHeight, sourceWidth / aspect);
         context.drawImage(image, (tile % columns) * sourceWidth + (sourceWidth - cropWidth) / 2,
@@ -310,6 +329,7 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
       }
     }
     if (clipped) context.restore();
+    if (painted) paintedIdentity.current = sourceIdentity;
     if (used.size > 0) retained.current = { identity: sourceIdentity,
       samples: [...used].sort(([left], [right]) => right - left).map(([density, blocks]) => ({ density, blocks: [...blocks] })) };
     if (hasPlaceholder) setPresented(painted);

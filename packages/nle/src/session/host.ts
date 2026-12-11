@@ -867,7 +867,7 @@ export class NleStudioProductSession {
 
   #timeline(catalog: ProjectMediaCatalog, locale?: string): NleStudioTimelineProjection {
     this.#assertOpen();
-    const { project, revision } = this.#projectLease.service.snapshot();
+    const { project } = this.#projectLease.service.snapshot();
     const composition = project.compositions.find((value) => value.id === this.#editing.activeComposition)!;
     const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
     const allTracks: readonly NleTrack[] = [...composition.picture.tracks, ...composition.audio.tracks];
@@ -933,7 +933,7 @@ export class NleStudioProductSession {
       scene: observation.value,
       previewSources: timelinePreviewSources(project, composition, catalog,
         { media: this.#mediaViews !== undefined, renderedPicture: this.#renderedPreviews !== undefined,
-          renderedAudio: this.#renderedAudio !== undefined, revision, fileGeneration: this.#fileGeneration }),
+          renderedAudio: this.#renderedAudio !== undefined, fileGeneration: this.#fileGeneration }),
       transitionTitles: Object.fromEntries(composition.picture.transitions.map(transition =>
         [transition.id, this.#surface.transitionTitle(transition, locale)])),
       trimRanges: Object.fromEntries(ranges),
@@ -1076,7 +1076,7 @@ export class NleStudioProductSession {
         };
     const preview = timelinePreviewSources(placement.project, previewComp,
       catalog,
-      { media: this.#mediaViews !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration, revision: drop.expectedProjectRevision })[item];
+      { media: this.#mediaViews !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration })[item];
     const { numerator: ticks, denominator: unit } = exactTemporalRational(duration);
     const projection: NleStudioMediaDropPreview = {
       target: drop.target, role, startFrame: studioFramePosition(drop.at, project.editRate), durationFrames: Number(ticks * BigInt(numerator)) / Number(unit * BigInt(denominator)),
@@ -3318,11 +3318,11 @@ export class NleStudioProductSession {
       const readSource = async () => {
         const catalog = await this.#project.assets.observe();
         this.#assertOpen();
-        const { project, revision } = this.#projectLease.service.snapshot();
+        const { project } = this.#projectLease.service.snapshot();
         if (!project.compositions.some(value => value.id === request.target.composition)) {
           throw new Error(`NLE Studio has no Composition ${request.target.composition}.`);
         }
-        if (renderedPreviewVersion(revision, catalog.generation, this.#fileGeneration, request.target) !== request.version) {
+        if (renderedPreviewVersion(project, catalog.generation, this.#fileGeneration, request.target) !== request.version) {
           throw new Error("The Audio source changed before preview sampling.");
         }
         return project;
@@ -3337,10 +3337,10 @@ export class NleStudioProductSession {
       const readSource = async () => {
         const catalog = await this.#project.assets.observe();
         this.#assertOpen();
-        const { project, revision } = this.#projectLease.service.snapshot();
+        const { project } = this.#projectLease.service.snapshot();
         const composition = project.compositions.find(value => value.id === target.composition);
         if (composition === undefined) throw new Error(`NLE Studio has no Composition ${target.composition}.`);
-        if (renderedPreviewVersion(revision, catalog.generation, this.#fileGeneration, target) !== request.version) {
+        if (renderedPreviewVersion(project, catalog.generation, this.#fileGeneration, target) !== request.version) {
           throw new Error("The Picture source changed before preview sampling.");
         }
         if (target.kind === "composition") return { project, subject: { composition } };
