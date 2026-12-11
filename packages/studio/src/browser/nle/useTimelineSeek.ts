@@ -8,8 +8,10 @@ function edgeScrollSpeed(distance: number): number {
   return Math.min(48, Math.max(2, distance / 2.5 + (distance > 28 ? (distance - 28) * 0.5 : 0)));
 }
 
+export type SeekPhase = "scrub" | "commit";
+
 export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixels: number, endFrame: number,
-  snapBoundaries: readonly number[] | undefined, onSeek: (frame: number) => void, enabled: boolean, rate: TemporalRate, frameGrid: boolean) {
+  snapBoundaries: readonly number[] | undefined, onSeek: (frame: number, phase: SeekPhase) => void, enabled: boolean, rate: TemporalRate, frameGrid: boolean) {
   const cancel = useRef<() => void>(() => {});
   const [active, setActive] = useState(false);
   const [snapped, setSnapped] = useState(false);
@@ -29,7 +31,7 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
       : anchorFrame * pixels - (x - viewport.getBoundingClientRect().left - timelineOrigin + viewport.scrollLeft);
     let dragged = false, alt = event.altKey;
     let heldSnap: TimelineSnap | undefined;
-    const locate = () => {
+    const locate = (phase: SeekPhase = "scrub") => {
       const bounds = viewport.getBoundingClientRect();
       const scrollLeft = viewport.scrollLeft;
       const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
@@ -53,20 +55,27 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
         at = Math.min(endFrame, frameGrid ? Math.ceil(visibleMin) : visibleMin);
       }
       setSnapped(heldSnap !== undefined);
-      if (at !== last) { last = at; seek.current(at); }
+      if (phase === "commit" || at !== last) { last = at; seek.current(at, phase); }
     };
     const move = (next: PointerEvent) => {
       dragged ||= x !== next.clientX;
       x = next.clientX;
       alt = next.altKey;
-      locate();
+      locate("scrub");
     };
-    const cleanup = () => {
+    const cleanup = (commit: boolean) => {
       cancelAnimationFrame(animation);
       document.documentElement.classList.remove('nle-seeking');
       setActive(false); setSnapped(false); cancel.current = () => {};
+      if (commit && last >= 0) seek.current(last, "commit");
     };
-    const up = (next: PointerEvent) => { move(next); cleanup(); };
+    const up = (next: PointerEvent) => {
+      dragged ||= x !== next.clientX;
+      x = next.clientX;
+      alt = next.altKey;
+      locate("commit");
+      cleanup(false);
+    };
     const scroll = () => {
       const bounds = viewport.getBoundingClientRect(), right = bounds.left + viewport.clientWidth;
       const leftEdge = bounds.left + timelineOrigin + 24;
@@ -76,12 +85,12 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
       if (dragged && delta) {
         const before = viewport.scrollLeft;
         viewport.scrollLeft += delta;
-        if (viewport.scrollLeft !== before) locate();
+        if (viewport.scrollLeft !== before) locate("scrub");
       }
       animation = requestAnimationFrame(scroll);
     };
-    cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: cleanup });
-    locate(); animation = requestAnimationFrame(scroll);
+    cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: () => cleanup(true) });
+    locate("scrub"); animation = requestAnimationFrame(scroll);
   };
   return { start, active, snapped };
 }

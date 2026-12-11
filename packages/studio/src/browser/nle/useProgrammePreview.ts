@@ -9,7 +9,12 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { resolveStudioUrl, updatePreviewLease } from "./api.js";
 import { nleT } from "./i18n.js";
+import type { PlayheadClock } from "./playhead-clock.js";
 import { playProgramme, prewarmProgrammeAudio, type ProgrammePlaybackMode } from "./programme-playback.js";
+
+function clampPreviewTarget(raw: number, playbackEnd: number): number {
+  return Math.max(0, Math.min(Math.floor(raw), Math.max(0, playbackEnd - 1)));
+}
 
 export type ProgrammeDeviceStatus = {
   readonly state: "recovering" | "failed";
@@ -26,8 +31,10 @@ type Mounted = {
 
 export function useProgrammePreview(
   programme: NleStudioProgrammeProjection | undefined,
-  frame: number,
+  playheadClock: PlayheadClock,
+  playbackEnd: number,
   seeking: boolean,
+  scrubbing: boolean,
   renderSegments: NleStudioRenderSegmentsProjection | undefined,
   playback: {
     readonly from: number | undefined;
@@ -47,7 +54,10 @@ export function useProgrammePreview(
   const updating = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
+  const presentedRef = useRef<{ generation: string; target: number; frame: number; frameCount: number }>(undefined);
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
+  const errorRef = useRef<{ generation: string; frame: number; message: string }>(undefined);
+  errorRef.current = error;
   const [deviceStatus, setDeviceStatus] = useState<{ generation: string; state: "recovering" | "failed"; message: string }>();
   const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
   const mounted = useRef(new Map<string, Mounted>());
@@ -56,6 +66,8 @@ export function useProgrammePreview(
   const progress = useRef({ sent: 0, shown: 0 });
   const lastProgressAt = useRef(0);
   const lastPlayheadLeaseAt = useRef(0);
+  const playheadLeaseTimer = useRef<number | undefined>(undefined);
+  const pendingSendRaf = useRef<number | undefined>(undefined);
   const latestSegmentsRef = useRef(renderSegments);
   latestSegmentsRef.current = renderSegments;
   const emitProgress = useCallback((force = false) => {
@@ -70,9 +82,11 @@ export function useProgrammePreview(
   callbacks.current = playback;
   const visible = active?.composition === programme?.composition ? active : undefined;
   const { from, fps, muted, mode } = playback;
-  const target = Math.max(0, Math.floor(from ?? frame));
-  const current = useRef({ programme, visible, target, seeking });
-  current.current = { programme, visible, target, seeking };
+  const isPlaying = from !== undefined;
+  const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === programme?.generation;
+  const target = from !== undefined ? Math.max(0, Math.floor(from)) : clampPreviewTarget(playheadClock.read(), playbackEnd);
+  const current = useRef({ programme, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable });
+  current.current = { programme, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable };
 
   const postToPage = useCallback((page: Mounted | undefined, message: ParentToProgrammeMessage) => {
     page?.element.contentWindow?.postMessage(message, "*");
@@ -100,6 +114,42 @@ export function useProgrammePreview(
     page.sent = request;
     postToPage(page, { kind: "programme-seek", generation, ...request });
   }, [postToPage]);
+
+  const scheduleSend = useCallback(() => {
+    if (pendingSendRaf.current !== undefined) return;
+    pendingSendRaf.current = requestAnimationFrame(() => {
+      pendingSendRaf.current = undefined;
+      send();
+    });
+  }, [send]);
+
+  const schedulePlayheadLease = useCallback((playheadFrame: number) => {
+    const { programme: latest, isPlaying: playingNow, deviceUnavailable: unavailable, scrubbing: scrubbingNow } = current.current;
+    if (latest === undefined || playingNow || unavailable) return;
+    const now = performance.now();
+    const elapsed = now - lastPlayheadLeaseAt.current;
+    if (elapsed >= 500) {
+      if (playheadLeaseTimer.current !== undefined) {
+        clearTimeout(playheadLeaseTimer.current);
+        playheadLeaseTimer.current = undefined;
+      }
+      lastPlayheadLeaseAt.current = now;
+      updatePreviewLease(scrubbingNow
+        ? { busy: true, playheadFrame }
+        : { busy: false, playheadFrame, cooldownMs: 1_200 });
+      return;
+    }
+    if (playheadLeaseTimer.current !== undefined) return;
+    playheadLeaseTimer.current = window.setTimeout(() => {
+      playheadLeaseTimer.current = undefined;
+      const latestState = current.current;
+      if (latestState.programme === undefined || latestState.isPlaying || latestState.deviceUnavailable) return;
+      lastPlayheadLeaseAt.current = performance.now();
+      updatePreviewLease(latestState.scrubbing
+        ? { busy: true, playheadFrame: latestState.target }
+        : { busy: false, playheadFrame: latestState.target, cooldownMs: 1_200 });
+    }, 500 - elapsed);
+  }, []);
 
   useEffect(() => {
     const receive = (event: MessageEvent) => {
@@ -200,8 +250,12 @@ export function useProgrammePreview(
       if (data.kind === "programme-error" && typeof data.message === "string") {
         setError({ generation: programme.generation, frame: target, message: data.message });
       } else if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame) && Number.isSafeInteger(data.frameCount)) {
-        setError(undefined);
-        setPresented({ generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount });
+        if (errorRef.current !== undefined) setError(undefined);
+        const nextPresented = { generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount };
+        presentedRef.current = nextPresented;
+        if (!current.current.scrubbing || current.current.visible?.generation !== programme.generation) {
+          setPresented(nextPresented);
+        }
       }
     };
     window.addEventListener("message", receive);
@@ -253,6 +307,11 @@ export function useProgrammePreview(
     pushSegmentsToPage(mounted.current.get(programme.generation), programme.generation);
   }, [programme?.generation, renderSegments, pushSegmentsToPage]);
   useLayoutEffect(() => {
+    if (!scrubbing && presentedRef.current !== undefined) {
+      setPresented(prev => prev === presentedRef.current ? prev : presentedRef.current);
+    }
+  }, [scrubbing]);
+  useLayoutEffect(() => {
     if (ready) setActive(programme);
   }, [ready, programme]);
   useEffect(() => {
@@ -261,17 +320,35 @@ export function useProgrammePreview(
       if (key !== visibleGeneration && key !== generation && key !== page.generation) mounted.current.delete(key);
     }
     if (generation === undefined) setActive(undefined);
-    const pending = requestAnimationFrame(send);
-    return () => cancelAnimationFrame(pending);
-  }, [generation, visibleGeneration, target, seeking, from, send]);
+    scheduleSend();
+  }, [generation, visibleGeneration, target, seeking, from, scheduleSend]);
+
+  useEffect(() => {
+    return playheadClock.subscribe(() => {
+      const state = current.current;
+      if (state.isPlaying) return;
+      const nextTarget = clampPreviewTarget(playheadClock.read(), state.playbackEnd);
+      if (nextTarget === state.target) return;
+      state.target = nextTarget;
+      if (state.programme !== undefined && state.seeking) scheduleSend();
+      schedulePlayheadLease(nextTarget);
+    });
+  }, [playheadClock, scheduleSend, schedulePlayheadLease]);
+
+  useEffect(() => () => {
+    if (pendingSendRaf.current !== undefined) cancelAnimationFrame(pendingSendRaf.current);
+    if (playheadLeaseTimer.current !== undefined) clearTimeout(playheadLeaseTimer.current);
+  }, []);
 
   // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
-  // State changes (play/pause/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
-  const isPlaying = from !== undefined;
-  const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === generation;
+  // State changes (play/pause/scrub/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
   useEffect(() => {
     if (programme === undefined) return;
-    if (isPlaying || deviceUnavailable) {
+    if (playheadLeaseTimer.current !== undefined) {
+      clearTimeout(playheadLeaseTimer.current);
+      playheadLeaseTimer.current = undefined;
+    }
+    if (isPlaying || scrubbing || deviceUnavailable) {
       lastPlayheadLeaseAt.current = performance.now();
       updatePreviewLease({ busy: true, playheadFrame: current.current.target });
       return () => {
@@ -281,23 +358,12 @@ export function useProgrammePreview(
     }
     lastPlayheadLeaseAt.current = performance.now();
     updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
-  }, [programme?.generation, isPlaying, deviceUnavailable]);
+  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
 
   useEffect(() => {
-    if (programme === undefined || isPlaying || deviceUnavailable) return;
-    const now = performance.now();
-    const elapsed = now - lastPlayheadLeaseAt.current;
-    if (elapsed >= 500) {
-      lastPlayheadLeaseAt.current = now;
-      updatePreviewLease({ busy: false, playheadFrame: target, cooldownMs: 1_200 });
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
-    }, 500 - elapsed);
-    return () => window.clearTimeout(timer);
-  }, [programme?.generation, isPlaying, deviceUnavailable, target]);
+    if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
+    schedulePlayheadLease(target);
+  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
     updatePreviewLease({ busy: false, cooldownMs: 0 });
@@ -345,7 +411,7 @@ export function useProgrammePreview(
   const prewarmFrame = start ?? target;
   const prewarmEnd = end ?? Number.MAX_SAFE_INTEGER;
   useEffect(() => {
-    if (isPlaying || document === undefined || mode !== "realtime" || !(fps > 0)) return;
+    if (isPlaying || scrubbing || document === undefined || mode !== "realtime" || !(fps > 0)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void prewarmProgrammeAudio({
@@ -361,7 +427,7 @@ export function useProgrammePreview(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [document, isPlaying, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
+  }, [document, isPlaying, scrubbing, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
   useEffect(() => {
     if (from === undefined || start === undefined || end === undefined || generation === undefined || document === undefined) return;
     const page = mounted.current.get(generation);
@@ -411,18 +477,18 @@ export function useProgrammePreview(
     };
   }, [document, generation, from, start, end, fps, mode, emitProgress]);
 
-  const loaded = (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
+  const loaded = useCallback((entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
     const page: Mounted = { element, generation: entry.generation, revision: 0 };
     mounted.current.set(entry.generation, page);
     pushSegmentsToPage(page, entry.generation);
     setInstallation(value => value + 1);
     send();
-  };
+  }, [pushSegmentsToPage, send]);
 
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
     ? { state: deviceStatus.state, message: deviceStatus.message }
     : undefined;
-  const waiting = seeking && generation !== undefined && !ready && activeDeviceStatus === undefined;
+  const waiting = seeking && !scrubbing && generation !== undefined && !ready && activeDeviceStatus === undefined;
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);

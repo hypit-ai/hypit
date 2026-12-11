@@ -51,7 +51,7 @@ export function ReviewScrubber({
   readonly selectedCommentId: string | undefined;
   readonly hoveredCommentId: string | undefined;
   readonly draftAnchorFrame: number | undefined;
-  readonly onSeek: (frame: number) => void;
+  readonly onSeek: (frame: number, phase?: "scrub" | "commit") => void;
   readonly onSelectComment: (entry: IndexedReviewComment) => void;
   readonly onHoverComment: (id: string | undefined) => void;
 }) {
@@ -128,23 +128,24 @@ export function ReviewScrubber({
     element.focus({ preventScroll: true });
     setScrubbing(true);
 
-    const apply = (pointer: { readonly clientX: number; readonly altKey: boolean }) => {
+    const apply = (pointer: { readonly clientX: number; readonly altKey: boolean }, phase: "scrub" | "commit") => {
       const next = resolveSeek(pointer.clientX, rect, !pointer.altKey);
       setSnapped(next.snapped);
-      onSeek(next.frame);
+      onSeek(next.frame, phase);
     };
 
-    apply(event);
+    apply(event, "scrub");
     cancelDrag.current = trackPointerGesture(element, event.pointerId, {
-      move: moveEvent => apply(moveEvent),
+      move: moveEvent => apply(moveEvent, "scrub"),
       release: releaseEvent => {
         cancelDrag.current = undefined;
-        apply(releaseEvent);
+        apply(releaseEvent, "commit");
         setScrubbing(false);
         setSnapped(false);
       },
       cancel: () => {
         cancelDrag.current = undefined;
+        onSeek(playheadClock.read(), "commit");
         setScrubbing(false);
         setSnapped(false);
       },
