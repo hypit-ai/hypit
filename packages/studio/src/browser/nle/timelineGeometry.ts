@@ -1,4 +1,18 @@
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
+import type { TimelineLayout } from "./timeline-layout.js";
+
+const scrollerLayoutReaders = new WeakMap<HTMLElement, () => TimelineLayout>();
+
+export function registerTimelineLayoutReader(scroller: HTMLElement, read: () => TimelineLayout): () => void {
+  scrollerLayoutReaders.set(scroller, read);
+  return () => {
+    if (scrollerLayoutReaders.get(scroller) === read) scrollerLayoutReaders.delete(scroller);
+  };
+}
+
+export function readTimelineLayout(scroller: HTMLElement): TimelineLayout | undefined {
+  return scrollerLayoutReaders.get(scroller)?.();
+}
 
 export const labelWidth = 124, rulerHeight = 30, rowHeight = 62;
 export const timelineStartPadding = 8, timelineEndPadding = 12;
@@ -7,40 +21,6 @@ export const timelineSnapPixels = 7;
 export const timelineSnapReleasePixels = 11;
 
 export const emptyTimelineMinZoom = 4, defaultMaxZoom = 4000;
-
-export function locateTimelineDrop(viewport: HTMLElement, pointer: { x: number; y: number }, {
-  edge,
-}: { edge?: "top" | "bottom" | undefined } = {}) {
-  const bounds = viewport.getBoundingClientRect();
-  const inside = pointer.x >= bounds.left + labelWidth && pointer.x < bounds.right
-    && pointer.y >= bounds.top + rulerHeight && pointer.y < bounds.bottom;
-  const rows = Array.from(viewport.querySelectorAll<HTMLElement>(".nle-track[data-track-id]"));
-  let row: HTMLElement | undefined;
-  let gap: number | undefined;
-  let nextEdge: typeof edge;
-  if (inside) {
-    const first = rows[0];
-    const last = rows.at(-1);
-    const tolerance = 6;
-    if (first === undefined || last === undefined) gap = 0;
-    else if (pointer.y <= first.getBoundingClientRect().top + (edge === "top" ? 12 : tolerance)) {
-      gap = 0;
-      nextEdge = "top";
-    } else if (pointer.y >= last.getBoundingClientRect().bottom - (edge === "bottom" ? 12 : tolerance)) {
-      gap = rows.length;
-      nextEdge = "bottom";
-    } else {
-      const boundary = rows.findIndex(candidate => Math.abs(pointer.y - candidate.getBoundingClientRect().top) <= tolerance);
-      if (boundary >= 0) gap = boundary;
-      else row = rows.find(candidate => {
-        const rect = candidate.getBoundingClientRect();
-        return pointer.y >= rect.top && pointer.y < rect.bottom;
-      });
-    }
-  }
-  return { inside, bounds, edge: nextEdge, track: gap === undefined ? row?.dataset.trackId : undefined,
-    gap: gap === undefined ? undefined : { before: rows[gap]?.dataset.trackId } };
-}
 
 export function timelineFrameAt(viewport: HTMLElement, bounds: DOMRect, x: number, pixels: number) {
   return (x - bounds.left - timelineOrigin + viewport.scrollLeft) / pixels;

@@ -6,7 +6,7 @@ import { labelWidth, rulerHeight, timelineStartPadding } from "./timelineGeometr
 
 type DropPosition = { readonly trackId: string; readonly top?: number };
 
-function makeTrackGhost(source: HTMLElement, host: HTMLElement) {
+function makeTrackGhost(source: HTMLElement, viewport: HTMLDivElement, host: HTMLElement) {
   const clip = document.createElement("div");
   clip.className = "nle-track-ghost-viewport";
   clip.setAttribute("aria-hidden", "true");
@@ -21,12 +21,40 @@ function makeTrackGhost(source: HTMLElement, host: HTMLElement) {
   row.style.transform = "none";
   row.style.removeProperty("opacity");
   row.querySelectorAll("[id]").forEach(element => element.removeAttribute("id"));
-  // Cloning copies canvas dimensions, but the filmstrip and waveform pixels need to be copied too.
-  const canvases = source.querySelectorAll("canvas");
-  row.querySelectorAll("canvas").forEach((canvas, index) => {
-    const original = canvases[index]!;
-    if (original.width > 0 && original.height > 0) canvas.getContext("2d")?.drawImage(original, 0, 0);
-  });
+  // Snapshot the track band from the single timeline Canvas into the ghost's content slot.
+  const timelineCanvas = viewport.querySelector<HTMLCanvasElement>("canvas.nle-timeline-canvas");
+  const contentSlot = row.querySelector<HTMLElement>(".nle-track-content");
+  if (timelineCanvas !== null && contentSlot !== null && timelineCanvas.width > 0 && timelineCanvas.height > 0) {
+    const sourceRect = source.getBoundingClientRect();
+    const canvasRect = timelineCanvas.getBoundingClientRect();
+    if (canvasRect.width > 0 && canvasRect.height > 0 && sourceRect.height > 0) {
+      const dprX = timelineCanvas.width / canvasRect.width;
+      const dprY = timelineCanvas.height / canvasRect.height;
+      const visibleTop = Math.max(canvasRect.top, sourceRect.top);
+      const visibleBottom = Math.min(canvasRect.bottom, sourceRect.bottom);
+      const visibleH = visibleBottom - visibleTop;
+      if (visibleH > 0) {
+        const sy = Math.max(0, Math.round((visibleTop - canvasRect.top) * dprY));
+        const sh = Math.min(timelineCanvas.height - sy, Math.round(visibleH * dprY));
+        const sw = timelineCanvas.width;
+        if (sw > 0 && sh > 0) {
+          const snapshot = document.createElement("canvas");
+          snapshot.width = sw;
+          snapshot.height = sh;
+          snapshot.getContext("2d")?.drawImage(timelineCanvas, 0, sy, sw, sh, 0, 0, sw, sh);
+          Object.assign(snapshot.style, {
+            position: "absolute",
+            left: `${viewport.scrollLeft - timelineStartPadding}px`,
+            top: `${visibleTop - sourceRect.top - 3}px`,
+            width: `${sw / dprX}px`,
+            height: `${sh / dprY}px`,
+            pointerEvents: "none",
+          });
+          contentSlot.append(snapshot);
+        }
+      }
+    }
+  }
   clip.append(row);
   host.append(clip);
   return {
@@ -109,7 +137,7 @@ export function useTrackReorder(
     };
     const move = (next: globalThis.PointerEvent) => {
       pointerY = next.clientY;
-      if (ghost === undefined && Math.abs(pointerY - startY) > 4) ghost = makeTrackGhost(source, host);
+      if (ghost === undefined && Math.abs(pointerY - startY) > 4) ghost = makeTrackGhost(source, viewport, host);
       locate();
     };
     const scroll = () => {

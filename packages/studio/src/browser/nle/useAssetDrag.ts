@@ -7,8 +7,10 @@ import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEve
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import { acceptsTimelinePlacement, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
-import { labelWidth, locateTimelineDrop, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
+import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
+import { locateDropInLayout } from "./timeline-layout.js";
+import { hitTestTimeline } from "./timeline-hit-test.js";
 
 type AssetDragSource =
   | { readonly kind: "media"; readonly entry: NleStudioMediaEntry }
@@ -44,8 +46,30 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const editTime = createTimelineTimeIndex(scene, [playheadTime]);
     const timeline = root.current?.querySelector<HTMLElement>(".nle-timeline-scroll") ?? undefined;
     let edge: "top" | "bottom" | undefined;
-    const locatePlacement = (scroller: HTMLElement, hit: Element | null): TimelinePlacementPosition | undefined => {
-      const location = locateTimelineDrop(scroller, pointer, { edge });
+    const locatePlacement = (scroller: HTMLElement): TimelinePlacementPosition | undefined => {
+      const layout = readTimelineLayout(scroller);
+      if (layout === undefined) {
+        viewport = undefined;
+        heldSnap = undefined;
+        snapDestination = undefined;
+        return;
+      }
+      const bounds = scroller.getBoundingClientRect();
+      const liveViewport = {
+        left: scroller.scrollLeft,
+        top: scroller.scrollTop,
+        width: Math.max(0, scroller.clientWidth - labelWidth),
+        height: scroller.clientHeight,
+      };
+      const location = {
+        ...locateDropInLayout(
+          { viewport: liveViewport, tracks: layout.tracks },
+          pointer.x - bounds.left,
+          pointer.y - bounds.top,
+          { edge },
+        ),
+        bounds,
+      };
       edge = location.edge;
       viewport = location.inside ? scroller : undefined;
       const pixels = Number(scroller.dataset.framePixels);
@@ -55,8 +79,16 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         return;
       }
       const frameAtPointer = timelineFrameAt(scroller, location.bounds, pointer.x, pixels);
+      const pureHit = hitTestTimeline(
+        { ...layout, viewport: liveViewport },
+        pointer.x - bounds.left,
+        pointer.y - bounds.top,
+      );
       if (cuts !== undefined) {
-        const track = hit?.closest(".nle-track-content")?.closest<HTMLElement>(".nle-track")?.dataset.trackId;
+        const track = pureHit.kind === "clip" || pureHit.kind === "clip-trim" || pureHit.kind === "transition"
+          || pureHit.kind === "transition-trim" || pureHit.kind === "roll-handle"
+          || (pureHit.kind === "track-blank" && pureHit.inContent)
+          ? pureHit.trackId : undefined;
         if (track !== undefined) {
           const transitionCut = transitionCutAt(cuts, frameAtPointer, track, 12 / pixels);
           if (transitionCut !== undefined) drop = { id, frame: transitionCut.frame, transitionCut };
@@ -68,12 +100,10 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         : asset?.kind === "lut" && location.gap === undefined ? "picture" : undefined;
       if (process !== undefined) {
         const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
-        if (allowItem) {
-          const clip = hit?.closest<HTMLElement>("[data-clip-id]");
-          const item = clip?.dataset.clipId;
-          const trackId = clip?.closest<HTMLElement>(".nle-track[data-track-id]")?.dataset.trackId;
-          const track = scene.tracks.find(candidate => candidate.id === trackId);
-          if (item !== undefined && track !== undefined && !track.locked
+        if (allowItem && (pureHit.kind === "clip" || pureHit.kind === "clip-trim" || pureHit.kind === "pending-clip")) {
+          const item = pureHit.itemId;
+          const track = scene.tracks.find(candidate => candidate.id === pureHit.trackId);
+          if (track !== undefined && !track.locked
             && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
             heldSnap = undefined;
             snapDestination = undefined;
@@ -138,7 +168,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
           }
         }
       }
-      const position = drop !== undefined || timeline === undefined ? undefined : locatePlacement(timeline, hit);
+      const position = drop !== undefined || timeline === undefined ? undefined : locatePlacement(timeline);
       setDrag({ ...source, x: pointer.x, y: pointer.y, role: destinationRole,
         ...(drop === undefined ? {} : { drop }), ...(folder === undefined ? {} : { folder }),
         ...(position === undefined ? {} : { position }) });

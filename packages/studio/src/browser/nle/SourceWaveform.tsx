@@ -8,19 +8,6 @@ type WaveformTier = NonNullable<ReturnType<typeof selectWaveformTier>>;
 type WaveformLayout = { readonly width: number; readonly height: number };
 const refinementDuration = 100;
 const maxCanvasWidth = 8192;
-const backingStep = 512;
-const backingShrinkThreshold = 1024;
-
-function bucketCanvasWidth(current: number, needed: number, interacting: boolean): number {
-  if (needed <= 0) return 0;
-  if (needed >= maxCanvasWidth) return maxCanvasWidth;
-  if (current >= needed && current <= maxCanvasWidth) {
-    if (interacting || current - needed < backingShrinkThreshold) return current;
-  }
-  if (needed <= 128) return 128;
-  if (needed <= 256) return 256;
-  return Math.min(maxCanvasWidth, Math.ceil(needed / backingStep) * backingStep);
-}
 
 type WaveformPaint = {
   readonly identity: string;
@@ -38,14 +25,13 @@ function useWaveformSelection(duration: number, from: number, to: number, sample
     : undefined, [active, first, last, samplesPerPeak]);
 }
 
-export const SourceWaveform = memo(function SourceWaveform({ source, duration, layout, active = true, interacting = false, bucketWidth = false, prioritize = false, centered = false,
+/** Lean waveform renderer for Media Bin cards, Source Monitor, and drag placement floaters. */
+export const SourceWaveform = memo(function SourceWaveform({ source, duration, layout, active = true, prioritize = false, centered = false,
   fromSeconds = 0, toSeconds = duration, sourceAt, placeholder }: {
   readonly source: PreviewSource;
   readonly duration: number;
   readonly layout?: WaveformLayout;
   readonly active?: boolean;
-  readonly interacting?: boolean;
-  readonly bucketWidth?: boolean;
   readonly prioritize?: boolean;
   readonly centered?: boolean;
   readonly fromSeconds?: number;
@@ -82,18 +68,14 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, l
   const columns = layout === undefined ? measured.columns : Math.min(maxCanvasWidth, Math.ceil(layout.width * ratio));
   const rows = layout === undefined ? measured.rows : Math.ceil(layout.height * ratio);
   const secondsPerPixel = Math.abs(toSeconds - fromSeconds) / Math.max(1, columns);
-  // Sample past display resolution so a refined peak can move by less than a pixel in normal zoom steps.
   const samplesPerPeak = waveformPreviewResolution(secondsPerPixel / 2);
   const selection = useWaveformSelection(duration, fromSeconds, toSeconds, samplesPerPeak, columns > 0 && secondsPerPixel > 0);
   const coarse = waveformPreviewResolution(secondsPerPixel * 2);
   const overview = useWaveformSelection(duration, fromSeconds, toSeconds, coarse,
     prioritize && (selection?.blocks.length ?? 0) > 1 && coarse > samplesPerPeak);
-  const allowFetch = !interacting;
-  useSourcePreview(source, overview, active, "waveform", allowFetch);
-  const blocks = useSourcePreview(source, selection, active, prioritize && overview === undefined ? "waveform" : "detail", allowFetch);
+  useSourcePreview(source, overview, active, "waveform");
+  const blocks = useSourcePreview(source, selection, active, prioritize && overview === undefined ? "waveform" : "detail");
   const tier = useMemo(() => selectWaveformTier(blocks, fromSeconds, toSeconds), [blocks, fromSeconds, toSeconds]);
-  const layoutWidth = layout?.width ?? 0;
-  const useBucket = !observeSize && (bucketWidth || layoutWidth > 64);
 
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -108,32 +90,20 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, l
     }
     const current = paint.current?.identity === identity ? paint.current : undefined;
     const now = performance.now();
-    const transition = interacting || current === undefined || prefersReducedMotion()
+    const transition = current === undefined || prefersReducedMotion()
       ? undefined : current.tier.resolution === tier.resolution ? current.transition : { tier: current.tier, startedAt: now };
     paint.current = { identity, tier, ...(transition === undefined ? {} : { transition }) };
     const amplitudes = rasterizeWaveform(tier, fromSeconds, toSeconds, columns, sourceAt);
     const previous = transition === undefined ? undefined
       : rasterizeWaveform(transition.tier, fromSeconds, toSeconds, columns, sourceAt);
-    const allocWidth = useBucket ? bucketCanvasWidth(element.width, columns, interacting) : columns;
-    if (element.width !== allocWidth) element.width = allocWidth;
+    if (element.width !== columns) element.width = columns;
     if (element.height !== rows) element.height = rows;
-    if (useBucket && allocWidth !== columns && layoutWidth > 0) {
-      const columnScale = columns / layoutWidth;
-      const cssWidth = `${allocWidth / columnScale}px`;
-      if (element.style.width !== cssWidth) element.style.width = cssWidth;
-      if (element.style.right !== "auto") element.style.right = "auto";
-      if (element.style.maxWidth !== "none") element.style.maxWidth = "none";
-    } else {
-      if (element.style.width) element.style.width = "";
-      if (element.style.right) element.style.right = "";
-      if (element.style.maxWidth) element.style.maxWidth = "";
-    }
     context.fillStyle = readWaveformColor(element);
     const baseline = centered ? rows / 2 : rows;
     let pending = 0;
     const draw = (at: number) => {
       const mix = transition === undefined ? 1 : Math.min(1, Math.max(0, (at - transition.startedAt) / refinementDuration));
-      context.clearRect(0, 0, allocWidth, rows);
+      context.clearRect(0, 0, columns, rows);
       context.beginPath();
       if (previous === undefined || mix === 1) {
         const firstY = amplitudes[0]! * baseline;
@@ -178,7 +148,7 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, l
     paintedInterval.current = [fromSeconds, toSeconds];
     setPainted(identity);
     return () => cancelAnimationFrame(pending);
-  }, [active, centered, columns, fromSeconds, identity, interacting, layoutWidth, rows, sourceAt, themeRev, tier, toSeconds, useBucket]);
+  }, [active, centered, columns, fromSeconds, identity, rows, sourceAt, themeRev, tier, toSeconds]);
   const ready = painted === identity;
   return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;

@@ -1,0 +1,262 @@
+import type { NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
+import type { TemporalRate } from "@hypit/temporal/algebra";
+import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import type { PlayheadClock } from "./playhead-clock.js";
+import { usePreviewThemeRevision } from "./preview-theme.js";
+import { createPreviewDemandSession } from "./source-preview.js";
+import {
+  readTimelineCanvasTheme,
+  TimelineCanvasRenderer,
+  type ExitingTrackSnapshot,
+  type LiveTrackMotion,
+  type TimelineCanvasTheme,
+} from "./timeline-canvas-renderer.js";
+import type { TimelineHitTarget } from "./timeline-hit-test.js";
+import {
+  computeRulerTicks,
+  withLayoutPlayhead,
+  type PendingTrim,
+  type TimelineLayout,
+  type TimelineLayoutTrack,
+} from "./timeline-layout.js";
+import { labelWidth, timelineStartPadding } from "./timelineGeometry.js";
+
+export type TimelineCanvasProps = {
+  readonly scroller: RefObject<HTMLDivElement | null>;
+  readonly playheadClock: PlayheadClock;
+  readonly layout: TimelineLayout;
+  readonly endFrame: number;
+  readonly previewSources: Readonly<Record<string, NleStudioTimelinePreview | undefined>>;
+  readonly previewTrims: ReadonlyMap<string, readonly PendingTrim[]>;
+  readonly generation: number;
+  readonly editRate: TemporalRate;
+  readonly hoveredHitRef: RefObject<TimelineHitTarget | undefined>;
+  readonly invalidateRef: RefObject<() => void>;
+  readonly marqueeBox: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } | undefined;
+  readonly insertionTop: number | undefined;
+  readonly guideFrame: number | undefined;
+  readonly seekSnapped: boolean;
+  readonly emptyHint: string;
+  readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
+  readonly composition: string;
+  readonly reducedMotion: boolean;
+};
+
+const trackMotionWindowMs = 320;
+
+/**
+ * Sticky single-Canvas 2D timeline renderer.
+ * Subscribes directly to `playheadClock`, native scroller scroll events, and `source-preview.ts`
+ * via a single `requestAnimationFrame` dirty-flag loop (0 React re-renders on scrub/play/scroll/preview arrival).
+ */
+export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvasProps) {
+  const { scroller, playheadClock } = props;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rendererRef = useRef<TimelineCanvasRenderer | null>(null);
+  const themeRef = useRef<{ readonly rev: number; readonly theme: TimelineCanvasTheme } | null>(null);
+  const themeRev = usePreviewThemeRevision();
+
+  const propsRef = useRef(props);
+  propsRef.current = props;
+
+  const drawRef = useRef<() => void>(() => {});
+  const rafRef = useRef<number>(0);
+  const dirtyRef = useRef<boolean>(false);
+  const demandSessionRef = useRef<ReturnType<typeof createPreviewDemandSession> | null>(null);
+  const lastTrackSnapshotsRef = useRef(new Map<string, TimelineLayoutTrack>());
+  const prevTrackSigRef = useRef<string>("");
+  const trackMotionUntilRef = useRef<number>(0);
+
+  const scheduleDraw = () => {
+    dirtyRef.current = true;
+    if (rafRef.current !== 0) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = 0;
+      if (dirtyRef.current) {
+        dirtyRef.current = false;
+        drawRef.current();
+      }
+    });
+  };
+
+  drawRef.current = () => {
+    const canvas = canvasRef.current;
+    const host = scroller.current;
+    if (canvas === null || host === null) return;
+
+    const current = propsRef.current;
+    const viewW = Math.max(0, host.clientWidth - labelWidth);
+    const viewH = Math.max(0, host.clientHeight);
+    if (viewW === 0 || viewH === 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const backingW = Math.max(1, Math.round(viewW * dpr));
+    const backingH = Math.max(1, Math.round(viewH * dpr));
+    if (canvas.width !== backingW) canvas.width = backingW;
+    if (canvas.height !== backingH) canvas.height = backingH;
+    const cssW = `${viewW}px`;
+    const cssH = `${viewH}px`;
+    if (canvas.style.width !== cssW) canvas.style.width = cssW;
+    if (canvas.style.height !== cssH) canvas.style.height = cssH;
+
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) return;
+
+    if (rendererRef.current === null) rendererRef.current = new TimelineCanvasRenderer();
+    if (themeRef.current === null || themeRef.current.rev !== themeRev) {
+      themeRef.current = { rev: themeRev, theme: readTimelineCanvasTheme(host) };
+    }
+
+    const scrollLeft = host.scrollLeft;
+    const scrollTop = host.scrollTop;
+    let liveLayout = current.layout;
+    if (
+      liveLayout.viewport.left !== scrollLeft
+      || liveLayout.viewport.top !== scrollTop
+      || liveLayout.viewport.width !== viewW
+      || liveLayout.viewport.height !== viewH
+    ) {
+      const { frameStep, ticks } = computeRulerTicks(
+        scrollLeft - timelineStartPadding,
+        viewW,
+        current.endFrame,
+        liveLayout.pixels,
+        liveLayout.fps,
+      );
+      liveLayout = {
+        ...liveLayout,
+        viewport: { left: scrollLeft, top: scrollTop, width: viewW, height: viewH },
+        ruler: { ...liveLayout.ruler, frameStep, ticks },
+      };
+    }
+    liveLayout = withLayoutPlayhead(liveLayout, playheadClock.read(), current.guideFrame, current.seekSnapped);
+
+    const nowMs = performance.now();
+    let trackMotions: Map<string, LiveTrackMotion> | undefined;
+    let exitingTracks: ExitingTrackSnapshot[] | undefined;
+    let trackMotionActive = false;
+
+    if (!current.reducedMotion && nowMs < trackMotionUntilRef.current) {
+      const scrollerRect = host.getBoundingClientRect();
+      const domRows = host.querySelectorAll<HTMLElement>(".nle-track[data-track-id]");
+      for (let i = 0; i < domRows.length; i += 1) {
+        const row = domRows[i]!;
+        const id = row.dataset.trackId;
+        if (id === undefined) continue;
+        const rowRect = row.getBoundingClientRect();
+        const liveTop = rowRect.top - scrollerRect.top + scrollTop;
+        const opacity = Number(getComputedStyle(row).opacity);
+        const safeOpacity = Number.isFinite(opacity) ? opacity : 1;
+        const layoutTrack = liveLayout.trackById.get(id);
+        if (layoutTrack !== undefined) {
+          const topOffset = liveTop - layoutTrack.top;
+          if (Math.abs(topOffset) > 0.25 || safeOpacity < 0.995) {
+            trackMotions ??= new Map();
+            trackMotions.set(id, { topOffset, opacity: safeOpacity });
+            trackMotionActive = true;
+          }
+        } else if (safeOpacity > 0.01) {
+          const snapshot = lastTrackSnapshotsRef.current.get(id);
+          if (snapshot !== undefined) {
+            exitingTracks ??= [];
+            exitingTracks.push({ track: snapshot, liveTop, opacity: safeOpacity });
+            trackMotionActive = true;
+          }
+        }
+      }
+      if (!trackMotionActive) {
+        // Keep sampling briefly right after a track layout change so Framer Motion's first frame is never missed.
+        trackMotionActive = nowMs < trackMotionUntilRef.current - (trackMotionWindowMs - 64);
+      }
+    }
+
+    const result = rendererRef.current.render(ctx, viewW, viewH, dpr, themeRef.current.theme, {
+      layout: liveLayout,
+      previewSources: current.previewSources,
+      previewTrims: current.previewTrims,
+      generation: current.generation,
+      editRate: current.editRate,
+      hoveredHit: current.hoveredHitRef.current,
+      marqueeBox: current.marqueeBox,
+      insertionTop: current.insertionTop,
+      guideFrame: current.guideFrame,
+      emptyHint: current.emptyHint,
+      fileDropHint: current.fileDropHint,
+      reducedMotion: current.reducedMotion,
+      nowMs,
+      trackMotions,
+      exitingTracks,
+    });
+    demandSessionRef.current?.sync(result.demands);
+
+    if (result.animating || trackMotionActive) {
+      scheduleDraw();
+    }
+  };
+
+  // Mount demand session + imperative subscriptions (playheadClock, scroll, resize)
+  useEffect(() => {
+    const session = createPreviewDemandSession(scheduleDraw);
+    demandSessionRef.current = session;
+    propsRef.current.invalidateRef.current = scheduleDraw;
+
+    const unsubPlayhead = playheadClock.subscribe(scheduleDraw);
+    const host = scroller.current;
+    const onScroll = () => scheduleDraw();
+    host?.addEventListener("scroll", onScroll, { passive: true });
+    const resizeObserver = host === null ? undefined : new ResizeObserver(() => scheduleDraw());
+    if (host !== null) resizeObserver?.observe(host);
+
+    scheduleDraw();
+
+    return () => {
+      propsRef.current.invalidateRef.current = () => {};
+      unsubPlayhead();
+      host?.removeEventListener("scroll", onScroll);
+      resizeObserver?.disconnect();
+      if (rafRef.current !== 0) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = 0;
+      }
+      session.dispose();
+      demandSessionRef.current = null;
+    };
+  }, [playheadClock, scroller]);
+
+  // Reset animation caches on composition switch so old-tab tracks never fade into the new tab.
+  useLayoutEffect(() => {
+    lastTrackSnapshotsRef.current.clear();
+    prevTrackSigRef.current = "";
+    trackMotionUntilRef.current = 0;
+    rendererRef.current?.resetTweens();
+  }, [props.composition]);
+
+  // Detect track list / order / vertical band changes to sync with Framer Motion's 220ms layout + 150ms fade animations.
+  const trackSig = props.layout.tracks.map(t => `${t.track.id}:${t.top}:${t.height}`).join("|");
+  useLayoutEffect(() => {
+    if (prevTrackSigRef.current !== "" && prevTrackSigRef.current !== trackSig && !propsRef.current.reducedMotion) {
+      trackMotionUntilRef.current = performance.now() + trackMotionWindowMs;
+    }
+    prevTrackSigRef.current = trackSig;
+  }, [trackSig]);
+
+  // Repaint synchronously on React prop/theme updates so zoom, selection, and edits never lag by 1 frame.
+  useLayoutEffect(() => {
+    dirtyRef.current = false;
+    drawRef.current();
+    // Snapshot active tracks AFTER drawing so exiting tracks retain their pre-removal content for fade-out.
+    for (const track of propsRef.current.layout.tracks) {
+      lastTrackSnapshotsRef.current.set(track.track.id, track);
+    }
+    if (lastTrackSnapshotsRef.current.size > 128) {
+      const liveIds = propsRef.current.layout.trackById;
+      for (const id of lastTrackSnapshotsRef.current.keys()) {
+        if (!liveIds.has(id)) lastTrackSnapshotsRef.current.delete(id);
+      }
+    }
+  });
+
+  return <div className="nle-timeline-canvas-layer" aria-hidden="true">
+    <canvas ref={canvasRef} className="nle-timeline-canvas"/>
+  </div>;
+});

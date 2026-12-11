@@ -1,7 +1,7 @@
-import { useIsPresent } from "motion/react";
-import { ContextMenu } from "@base-ui/react/context-menu";
+import { Menu } from "@base-ui/react/menu";
 import { createLucideIcon, FoldHorizontal } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useMemo } from "react";
+import type { VirtualMenuAnchor } from "./ClipMenu.js";
 import { useNleT } from "./i18n.js";
 
 const CloseAllGaps = createLucideIcon("CloseAllGaps", [
@@ -10,23 +10,29 @@ const CloseAllGaps = createLucideIcon("CloseAllGaps", [
   ["path", { d: "M12 3v2m0 6v2m0 6v2", key: "center" }],
 ]);
 
-export function TrackMenu({ children, disabled, pixels, gaps, onCloseGap }: {
-  readonly children: ReactNode;
-  readonly disabled: boolean;
-  readonly pixels: number;
+/** Virtual-anchor track gap context menu positioned at arbitrary `(clientX, clientY)` viewport coordinates. */
+export function TrackMenu({ anchor, onClose, frame, gaps, onCloseGap }: {
+  readonly anchor: VirtualMenuAnchor | undefined;
+  readonly onClose: () => void;
+  readonly frame: number;
   readonly gaps: readonly { readonly start: number; readonly end: number }[];
   readonly onCloseGap: (frames: readonly number[]) => void;
 }) {
   const t = useNleT();
-  const present = useIsPresent();
-  const [at, setAt] = useState(0);
-  return <ContextMenu.Root disabled={disabled || !present}><ContextMenu.Trigger style={{ display: "contents", pointerEvents: present ? undefined : "none" }} onContextMenu={event => {
-    if ((event.target as Element).closest(".nle-clip")) return;
-    const content = (event.target as Element).closest<HTMLElement>(".nle-track-content");
-    setAt(content ? Math.max(0, Math.floor((event.clientX - content.getBoundingClientRect().left) / pixels)) : 0);
-  }}>{children}</ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner" sideOffset={4} collisionPadding={12}><ContextMenu.Popup className="dropdown-content dropdown-menu" onPointerDown={event => event.stopPropagation()}>
-    <ContextMenu.Item className="dropdown-item" disabled={!gaps.some(gap => at >= gap.start && at < gap.end)} onClick={() => onCloseGap([at])}><FoldHorizontal size={16}/>{t("trackMenu.closeGap")}</ContextMenu.Item>
-    <ContextMenu.Item className="dropdown-item" disabled={gaps.length === 0}
-      onClick={() => onCloseGap(gaps.toReversed().map(gap => gap.start))}><CloseAllGaps size={16}/>{t("trackMenu.closeAllGaps")}</ContextMenu.Item>
-  </ContextMenu.Popup></ContextMenu.Positioner></ContextMenu.Portal></ContextMenu.Root>;
+  const open = anchor !== undefined;
+  const virtualAnchor = useMemo(() => anchor === undefined ? undefined : ({
+    getBoundingClientRect: () => DOMRect.fromRect({ x: anchor.clientX, y: anchor.clientY, width: 0, height: 0 }),
+  }), [anchor]);
+  return <Menu.Root open={open} onOpenChange={next => { if (!next) onClose(); }}>
+    {open && virtualAnchor !== undefined && <Menu.Portal>
+      <Menu.Positioner className="dropdown-positioner" anchor={virtualAnchor} side="bottom" align="start" sideOffset={4} collisionPadding={12}>
+        <Menu.Popup className="dropdown-content dropdown-menu" data-dropdown-content="" onPointerDown={event => event.stopPropagation()}>
+          <Menu.Item className="dropdown-item" disabled={!gaps.some(gap => frame >= gap.start && frame < gap.end)}
+            onClick={() => onCloseGap([frame])}><FoldHorizontal size={16}/>{t("trackMenu.closeGap")}</Menu.Item>
+          <Menu.Item className="dropdown-item" disabled={gaps.length === 0}
+            onClick={() => onCloseGap(gaps.toReversed().map(gap => gap.start))}><CloseAllGaps size={16}/>{t("trackMenu.closeAllGaps")}</Menu.Item>
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>}
+  </Menu.Root>;
 }

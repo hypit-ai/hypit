@@ -3,19 +3,6 @@ import { rowSize, rulerHeight, timelineOrigin } from "./timelineGeometry.js";
 
 const MIN_CLIP_VISUAL_PX = 8;
 const CLIP_VERTICAL_INSET_PX = 3;
-const MIN_HORIZONTAL_OVERSCAN_PX = 480;
-const MIN_VERTICAL_OVERSCAN_PX = 900;
-const INTERACTIVE_HORIZONTAL_OVERSCAN_PX = 160;
-const INTERACTIVE_VERTICAL_OVERSCAN_PX = 64;
-const DEFAULT_FALLBACK_VIEWPORT_WIDTH = 900;
-const DEFAULT_FALLBACK_VIEWPORT_HEIGHT = 600;
-
-export type TimelineVirtualWindow = {
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-};
 
 export type TrackVerticalBand = {
   readonly trackId: string;
@@ -35,32 +22,6 @@ export type TimelineRect = {
   readonly right: number;
   readonly bottom: number;
 };
-
-/**
- * Compute the horizontal and vertical virtualization window (visible viewport + overscan buffer)
- * in timeline content coordinates.
- */
-export function computeTimelineVirtualWindow(viewport: {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}, interacting = false): TimelineVirtualWindow {
-  const effectiveWidth = viewport.width > 0 ? viewport.width : DEFAULT_FALLBACK_VIEWPORT_WIDTH;
-  const effectiveHeight = viewport.height > 0 ? viewport.height : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
-  const horizOverscan = interacting
-    ? INTERACTIVE_HORIZONTAL_OVERSCAN_PX
-    : Math.max(MIN_HORIZONTAL_OVERSCAN_PX, Math.round(effectiveWidth * 0.75));
-  const vertOverscan = interacting
-    ? INTERACTIVE_VERTICAL_OVERSCAN_PX
-    : Math.max(MIN_VERTICAL_OVERSCAN_PX, Math.round(effectiveHeight * 0.5));
-  return {
-    left: Math.max(0, viewport.left - horizOverscan),
-    right: viewport.left + effectiveWidth + horizOverscan,
-    top: viewport.top + rulerHeight - vertOverscan,
-    bottom: viewport.top + effectiveHeight + vertOverscan,
-  };
-}
 
 /**
  * Compute exact vertical layout bands [top, bottom) for every track row in scroller coordinates.
@@ -87,7 +48,7 @@ export function computeTimelineTrackBands(
 
 /**
  * Build a per-track sorted interval index with monotonic prefix-max end frames so horizontal
- * viewport queries run in O(log N + K) time regardless of timeline length.
+ * viewport queries and marquee hit-testing run in O(log N + K) time regardless of timeline length.
  */
 export function buildTrackItemIndices(
   tracks: readonly NleTimelineSceneTrack[],
@@ -144,111 +105,32 @@ function lowerBoundMaxEndPx(maxEndFrames: Float64Array, pixels: number, extraPx:
 const EMPTY_ITEMS: readonly NleTimelineSceneItem[] = [];
 
 /**
- * Select the subset of items on a track that should be mounted in the DOM:
- *   - All items intersecting the horizontal + vertical virtualization window;
- *   - Plus every pinned item (selected, moving, pending-move, trimming, drop-targeted, or
- *     endpoint of an active transition) regardless of viewport scroll position.
+ * Pure O(log N + K) interval range query returning items intersecting [viewLeftPx, viewRightPx).
  */
-export function selectVirtualizedTrackItems(
+export function queryTrackItemsInRange(
   indexed: IndexedTrackItems,
-  options: {
-    readonly trackVerticallyVisible: boolean;
-    readonly viewLeftPx: number;
-    readonly viewRightPx: number;
-    readonly pixels: number;
-    readonly pinnedClipIds: ReadonlySet<string>;
-    readonly shiftFrames?: number;
-    readonly shiftedByMedia?: ReadonlySet<string>;
-  },
+  viewLeftPx: number,
+  viewRightPx: number,
+  pixels: number,
 ): readonly NleTimelineSceneItem[] {
   const { items, maxEndFrames } = indexed;
-  if (items.length === 0) return EMPTY_ITEMS;
-  const {
-    trackVerticallyVisible,
-    viewLeftPx,
-    viewRightPx,
-    pixels,
-    pinnedClipIds,
-    shiftFrames = 0,
-    shiftedByMedia,
-  } = options;
-
-  if (!trackVerticallyVisible) {
-    if (pinnedClipIds.size === 0) return EMPTY_ITEMS;
-    const pinned: NleTimelineSceneItem[] = [];
-    for (const item of items) {
-      if (pinnedClipIds.has(item.id)) pinned.push(item);
-    }
-    return pinned.length === 0 ? EMPTY_ITEMS : pinned;
-  }
-
+  if (items.length === 0 || viewRightPx <= viewLeftPx) return EMPTY_ITEMS;
   const safePixels = Math.max(1e-6, pixels);
-  const extraRightPx = MIN_CLIP_VISUAL_PX + Math.max(0, shiftFrames) * safePixels;
-  const minLeftBoundPx = viewLeftPx;
-  const maxStartBoundPx = viewRightPx + Math.max(0, -shiftFrames) * safePixels;
-  const hi = lowerBoundStartPx(items, safePixels, maxStartBoundPx);
-  const lo = Math.min(hi, lowerBoundMaxEndPx(maxEndFrames, safePixels, extraRightPx, minLeftBoundPx));
-
-  const mounted: NleTimelineSceneItem[] = [];
-  let mountedIds: Set<string> | undefined;
-
+  const hi = lowerBoundStartPx(items, safePixels, Math.max(0, viewRightPx));
+  const lo = Math.min(hi, lowerBoundMaxEndPx(maxEndFrames, safePixels, MIN_CLIP_VISUAL_PX, Math.max(0, viewLeftPx)));
+  if (lo >= hi) return EMPTY_ITEMS;
+  const result: NleTimelineSceneItem[] = [];
   for (let i = lo; i < hi; i += 1) {
     const item = items[i]!;
-    const offset = shiftFrames !== 0 && shiftedByMedia?.has(item.id) ? shiftFrames : 0;
-    const leftPx = (item.startFrame + offset) * safePixels;
+    const leftPx = item.startFrame * safePixels;
     const rightPx = leftPx + Math.max(MIN_CLIP_VISUAL_PX, item.durationFrames * safePixels);
-    if (rightPx > viewLeftPx && leftPx < viewRightPx) {
-      mounted.push(item);
-      if (pinnedClipIds.size > 0 && pinnedClipIds.has(item.id)) {
-        mountedIds ??= new Set();
-        mountedIds.add(item.id);
-      }
-    }
+    if (rightPx > viewLeftPx && leftPx < viewRightPx) result.push(item);
   }
-
-  if (pinnedClipIds.size > 0) {
-    for (const item of items) {
-      if (pinnedClipIds.has(item.id) && !mountedIds?.has(item.id)) {
-        mounted.push(item);
-      }
-    }
-  }
-
-  return mounted.length === 0 ? EMPTY_ITEMS : mounted;
+  return result.length === 0 ? EMPTY_ITEMS : result;
 }
 
 /**
- * Filter transition overlay blocks on a track against the bidirectional viewport window,
- * keeping pinned (selected, drop-targeted, resizing, or endpoint-selected) transitions mounted.
- */
-export function selectVirtualizedTransitions<T extends { readonly id: string; readonly start: number; readonly end: number }>(
-  transitions: readonly T[],
-  options: {
-    readonly trackVerticallyVisible: boolean;
-    readonly viewLeftPx: number;
-    readonly viewRightPx: number;
-    readonly pixels: number;
-    readonly pinnedTransitionIds: ReadonlySet<string>;
-  },
-): readonly T[] {
-  if (transitions.length === 0) return transitions;
-  const { trackVerticallyVisible, viewLeftPx, viewRightPx, pixels, pinnedTransitionIds } = options;
-  if (!trackVerticallyVisible) {
-    if (pinnedTransitionIds.size === 0) return [];
-    return transitions.filter(t => pinnedTransitionIds.has(t.id));
-  }
-  const safePixels = Math.max(1e-6, pixels);
-  return transitions.filter(t => {
-    if (pinnedTransitionIds.has(t.id)) return true;
-    const leftPx = t.start * safePixels;
-    const rightPx = Math.max(leftPx + 12, t.end * safePixels);
-    return rightPx > viewLeftPx && leftPx < viewRightPx;
-  });
-}
-
-/**
- * Pure geometric marquee hit-testing across all tracks and clips (including virtualized-out
- * off-screen clips during auto-scrolling marquee drags).
+ * Pure geometric marquee hit-testing across all tracks and clips.
  */
 export function findClipsInTimelineRect(
   tracks: readonly NleTimelineSceneTrack[],

@@ -6,7 +6,6 @@ import { defaultMaxZoom, emptyTimelineMinZoom, timelineEndPadding, timelineStart
 const zoomSteps = 31;
 const wheelDeltaForFullZoom = 691;
 const storageDebounceMs = 300;
-const zoomSettleMs = 140;
 
 type ZoomRequest = { readonly zoom: number; readonly left: number; readonly top?: number };
 type ZoomAnchor = { readonly frame: number } | { readonly clientX: number } | "start";
@@ -62,48 +61,14 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const drawnTop = useRef(request.top ?? 0);
   const knownLeft = useRef(request.left);
   const knownTop = useRef(request.top ?? 0);
-  const lastContentLeft = useRef<number>(undefined);
-  const guidesEl = useRef<HTMLElement | null>(null);
   const knownWidth = useRef(900);
   const knownHeight = useRef(0);
   const knownClientLeft = useRef<number | undefined>(undefined);
   const follow = useRef<"paused" | "following" | "detached">("paused");
   const lastReveal = useRef(reveal);
-  const [interacting, setInteracting] = useState(false);
-  const interactingRef = useRef(false);
-  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingSave = useRef<{ readonly zoom: number; readonly left: number; readonly top: number } | undefined>(undefined);
   const pendingWheel = useRef<{ delta: number; clientX: number; raf: number } | undefined>(undefined);
-
-  const syncGuidesClip = useCallback((element: HTMLDivElement, left: number) => {
-    const contentLeft = left + labelWidth;
-    if (lastContentLeft.current === contentLeft) return;
-    let guides = guidesEl.current;
-    if (guides === null || !guides.isConnected) {
-      guides = element.querySelector<HTMLElement>(".nle-timeline-guides");
-      guidesEl.current = guides;
-    }
-    if (guides !== null) {
-      lastContentLeft.current = contentLeft;
-      guides.style.setProperty("--nle-timeline-content-left", `${contentLeft}px`);
-    }
-  }, [labelWidth]);
-
-  const markInteracting = useCallback(() => {
-    if (!interactingRef.current) {
-      interactingRef.current = true;
-      scroller.current?.closest(".nle-editor")?.setAttribute("data-timeline-interacting", "");
-      setInteracting(true);
-    }
-    if (settleTimer.current !== undefined) clearTimeout(settleTimer.current);
-    settleTimer.current = setTimeout(() => {
-      settleTimer.current = undefined;
-      interactingRef.current = false;
-      scroller.current?.closest(".nle-editor")?.removeAttribute("data-timeline-interacting");
-      setInteracting(false);
-    }, zoomSettleMs);
-  }, [scroller]);
 
   const flushSave = useCallback(() => {
     if (saveTimer.current !== undefined) {
@@ -129,14 +94,12 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     return () => {
       window.removeEventListener("pagehide", flushSave);
       flushSave();
-      scroller.current?.closest(".nle-editor")?.removeAttribute("data-timeline-interacting");
-      if (settleTimer.current !== undefined) clearTimeout(settleTimer.current);
       if (pendingWheel.current !== undefined) {
         cancelAnimationFrame(pendingWheel.current.raf);
         pendingWheel.current = undefined;
       }
     };
-  }, [flushSave, scroller]);
+  }, [flushSave]);
 
   const observe = useCallback((element: HTMLDivElement, zoom: ZoomRequest, measureClientLeft = false) => {
     const viewport = { left: element.scrollLeft, top: element.scrollTop,
@@ -148,12 +111,11 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     if (measureClientLeft || knownClientLeft.current === undefined) {
       knownClientLeft.current = element.getBoundingClientRect().left;
     }
-    syncGuidesClip(element, viewport.left);
     setState(previous => previous.request === zoom && previous.viewport.left === viewport.left
       && previous.viewport.top === viewport.top && previous.viewport.width === viewport.width
       && previous.viewport.height === viewport.height ? previous : { request: zoom, viewport });
     return viewport;
-  }, [labelWidth, syncGuidesClip]);
+  }, [labelWidth]);
 
   const positionViewport = useCallback((element: HTMLDivElement, left: number) => {
     element.scrollLeft = left;
@@ -199,17 +161,14 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
         element.scrollLeft = request.left;
         knownLeft.current = request.left;
       }
-      syncGuidesClip(element, request.left);
       scheduleSave(request.zoom, request.left, knownTop.current);
       return;
     }
-    syncGuidesClip(element, knownLeft.current);
-  }, [scroller, request, observe, scheduleSave, syncGuidesClip, labelWidth, lastClipEnd, fps, measuredViewport.width]);
+  }, [scroller, request, observe, scheduleSave, labelWidth, lastClipEnd, fps, measuredViewport.width]);
 
   const changeZoom = useCallback((
     value: (zoom: number, min: number, max: number, width: number) => number,
     anchor: ZoomAnchor,
-    interactive = true,
   ) => {
     const element = scroller.current;
     if (element === null) return;
@@ -235,11 +194,9 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       nextLeft = Math.max(0, Math.min(Math.floor(rightmost), left + anchorPosition * (zoom / previous.zoom - 1)));
     }
     if (zoom === previous.zoom && Math.abs(nextLeft - left) < 0.01) {
-      if (interactive && interactingRef.current) markInteracting();
       return;
     }
     if (follow.current === "following") follow.current = "detached";
-    if (interactive) markInteracting();
     // Predict exact rounded scrollLeft so useLayoutEffect avoids readback and extra React commits.
     const predictedLeft = Math.round(nextLeft);
     const next = { zoom, left: predictedLeft };
@@ -248,7 +205,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       request: next,
       viewport: { left: predictedLeft, top: knownTop.current, width, height },
     });
-  }, [scroller, labelWidth, lastClipEnd, contentFrames, fps, markInteracting]);
+  }, [scroller, labelWidth, lastClipEnd, contentFrames, fps]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -286,7 +243,6 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
         changeZoom(
           (zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) - batch.delta / wheelDeltaForFullZoom, min, max),
           { clientX: batch.clientX },
-          true,
         );
       });
       pendingWheel.current = batch;
@@ -362,12 +318,11 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const { min, max } = limits(viewport.width, lastClipEnd, fps);
   return {
     viewport, zoom: request.zoom, minZoom: min, maxZoom: max, zoomPosition: positionOfZoom(request.zoom, min, max),
-    interacting,
     contentWidth: contentWidth(viewport.width, contentFrames, request.zoom / fps),
-    fit: () => changeZoom((_, _min, _max, width) => (width - timelineStartPadding - 40) / (lastClipEnd > 0 ? lastClipEnd / fps : 1), "start", false),
+    fit: () => changeZoom((_, _min, _max, width) => (width - timelineStartPadding - 40) / (lastClipEnd > 0 ? lastClipEnd / fps : 1), "start"),
     changeZoomPosition: (position: number, frame: number) =>
-      changeZoom((_, min, max) => zoomAtPosition(position, min, max), { frame }, true),
+      changeZoom((_, min, max) => zoomAtPosition(position, min, max), { frame }),
     stepZoom: (direction: -1 | 1, frame: number) =>
-      changeZoom((zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) + direction / zoomSteps, min, max), { frame }, false),
+      changeZoom((zoom, min, max) => zoomAtPosition(positionOfZoom(zoom, min, max) + direction / zoomSteps, min, max), { frame }),
   };
 }

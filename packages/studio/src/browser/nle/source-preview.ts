@@ -478,3 +478,170 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
   }, [active, allowFetch, target, generation, key, media, priority, selection, version]);
   return blocks;
 }
+
+export type PreviewDemandSpec = {
+  readonly source: PreviewSource;
+  readonly selection: Selection;
+  readonly priority: PreviewPriority;
+};
+
+/** Synchronously read decoded preview blocks from the single shared cache without React hooks. */
+export function readCachedPreviewBlocks(source: PreviewSource, selection: Selection | undefined): readonly SourcePreviewBlock[] {
+  const key = previewCacheKey(source, selection);
+  if (key === undefined) return empty;
+  const held = cache.get(key);
+  if (held !== undefined) {
+    cache.delete(key);
+    cache.set(key, held);
+  }
+  return held ?? empty;
+}
+
+/**
+ * Imperative subscription & demand session for the single-Canvas timeline renderer.
+ * Shares the exact same `cache`, `listeners`, `demandsByJob`, and `visibleFilmstrips` as `useSourcePreview`
+ * (strict single owner, zero duplicated cache state, zero React re-renders on preview arrival).
+ */
+export function createPreviewDemandSession(onUpdate: () => void): {
+  sync(specs: readonly PreviewDemandSpec[]): void;
+  dispose(): void;
+} {
+  const activeListeners = new Set<string>();
+  const activeFilmstripEntries = new Map<string, { readonly positions: readonly ExactTemporalValue[] }>();
+  const activeJobs = new Map<string, { readonly owner: symbol; readonly attempted: Set<number>; signature: string }>();
+
+  const removeListener = (key: string) => {
+    const owners = listeners.get(key);
+    if (owners !== undefined) {
+      owners.delete(onUpdate);
+      if (owners.size === 0) listeners.delete(key);
+    }
+    activeListeners.delete(key);
+  };
+
+  const removeFilmstripEntry = (key: string) => {
+    const entry = activeFilmstripEntries.get(key);
+    if (entry === undefined) return;
+    const set = visibleFilmstrips.get(key);
+    if (set !== undefined) {
+      set.delete(entry);
+      if (set.size === 0) visibleFilmstrips.delete(key);
+    }
+    activeFilmstripEntries.delete(key);
+  };
+
+  const removeJob = (job: string) => {
+    const entry = activeJobs.get(job);
+    if (entry === undefined) return;
+    const map = demandsByJob.get(job);
+    if (map !== undefined) {
+      map.delete(entry.owner);
+      if (map.size === 0) demandsByJob.delete(job);
+    }
+    activeJobs.delete(job);
+  };
+
+  return {
+    sync(specs: readonly PreviewDemandSpec[]) {
+      const nextKeys = new Set<string>();
+      const nextFilmstrips = new Map<string, ExactTemporalValue[]>();
+      const nextJobMerged = new Map<string, {
+        readonly key: string;
+        readonly source: PreviewSource;
+        selection: Selection;
+        priority: PreviewPriority;
+      }>();
+
+      const rankOf = (p: PreviewPriority) =>
+        p === "picture" ? 0 : p === "waveform" ? 1 : p === "nearby-picture" ? 2 : p === "detail" ? 3 : 4;
+
+      for (const spec of specs) {
+        const key = previewCacheKey(spec.source, spec.selection);
+        if (key === undefined) continue;
+        nextKeys.add(key);
+        if (spec.selection.preset === "filmstrip") {
+          const list = nextFilmstrips.get(key) ?? [];
+          for (const pos of spec.selection.positions) list.push(pos);
+          nextFilmstrips.set(key, list);
+        }
+        const job = JSON.stringify([key, spec.selection.preset === "waveform" ? spec.selection.samplesPerPeak : null]);
+        const existing = nextJobMerged.get(job);
+        if (existing === undefined) {
+          nextJobMerged.set(job, { key, source: spec.source, selection: spec.selection, priority: spec.priority });
+        } else {
+          existing.selection = merge(existing.selection, spec.selection);
+          if (rankOf(spec.priority) < rankOf(existing.priority)) existing.priority = spec.priority;
+        }
+      }
+
+      // Sync listeners
+      let changed = false;
+      for (const key of [...activeListeners]) {
+        if (!nextKeys.has(key)) {
+          removeListener(key);
+          changed = true;
+        }
+      }
+      for (const key of nextKeys) {
+        if (!activeListeners.has(key)) {
+          const owners = listeners.get(key) ?? new Set<() => void>();
+          owners.add(onUpdate);
+          listeners.set(key, owners);
+          activeListeners.add(key);
+          const held = cache.get(key);
+          if (held !== undefined) { cache.delete(key); cache.set(key, held); }
+          changed = true;
+        }
+      }
+
+      // Sync visibleFilmstrips retention guard
+      for (const key of [...activeFilmstripEntries.keys()]) {
+        if (!nextFilmstrips.has(key)) removeFilmstripEntry(key);
+      }
+      for (const [key, positions] of nextFilmstrips) {
+        removeFilmstripEntry(key);
+        const set = visibleFilmstrips.get(key) ?? new Set();
+        const entry = { positions };
+        set.add(entry);
+        visibleFilmstrips.set(key, set);
+        activeFilmstripEntries.set(key, entry);
+      }
+
+      // Sync demandsByJob
+      for (const job of [...activeJobs.keys()]) {
+        if (!nextJobMerged.has(job)) {
+          removeJob(job);
+          changed = true;
+        }
+      }
+      for (const [job, { key, source, selection, priority }] of nextJobMerged) {
+        const sig = `${priority}:${selection.preset === "filmstrip"
+          ? selection.positions.map(mediaSeconds).join(",")
+          : selection.blocks.join(",")}`;
+        const prev = activeJobs.get(job);
+        if (prev !== undefined && prev.signature === sig) continue;
+        const owner = prev?.owner ?? Symbol();
+        const attempted = prev?.attempted ?? new Set<number>();
+        const map = demandsByJob.get(job) ?? new Map<symbol, Demand>();
+        map.set(owner, source.target === undefined
+          ? { key, media: source.media, generation: source.generation, version: source.version, selection, priority, attempted }
+          : { key, target: source.target, version: source.version, selection, priority, attempted });
+        demandsByJob.set(job, map);
+        activeJobs.set(job, { owner, attempted, signature: sig });
+        changed = true;
+      }
+
+      if (changed) {
+        trim();
+        schedulePump();
+      }
+    },
+    dispose() {
+      for (const key of [...activeListeners]) removeListener(key);
+      for (const key of [...activeFilmstripEntries.keys()]) removeFilmstripEntry(key);
+      for (const job of [...activeJobs.keys()]) removeJob(job);
+      trim();
+      schedulePump();
+    },
+  };
+}

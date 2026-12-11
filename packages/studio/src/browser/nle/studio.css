@@ -39,11 +39,6 @@
 .nle-monitor-waveform:has(.nle-waveform-seek:focus-visible) { outline: 1px solid var(--control-focus); outline-offset: 4px; }
 .nle-clip-placement { position: fixed; pointer-events: none; box-shadow: var(--shadow); border-radius: 4px; }
 .nle-clip-placement[data-blocked] { opacity: .6; }
-.nle-file-drop-hint {
-  position: absolute; z-index: 8; max-width: 164px; padding: 5px 8px; border-radius: 5px;
-  background: var(--surface); box-shadow: var(--shadow); color: var(--text);
-  font-size: var(--font-size-caption); white-space: nowrap; pointer-events: none;
-}
 .nle-drag-card {
   position: fixed; display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 160px; height: 42px;
   padding: 6px; border-radius: 7px; background: var(--surface); color: var(--text);
