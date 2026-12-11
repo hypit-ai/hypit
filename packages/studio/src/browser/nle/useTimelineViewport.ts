@@ -59,6 +59,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const requested = useRef(request);
   const applied = useRef<ZoomRequest>(undefined);
   const drawnLeft = useRef(request.left);
+  const drawnTop = useRef(request.top ?? 0);
   const knownLeft = useRef(request.left);
   const knownTop = useRef(request.top ?? 0);
   const lastContentLeft = useRef<number>(undefined);
@@ -261,8 +262,9 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
       const scrollTop = element.scrollTop;
       if (scrollLeft === knownLeft.current && scrollTop === knownTop.current) return;
       noticeHorizontalScroll(element);
-      // A scrollbar jump can pass all ruler marks rendered beyond the last viewport.
-      if (Math.abs(scrollLeft - drawnLeft.current) > (knownWidth.current || element.clientWidth - labelWidth)) flushSync(() => measure(false));
+      // A scrollbar jump can pass all ruler marks or mounted tracks beyond the last viewport.
+      if (Math.abs(scrollLeft - drawnLeft.current) > (knownWidth.current || element.clientWidth - labelWidth)
+        || Math.abs(scrollTop - drawnTop.current) > (knownHeight.current || element.clientHeight)) flushSync(() => measure(false));
       else measure(false);
       if (applied.current !== undefined) scheduleSave(applied.current.zoom, knownLeft.current, knownTop.current);
     };
@@ -353,7 +355,10 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   }, [playing, playheadClock, scroller, request, fps, labelWidth, noticeHorizontalScroll, positionViewport, observe]);
 
   const viewport = measuredViewport;
-  useLayoutEffect(() => { drawnLeft.current = viewport.left; }, [viewport.left]);
+  useLayoutEffect(() => {
+    drawnLeft.current = viewport.left;
+    drawnTop.current = viewport.top;
+  }, [viewport.left, viewport.top]);
   const { min, max } = limits(viewport.width, lastClipEnd, fps);
   return {
     viewport, zoom: request.zoom, minZoom: min, maxZoom: max, zoomPosition: positionOfZoom(request.zoom, min, max),

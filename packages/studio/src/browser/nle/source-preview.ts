@@ -30,8 +30,19 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type PreviewSource =
   | { readonly media: string | undefined; readonly generation: number | undefined; readonly version?: string | undefined; readonly target?: never }
   | { readonly target: NleStudioRenderedPictureTarget; readonly version: string; readonly media?: never; readonly generation?: never };
-type PreviewPriority = "picture" | "waveform" | "nearby-picture" | "detail";
+type PreviewPriority = "picture" | "waveform" | "nearby-picture" | "detail" | "background";
 const refinementPriority = 3;
+const backgroundPriority = 4;
+export type BackgroundPreviewPrefetch = {
+  readonly source: PreviewSource;
+  readonly selection: Selection;
+};
+type BackgroundPrefetchEntry = {
+  readonly id: string;
+  readonly lane: Lane;
+  readonly request: Request;
+  readonly attempted: Set<number>;
+};
 type Request = PreviewSource & { readonly key: string; readonly selection: Selection; readonly priority: PreviewPriority };
 type Demand = Request & { readonly attempted: Set<number> };
 type Lane = "media" | "rendered-picture" | "rendered-audio";
@@ -48,6 +59,8 @@ const listeners = new Map<string, Set<() => void>>();
 const demandsByJob = new Map<string, Map<symbol, Demand>>();
 const running = new Map<string, Job & { readonly controller: AbortController }>();
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
+let backgroundPrefetchQueue: BackgroundPrefetchEntry[] = [];
+const backgroundAttemptedById = new Map<string, Set<number>>();
 const retainedBlocks = 512;
 let pumpScheduled = false;
 const blockBytes = ({ image, envelope }: SourcePreviewBlock) => {
@@ -277,8 +290,63 @@ function planJob(demands: ReadonlyMap<symbol, Demand>): Job | undefined {
   return { request, lane, priority };
 }
 
-function pump(): void {
+function previewCacheKey(source: PreviewSource, selection: Selection | undefined): string | undefined {
+  if (selection === undefined) return undefined;
+  const density = selection.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
+  if (source.target !== undefined) return JSON.stringify([selection.preset, source.target, source.version, density]);
+  if (source.media === undefined || source.generation === undefined) return undefined;
+  return JSON.stringify(["media", source.media, source.version ?? source.generation, selection.preset, density]);
+}
+
+export function setBackgroundPreviewPrefetch(items: readonly BackgroundPreviewPrefetch[]): void {
+  const nextIds = new Set<string>();
+  const nextQueue: BackgroundPrefetchEntry[] = [];
+  for (const { source, selection } of items) {
+    const key = previewCacheKey(source, selection);
+    if (key === undefined) continue;
+    const id = `bg:${JSON.stringify([key, selection.preset === "waveform" ? selection.samplesPerPeak : null])}`;
+    if (nextIds.has(id)) continue;
+    nextIds.add(id);
+    const lane: Lane = source.target === undefined ? "media" : selection.preset === "filmstrip" ? "rendered-picture" : "rendered-audio";
+    const attempted = backgroundAttemptedById.get(id) ?? new Set<number>();
+    backgroundAttemptedById.set(id, attempted);
+    nextQueue.push({
+      id,
+      lane,
+      request: source.target === undefined
+        ? { key, media: source.media, generation: source.generation, version: source.version, selection, priority: "background" }
+        : { key, target: source.target, version: source.version, selection, priority: "background" },
+      attempted,
+    });
+  }
+  backgroundPrefetchQueue = nextQueue;
+  for (const id of backgroundAttemptedById.keys()) {
+    if (!nextIds.has(id)) backgroundAttemptedById.delete(id);
+  }
   for (const [id, job] of running) {
+    if (job.priority === backgroundPriority && !nextIds.has(id)) {
+      job.controller.abort();
+    }
+  }
+  if (nextQueue.length > 0) schedulePump();
+}
+
+function pump(): void {
+  const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
+  for (const [id, demands] of demandsByJob) {
+    if (running.has(id)) continue;
+    const job = planJob(demands);
+    if (job !== undefined) jobs.push({ id, job, demands });
+  }
+  const highPriorityLanes = new Set<Lane>();
+  for (const { job } of jobs) {
+    if (job.priority < refinementPriority) highPriorityLanes.add(job.lane);
+  }
+  for (const [id, job] of running) {
+    if (job.priority === backgroundPriority) {
+      if (backgroundPrefetchQueue.length === 0 || highPriorityLanes.has(job.lane)) job.controller.abort();
+      continue;
+    }
     // Keep in-flight fetches alive while the clip remains within the widened overscan window
     // so partially decoded thumbnails still land in cache rather than restarting from scratch.
     if (listeners.has(job.request.key)) continue;
@@ -288,12 +356,6 @@ function pump(): void {
     if (!wanted && (job.lane === "rendered-picture" || running.size >= maxConcurrentJobs)) {
       job.controller.abort();
     }
-  }
-  const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
-  for (const [id, demands] of demandsByJob) {
-    if (running.has(id)) continue;
-    const job = planJob(demands);
-    if (job !== undefined) jobs.push({ id, job, demands });
   }
   const counts = { media: 0, "rendered-picture": 0, "rendered-audio": 0 };
   let refining = false;
@@ -322,6 +384,38 @@ function pump(): void {
       schedulePump();
     });
   }
+  if (backgroundPrefetchQueue.length === 0) return;
+  if (cachedTotalBytes >= maxCacheBytes * 0.75 || cache.size >= maxCacheKeys * 0.75) return;
+  const bgLaneLimits = { media: 2, "rendered-picture": 1, "rendered-audio": 2 };
+  for (const entry of backgroundPrefetchQueue) {
+    if (running.size >= maxConcurrentJobs) break;
+    if (highPriorityLanes.has(entry.lane)) continue;
+    if (running.has(entry.id) || counts[entry.lane] >= bgLaneLimits[entry.lane]) continue;
+    const blocks = cache.get(entry.request.key) ?? empty;
+    const pending = entry.request.selection.preset === "filmstrip"
+      ? { ...entry.request.selection, positions: entry.request.selection.positions.filter(p => !entry.attempted.has(mediaSeconds(p))) }
+      : { ...entry.request.selection, blocks: entry.request.selection.blocks.filter(i => !entry.attempted.has(i)) };
+    const needed = missing(pending, blocks);
+    if (needed === undefined) continue;
+    const limited = needed.preset === "filmstrip"
+      ? { ...needed, positions: needed.positions.slice(0, entry.lane === "rendered-picture" ? 24 : 48) }
+      : { ...needed, blocks: needed.blocks.slice(0, 64) };
+    const positions = requested(limited);
+    for (const position of positions) entry.attempted.add(position);
+    const controller = new AbortController();
+    const request: Request = { ...entry.request, selection: limited };
+    running.set(entry.id, { request, lane: entry.lane, priority: backgroundPriority, controller });
+    counts[entry.lane] += 1;
+    void load(request, controller.signal).catch(error => {
+      if (!controller.signal.aborted) console.warn("Background preview prefetch failed.", error);
+    }).finally(() => {
+      if (controller.signal.aborted) {
+        for (const position of positions) entry.attempted.delete(position);
+      }
+      running.delete(entry.id);
+      schedulePump();
+    });
+  }
 }
 
 function schedulePump(): void {
@@ -336,10 +430,7 @@ function schedulePump(): void {
 export function useSourcePreview(source: PreviewSource, selection: Selection | undefined, active: boolean,
   priority: PreviewPriority = "detail", allowFetch = true): readonly SourcePreviewBlock[] {
   const { media, generation, target, version } = source;
-  const density = selection?.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
-  const key = selection === undefined ? undefined : target !== undefined
-    ? JSON.stringify([selection.preset, target, version, density])
-    : media === undefined || generation === undefined ? undefined : JSON.stringify(["media", media, version ?? generation, selection.preset, density]);
+  const key = previewCacheKey(source, selection);
   const positions = selection?.preset === "filmstrip" ? selection.positions : undefined;
   useLayoutEffect(() => {
     if (!active || key === undefined || positions === undefined) return;

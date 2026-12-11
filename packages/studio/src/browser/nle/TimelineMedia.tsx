@@ -1,14 +1,15 @@
+import { mediaPreviewSampleRate, waveformPeaksPerBlock, waveformPreviewResolution } from "@hypit/media";
 import { nleCompositionSourceMap, sliceNleCompositionTime, sliceNleTimeMapping } from "@hypit/nle";
 import { compareExactTemporalValues, createRationalTemporalMapEvaluator,
   exactTemporalRational, exactTemporalZero, isAffineTemporalMapPiece, projectTemporalMapSample,
   subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRate } from "@hypit/temporal/algebra";
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { NleStudioTimelineAudioPreviewSource, NleStudioTimelinePreview, NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
 import { studioFrameTime } from "@hypit/nle/session/shared";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
-import { mediaSeconds, sampleTime } from "./source-preview.js";
+import { mediaSeconds, sampleTime, setBackgroundPreviewPrefetch, type BackgroundPreviewPrefetch } from "./source-preview.js";
 import { rowSize, rulerHeight } from "./timelineGeometry.js";
 import { buildTrackItemIndices, selectVirtualizedTrackItems } from "./timeline-virtualization.js";
 import type { TimelineViewport } from "./useTimelineViewport.js";
@@ -16,10 +17,12 @@ import type { TimelineViewport } from "./useTimelineViewport.js";
 type PreviewWindow = { readonly left: number; readonly right: number };
 export type TimelinePreviewTrim = { readonly edge: "start" | "end"; readonly position: number; readonly at: ExactTemporalValue };
 const minHorizontalOverscan = 480;
-const minVerticalOverscan = 180;
+const minVerticalOverscan = 900;
 const interactiveHorizontalOverscan = 96;
 const interactiveVerticalOverscan = 64;
 const retainedPreviews = 96;
+const backgroundPrefetchDelayMs = 180;
+const maxBackgroundFilmstripSamplesPerClip = 240;
 
 type FastAffinePiece = {
   readonly start: number;
@@ -128,6 +131,199 @@ export function useTimelineMedia(
   }, [active, composition, previewSources]);
   const retained = held?.composition === composition ? held.items : active;
   return useMemo(() => ({ left, right, active, visible, retained }), [left, right, active, visible, retained]);
+}
+
+function buildWaveformPrefetchBlocks(duration: number, from: number, to: number, samplesPerPeak: number): number[] {
+  const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
+  const first = Math.max(0, Math.floor(Math.min(from, to) * mediaPreviewSampleRate / blockSamples) - 1);
+  const last = Math.min(
+    Math.ceil(Math.round(duration * mediaPreviewSampleRate) / blockSamples),
+    Math.ceil(Math.max(from, to) * mediaPreviewSampleRate / blockSamples) + 1,
+  );
+  if (last <= first) return [];
+  return Array.from({ length: last - first }, (_, i) => first + i);
+}
+
+/**
+ * Gently warm off-screen timeline thumbnails and audio waveforms while idle so scrolling
+ * horizontally or vertically hits memory cache immediately instead of fetching on arrival.
+ */
+export function useTimelineBackgroundPrefetch(
+  { previewSources }: NleStudioTimelineProjection,
+  tracks: readonly NleTimelineSceneTrack[],
+  frameWidth: number,
+  viewport: TimelineViewport,
+  trackPadding: number,
+  generation: number,
+  editRate: TemporalRate,
+  enabled: boolean,
+) {
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const ready = enabled && viewport.height > 0 && viewport.width > 0 && frameWidth > 0;
+  useEffect(() => {
+    if (!ready) {
+      setBackgroundPreviewPrefetch([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const currentViewport = viewportRef.current;
+      const ratio = window.devicePixelRatio || 1;
+      const pixelsPerSecond = frameWidth * editRate.numerator / editRate.denominator;
+      if (pixelsPerSecond <= 0) return;
+      const viewCenterX = currentViewport.left + currentViewport.width / 2;
+      const viewCenterY = currentViewport.top + currentViewport.height / 2;
+      const candidates: { distance: number; entries: BackgroundPreviewPrefetch[] }[] = [];
+      let y = rulerHeight + trackPadding;
+      for (const track of tracks) {
+        const trackHeight = rowSize(track);
+        const trackCenterY = y + trackHeight / 2;
+        const dy = Math.abs(trackCenterY - viewCenterY);
+        for (const item of track.items) {
+          const preview = previewSources[item.id];
+          if (preview === undefined) continue;
+          const startX = item.startFrame * frameWidth;
+          const endX = (item.startFrame + item.durationFrames) * frameWidth;
+          const dx = viewCenterX < startX ? startX - viewCenterX : viewCenterX > endX ? viewCenterX - endX : 0;
+          const distance = dx + dy * 2;
+          const clipSeconds = item.durationFrames * editRate.denominator / editRate.numerator;
+          const entries: BackgroundPreviewPrefetch[] = [];
+
+          if (preview.picture !== undefined) {
+            const picture = preview.picture;
+            const pictureSource = "target" in picture ? picture : { media: picture.media, generation, version: picture.version };
+            const range = "range" in picture ? picture.range : undefined;
+            const positions: ExactTemporalValue[] = [];
+            const seenHalfSec = new Set<number>();
+            const stepSec = Math.max(0.5, clipSeconds / maxBackgroundFilmstripSamplesPerClip);
+            if (range !== undefined) {
+              const startSec = mediaSeconds(preview.start);
+              const endSec = mediaSeconds(range.end);
+              for (let t = 0; t < clipSeconds; t += stepSec) {
+                const sec = startSec + t;
+                if (sec >= endSec) break;
+                const bucket = Math.floor(sec * 2);
+                if (seenHalfSec.has(bucket)) continue;
+                seenHalfSec.add(bucket);
+                positions.push(sampleTime(sec));
+              }
+            } else if (picture.sourceTime === undefined) {
+              positions.push(exactTemporalZero());
+            } else if (picture.duration !== undefined) {
+              const fastStages = compileFastAffineMap(picture.sourceTime);
+              const sourceDurSec = mediaSeconds(picture.duration);
+              if (fastStages !== undefined) {
+                for (let t = 0; t < clipSeconds; t += stepSec) {
+                  const sec = evaluateFastAffineMap(fastStages, t);
+                  if (sec === undefined || sec >= sourceDurSec - 1e-9) continue;
+                  const bucket = Math.floor(sec * 2);
+                  if (seenHalfSec.has(bucket)) continue;
+                  seenHalfSec.add(bucket);
+                  positions.push(sampleTime(sec));
+                }
+              }
+            }
+            if (positions.length > 0) {
+              entries.push({ source: pictureSource, selection: { preset: "filmstrip", positions } });
+            }
+          }
+
+          if (preview.audio !== undefined) {
+            const audio = preview.audio;
+            const audioSource = "target" in audio ? audio : { media: audio.media, generation, version: audio.version };
+            const duration = mediaSeconds(audio.duration);
+            const [windowStage, basis] = audio.sourceTime.stages;
+            if (windowStage !== undefined && duration > 0) {
+              const offset = basis === undefined ? 0 : mediaSeconds(windowStage.pieces[0]!.sourceAtStart);
+              const totalDur = mediaSeconds(windowStage.target.duration);
+              const secondsPerPixel = 1 / Math.max(1, pixelsPerSecond * ratio);
+              const fineRes = waveformPreviewResolution(secondsPerPixel / 2);
+              const coarseRes = waveformPreviewResolution(secondsPerPixel * 2);
+              const fineBlocks = new Set<number>();
+              const coarseBlocks = new Set<number>();
+              for (const piece of (basis ?? windowStage).pieces) {
+                const itemStart = mediaSeconds(piece.target.start) - offset;
+                const itemEnd = mediaSeconds(piece.target.end) - offset;
+                const sourceStart = mediaSeconds(piece.sourceAtStart);
+                const start = Math.max(0, itemStart);
+                const end = Math.min(totalDur, itemEnd);
+                if (!(end > start)) continue;
+                let fromSec: number;
+                let toSec: number;
+                if (isAffineTemporalMapPiece(piece)) {
+                  if (piece.wrap !== undefined || piece.rate.numerator === 0) continue;
+                  const rate = piece.rate.numerator / piece.rate.denominator;
+                  fromSec = Math.max(0, Math.min(duration, sourceStart + (start - itemStart) * rate));
+                  toSec = Math.max(0, Math.min(duration, sourceStart + (end - itemStart) * rate));
+                } else {
+                  fromSec = Math.max(0, Math.min(duration, sourceStart));
+                  toSec = Math.max(0, Math.min(duration, mediaSeconds(piece.sourceAtEnd)));
+                }
+                for (const b of buildWaveformPrefetchBlocks(duration, fromSec, toSec, fineRes)) fineBlocks.add(b);
+                if (coarseRes > fineRes) {
+                  for (const b of buildWaveformPrefetchBlocks(duration, fromSec, toSec, coarseRes)) coarseBlocks.add(b);
+                }
+              }
+              if (coarseBlocks.size > 0) {
+                entries.push({ source: audioSource, selection: { preset: "waveform", samplesPerPeak: coarseRes, blocks: [...coarseBlocks].sort((a, b) => a - b) } });
+              }
+              if (fineBlocks.size > 0) {
+                entries.push({ source: audioSource, selection: { preset: "waveform", samplesPerPeak: fineRes, blocks: [...fineBlocks].sort((a, b) => a - b) } });
+              }
+            }
+          }
+
+          if (entries.length > 0) candidates.push({ distance, entries });
+        }
+        y += trackHeight;
+      }
+      candidates.sort((a, b) => a.distance - b.distance);
+      // Merge identical source+preset entries so shared media clips prefetch all ranges together.
+      const mergedFilmstrips = new Map<string, { source: BackgroundPreviewPrefetch["source"]; positions: Map<number, ExactTemporalValue> }>();
+      const mergedWaveforms = new Map<string, { source: BackgroundPreviewPrefetch["source"]; samplesPerPeak: number; blocks: Set<number> }>();
+      const orderedKeys: { kind: "filmstrip" | "waveform"; key: string }[] = [];
+      for (const { entries } of candidates) {
+        for (const entry of entries) {
+          const srcKey = entry.source.target !== undefined
+            ? JSON.stringify([entry.source.target, entry.source.version])
+            : JSON.stringify([entry.source.media, entry.source.version ?? entry.source.generation]);
+          if (entry.selection.preset === "filmstrip") {
+            let group = mergedFilmstrips.get(srcKey);
+            if (group === undefined) {
+              group = { source: entry.source, positions: new Map() };
+              mergedFilmstrips.set(srcKey, group);
+              orderedKeys.push({ kind: "filmstrip", key: srcKey });
+            }
+            for (const p of entry.selection.positions) group.positions.set(mediaSeconds(p), p);
+          } else {
+            const wKey = `${srcKey}:${entry.selection.samplesPerPeak}`;
+            let group = mergedWaveforms.get(wKey);
+            if (group === undefined) {
+              group = { source: entry.source, samplesPerPeak: entry.selection.samplesPerPeak, blocks: new Set() };
+              mergedWaveforms.set(wKey, group);
+              orderedKeys.push({ kind: "waveform", key: wKey });
+            }
+            for (const b of entry.selection.blocks) group.blocks.add(b);
+          }
+        }
+      }
+      const plan: BackgroundPreviewPrefetch[] = [];
+      for (const { kind, key } of orderedKeys) {
+        if (kind === "filmstrip") {
+          const g = mergedFilmstrips.get(key)!;
+          plan.push({ source: g.source, selection: { preset: "filmstrip", positions: [...g.positions.values()] } });
+        } else {
+          const g = mergedWaveforms.get(key)!;
+          plan.push({ source: g.source, selection: { preset: "waveform", samplesPerPeak: g.samplesPerPeak, blocks: [...g.blocks].sort((a, b) => a - b) } });
+        }
+      }
+      setBackgroundPreviewPrefetch(plan);
+    }, backgroundPrefetchDelayMs);
+    return () => {
+      clearTimeout(timer);
+      setBackgroundPreviewPrefetch([]);
+    };
+  }, [previewSources, tracks, frameWidth, trackPadding, generation, editRate, ready]);
 }
 
 function trimSourceTime(source: TemporalMap | undefined, start: ExactTemporalValue,
