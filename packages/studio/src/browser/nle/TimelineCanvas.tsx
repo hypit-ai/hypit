@@ -7,6 +7,8 @@ import { createPreviewDemandSession } from "./source-preview.js";
 import {
   readTimelineCanvasTheme,
   TimelineCanvasRenderer,
+  type ExitingTrackSnapshot,
+  type LiveTrackMotion,
   type TimelineCanvasTheme,
 } from "./timeline-canvas-renderer.js";
 import type { TimelineHitTarget } from "./timeline-hit-test.js";
@@ -15,6 +17,7 @@ import {
   withLayoutPlayhead,
   type PendingTrim,
   type TimelineLayout,
+  type TimelineLayoutTrack,
 } from "./timeline-layout.js";
 import { labelWidth, timelineStartPadding } from "./timelineGeometry.js";
 
@@ -35,7 +38,11 @@ export type TimelineCanvasProps = {
   readonly seekSnapped: boolean;
   readonly emptyHint: string;
   readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
+  readonly composition: string;
+  readonly reducedMotion: boolean;
 };
+
+const trackMotionWindowMs = 320;
 
 /**
  * Sticky single-Canvas 2D timeline renderer.
@@ -56,6 +63,9 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(false);
   const demandSessionRef = useRef<ReturnType<typeof createPreviewDemandSession> | null>(null);
+  const lastTrackSnapshotsRef = useRef(new Map<string, TimelineLayoutTrack>());
+  const prevTrackSigRef = useRef<string>("");
+  const trackMotionUntilRef = useRef<number>(0);
 
   const scheduleDraw = () => {
     dirtyRef.current = true;
@@ -121,7 +131,46 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
     }
     liveLayout = withLayoutPlayhead(liveLayout, playheadClock.read(), current.guideFrame, current.seekSnapped);
 
-    const demands = rendererRef.current.render(ctx, viewW, viewH, dpr, themeRef.current.theme, {
+    const nowMs = performance.now();
+    let trackMotions: Map<string, LiveTrackMotion> | undefined;
+    let exitingTracks: ExitingTrackSnapshot[] | undefined;
+    let trackMotionActive = false;
+
+    if (!current.reducedMotion && nowMs < trackMotionUntilRef.current) {
+      const scrollerRect = host.getBoundingClientRect();
+      const domRows = host.querySelectorAll<HTMLElement>(".nle-track[data-track-id]");
+      for (let i = 0; i < domRows.length; i += 1) {
+        const row = domRows[i]!;
+        const id = row.dataset.trackId;
+        if (id === undefined) continue;
+        const rowRect = row.getBoundingClientRect();
+        const liveTop = rowRect.top - scrollerRect.top + scrollTop;
+        const opacity = Number(getComputedStyle(row).opacity);
+        const safeOpacity = Number.isFinite(opacity) ? opacity : 1;
+        const layoutTrack = liveLayout.trackById.get(id);
+        if (layoutTrack !== undefined) {
+          const topOffset = liveTop - layoutTrack.top;
+          if (Math.abs(topOffset) > 0.25 || safeOpacity < 0.995) {
+            trackMotions ??= new Map();
+            trackMotions.set(id, { topOffset, opacity: safeOpacity });
+            trackMotionActive = true;
+          }
+        } else if (safeOpacity > 0.01) {
+          const snapshot = lastTrackSnapshotsRef.current.get(id);
+          if (snapshot !== undefined) {
+            exitingTracks ??= [];
+            exitingTracks.push({ track: snapshot, liveTop, opacity: safeOpacity });
+            trackMotionActive = true;
+          }
+        }
+      }
+      if (!trackMotionActive) {
+        // Keep sampling briefly right after a track layout change so Framer Motion's first frame is never missed.
+        trackMotionActive = nowMs < trackMotionUntilRef.current - (trackMotionWindowMs - 64);
+      }
+    }
+
+    const result = rendererRef.current.render(ctx, viewW, viewH, dpr, themeRef.current.theme, {
       layout: liveLayout,
       previewSources: current.previewSources,
       previewTrims: current.previewTrims,
@@ -133,8 +182,16 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       guideFrame: current.guideFrame,
       emptyHint: current.emptyHint,
       fileDropHint: current.fileDropHint,
+      reducedMotion: current.reducedMotion,
+      nowMs,
+      trackMotions,
+      exitingTracks,
     });
-    demandSessionRef.current?.sync(demands);
+    demandSessionRef.current?.sync(result.demands);
+
+    if (result.animating || trackMotionActive) {
+      scheduleDraw();
+    }
   };
 
   // Mount demand session + imperative subscriptions (playheadClock, scroll, resize)
@@ -166,10 +223,37 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
     };
   }, [playheadClock, scroller]);
 
+  // Reset animation caches on composition switch so old-tab tracks never fade into the new tab.
+  useLayoutEffect(() => {
+    lastTrackSnapshotsRef.current.clear();
+    prevTrackSigRef.current = "";
+    trackMotionUntilRef.current = 0;
+    rendererRef.current?.resetTweens();
+  }, [props.composition]);
+
+  // Detect track list / order / vertical band changes to sync with Framer Motion's 220ms layout + 150ms fade animations.
+  const trackSig = props.layout.tracks.map(t => `${t.track.id}:${t.top}:${t.height}`).join("|");
+  useLayoutEffect(() => {
+    if (prevTrackSigRef.current !== "" && prevTrackSigRef.current !== trackSig && !propsRef.current.reducedMotion) {
+      trackMotionUntilRef.current = performance.now() + trackMotionWindowMs;
+    }
+    prevTrackSigRef.current = trackSig;
+  }, [trackSig]);
+
   // Repaint synchronously on React prop/theme updates so zoom, selection, and edits never lag by 1 frame.
   useLayoutEffect(() => {
     dirtyRef.current = false;
     drawRef.current();
+    // Snapshot active tracks AFTER drawing so exiting tracks retain their pre-removal content for fade-out.
+    for (const track of propsRef.current.layout.tracks) {
+      lastTrackSnapshotsRef.current.set(track.track.id, track);
+    }
+    if (lastTrackSnapshotsRef.current.size > 128) {
+      const liveIds = propsRef.current.layout.trackById;
+      for (const id of lastTrackSnapshotsRef.current.keys()) {
+        if (!liveIds.has(id)) lastTrackSnapshotsRef.current.delete(id);
+      }
+    }
   });
 
   return <div className="nle-timeline-canvas-layer" aria-hidden="true">

@@ -31,6 +31,7 @@ import type {
   TimelineBadge,
   TimelineLayout,
   TimelineLayoutClip,
+  TimelineLayoutTrack,
   TimelineLayoutTransition,
   TimelineRect,
 } from "./timeline-layout.js";
@@ -66,6 +67,17 @@ export type TimelineCanvasTheme = {
   readonly fontFamily: string;
 };
 
+export type LiveTrackMotion = {
+  readonly topOffset: number;
+  readonly opacity: number;
+};
+
+export type ExitingTrackSnapshot = {
+  readonly track: TimelineLayoutTrack;
+  readonly liveTop: number;
+  readonly opacity: number;
+};
+
 export type TimelineCanvasRenderInput = {
   readonly layout: TimelineLayout;
   readonly previewSources: Readonly<Record<string, NleStudioTimelinePreview | undefined>>;
@@ -78,7 +90,51 @@ export type TimelineCanvasRenderInput = {
   readonly guideFrame: number | undefined;
   readonly emptyHint: string;
   readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
+  readonly reducedMotion?: boolean | undefined;
+  readonly nowMs?: number | undefined;
+  readonly trackMotions?: ReadonlyMap<string, LiveTrackMotion> | undefined;
+  readonly exitingTracks?: readonly ExitingTrackSnapshot[] | undefined;
 };
+
+export type TimelineCanvasRenderResult = {
+  readonly demands: readonly PreviewDemandSpec[];
+  readonly animating: boolean;
+};
+
+type TweenEntry = {
+  value: number;
+  from: number;
+  target: number;
+  startTime: number;
+  duration: number;
+  lastFrame: number;
+};
+
+type ParsedRgba = readonly [number, number, number, number];
+
+function parseCssRgba(color: string): ParsedRgba | undefined {
+  const m = color.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?\s*\)/i);
+  if (m === null) return undefined;
+  return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+}
+
+function blendColors(a: string, b: string, t: number): string {
+  if (t <= 0.001) return a;
+  if (t >= 0.999) return b;
+  const pa = parseCssRgba(a);
+  const pb = parseCssRgba(b);
+  if (pa === undefined || pb === undefined) return t < 0.5 ? a : b;
+  const r = Math.round(pa[0] + (pb[0] - pa[0]) * t);
+  const g = Math.round(pa[1] + (pb[1] - pa[1]) * t);
+  const bl = Math.round(pa[2] + (pb[2] - pa[2]) * t);
+  const al = pa[3] + (pb[3] - pa[3]) * t;
+  return `rgba(${r}, ${g}, ${bl}, ${al.toFixed(3)})`;
+}
+
+function easeOutCubic(t: number): number {
+  const u = 1 - Math.max(0, Math.min(1, t));
+  return 1 - u * u * u;
+}
 
 const checkerSize = 6;
 const chipHeight = 14;
@@ -234,6 +290,63 @@ export class TimelineCanvasRenderer {
   private targetAspects = new Map<string, number>();
   private textWidthCache = new Map<string, number>();
   private lastFont = "";
+  private tweens = new Map<string, TweenEntry>();
+  private frameSeq = 0;
+  private hasActiveTweens = false;
+  private lastInsertionTop: number | undefined;
+
+  private tween(key: string, target: number, durationMs: number, now: number, reducedMotion: boolean): number {
+    const entry = this.tweens.get(key);
+    if (entry === undefined) {
+      this.tweens.set(key, {
+        value: target,
+        from: target,
+        target,
+        startTime: now,
+        duration: 0,
+        lastFrame: this.frameSeq,
+      });
+      return target;
+    }
+    entry.lastFrame = this.frameSeq;
+    if (reducedMotion || durationMs <= 0) {
+      entry.value = target;
+      entry.from = target;
+      entry.target = target;
+      entry.duration = 0;
+      return target;
+    }
+    if (Math.abs(entry.target - target) > 1e-4) {
+      entry.from = entry.value;
+      entry.target = target;
+      entry.startTime = now;
+      entry.duration = durationMs;
+    }
+    if (entry.duration > 0) {
+      const elapsed = Math.max(0, now - entry.startTime);
+      if (elapsed >= entry.duration) {
+        entry.value = entry.target;
+        entry.duration = 0;
+      } else {
+        const p = easeOutCubic(elapsed / entry.duration);
+        entry.value = entry.from + (entry.target - entry.from) * p;
+        this.hasActiveTweens = true;
+      }
+    }
+    return entry.value;
+  }
+
+  private pruneTweens(): void {
+    for (const [key, entry] of this.tweens) {
+      if (entry.lastFrame !== this.frameSeq) this.tweens.delete(key);
+    }
+  }
+
+  resetTweens(): void {
+    this.tweens.clear();
+    this.hasActiveTweens = false;
+    this.lastInsertionTop = undefined;
+  }
 
   private ensureCheckerPattern(ctx: CanvasRenderingContext2D, theme: TimelineCanvasTheme): CanvasPattern | null {
     const key = `${theme.mediaBg}|${theme.alphaChecker}`;
@@ -311,9 +424,15 @@ export class TimelineCanvasRenderer {
     dpr: number,
     theme: TimelineCanvasTheme,
     input: TimelineCanvasRenderInput,
-  ): readonly PreviewDemandSpec[] {
+  ): TimelineCanvasRenderResult {
     const demands: PreviewDemandSpec[] = [];
-    const { layout, previewSources, previewTrims, generation, editRate, hoveredHit, marqueeBox, insertionTop, guideFrame, emptyHint, fileDropHint } = input;
+    this.frameSeq += 1;
+    this.hasActiveTweens = false;
+    const {
+      layout, previewSources, previewTrims, generation, editRate, hoveredHit,
+      marqueeBox, insertionTop, guideFrame, emptyHint, fileDropHint,
+      reducedMotion = false, nowMs = performance.now(), trackMotions, exitingTracks,
+    } = input;
     const scrollLeft = layout.viewport.left;
     const scrollTop = layout.viewport.top;
     const pixels = layout.pixels;
@@ -338,10 +457,14 @@ export class TimelineCanvasRenderer {
     const viewLeftContentX = labelWidth + scrollLeft;
     const viewRightContentX = viewLeftContentX + canvasWidthCss;
 
-    for (const track of layout.tracks) {
-      const rowTop = toCanvasY(track.top);
-      const rowBottom = toCanvasY(track.bottom);
-      if (rowBottom <= rulerHeight || rowTop >= canvasHeightCss) continue;
+    const drawTrackRow = (track: TimelineLayoutTrack, yOffset: number, rowOpacity: number, isExiting: boolean) => {
+      const toTrackY = (contentY: number) => contentY + yOffset - scrollTop;
+      const rowTop = toTrackY(track.top);
+      const rowBottom = toTrackY(track.bottom);
+      if (rowBottom <= rulerHeight || rowTop >= canvasHeightCss) return;
+
+      ctx.save();
+      if (rowOpacity < 0.999) ctx.globalAlpha *= Math.max(0, rowOpacity);
 
       // Track top/bottom separator borders
       ctx.fillStyle = theme.borderFaint;
@@ -350,27 +473,37 @@ export class TimelineCanvasRenderer {
       }
       ctx.fillRect(0, rowBottom - 1, canvasWidthCss, 1);
 
-      ctx.save();
-      if (track.reordering) ctx.globalAlpha = 0.35;
+      if (track.reordering) ctx.globalAlpha *= 0.35;
 
-      const contentTopY = toCanvasY(track.contentTop);
+      const contentTopY = toTrackY(track.contentTop);
       const contentH = track.contentHeight;
       const trackContentLeft = toCanvasX(timelineOrigin);
       const trackContentRight = Math.min(canvasWidthCss, toCanvasX(timelineOrigin + layout.contentWidth));
 
-      // Highlighted drop target track background
-      if (track.highlighted && trackContentRight > trackContentLeft) {
+      // Highlighted drop target track background (120ms fade)
+      const dropAlpha = isExiting
+        ? (track.highlighted ? 1 : 0)
+        : this.tween(`drop:${track.track.id}`, track.highlighted ? 1 : 0, 120, nowMs, reducedMotion);
+      if (dropAlpha > 0.005 && trackContentRight > trackContentLeft) {
+        ctx.save();
+        ctx.globalAlpha *= dropAlpha;
         ctx.fillStyle = theme.trackDropFill;
         traceRoundedRect(ctx, Math.max(0, trackContentLeft), contentTopY, Math.max(0, trackContentRight - Math.max(0, trackContentLeft)), contentH, 4);
         ctx.fill();
+        ctx.restore();
       }
+
+      // Locked track progress (160ms fade matching .nle-track-lock)
+      const lockProgress = isExiting
+        ? (track.track.locked ? 1 : 0)
+        : this.tween(`lock:${track.track.id}`, track.track.locked ? 1 : 0, 160, nowMs, reducedMotion);
 
       // Draw visible clips in this track
       for (const clip of track.clips) {
         if (clip.rect.right <= viewLeftContentX - 16 || clip.rect.left >= viewRightContentX + 16) continue;
         this.drawClip(ctx, theme, clip, {
           toCanvasX,
-          toCanvasY,
+          toCanvasY: toTrackY,
           canvasWidthCss,
           dpr,
           pixels,
@@ -379,17 +512,20 @@ export class TimelineCanvasRenderer {
           generation,
           previewSource: previewSources[clip.item.id],
           edits: previewTrims.get(clip.item.id),
-          hoveredHit,
+          hoveredHit: isExiting ? undefined : hoveredHit,
           demands,
+          lockProgress,
+          nowMs,
+          reducedMotion: reducedMotion || isExiting,
         });
       }
 
-      // Locked track diagonal hatch overlay (z-index: 3, opacity 0.12)
-      if (track.track.locked && trackContentRight > trackContentLeft) {
+      // Locked track diagonal hatch overlay (z-index: 3, opacity 0..0.12 over 160ms)
+      if (lockProgress > 0.005 && trackContentRight > trackContentLeft) {
         const hatch = this.ensureHatchPattern(ctx, theme);
         if (hatch !== null) {
           ctx.save();
-          ctx.globalAlpha = (track.reordering ? 0.35 : 1) * 0.12;
+          ctx.globalAlpha *= 0.12 * lockProgress;
           ctx.fillStyle = hatch;
           const hx = Math.max(0, trackContentLeft);
           ctx.fillRect(hx, contentTopY, Math.max(0, trackContentRight - hx), contentH);
@@ -402,15 +538,31 @@ export class TimelineCanvasRenderer {
         const spanLeft = tr.trimHandles !== undefined ? Math.min(tr.rect.left, tr.trimHandles.startRect.left) : tr.rect.left;
         const spanRight = tr.trimHandles !== undefined ? Math.max(tr.rect.right, tr.trimHandles.endRect.right) : tr.rect.right;
         if (spanRight <= viewLeftContentX - 16 || spanLeft >= viewRightContentX + 16) continue;
-        this.drawTransition(ctx, theme, tr, toCanvasX, toCanvasY, hoveredHit);
+        this.drawTransition(ctx, theme, tr, toCanvasX, toTrackY, isExiting ? undefined : hoveredHit, nowMs, reducedMotion || isExiting);
       }
 
       ctx.restore();
+    };
+
+    // Draw exiting tracks first (popLayout fade-out behind active tracks)
+    if (exitingTracks !== undefined) {
+      for (const exiting of exitingTracks) {
+        drawTrackRow(exiting.track, exiting.liveTop - exiting.track.top, exiting.opacity, true);
+      }
     }
 
-    // Empty hint when no tracks
-    if (layout.tracks.length === 0 && fileDropHint === undefined && emptyHint.length > 0) {
+    // Draw active tracks (in lockstep with live Framer Motion .nle-track Y/opacity during transitions)
+    for (const track of layout.tracks) {
+      const motion = trackMotions?.get(track.track.id);
+      drawTrackRow(track, motion?.topOffset ?? 0, motion?.opacity ?? 1, false);
+    }
+
+    // Empty hint when no tracks (150ms opacity fade)
+    const emptyVisible = layout.tracks.length === 0 && fileDropHint === undefined && emptyHint.length > 0;
+    const emptyAlpha = this.tween("empty:hint", emptyVisible ? 1 : 0, 150, nowMs, reducedMotion);
+    if (emptyAlpha > 0.005 && emptyHint.length > 0) {
       ctx.save();
+      ctx.globalAlpha *= emptyAlpha;
       ctx.fillStyle = theme.muted;
       ctx.font = `400 12px ${theme.fontFamily}`;
       ctx.textAlign = "center";
@@ -433,17 +585,24 @@ export class TimelineCanvasRenderer {
       ctx.restore();
     }
 
-    // Track insertion guide line (2px pink)
-    if (insertionTop !== undefined) {
-      const iy = toCanvasY(insertionTop);
+    // Track insertion guide line (2px pink, 150ms fade in/out matching fadeMotion)
+    if (insertionTop !== undefined) this.lastInsertionTop = insertionTop;
+    const insertionAlpha = this.tween("ins:alpha", insertionTop !== undefined ? 1 : 0, 150, nowMs, reducedMotion);
+    if (insertionAlpha > 0.005 && this.lastInsertionTop !== undefined) {
+      const iy = toCanvasY(this.lastInsertionTop);
+      ctx.save();
+      ctx.globalAlpha *= insertionAlpha;
       ctx.fillStyle = theme.pink;
       ctx.fillRect(0, iy - 1, canvasWidthCss, 2);
+      ctx.restore();
+    } else if (insertionTop === undefined) {
+      this.lastInsertionTop = undefined;
     }
 
     ctx.restore(); // end track area clip
 
     // 3. Sticky Ruler (y = 0..rulerHeight, drawn ON TOP of scrolled tracks)
-    this.drawRuler(ctx, theme, layout, canvasWidthCss, toCanvasX);
+    this.drawRuler(ctx, theme, layout, canvasWidthCss, toCanvasX, nowMs, reducedMotion);
 
     // 4. Snap guide line (2px pink, full height)
     if (guideFrame !== undefined && guideFrame !== layout.playhead.frame) {
@@ -476,10 +635,11 @@ export class TimelineCanvasRenderer {
     }
 
     // 6. Playhead vertical line + handle cap (topmost)
-    this.drawPlayhead(ctx, theme, layout, canvasWidthCss, canvasHeightCss);
+    this.drawPlayhead(ctx, theme, layout, canvasWidthCss, canvasHeightCss, nowMs, reducedMotion);
 
     ctx.restore();
-    return demands;
+    this.pruneTweens();
+    return { demands, animating: this.hasActiveTweens };
   }
 
   private drawRuler(
@@ -488,6 +648,8 @@ export class TimelineCanvasRenderer {
     layout: TimelineLayout,
     canvasWidthCss: number,
     toCanvasX: (contentX: number) => number,
+    nowMs: number,
+    reducedMotion: boolean,
   ): void {
     const { ruler } = layout;
     // Background & bottom border
@@ -503,12 +665,16 @@ export class TimelineCanvasRenderer {
     ctx.rect(scaleStartX, 0, Math.max(0, canvasWidthCss - scaleStartX), ruler.height - 1);
     ctx.clip();
 
-    // Current frame wash highlight when zoomed in (pixels >= 8)
-    if (ruler.frameHighlight.visible) {
+    // Current frame wash highlight when zoomed in (pixels >= 8, 120ms opacity fade)
+    const fhAlpha = this.tween("ruler:fh", ruler.frameHighlight.visible ? 1 : 0, 120, nowMs, reducedMotion);
+    if (fhAlpha > 0.005) {
       const fx = toCanvasX(ruler.frameHighlight.left);
       if (fx + ruler.frameHighlight.width > 0 && fx < canvasWidthCss) {
+        ctx.save();
+        ctx.globalAlpha *= fhAlpha;
         ctx.fillStyle = theme.frameWash;
         ctx.fillRect(fx, 0, ruler.frameHighlight.width, ruler.height - 1);
+        ctx.restore();
       }
     }
 
@@ -548,12 +714,15 @@ export class TimelineCanvasRenderer {
     layout: TimelineLayout,
     canvasWidthCss: number,
     canvasHeightCss: number,
+    nowMs: number,
+    reducedMotion: boolean,
   ): void {
     const { playhead } = layout;
     const px = playhead.viewportX - labelWidth;
     if (px < -10 || px > canvasWidthCss + 10) return;
 
-    const stroke = playhead.adsorbed ? theme.pink : theme.line;
+    const adsorbProgress = this.tween("ph:adsorb", playhead.adsorbed ? 1 : 0, 150, nowMs, reducedMotion);
+    const stroke = blendColors(theme.line, theme.pink, adsorbProgress);
 
     // 1px vertical line
     if (px >= 0 && px < canvasWidthCss) {
@@ -598,6 +767,9 @@ export class TimelineCanvasRenderer {
       readonly edits: readonly PendingTrim[] | undefined;
       readonly hoveredHit: TimelineHitTarget | undefined;
       readonly demands: PreviewDemandSpec[];
+      readonly lockProgress: number;
+      readonly nowMs: number;
+      readonly reducedMotion: boolean;
     },
   ): void {
     const x = env.toCanvasX(clip.rect.left);
@@ -613,7 +785,7 @@ export class TimelineCanvasRenderer {
     ctx.save();
     let baseAlpha = 1;
     if (clip.moving) baseAlpha *= 0.25;
-    if (clip.locked) baseAlpha *= 0.55;
+    if (env.lockProgress > 0.001) baseAlpha *= 1 - 0.45 * env.lockProgress;
     if (baseAlpha < 1) ctx.globalAlpha *= baseAlpha;
 
     // Content layer (subject to disabled 0.45 opacity and transition endpoint inset clip)
@@ -681,29 +853,39 @@ export class TimelineCanvasRenderer {
 
     ctx.restore(); // end enabled/content group
 
-    // Selection border (1.5px inside content rect)
-    if (clip.selected) {
+    // Selection border (1.5px inside content rect, 120ms opacity fade)
+    const selAlpha = this.tween(`sel:${clip.item.id}`, clip.selected ? 1 : 0, 120, env.nowMs, env.reducedMotion);
+    if (selAlpha > 0.005) {
+      ctx.save();
+      ctx.globalAlpha *= selAlpha;
       traceRoundedRect(ctx, cx + 0.75, cy + 0.75, Math.max(0, cw - 1.5), Math.max(0, ch - 1.5), 2.5);
       ctx.strokeStyle = theme.clipSelection;
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      ctx.restore();
     }
 
-    // Cut tool vertical preview line
-    if (clip.cutLineContentX !== undefined) {
+    // Cut tool vertical preview line (100ms fade)
+    const cutAlpha = this.tween(`cut:${clip.item.id}`, clip.cutLineContentX !== undefined ? 1 : 0, 100, env.nowMs, env.reducedMotion);
+    if (cutAlpha > 0.005 && clip.cutLineContentX !== undefined) {
       const cutX = env.toCanvasX(clip.cutLineContentX);
+      ctx.save();
+      ctx.globalAlpha *= cutAlpha;
       ctx.fillStyle = theme.line;
       ctx.fillRect(cutX, y, 1, h);
+      ctx.restore();
     }
 
-    // Clip trim handles
+    // Clip trim handles (120ms hover grow)
     if (clip.trimStartRect !== undefined) {
       const hovered = env.hoveredHit?.kind === "clip-trim" && env.hoveredHit.itemId === clip.item.id && env.hoveredHit.edge === "start" && !clip.locked;
-      this.drawTrimPill(ctx, theme, env.toCanvasX(clip.trimStartRect.left), env.toCanvasY(clip.trimStartRect.top), clip.trimStartRect.width, clip.trimStartRect.height, "start", hovered);
+      const hoverProgress = this.tween(`hov:trim:${clip.item.id}:start`, hovered ? 1 : 0, 120, env.nowMs, env.reducedMotion);
+      this.drawTrimPill(ctx, theme, env.toCanvasX(clip.trimStartRect.left), env.toCanvasY(clip.trimStartRect.top), clip.trimStartRect.width, clip.trimStartRect.height, "start", hoverProgress);
     }
     if (clip.trimEndRect !== undefined) {
       const hovered = env.hoveredHit?.kind === "clip-trim" && env.hoveredHit.itemId === clip.item.id && env.hoveredHit.edge === "end" && !clip.locked;
-      this.drawTrimPill(ctx, theme, env.toCanvasX(clip.trimEndRect.left), env.toCanvasY(clip.trimEndRect.top), clip.trimEndRect.width, clip.trimEndRect.height, "end", hovered);
+      const hoverProgress = this.tween(`hov:trim:${clip.item.id}:end`, hovered ? 1 : 0, 120, env.nowMs, env.reducedMotion);
+      this.drawTrimPill(ctx, theme, env.toCanvasX(clip.trimEndRect.left), env.toCanvasY(clip.trimEndRect.top), clip.trimEndRect.width, clip.trimEndRect.height, "end", hoverProgress);
     }
 
     ctx.restore();
@@ -1026,6 +1208,8 @@ export class TimelineCanvasRenderer {
     toCanvasX: (x: number) => number,
     toCanvasY: (y: number) => number,
     hoveredHit: TimelineHitTarget | undefined,
+    nowMs: number,
+    reducedMotion: boolean,
   ): void {
     const x = toCanvasX(tr.rect.left);
     const y = toCanvasY(tr.rect.top);
@@ -1086,7 +1270,8 @@ export class TimelineCanvasRenderer {
     if (tr.rollHandle !== undefined) {
       const r = tr.rollHandle.rect;
       const hovered = hoveredHit?.kind === "roll-handle" && hoveredHit.transitionId === tr.id && !tr.rollHandle.blocked;
-      this.drawTrimPill(ctx, theme, toCanvasX(r.left), toCanvasY(r.top), r.width, r.height, "center", hovered);
+      const hoverProgress = this.tween(`hov:roll:${tr.id}`, hovered ? 1 : 0, 120, nowMs, reducedMotion);
+      this.drawTrimPill(ctx, theme, toCanvasX(r.left), toCanvasY(r.top), r.width, r.height, "center", hoverProgress);
     }
 
     // Transition trim handles
@@ -1095,8 +1280,10 @@ export class TimelineCanvasRenderer {
       const e = tr.trimHandles.endRect;
       const sHov = hoveredHit?.kind === "transition-trim" && hoveredHit.transitionId === tr.id && hoveredHit.edge === "start" && !tr.trimHandles.blocked;
       const eHov = hoveredHit?.kind === "transition-trim" && hoveredHit.transitionId === tr.id && hoveredHit.edge === "end" && !tr.trimHandles.blocked;
-      this.drawTrimPill(ctx, theme, toCanvasX(s.left), toCanvasY(s.top), s.width, s.height, "start", sHov);
-      this.drawTrimPill(ctx, theme, toCanvasX(e.left), toCanvasY(e.top), e.width, e.height, "end", eHov);
+      const sProgress = this.tween(`hov:trtrim:${tr.id}:start`, sHov ? 1 : 0, 120, nowMs, reducedMotion);
+      const eProgress = this.tween(`hov:trtrim:${tr.id}:end`, eHov ? 1 : 0, 120, nowMs, reducedMotion);
+      this.drawTrimPill(ctx, theme, toCanvasX(s.left), toCanvasY(s.top), s.width, s.height, "start", sProgress);
+      this.drawTrimPill(ctx, theme, toCanvasX(e.left), toCanvasY(e.top), e.width, e.height, "end", eProgress);
     }
   }
 
@@ -1108,12 +1295,13 @@ export class TimelineCanvasRenderer {
     w: number,
     h: number,
     align: "start" | "end" | "center",
-    hovered: boolean,
+    hoverProgress: number,
   ): void {
+    const p = Math.max(0, Math.min(1, hoverProgress));
     const pillW = align === "center"
       ? 4
-      : Math.min(hovered ? 5.5 : 4, Math.max(1, w - 1));
-    const pillH = Math.min(hovered ? 22 : 18, h * (hovered ? 0.6 : 0.48));
+      : Math.min(4 + 1.5 * p, Math.max(1, w - 1));
+    const pillH = Math.min(18 + 4 * p, h * (0.48 + 0.12 * p));
     if (pillW <= 0 || pillH <= 0) return;
     const pillY = y + (h - pillH) / 2;
     const pillX = align === "start"

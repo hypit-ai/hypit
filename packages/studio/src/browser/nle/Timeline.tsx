@@ -1036,6 +1036,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
             frame: fileDrop.frame,
             text: fileDrop.pending ? t("timeline.dropImporting") : t("timeline.dropImport"),
           }}
+          composition={scene.composition}
+          reducedMotion={Boolean(reduced)}
         />
       </div>
     </motion.div>
