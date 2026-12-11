@@ -187,7 +187,7 @@ type PictureWindow = {
 
 type Programme = {
   readonly key: string;
-  readonly revision: number;
+  revision: number;
   projection: NleStudioProgrammeProjection;
   readonly controller: AbortController;
   readonly snapshot: NleProject;
@@ -210,6 +210,7 @@ type SharedAudio = {
 };
 
 const programmeRecentLimit = 8;
+const programmeAudioCacheLimit = 4;
 
 function audioSignature(project: NleProject, compositionId: string, rate: TemporalRate): string {
   const seen = new Set<string>();
@@ -309,6 +310,7 @@ function programmePresentation(
   }
   return {
     width, height,
+    background: program.canvas.background,
     fps: program.frameRate.numerator / program.frameRate.denominator,
     density: nleStudioPreviewTierScale[tier],
     draft,
@@ -342,7 +344,7 @@ export class NleStudioProgramme {
   #installedWindow: PictureWindow | undefined;
   #installingWindow: PictureWindow | undefined;
   readonly #pendingInstallations = new Map<PictureWindow, Programme>();
-  #sharedAudio: SharedAudio | undefined;
+  readonly #sharedAudios = new Map<string, SharedAudio>();
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
   readonly #compilationCache: NleCompilationCache;
@@ -515,8 +517,8 @@ export class NleStudioProgramme {
   }
 
   invalidateAudio(): void {
-    this.#retireAudio(this.#sharedAudio);
-    this.#sharedAudio = undefined;
+    for (const shared of this.#sharedAudios.values()) this.#retireAudio(shared);
+    this.#sharedAudios.clear();
   }
 
   #retireAudio(value: SharedAudio | undefined): void {
@@ -532,24 +534,55 @@ export class NleStudioProgramme {
 
   select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number,
     draft?: import("@hypit/nle/surface").NleDraftProjection, tier: NleStudioPreviewTier = "full"): NleStudioProgrammeProjection {
+    const syncSegments = () => {
+      if (draft !== undefined) return;
+      const comp = snapshot.compositions.find(entry => entry.id === composition);
+      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, "full");
+      this.segments.syncComposition({
+        documentPath: this.documentPath,
+        composition,
+        snapshot,
+        rate,
+        canvas: { width: canvas.width, height: canvas.height },
+        measurePictures: this.#measurePictures,
+      });
+    };
+    const refreshMetadata = (entry: Programme, bumpRevision: boolean): NleStudioProgrammeProjection => {
+      if (bumpRevision) entry.revision = ++this.#revision;
+      if (bumpRevision || entry.tier !== tier || entry.projection.proxyGeneration !== this.#proxyGeneration) {
+        entry.tier = tier;
+        entry.projection = {
+          ...entry.projection,
+          tier,
+          proxyGeneration: this.#proxyGeneration,
+          contentRevision: bumpRevision ? entry.revision : ++this.#revision,
+        };
+      }
+      return entry.projection;
+    };
     if (this.#current?.key === key && !this.#current.inputsChanged) {
       if (this.#current.files.isCurrent()) {
-        if (this.#current.tier !== tier
-          || this.#current.projection.proxyGeneration !== this.#proxyGeneration) {
-          this.#current.tier = tier;
-          this.#current.projection = {
-            ...this.#current.projection,
-            tier,
-            proxyGeneration: this.#proxyGeneration,
-            contentRevision: ++this.#revision,
-          };
-        }
-        return this.#current.projection;
+        return refreshMetadata(this.#current, false);
       }
       this.#current.inputsChanged = true;
       this.onInputsChanged?.();
     }
     this.#stopFileCheck();
+    const cached = [...this.#recent.values()].find(candidate =>
+      candidate.key === key
+      && !candidate.inputsChanged
+      && !candidate.controller.signal.aborted
+      && candidate.files.isCurrent());
+    if (cached !== undefined) {
+      const previous = this.#current;
+      this.#recent.delete(cached.projection.generation);
+      if (previous !== undefined && previous !== cached) this.#remember(previous);
+      this.#current = cached;
+      const projection = refreshMetadata(cached, true);
+      syncSegments();
+      this.#watchInputs(cached);
+      return projection;
+    }
     const previous = this.#current;
     if (previous !== undefined) this.#remember(previous);
     const generation = randomUUID();
@@ -564,18 +597,7 @@ export class NleStudioProgramme {
       usedMedia: new Set(indexNleProject(snapshot).assetPaths()), resolvedMedia: new Map(),
     };
     this.#current = nextProgramme;
-    if (draft === undefined) {
-      const comp = snapshot.compositions.find(entry => entry.id === composition);
-      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, "full");
-      this.segments.syncComposition({
-        documentPath: this.documentPath,
-        composition,
-        snapshot,
-        rate,
-        canvas: { width: canvas.width, height: canvas.height },
-        measurePictures: this.#measurePictures,
-      });
-    }
+    syncSegments();
     return projection;
   }
 
@@ -630,9 +652,17 @@ export class NleStudioProgramme {
     if (next === undefined || next.revision <= (this.#active?.revision ?? 0)) return;
     const previousActive = this.#active;
     this.#active = next;
-    if (previousActive !== next) this.#retire(previousActive);
+    if (previousActive !== undefined && previousActive !== next) {
+      if (previousActive.projection.composition === next.projection.composition) {
+        this.#retire(previousActive);
+      } else {
+        this.#remember(previousActive);
+      }
+    }
     for (const candidate of [...this.#recent.values()]) {
-      if (candidate.revision < next.revision) this.#retire(candidate);
+      if (candidate.projection.composition === next.projection.composition && candidate.revision < next.revision) {
+        this.#retire(candidate);
+      }
     }
   }
 
@@ -862,7 +892,13 @@ export class NleStudioProgramme {
     if (matchesInstalling) {
       this.#installing = undefined; this.#installingWindow = undefined;
     }
-    if (previous !== next && previous !== this.#active && previous !== this.#current) this.#retire(previous);
+    if (previous !== undefined && previous !== next && previous !== this.#active && previous !== this.#current) {
+      if (previous.projection.composition === next.projection.composition) {
+        this.#retire(previous);
+      } else {
+        this.#remember(previous);
+      }
+    }
   }
 
   resourceByKey(key: string): MediaResource {
@@ -882,30 +918,41 @@ export class NleStudioProgramme {
 
   #ensureSharedAudio(value: Programme): SharedAudio {
     const signature = audioSignature(value.snapshot, value.projection.composition, value.rate);
-    let shared = this.#sharedAudio;
-    if (shared === undefined || shared.signature !== signature || !shared.files.isCurrent() || shared.controller.signal.aborted) {
-      this.#retireAudio(shared);
-      const files = new ProjectFileReads(this.host.files);
-      const controller = new AbortController();
-      const nextShared: SharedAudio = {
-        signature,
-        files,
-        controller,
-        audio: prepareNleCompositionAudio({
-          host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
-          fileReads: files, signal: controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
-        }).then(program => {
-          if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
-          return program;
-        }).catch(error => {
-          if (this.#sharedAudio === nextShared) this.#sharedAudio = undefined;
-          throw error;
-        }),
-      };
-      shared = nextShared;
-      this.#sharedAudio = shared;
+    const existing = this.#sharedAudios.get(signature);
+    if (existing !== undefined && existing.files.isCurrent() && !existing.controller.signal.aborted) {
+      this.#sharedAudios.delete(signature);
+      this.#sharedAudios.set(signature, existing);
+      return existing;
     }
-    return shared;
+    if (existing !== undefined) {
+      this.#sharedAudios.delete(signature);
+      this.#retireAudio(existing);
+    }
+    const files = new ProjectFileReads(this.host.files);
+    const controller = new AbortController();
+    const nextShared: SharedAudio = {
+      signature,
+      files,
+      controller,
+      audio: prepareNleCompositionAudio({
+        host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
+        fileReads: files, signal: controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
+      }).then(program => {
+        if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
+        return program;
+      }).catch(error => {
+        if (this.#sharedAudios.get(signature) === nextShared) this.#sharedAudios.delete(signature);
+        throw error;
+      }),
+    };
+    this.#sharedAudios.set(signature, nextShared);
+    while (this.#sharedAudios.size > programmeAudioCacheLimit) {
+      const oldestKey = this.#sharedAudios.keys().next().value!;
+      const oldest = this.#sharedAudios.get(oldestKey);
+      this.#sharedAudios.delete(oldestKey);
+      this.#retireAudio(oldest);
+    }
+    return nextShared;
   }
 
   async audioPlan(generation: string, requestSignal: AbortSignal): Promise<ProgrammeAudioPlan> {

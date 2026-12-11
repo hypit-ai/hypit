@@ -2677,7 +2677,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={(value, phase) => seekProgramme(value, false, phase)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={(value, phase) => seekProgramme(value, false, phase)} onSelect={selectTimeline}
         selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
@@ -2773,7 +2773,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         onEditGroup={editGroup}
         exportControl={<ExportVideo session={session} disabled={!!saveConflict}/>}
         onUndo={() => replay("undo")}
-        onRedo={() => replay("redo")}/></AnimatePresence></div>
+        onRedo={() => replay("redo")}/></div>
       </div>
       {floatingDrag !== undefined && <div className="nle-floating-preview nle-drag-card" aria-hidden="true"
         style={{ left: Math.max(4, Math.min(floatingDrag.x + 12, window.innerWidth - 164)),
