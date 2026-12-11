@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/picture-program/video";
 import { isPicturePreviewRate, type MediaResource } from "@hypit/media";
 import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
-import { nleCompositionDuration, nleItemEnd, type NleComponentItem, type NleComposition, type NleProject } from "../index.js";
+import { nleCompositionDuration, type NleComponentItem, type NleComposition, type NleProject } from "../index.js";
 import { NleCompilationCache, prepareNleCompilation, prepareNleComponentPicture, type PreparedNleCompilation } from "../delivery/index.js";
 import type { ProjectHost } from "@hypit/project";
 import { addExactTemporalValues, compareExactTemporalValues, exactTemporalRational, exactTemporalZero,
@@ -165,8 +165,9 @@ export class RenderedPicturePreviews {
     const samplesPerSecond = request.samplesPerSecond ?? 2;
     if (!isPicturePreviewRate(samplesPerSecond)) throw new Error("Picture preview requires a supported sampling rate.");
     const { composition, item } = subject;
-    const range = item === undefined ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
-      : { start: item.start, end: nleItemEnd(item) };
+    const range = item === undefined
+      ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
+      : { start: exactTemporalZero(), end: item.duration };
     const grid = sampleGrid(range, project.editRate, BigInt(samplesPerSecond));
     const samples = sampleSlots(request.positions, range, grid);
     const uncovered = grid.count === 0 && request.positions.some(position =>

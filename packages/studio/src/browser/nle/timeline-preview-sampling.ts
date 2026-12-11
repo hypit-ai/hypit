@@ -298,7 +298,7 @@ export function createClipPictureSampler(
   }
   const fastStages = compileFastAffineMap(clock);
   const evaluate = clock === undefined || fastStages !== undefined ? undefined : createRationalTemporalMapEvaluator(clock);
-  const startSec = mediaSeconds(start);
+  const trimOffsetSec = mediaSeconds(start) - mediaSeconds(source.start);
   const range = picture !== undefined && "range" in picture ? picture.range : undefined;
   const rangeBounds = range === undefined ? undefined : (() => {
     const startS = mediaSeconds(range.start);
@@ -313,7 +313,7 @@ export function createClipPictureSampler(
   const sourceSecondsAt = (pixels: number): number | undefined => {
     const localSec = (drawFromPx + pixels) / pixelsPerSecond;
     if (rangeBounds !== undefined) {
-      const timeSec = startSec + localSec;
+      const timeSec = rangeBounds.startSec + trimOffsetSec + localSec;
       if (trims !== undefined && drafted) {
         if (timeSec < rangeBounds.startSec) return rangeBounds.startSec;
         if (timeSec >= rangeBounds.endSec) return rangeBounds.lastSec;

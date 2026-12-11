@@ -3322,7 +3322,7 @@ export class NleStudioProductSession {
         if (!project.compositions.some(value => value.id === request.target.composition)) {
           throw new Error(`NLE Studio has no Composition ${request.target.composition}.`);
         }
-        if (renderedPreviewVersion(project, catalog.generation, this.#fileGeneration, request.target) !== request.version) {
+        if (renderedPreviewVersion(project, catalog, this.#fileGeneration, request.target, "audio") !== request.version) {
           throw new Error("The Audio source changed before preview sampling.");
         }
         return project;
@@ -3340,7 +3340,7 @@ export class NleStudioProductSession {
         const { project } = this.#projectLease.service.snapshot();
         const composition = project.compositions.find(value => value.id === target.composition);
         if (composition === undefined) throw new Error(`NLE Studio has no Composition ${target.composition}.`);
-        if (renderedPreviewVersion(project, catalog.generation, this.#fileGeneration, target) !== request.version) {
+        if (renderedPreviewVersion(project, catalog, this.#fileGeneration, target, "picture") !== request.version) {
           throw new Error("The Picture source changed before preview sampling.");
         }
         if (target.kind === "composition") return { project, subject: { composition } };
