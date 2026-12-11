@@ -242,8 +242,20 @@ describe("timeline-layout", () => {
     assert.equal(updated.playhead.adsorbed, true);
     assert.equal(updated.playhead.contentX, timelineOrigin + 60 * 5);
 
-    // Drop location: outside, empty tracks, top edge + hysteresis, bottom edge + hysteresis, inter-track gap, interior
+    // Drop location: outside, ruler (still inside for upward drag), empty tracks, top/bottom edges, gap, interior
     assert.equal(locateDropInLayout(layout, 50, 100).inside, false);
+    assert.equal(locateDropInLayout(layout, 200, -1).inside, false);
+    const overRuler = locateDropInLayout(layout, 200, rulerHeight / 2);
+    assert.equal(overRuler.inside, true);
+    assert.equal(overRuler.edge, "top");
+    assert.deepEqual(overRuler.gap, { before: "t1" });
+    const scrolledOverRuler = locateDropInLayout(
+      { viewport: { ...layout.viewport, top: layout.tracks[1]!.top - rulerHeight + 10 }, tracks: layout.tracks },
+      200,
+      rulerHeight / 2,
+    );
+    assert.equal(scrolledOverRuler.inside, true);
+    assert.equal(scrolledOverRuler.track, "tLocked");
     const emptyLayout = { viewport: layout.viewport, tracks: [] };
     assert.deepEqual(locateDropInLayout(emptyLayout, 200, 100).gap, { before: undefined });
     const first = layout.tracks[0]!;

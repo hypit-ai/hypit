@@ -330,7 +330,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
     stopAutoScroll = startEdgeAutoScroll({
       viewport: () => viewport,
       pointer: () => pointer,
-      active: () => active,
+      active: () => active && pointer.y >= viewport.getBoundingClientRect().top,
       horizontal: { insetStart: labelWidth },
       vertical: { insetStart: rulerHeight },
       onScroll: locate,

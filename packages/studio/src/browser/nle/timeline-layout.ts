@@ -766,13 +766,14 @@ export function locateDropInLayout(
   const { viewport, tracks } = layout;
   const scrollerWidth = labelWidth + viewport.width;
   const inside = viewportX >= labelWidth && viewportX < scrollerWidth
-    && viewportY >= rulerHeight && viewportY < viewport.height;
+    && viewportY >= 0 && viewportY < viewport.height;
   let track: string | undefined;
   let gapIndex: number | undefined;
   let nextEdge: "top" | "bottom" | undefined;
 
   if (inside) {
-    const contentY = viewportY + viewport.top;
+    // Allow dragging upward onto the sticky ruler while clamping hit-testing to the topmost visible content row.
+    const contentY = Math.max(rulerHeight, viewportY) + viewport.top;
     const first = tracks[0];
     const last = tracks.at(-1);
     const tolerance = 6;

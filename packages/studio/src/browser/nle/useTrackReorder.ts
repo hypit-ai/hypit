@@ -114,7 +114,7 @@ export function useTrackReorder(
     let ghost: ReturnType<typeof makeTrackGhost> | undefined;
     const insideDrop = () => {
       const rect = viewport.getBoundingClientRect();
-      return pointerY >= rect.top + rulerHeight && pointerY < rect.top + viewport.clientHeight;
+      return pointerY >= rect.top && pointerY < rect.top + viewport.clientHeight;
     };
 
     const locate = () => {
@@ -162,7 +162,7 @@ export function useTrackReorder(
     stopAutoScroll = startEdgeAutoScroll({
       viewport: () => viewport,
       pointer: () => ({ x: 0, y: pointerY }),
-      active: () => ghost !== undefined,
+      active: () => ghost !== undefined && pointerY >= viewport.getBoundingClientRect().top,
       horizontal: false,
       vertical: { insetStart: rulerHeight },
     });
