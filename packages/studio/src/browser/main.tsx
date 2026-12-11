@@ -9,6 +9,9 @@ import { App } from "./App.js";
 import { detectSystemLocale } from "./shared/i18n.js";
 import { NotificationScope } from "./shared/Notice.js";
 import { readCachedResolvedTheme } from "./shared/theme.js";
+import { installHorizontalHistorySwipeGuard } from "./shared/history-swipe-guard.js";
+
+installHorizontalHistorySwipeGuard();
 
 if (!document.documentElement.lang) {
   document.documentElement.lang = detectSystemLocale();

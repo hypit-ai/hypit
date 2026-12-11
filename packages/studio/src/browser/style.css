@@ -16,6 +16,7 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+html, body { overscroll-behavior-x: none; overflow-x: hidden; }
 html, body, #root { height: 100%; margin: 0; }
 body {
   font-family: "Hanken Grotesk Variable", "PingFang SC", system-ui, -apple-system, sans-serif;

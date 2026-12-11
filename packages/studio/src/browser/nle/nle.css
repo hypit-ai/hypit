@@ -1,5 +1,4 @@
-/* Studio owns horizontal gestures, including over controls outside its scrollers. */
-:root { overscroll-behavior-x: none; }
+/* NLE workspace also suppresses vertical rubber-banding at document root. */
 :root:has(.nle-workspace.nle-active),
 :root:has(.nle-workspace.nle-active) body { overscroll-behavior: none; }
 
@@ -82,7 +81,7 @@
   --nle-range-field-gap: clamp(5px, 2.5cqi, 10px);
   container: nle-properties / inline-size;
 }
-.nle-panel-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.nle-panel-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior-x: none; scrollbar-width: thin; }
 .nle-properties-navigation { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .nle-properties > .nle-panel-body, .nle-properties-navigation > .nle-panel-body { padding: 4px 0 16px; scrollbar-gutter: stable; }
 .nle-panel-resizer { position: relative; z-index: 21; cursor: col-resize; touch-action: none; }
@@ -401,7 +400,7 @@
   position: relative; flex: 0 0 48px; min-width: 0; overflow: clip; background: var(--nle-header); border-bottom: 1px solid var(--border);
 }
 .nle-bin-tabs {
-  min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain;
+  min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: none;
   scrollbar-width: none; scroll-padding-inline: var(--nle-bin-tab-arrow-width);
   clip-path: inset(0 var(--nle-bin-tab-right-inset) 0 var(--nle-bin-tab-left-inset));
 }
@@ -1383,7 +1382,7 @@
 .nle-timeline-mount { position: relative; display: grid; grid-row: 3; grid-template-rows: minmax(0, 1fr); min-height: 0; }
 .nle-timeline { display: flex; flex-direction: column; }
 .nle-timeline-tabbar { position: relative; display: flex; align-items: stretch; flex: 0 0 28px; background: var(--nle-tabbar); }
-.nle-timeline-tabs { position: relative; display: flex; flex: 0 1 auto; align-items: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+.nle-timeline-tabs { position: relative; display: flex; flex: 0 1 auto; align-items: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: none; scrollbar-width: none; }
 .nle-timeline-tabs::-webkit-scrollbar { display: none; }
 .nle-timeline-tab { position: relative; display: flex; align-items: center; flex: none; width: 168px; border-radius: 6px 6px 0 0; transition: background-color .15s; }
 .nle-timeline-tab + .nle-timeline-tab::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 1px; background: var(--border-strong); transition: opacity .15s; }
