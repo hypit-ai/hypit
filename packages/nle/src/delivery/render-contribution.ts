@@ -154,17 +154,37 @@ export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanv
 /** One declarative GPU-composited layer inside a multi-layer `scene` component output. */
 export type NleComponentSceneLayer = {
   readonly id: string;
-  /** Optional target rectangle inside the parent component's logical region. Defaults to the full region. */
+  /** Optional target rectangle inside the parent component's or group's logical region. Defaults to the full region. */
   readonly rect?: NlePictureRect;
   readonly fit?: "fill" | "contain" | "cover";
   readonly opacity?: number;
   readonly blendMode?: HtmlPictureBlendMode;
   readonly clip?: boolean;
+  /** When true, render offscreen only (not composited into its parent) so downstream layers can consume it via `layerInputs`. */
+  readonly offscreen?: boolean;
   readonly content:
     | { readonly kind: "html"; readonly visual: HtmlVisual }
-    | { readonly kind: "canvas"; readonly visual: HtmlCanvasVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
-    | { readonly kind: "shader"; readonly visual: HtmlShaderVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
-    | { readonly kind: "media"; readonly input: NlePictureMediaInput };
+    | {
+        readonly kind: "canvas";
+        readonly visual: HtmlCanvasVisual;
+        readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+        /** Named references to earlier scene layer IDs in the same scene, exposed via `ctx.input(name)`. */
+        readonly layerInputs?: Readonly<Record<string, string>>;
+      }
+    | {
+        readonly kind: "shader";
+        readonly visual: HtmlShaderVisual;
+        readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+        /** Named references to earlier scene layer IDs in the same scene, exposed as shader samplers. */
+        readonly layerInputs?: Readonly<Record<string, string>>;
+      }
+    | { readonly kind: "media"; readonly input: NlePictureMediaInput }
+    | {
+        readonly kind: "group";
+        readonly layers: readonly NleComponentSceneLayer[];
+        /** Whether blend modes inside this group stay isolated from parent layers (default `true`). */
+        readonly isolate?: boolean;
+      };
   readonly processes?: readonly NlePictureProcessEffect[];
   readonly spatial?: HtmlPictureSpatialProgram;
   readonly controls?: readonly string[];

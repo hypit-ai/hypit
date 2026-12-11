@@ -51,10 +51,13 @@ import {
   type TemporalRange,
 } from "@hypit/temporal/algebra";
 import {
+  DEFAULT_NLE_PERSPECTIVE,
   compileNleAnimatedTrack,
   computeNleNumberTrackBounds,
   cropNlePictureSource,
   fitNlePictureContent,
+  hasNlePicture25d,
+  isNlePictureBackfaceCulled,
   assertIdentity,
   assertNleProject,
   findNleComposition,
@@ -64,6 +67,7 @@ import {
   nleVisibleCompositionTime,
   nleLinearTimeMapping,
   nlePicturePlacement,
+  nlePictureTransform4x4,
   nleTransitionWindow,
   nleTimeMappingRequiredDuration,
   resolveNlePictureLayout,
@@ -195,23 +199,53 @@ const pictureSpatialAnimationEvaluator = `return (frame) => {
   const sc = data.hasScale ? context.param("scale", frame, [b.scaleX, b.scaleY]) : null;
   const sx = Math.max(0, sc ? sc[0] : context.param("scaleX", frame, b.scaleX));
   const sy = Math.max(0, sc ? sc[1] : context.param("scaleY", frame, b.scaleY));
-  let deg = context.param("rotationDegrees", frame, b.rotationDegrees);
+  const degX = context.param("rotationX", frame, b.rotationX);
+  const degY = context.param("rotationY", frame, b.rotationY);
+  let degZ = context.param("rotationZ", frame, b.rotationZ);
   if (data.autoOrient) {
     const tan = context.paramTangent("position", frame);
     if (tan && (tan[0] !== 0 || tan[1] !== 0)) {
-      deg += (Math.atan2(tan[1], tan[0]) * 180) / Math.PI;
+      degZ += (Math.atan2(tan[1], tan[0]) * 180) / Math.PI;
     }
   }
   const opacity = Math.max(0, Math.min(1, context.param("opacity", frame, b.opacity)));
-  const rad = ((deg % 360) * Math.PI) / 180;
-  const cos = Math.cos(rad), sin = Math.sin(rad);
-  const a = (b.mirrored ? -cos : cos) * sx, m_b = (b.mirrored ? -sin : sin) * sx;
-  const c = -sin * sy, d = cos * sy;
+  const rx = (degX * Math.PI) / 180;
+  const ry = (degY * Math.PI) / 180;
+  const cx = Math.cos(rx), sxr = Math.sin(rx);
+  const cy = Math.cos(ry), syr = Math.sin(ry);
+  if (b.backfaceVisible === false && cx * cy <= 1e-6) {
+    return { opacity: 0 };
+  }
+  const rz = ((degZ % 360) * Math.PI) / 180;
+  const cz = Math.cos(rz), sz = Math.sin(rz);
   const px = b.width * b.anchorX, py = b.height * b.anchorY;
-  const tx = x + px - a * px - c * py;
-  const ty = y + py - m_b * px - d * py;
+  const tx = x + px, ty = y + py;
+  const scx = (b.mirrored ? -1 : 1) * sx;
+  const scy = sy;
+  if (degX === 0 && degY === 0) {
+    const a = cz * scx, m_b = sz * scx;
+    const c = -sz * scy, d = cz * scy;
+    return {
+      transform: [a, m_b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, tx - a * px - c * py, ty - m_b * px - d * py, 0, 1],
+      opacity,
+    };
+  }
+  const persp = Math.max(1, context.param("perspective", frame, b.perspective));
+  const a00 = (cz * cy) * scx, a10 = (sz * cy) * scx, a20 = (-syr) * scx;
+  const a01 = (cz * syr * sxr - sz * cx) * scy, a11 = (sz * syr * sxr + cz * cx) * scy, a21 = (cy * sxr) * scy;
+  const a02 = cz * syr * cx + sz * sxr, a12 = sz * syr * cx - cz * sxr, a22 = cy * cx;
+  const b03 = -a00 * px - a01 * py;
+  const b13 = -a10 * px - a11 * py;
+  const b23 = -a20 * px - a21 * py;
+  const k = -1 / persp;
+  const c30 = k * a20, c31 = k * a21, c32 = k * a22, c33 = 1 + k * b23;
   return {
-    transform: [a, m_b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, tx, ty, 0, 1],
+    transform: [
+      a00 + tx * c30, a10 + ty * c30, a20, c30,
+      a01 + tx * c31, a11 + ty * c31, a21, c31,
+      a02 + tx * c32, a12 + ty * c32, a22, c32,
+      b03 + tx * c33, b13 + ty * c33, b23, c33,
+    ],
     opacity,
   };
 };`;
@@ -367,81 +401,74 @@ function lowerComponentSceneGraph(input: {
   } = input;
   const zero = exactTemporalZero();
   const sceneSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region });
-  const layerRoots: string[] = [];
   const layerSourceTime = sourceDuration === undefined ? undefined : sealLocalTemporalDomain({ id: `${id}:scene-time`, duration: sourceDuration });
   const sceneScopeContext: ProcessContext = {
     scope: { id, start, duration },
     parameters: {},
     controlDuration: duration,
   };
+  const layerOutputsById = new Map<string, string>();
 
-  for (const layer of scene.layers) {
-    const layerPrefix = `${id}:layer:${layer.id}`;
-    const rect = layer.rect ?? region;
-    const sameRect = rect.x === region.x && rect.y === region.y && rect.width === region.width && rect.height === region.height;
-    const layerSpace = sameRect
-      ? sceneSpace
-      : sealLocalSpatialDomain({ id: `${layerPrefix}:space`, region: { x: 0, y: 0, width: rect.width, height: rect.height } });
+  const resolveLayerInputs = (
+    layerInputs: Readonly<Record<string, string>> | undefined,
+    label: string,
+  ): Record<string, string> => {
+    const resolved: Record<string, string> = {};
+    if (layerInputs === undefined) return resolved;
+    for (const [name, targetLayerId] of Object.entries(layerInputs)) {
+      const targetNode = layerOutputsById.get(targetLayerId);
+      assert(targetNode !== undefined, `${label} layerInput "${name}" references unknown or non-preceding scene layer "${targetLayerId}".`);
+      resolved[name] = targetNode;
+    }
+    return resolved;
+  };
 
-    let nodeRoot: string;
-    if (layer.content.kind === "media") {
-      nodeRoot = lowerMediaInputNode({
-        prefix: layerPrefix,
-        mediaInput: {
-          ...layer.content.input,
-          fit: layer.fit ?? layer.content.input.fit ?? "cover",
-        },
-        occurrences,
-        nodes,
-        parent,
-        start,
-        duration,
-        targetDomain: layerSpace,
-        defaultFit: "cover",
-      });
-    } else if (layer.content.kind === "html") {
-      const occId = `${layerPrefix}:occ`;
-      const read: PictureRead = layerSourceTime === undefined || layer.content.visual.setup === undefined
-        ? { kind: "constant", spatialDomain: layerSpace }
-        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
-      occurrences[occId] = {
-        id: occId,
-        content: { kind: "visual", visual: layer.content.visual },
-        domain: localTime,
-        placement: { parent, start, active: { start: zero, end: duration } },
-        picture: read,
-      };
-      nodeRoot = `${layerPrefix}:use`;
-      const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
-      nodes[nodeRoot] = {
-        kind: "use",
-        occurrence: occId,
-        ...(layerControls === undefined ? {} : { controlMappings: layerControls }),
-        ...(animatedParams === undefined ? {} : { animatedParams }),
-      };
-    } else if (layer.content.kind === "canvas") {
-      const occId = `${layerPrefix}:occ`;
-      const read: PictureRead = layerSourceTime === undefined
-        ? { kind: "constant", spatialDomain: layerSpace }
-        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
-      occurrences[occId] = {
-        id: occId,
-        content: { kind: "visual", visual: layer.content.visual },
-        domain: localTime,
-        placement: { parent, start, active: { start: zero, end: duration } },
-        picture: read,
-      };
-      const extraInputs = lowerNamedMediaInputs({
-        prefix: layerPrefix,
-        mediaInputs: layer.content.mediaInputs,
-        occurrences,
-        nodes,
-        parent,
-        start,
-        duration,
-        targetDomain: layerSpace,
-      });
-      if (Object.keys(extraInputs).length === 0) {
+  const lowerLayers = (
+    layers: readonly NleComponentScene["layers"][number][],
+    containerSpace: LocalSpatialDomain,
+    containerPrefix: string,
+    isolate: boolean,
+  ): string => {
+    const containerRect = containerSpace.region;
+    const visibleRoots: string[] = [];
+
+    for (const layer of layers) {
+      const layerPrefix = `${id}:layer:${layer.id}`;
+      const rect = layer.rect ?? containerRect;
+      const sameRect = rect.x === containerRect.x && rect.y === containerRect.y
+        && rect.width === containerRect.width && rect.height === containerRect.height;
+      const layerSpace = sameRect
+        ? containerSpace
+        : sealLocalSpatialDomain({ id: `${layerPrefix}:space`, region: { x: 0, y: 0, width: rect.width, height: rect.height } });
+
+      let nodeRoot: string;
+      if (layer.content.kind === "media") {
+        nodeRoot = lowerMediaInputNode({
+          prefix: layerPrefix,
+          mediaInput: {
+            ...layer.content.input,
+            fit: layer.fit ?? layer.content.input.fit ?? "cover",
+          },
+          occurrences,
+          nodes,
+          parent,
+          start,
+          duration,
+          targetDomain: layerSpace,
+          defaultFit: "cover",
+        });
+      } else if (layer.content.kind === "html") {
+        const occId = `${layerPrefix}:occ`;
+        const read: PictureRead = layerSourceTime === undefined || layer.content.visual.setup === undefined
+          ? { kind: "constant", spatialDomain: layerSpace }
+          : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+        occurrences[occId] = {
+          id: occId,
+          content: { kind: "visual", visual: layer.content.visual },
+          domain: localTime,
+          placement: { parent, start, active: { start: zero, end: duration } },
+          picture: read,
+        };
         nodeRoot = `${layerPrefix}:use`;
         const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
         nodes[nodeRoot] = {
@@ -450,153 +477,215 @@ function lowerComponentSceneGraph(input: {
           ...(layerControls === undefined ? {} : { controlMappings: layerControls }),
           ...(animatedParams === undefined ? {} : { animatedParams }),
         };
+      } else if (layer.content.kind === "canvas") {
+        const occId = `${layerPrefix}:occ`;
+        const read: PictureRead = layerSourceTime === undefined
+          ? { kind: "constant", spatialDomain: layerSpace }
+          : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+        occurrences[occId] = {
+          id: occId,
+          content: { kind: "visual", visual: layer.content.visual },
+          domain: localTime,
+          placement: { parent, start, active: { start: zero, end: duration } },
+          picture: read,
+        };
+        const mediaExtraInputs = lowerNamedMediaInputs({
+          prefix: layerPrefix,
+          mediaInputs: layer.content.mediaInputs,
+          occurrences,
+          nodes,
+          parent,
+          start,
+          duration,
+          targetDomain: layerSpace,
+        });
+        const layerExtraInputs = resolveLayerInputs(layer.content.layerInputs, `NLE Item ${item.id} scene layer ${layer.id}`);
+        const extraInputs = { ...mediaExtraInputs, ...layerExtraInputs };
+        if (Object.keys(extraInputs).length === 0) {
+          nodeRoot = `${layerPrefix}:use`;
+          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
+          nodes[nodeRoot] = {
+            kind: "use",
+            occurrence: occId,
+            ...(layerControls === undefined ? {} : { controlMappings: layerControls }),
+            ...(animatedParams === undefined ? {} : { animatedParams }),
+          };
+        } else {
+          nodeRoot = `${layerPrefix}:canvas`;
+          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
+          nodes[nodeRoot] = {
+            kind: "canvas",
+            visual: layer.content.visual,
+            inputs: extraInputs,
+            controlMappings: layerControls ?? {},
+            ...(animatedParams === undefined ? {} : { animatedParams }),
+            spatialDomain: layerSpace,
+            sourceOccurrence: occId,
+          };
+        }
+      } else if (layer.content.kind === "shader") {
+        const occId = `${layerPrefix}:occ`;
+        const read: PictureRead = layerSourceTime === undefined
+          ? { kind: "constant", spatialDomain: layerSpace }
+          : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
+        occurrences[occId] = {
+          id: occId,
+          content: { kind: "visual", visual: layer.content.visual },
+          domain: localTime,
+          placement: { parent, start, active: { start: zero, end: duration } },
+          picture: read,
+        };
+        const mediaExtraInputs = lowerNamedMediaInputs({
+          prefix: layerPrefix,
+          mediaInputs: layer.content.mediaInputs,
+          occurrences,
+          nodes,
+          parent,
+          start,
+          duration,
+          targetDomain: layerSpace,
+        });
+        const layerExtraInputs = resolveLayerInputs(layer.content.layerInputs, `NLE Item ${item.id} scene layer ${layer.id}`);
+        const extraInputs = { ...mediaExtraInputs, ...layerExtraInputs };
+        if (Object.keys(extraInputs).length === 0) {
+          nodeRoot = `${layerPrefix}:use`;
+          const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
+            ? undefined
+            : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
+          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
+          nodes[nodeRoot] = {
+            kind: "use",
+            occurrence: occId,
+            ...(layerControls === undefined ? {} : { controlMappings: layerControls }),
+            ...(animatedParams === undefined ? {} : { animatedParams }),
+          };
+        } else {
+          nodeRoot = `${layerPrefix}:shader`;
+          const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
+            ? undefined
+            : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
+          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
+          const shader = mergedAnim === undefined
+            ? layer.content.visual.shader
+            : { ...layer.content.visual.shader, animatedParams: mergedAnim };
+          nodes[nodeRoot] = {
+            kind: "shader",
+            shader,
+            inputs: extraInputs,
+            controlMappings: layerControls ?? {},
+            spatialDomain: layerSpace,
+            sourceOccurrence: occId,
+            ...(layer.content.visual.dependencies === undefined ? {} : { dependencies: layer.content.visual.dependencies }),
+          };
+        }
       } else {
-        nodeRoot = `${layerPrefix}:canvas`;
-        const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
-        nodes[nodeRoot] = {
-          kind: "canvas",
-          visual: layer.content.visual,
-          inputs: extraInputs,
-          controlMappings: layerControls ?? {},
-          ...(animatedParams === undefined ? {} : { animatedParams }),
-          spatialDomain: layerSpace,
-          sourceOccurrence: occId,
-        };
+        nodeRoot = lowerLayers(layer.content.layers, layerSpace, `${layerPrefix}:group`, layer.content.isolate !== false);
       }
-    } else {
-      const occId = `${layerPrefix}:occ`;
-      const read: PictureRead = layerSourceTime === undefined
-        ? { kind: "constant", spatialDomain: layerSpace }
-        : pictureRead(item, localTime, { spatialDomain: layerSpace, time: layerSourceTime }, undefined, window);
-      occurrences[occId] = {
-        id: occId,
-        content: { kind: "visual", visual: layer.content.visual },
-        domain: localTime,
-        placement: { parent, start, active: { start: zero, end: duration } },
-        picture: read,
-      };
-      const extraInputs = lowerNamedMediaInputs({
-        prefix: layerPrefix,
-        mediaInputs: layer.content.mediaInputs,
-        occurrences,
-        nodes,
-        parent,
-        start,
-        duration,
-        targetDomain: layerSpace,
-      });
-      if (Object.keys(extraInputs).length === 0) {
-        nodeRoot = `${layerPrefix}:use`;
-        const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
-          ? undefined
-          : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
-        const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
-        nodes[nodeRoot] = {
-          kind: "use",
-          occurrence: occId,
-          ...(layerControls === undefined ? {} : { controlMappings: layerControls }),
-          ...(animatedParams === undefined ? {} : { animatedParams }),
+
+      for (const [procIndex, procEffect] of (layer.processes ?? []).entries()) {
+        nodeRoot = pictureEffectNode(
+          nodes,
+          occurrences,
+          nodeRoot,
+          `${layerPrefix}:proc:${procIndex}`,
+          procEffect as PictureEffect,
+          undefined,
+          sceneScopeContext,
+          parent,
+          layerSpace,
+          itemClock,
+        );
+      }
+
+      if (layer.spatial !== undefined) {
+        const spatialId = `${layerPrefix}:spatial`;
+        const controlNames = layer.controls ?? ["time"];
+        const mapping = resolveNleProcessTime(undefined, duration);
+        const controlMappings = bindControls(spatialId, controlNames, duration,
+          control => itemClock === undefined
+            ? operatorControlMapping(mapping, start, parent, control)
+            : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
+              target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
+            }] })));
+        nodes[spatialId] = {
+          kind: "spatial",
+          input: nodeRoot,
+          spatial: layer.spatial,
+          controlMappings,
         };
-      } else {
-        nodeRoot = `${layerPrefix}:shader`;
-        const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
-          ? undefined
-          : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
-        const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
-        const shader = mergedAnim === undefined
-          ? layer.content.visual.shader
-          : { ...layer.content.visual.shader, animatedParams: mergedAnim };
-        nodes[nodeRoot] = {
-          kind: "shader",
-          shader,
-          inputs: extraInputs,
-          controlMappings: layerControls ?? {},
-          spatialDomain: layerSpace,
-          sourceOccurrence: occId,
-          ...(layer.content.visual.dependencies === undefined ? {} : { dependencies: layer.content.visual.dependencies }),
+        nodeRoot = spatialId;
+      }
+
+      if (layer.clip === true) {
+        const clipId = `${layerPrefix}:clip`;
+        nodes[clipId] = { kind: "crop", input: nodeRoot, region: layerSpace.region };
+        nodeRoot = clipId;
+      }
+
+      if (layer.opacity !== undefined && layer.opacity < 1) {
+        const opacityId = `${layerPrefix}:opacity`;
+        nodes[opacityId] = {
+          kind: "composite",
+          input: nodeRoot,
+          opacity: layer.opacity,
         };
+        nodeRoot = opacityId;
+      }
+
+      // Register the local-space DAG output before parent placement and parent blendMode.
+      layerOutputsById.set(layer.id, nodeRoot);
+
+      if (layer.offscreen === true) continue;
+
+      if (!sameRect) {
+        const placedId = `${layerPrefix}:place`;
+        nodes[placedId] = {
+          kind: "remap",
+          input: nodeRoot,
+          mapping: invertSpatialMap({
+            target: layerSpace,
+            source: containerSpace,
+            transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: rect.x, ty: rect.y },
+          }),
+        };
+        nodeRoot = placedId;
+      }
+
+      if (layer.blendMode !== undefined && layer.blendMode !== "normal") {
+        const blendId = `${layerPrefix}:blend`;
+        nodes[blendId] = {
+          kind: "composite",
+          input: nodeRoot,
+          blendMode: layer.blendMode,
+        };
+        nodeRoot = blendId;
+      }
+
+      visibleRoots.push(nodeRoot);
+    }
+
+    if (visibleRoots.length === 0) {
+      const emptyId = `${containerPrefix}-empty`;
+      nodes[emptyId] = { kind: "transparent", spatialDomain: containerSpace };
+      return emptyId;
+    }
+    if (visibleRoots.length === 1) {
+      const singleId = visibleRoots[0]!;
+      const singleNode = nodes[singleId];
+      if (!isolate || singleNode?.kind !== "composite" || singleNode.blendMode === undefined) {
+        return singleId;
       }
     }
+    const overId = `${containerPrefix}-over`;
+    nodes[overId] = {
+      kind: "over",
+      inputs: visibleRoots,
+      ...(isolate ? { isolate: true } : {}),
+    };
+    return overId;
+  };
 
-    for (const [procIndex, procEffect] of (layer.processes ?? []).entries()) {
-      nodeRoot = pictureEffectNode(
-        nodes,
-        occurrences,
-        nodeRoot,
-        `${layerPrefix}:proc:${procIndex}`,
-        procEffect as PictureEffect,
-        undefined,
-        sceneScopeContext,
-        parent,
-        layerSpace,
-        itemClock,
-      );
-    }
-
-    if (layer.spatial !== undefined) {
-      const spatialId = `${layerPrefix}:spatial`;
-      const controlNames = layer.controls ?? ["time"];
-      const mapping = resolveNleProcessTime(undefined, duration);
-      const controlMappings = bindControls(spatialId, controlNames, duration,
-        control => itemClock === undefined
-          ? operatorControlMapping(mapping, start, parent, control)
-          : composeTemporalMaps(itemClock, sealTemporalMap({ stages: [{
-            target: itemClock.stages[0]!.source, source: control, pieces: mapping.pieces,
-          }] })));
-      nodes[spatialId] = {
-        kind: "spatial",
-        input: nodeRoot,
-        spatial: layer.spatial,
-        controlMappings,
-      };
-      nodeRoot = spatialId;
-    }
-
-    if (!sameRect) {
-      const placedId = `${layerPrefix}:place`;
-      nodes[placedId] = {
-        kind: "remap",
-        input: nodeRoot,
-        mapping: invertSpatialMap({
-          target: layerSpace,
-          source: sceneSpace,
-          transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: rect.x, ty: rect.y },
-        }),
-      };
-      nodeRoot = placedId;
-    }
-
-    if (layer.clip === true) {
-      const clipId = `${layerPrefix}:clip`;
-      nodes[clipId] = { kind: "crop", input: nodeRoot, region: rect };
-      nodeRoot = clipId;
-    }
-
-    if ((layer.opacity !== undefined && layer.opacity < 1) || (layer.blendMode !== undefined && layer.blendMode !== "normal")) {
-      const compId = `${layerPrefix}:composite`;
-      nodes[compId] = {
-        kind: "composite",
-        input: nodeRoot,
-        ...(layer.opacity !== undefined && layer.opacity < 1 ? { opacity: layer.opacity } : {}),
-        ...(layer.blendMode !== undefined && layer.blendMode !== "normal" ? { blendMode: layer.blendMode } : {}),
-      };
-      nodeRoot = compId;
-    }
-
-    layerRoots.push(nodeRoot);
-  }
-
-  if (layerRoots.length === 0) {
-    const emptyId = `${id}:scene-empty`;
-    nodes[emptyId] = { kind: "transparent", spatialDomain: sceneSpace };
-    return { root: emptyId, space: sceneSpace };
-  }
-  if (layerRoots.length === 1) {
-    return { root: layerRoots[0]!, space: sceneSpace };
-  }
-  const overId = `${id}:scene-over`;
-  nodes[overId] = { kind: "over", inputs: layerRoots, isolate: true };
-  return { root: overId, space: sceneSpace };
+  return { root: lowerLayers(scene.layers, sceneSpace, `${id}:scene`, true), space: sceneSpace };
 }
 
 function sourceMap(item: Pick<NlePicturePresentItem | NleAudioItem, "sourceTime">, local: LocalTemporalDomain, source: LocalTemporalDomain): TemporalMap {
@@ -1677,24 +1766,61 @@ export function lowerPicturePresent(
     const hasSpatialAnim = animations !== undefined && (
       animations.position !== undefined || animations.x !== undefined || animations.y !== undefined
       || animations.scale !== undefined || animations.scaleX !== undefined || animations.scaleY !== undefined
-      || animations.rotationDegrees !== undefined
+      || animations.rotationX !== undefined || animations.rotationY !== undefined
+      || animations.rotationZ !== undefined || animations.perspective !== undefined
     );
     const hasOpacityAnim = animations?.opacity !== undefined;
+    const has25d = hasNlePicture25d(layout);
     const blendMode = picture.blendMode;
     let composed: string;
     if (!hasSpatialAnim && !hasOpacityAnim) {
-      pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
-      placements.set(placed, { kind: "position", item: id });
-      composed = placed;
-      const opacity = picture.opacity;
-      if ((opacity !== undefined && opacity < 1) || (blendMode !== undefined && blendMode !== "normal")) {
-        composed = `${id}:picture-composite`;
-        pictureNodes[composed] = {
-          kind: "composite",
-          input: placed,
-          ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
-          ...(blendMode !== undefined && blendMode !== "normal" ? { blendMode } : {}),
+      if (!has25d) {
+        pictureNodes[placed] = { kind: "remap", input: root, mapping: placementMap(pictureDomain, localPicture, item) };
+        placements.set(placed, { kind: "position", item: id });
+        composed = placed;
+        const opacity = picture.opacity;
+        if ((opacity !== undefined && opacity < 1) || (blendMode !== undefined && blendMode !== "normal")) {
+          composed = `${id}:picture-composite`;
+          pictureNodes[composed] = {
+            kind: "composite",
+            input: placed,
+            ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
+            ...(blendMode !== undefined && blendMode !== "normal" ? { blendMode } : {}),
+          };
+        }
+      } else {
+        pictureNodes[placed] = {
+          kind: "remap",
+          input: root,
+          mapping: invertSpatialMap({
+            target: localPicture,
+            source: pictureDomain,
+            transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
+          }),
         };
+        placements.set(placed, { kind: "position", item: id });
+        const culled = isNlePictureBackfaceCulled(layout);
+        const opacity = picture.opacity;
+        const poseId = `${id}:picture-25d`;
+        pictureNodes[poseId] = {
+          kind: "spatial",
+          input: placed,
+          controlMappings: {},
+          spatial: {
+            state: culled
+              ? { opacity: 0 }
+              : {
+                  transform: nlePictureTransform4x4(layout),
+                  ...(opacity !== undefined && opacity < 1 ? { opacity } : {}),
+                },
+          },
+        };
+        composed = poseId;
+        if (!culled && blendMode !== undefined && blendMode !== "normal") {
+          const blended = `${id}:picture-composite`;
+          pictureNodes[blended] = { kind: "composite", input: composed, blendMode };
+          composed = blended;
+        }
       }
     } else {
       const animMapping = resolveNleProcessTime(undefined, item.duration);
@@ -1704,7 +1830,7 @@ export function lowerPicturePresent(
           : composeTemporalMaps(placementClock, sealTemporalMap({ stages: [{
             target: placementClock.stages[0]!.source, source: control, pieces: animMapping.pieces,
           }] })));
-      if (hasSpatialAnim) {
+      if (hasSpatialAnim || has25d) {
         pictureNodes[placed] = {
           kind: "remap",
           input: root,
@@ -1722,7 +1848,10 @@ export function lowerPicturePresent(
         if (animations?.scale !== undefined) animatedParams.scale = compileNleAnimatedTrack(animations.scale, item.duration);
         if (animations?.scaleX !== undefined) animatedParams.scaleX = compileNleAnimatedTrack(animations.scaleX, item.duration);
         if (animations?.scaleY !== undefined) animatedParams.scaleY = compileNleAnimatedTrack(animations.scaleY, item.duration);
-        if (animations?.rotationDegrees !== undefined) animatedParams.rotationDegrees = compileNleAnimatedTrack(animations.rotationDegrees, item.duration);
+        if (animations?.rotationX !== undefined) animatedParams.rotationX = compileNleAnimatedTrack(animations.rotationX, item.duration);
+        if (animations?.rotationY !== undefined) animatedParams.rotationY = compileNleAnimatedTrack(animations.rotationY, item.duration);
+        if (animations?.rotationZ !== undefined) animatedParams.rotationZ = compileNleAnimatedTrack(animations.rotationZ, item.duration);
+        if (animations?.perspective !== undefined) animatedParams.perspective = compileNleAnimatedTrack(animations.perspective, item.duration);
         if (animations?.opacity !== undefined) animatedParams.opacity = compileNleAnimatedTrack(animations.opacity, item.duration);
         const animated = `${id}:picture-animate`;
         pictureNodes[animated] = {
@@ -1743,7 +1872,11 @@ export function lowerPicturePresent(
                 height: layout.height,
                 scaleX: layout.scaleX ?? 1,
                 scaleY: layout.scaleY ?? 1,
-                rotationDegrees: layout.rotationDegrees ?? 0,
+                rotationX: layout.rotationX ?? 0,
+                rotationY: layout.rotationY ?? 0,
+                rotationZ: layout.rotationZ ?? 0,
+                perspective: layout.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+                backfaceVisible: layout.backfaceVisible !== false,
                 mirrored: layout.mirrored === true,
                 anchorX: layout.anchorX ?? 0.5,
                 anchorY: layout.anchorY ?? 0.5,

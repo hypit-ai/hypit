@@ -380,7 +380,11 @@ export type GlobalLibraryPictureLayout = {
   readonly width: number;
   readonly height: number;
   readonly fit: "fill" | "contain" | "cover";
-  readonly rotationDegrees?: number;
+  readonly rotationX?: number;
+  readonly rotationY?: number;
+  readonly rotationZ?: number;
+  readonly perspective?: number;
+  readonly backfaceVisible?: boolean;
   readonly anchorX?: number;
   readonly anchorY?: number;
   readonly mirrored?: boolean;

@@ -522,6 +522,7 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
       disabled={disabled} onEdit={onEdit} commitEqualInput={section === placement?.id && linkedLayoutCount !== undefined}/>;
   const t = useNleT();
   const hasBlend = placementFields.get("opacity") !== undefined || placementFields.get("blendMode") !== undefined;
+  const has3d = placementFields.get("rotationX") !== undefined || placementFields.get("rotationY") !== undefined;
   const anchorX = placementFields.get("anchorX");
   const anchorY = placementFields.get("anchorY");
   return <Section title={t("inspector.space")}>
@@ -529,7 +530,7 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
       {pair(t("inspector.position"), placement.id, placementFields.get("x"), placementFields.get("y"), "X", "Y")}
       {alignment}
       {pair(t("inspector.size"), placement.id, placementFields.get("width"), placementFields.get("height"), "W", "H")}
-      {field("rotationDegrees")}
+      {field("rotationZ")}
       {field("mirrored")}
       {field("fit")}
       {focus?.control === "number" && <RangeField key={focus.id}
@@ -537,6 +538,11 @@ export function PictureInspector({ sections, alignment, layout, pictureExtent, l
         value={Number(focus.value) * 100} unit="%" range={{ minimum: 0, maximum: 100 }} slider={{ origin: 50 }}
         disabled={disabled} commitEqualInput={linkedLayoutCount !== undefined}
         onCommit={focus.editable ? value => onEdit(placement.id, focus.id, value / 100) : undefined}/>}
+      {has3d && <Section title={t("inspector.perspective3d")} defaultOpen={false} nested>
+        {pair(t("inspector.perspective3d"), placement.id, placementFields.get("rotationX"), placementFields.get("rotationY"), "X", "Y")}
+        {field("perspective")}
+        {field("backfaceVisible")}
+      </Section>}
       {hasBlend && <Section title={t("inspector.blend")} defaultOpen={false} nested>
         {field("opacity")}
         {field("blendMode")}

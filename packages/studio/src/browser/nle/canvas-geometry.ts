@@ -1,7 +1,32 @@
-import { nlePicturePlacement, normalizeNleRotation, type NlePictureFrame } from "@hypit/nle";
+import { nlePicturePlacement, normalizeNleRotation, projectNlePicturePoint, type NlePictureFrame } from "@hypit/nle";
 import type { NleCanvasSceneLayer } from "@hypit/nle/surface";
 
-export type CanvasFrame = NlePictureFrame & { readonly rotationDegrees?: number; readonly mirrored?: boolean };
+export type CanvasFrame = NlePictureFrame & {
+  readonly scaleX?: number;
+  readonly scaleY?: number;
+  readonly anchorX?: number;
+  readonly anchorY?: number;
+  readonly rotationX?: number;
+  readonly rotationY?: number;
+  readonly rotationZ?: number;
+  readonly perspective?: number;
+  readonly backfaceVisible?: boolean;
+  readonly mirrored?: boolean;
+};
+
+export function isCanvasFrame25d(frame: CanvasFrame): boolean {
+  return (frame.rotationX ?? 0) !== 0 || (frame.rotationY ?? 0) !== 0;
+}
+
+export function canvasFrameProjectedQuad(frame: CanvasFrame): readonly { readonly x: number; readonly y: number }[] {
+  const unmirrored = { ...frame, mirrored: false };
+  return [
+    projectNlePicturePoint(unmirrored, 0, 0),
+    projectNlePicturePoint(unmirrored, frame.width, 0),
+    projectNlePicturePoint(unmirrored, frame.width, frame.height),
+    projectNlePicturePoint(unmirrored, 0, frame.height),
+  ];
+}
 export type Resize = Exclude<NleCanvasSceneLayer["affordances"]["resize"], false>;
 export type Handle = Resize["handles"][number];
 export type CanvasGesture = "move" | "rotate" | Handle;
@@ -131,7 +156,7 @@ export function solveCanvasFrame(
   const frame = scale === 1 ? initial : { ...initial, x: anchor.x + vector.x * scale / 2 - width / 2,
     y: anchor.y + vector.y * scale / 2 - height / 2, width, height,
     ...(side === 1 ? {} : { mirrored: !initial.mirrored,
-      rotationDegrees: normalizeNleRotation((initial.rotationDegrees ?? 0) + (vertical ? 180 : 0)) }) };
+      rotationZ: normalizeNleRotation((initial.rotationZ ?? 0) + (vertical ? 180 : 0)) }) };
   const guides = ratioSnapped || guide === undefined ? [] : [guide, ...active.filter(value => value.axis !== guide.axis
     && Math.abs(anchor[value.axis] + vector[value.axis] * scale - value.at) < 1e-6)];
   return { frame, guides, side, ratioSnapped };

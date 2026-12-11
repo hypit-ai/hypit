@@ -387,7 +387,9 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
   if (!("picture" in item)) return true;
   const { crop, layout } = item.picture;
   return !Object.values(crop ?? {}).some(inset => (inset ?? 0) > 0)
-    && layout.x === 0 && layout.y === 0 && (layout.rotationDegrees ?? 0) % 360 === 0 && layout.mirrored !== true
+    && layout.x === 0 && layout.y === 0
+    && (layout.rotationX ?? 0) === 0 && (layout.rotationY ?? 0) === 0
+    && (layout.rotationZ ?? 0) % 360 === 0 && layout.backfaceVisible !== false && layout.mirrored !== true
     && layout.width === parent.picture.canvas.width && layout.height === parent.picture.canvas.height
     && layout.width === source.picture.canvas.width && layout.height === source.picture.canvas.height;
 }

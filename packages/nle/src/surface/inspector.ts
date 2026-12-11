@@ -10,6 +10,7 @@ import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalRati
 import { nleProcessControlDuration } from "../process-time.js";
 import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { indexNleProject } from "../indexing.js";
+import { DEFAULT_NLE_PERSPECTIVE } from "../picture.js";
 import {
   resolveNlePictureLayout,
 } from "../project.js";
@@ -154,7 +155,8 @@ const formKeys = new Set(["fields", "pairs", "toggleRows", "groups", "collection
 const inspectorMessages = {
   "zh-CN": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "源取样时间",
-    "placement": "画面布局", "width": "宽度", "height": "高度", "scaleX": "缩放 X", "scaleY": "缩放 Y", "rotation": "旋转", "anchorX": "锚点 X", "anchorY": "锚点 Y",
+    "placement": "画面布局", "width": "宽度", "height": "高度", "scaleX": "缩放 X", "scaleY": "缩放 Y", "rotation": "旋转",
+    "rotationX": "X 旋转", "rotationY": "Y 旋转", "perspective": "透视距离", "backfaceVisible": "显示背面", "anchorX": "锚点 X", "anchorY": "锚点 Y",
     "mirrored": "镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
     "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "正片叠底", "blend.screen": "滤色", "blend.overlay": "叠加", "blend.darken": "变暗",
@@ -166,7 +168,8 @@ const inspectorMessages = {
   },
   "zh-TW": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "來源取樣時間",
-    "placement": "畫面版面", "width": "寬度", "height": "高度", "scaleX": "縮放 X", "scaleY": "縮放 Y", "rotation": "旋轉", "anchorX": "錨點 X", "anchorY": "錨點 Y",
+    "placement": "畫面版面", "width": "寬度", "height": "高度", "scaleX": "縮放 X", "scaleY": "縮放 Y", "rotation": "旋轉",
+    "rotationX": "X 旋轉", "rotationY": "Y 旋轉", "perspective": "透視距離", "backfaceVisible": "顯示背面", "anchorX": "錨點 X", "anchorY": "錨點 Y",
     "mirrored": "鏡像", "fit": "適配方式", "fit.fill": "拉伸填滿", "fit.contain": "等比適應",
     "fit.cover": "等比鋪滿", "contentX": "內容水平對齊", "contentY": "內容垂直對齊", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "色彩增值", "blend.screen": "濾色", "blend.overlay": "覆蓋", "blend.darken": "變暗",
@@ -178,7 +181,8 @@ const inspectorMessages = {
   },
   en: {
     "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
-    "placement": "Placement", "width": "Width", "height": "Height", "scaleX": "Scale X", "scaleY": "Scale Y", "rotation": "Rotation", "anchorX": "Anchor X", "anchorY": "Anchor Y",
+    "placement": "Placement", "width": "Width", "height": "Height", "scaleX": "Scale X", "scaleY": "Scale Y", "rotation": "Rotation",
+    "rotationX": "Rotate X", "rotationY": "Rotate Y", "perspective": "Perspective", "backfaceVisible": "Backface visible", "anchorX": "Anchor X", "anchorY": "Anchor Y",
     "mirrored": "Mirror", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
     "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
     "opacity": "Opacity", "blend": "Blend mode", "blend.normal": "Normal", "blend.multiply": "Multiply", "blend.screen": "Screen",
@@ -191,7 +195,8 @@ const inspectorMessages = {
   },
   ja: {
     "frame": "フリーズフレーム", "frame.asset": "メディア", "frame.sample": "ソースサンプル時間",
-    "placement": "配置", "width": "幅", "height": "高さ", "scaleX": "スケール X", "scaleY": "スケール Y", "rotation": "回転", "anchorX": "アンカー X", "anchorY": "アンカー Y",
+    "placement": "配置", "width": "幅", "height": "高さ", "scaleX": "スケール X", "scaleY": "スケール Y", "rotation": "回転",
+    "rotationX": "X 回転", "rotationY": "Y 回転", "perspective": "遠近感", "backfaceVisible": "背面を表示", "anchorX": "アンカー X", "anchorY": "アンカー Y",
     "mirrored": "反転", "fit": "フィット", "fit.fill": "引き伸ばして埋める", "fit.contain": "比率を維持して収める",
     "fit.cover": "比率を維持して埋める", "contentX": "コンテンツ水平位置", "contentY": "コンテンツ垂直位置",
     "opacity": "不透明度", "blend": "描画モード", "blend.normal": "通常", "blend.multiply": "乗算", "blend.screen": "スクリーン",
@@ -204,7 +209,8 @@ const inspectorMessages = {
   },
   ko: {
     "frame": "정지 프레임", "frame.asset": "미디어", "frame.sample": "소스 샘플 시간",
-    "placement": "배치", "width": "너비", "height": "높이", "scaleX": "크기 X", "scaleY": "크기 Y", "rotation": "회전", "anchorX": "앵커 X", "anchorY": "앵커 Y",
+    "placement": "배치", "width": "너비", "height": "높이", "scaleX": "크기 X", "scaleY": "크기 Y", "rotation": "회전",
+    "rotationX": "X 회전", "rotationY": "Y 회전", "perspective": "원근감", "backfaceVisible": "뒷면 표시", "anchorX": "앵커 X", "anchorY": "앵커 Y",
     "mirrored": "좌우 반전", "fit": "맞춤", "fit.fill": "늘려서 채우기", "fit.contain": "비율에 맞게 맞추기",
     "fit.cover": "채우고 자르기", "contentX": "콘텐츠 수평 정렬", "contentY": "콘텐츠 수직 정렬",
     "opacity": "불투명도", "blend": "블렌드 모드", "blend.normal": "표준", "blend.multiply": "곱하기", "blend.screen": "스크린",
@@ -217,7 +223,8 @@ const inspectorMessages = {
   },
   es: {
     "frame": "Congelar fotograma", "frame.asset": "Medios", "frame.sample": "Tiempo de muestra",
-    "placement": "Posición", "width": "Ancho", "height": "Alto", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotación", "anchorX": "Ancla X", "anchorY": "Ancla Y",
+    "placement": "Posición", "width": "Ancho", "height": "Alto", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotación",
+    "rotationX": "Rotar X", "rotationY": "Rotar Y", "perspective": "Perspectiva", "backfaceVisible": "Cara posterior visible", "anchorX": "Ancla X", "anchorY": "Ancla Y",
     "mirrored": "Reflejar", "fit": "Ajuste", "fit.fill": "Estirar para rellenar", "fit.contain": "Ajustar dentro",
     "fit.cover": "Rellenar y recortar", "contentX": "Alineación horizontal", "contentY": "Alineación vertical",
     "opacity": "Opacidad", "blend": "Modo de fusión", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Trama",
@@ -230,7 +237,8 @@ const inspectorMessages = {
   },
   fr: {
     "frame": "Arrêt sur image", "frame.asset": "Média", "frame.sample": "Temps d’échantillonnage",
-    "placement": "Placement", "width": "Largeur", "height": "Hauteur", "scaleX": "Échelle X", "scaleY": "Échelle Y", "rotation": "Rotation", "anchorX": "Ancrage X", "anchorY": "Ancrage Y",
+    "placement": "Placement", "width": "Largeur", "height": "Hauteur", "scaleX": "Échelle X", "scaleY": "Échelle Y", "rotation": "Rotation",
+    "rotationX": "Rotation X", "rotationY": "Rotation Y", "perspective": "Perspective", "backfaceVisible": "Face arrière visible", "anchorX": "Ancrage X", "anchorY": "Ancrage Y",
     "mirrored": "Miroir", "fit": "Ajustement", "fit.fill": "Étirer pour remplir", "fit.contain": "Adapter à l’intérieur",
     "fit.cover": "Remplir et recadrer", "contentX": "Alignement horizontal", "contentY": "Alignement vertical",
     "opacity": "Opacité", "blend": "Mode de fusion", "blend.normal": "Normal", "blend.multiply": "Produit", "blend.screen": "Superposition",
@@ -243,7 +251,8 @@ const inspectorMessages = {
   },
   de: {
     "frame": "Standbild", "frame.asset": "Medien", "frame.sample": "Quell-Abtastzeit",
-    "placement": "Platzierung", "width": "Breite", "height": "Höhe", "scaleX": "Skalierung X", "scaleY": "Skalierung Y", "rotation": "Drehung", "anchorX": "Anker X", "anchorY": "Anker Y",
+    "placement": "Platzierung", "width": "Breite", "height": "Höhe", "scaleX": "Skalierung X", "scaleY": "Skalierung Y", "rotation": "Drehung",
+    "rotationX": "X-Drehung", "rotationY": "Y-Drehung", "perspective": "Perspektive", "backfaceVisible": "Rückseite sichtbar", "anchorX": "Anker X", "anchorY": "Anker Y",
     "mirrored": "Spiegeln", "fit": "Anpassung", "fit.fill": "Strecken", "fit.contain": "Einpassen",
     "fit.cover": "Ausfüllen & beschneiden", "contentX": "Horizontale Ausrichtung", "contentY": "Vertikale Ausrichtung",
     "opacity": "Deckkraft", "blend": "Mischmodus", "blend.normal": "Normal", "blend.multiply": "Multiplizieren", "blend.screen": "Negativ multiplizieren",
@@ -256,7 +265,8 @@ const inspectorMessages = {
   },
   pt: {
     "frame": "Congelar quadro", "frame.asset": "Mídia", "frame.sample": "Tempo de amostra",
-    "placement": "Posicionamento", "width": "Largura", "height": "Altura", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotação", "anchorX": "Âncora X", "anchorY": "Âncora Y",
+    "placement": "Posicionamento", "width": "Largura", "height": "Altura", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotação",
+    "rotationX": "Rotação X", "rotationY": "Rotação Y", "perspective": "Perspectiva", "backfaceVisible": "Verso visível", "anchorX": "Âncora X", "anchorY": "Âncora Y",
     "mirrored": "Espelhar", "fit": "Ajuste", "fit.fill": "Esticar para preencher", "fit.contain": "Ajustar dentro",
     "fit.cover": "Preencher e cortar", "contentX": "Alinhamento horizontal", "contentY": "Alinhamento vertical",
     "opacity": "Opacidade", "blend": "Modo de mesclagem", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Divisão",
@@ -1516,7 +1526,16 @@ export function createNleInspectorPresentationHost(
               ...(writable ? { editable: true as const } : {}) },
             { id: "scaleY", label: t("scaleY"), control: "number", value: (layout.scaleY ?? 1) * 100, minimum: 1, unit: "%", step: 1,
               ...(writable ? { editable: true as const } : {}) },
-            { id: "rotationDegrees", label: t("rotation"), control: "number", value: layout.rotationDegrees ?? 0, unit: "°", step: 1,
+            { id: "rotationZ", label: t("rotation"), control: "number", value: layout.rotationZ ?? 0, unit: "°", step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "rotationX", label: t("rotationX"), control: "number", value: layout.rotationX ?? 0, unit: "°", step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "rotationY", label: t("rotationY"), control: "number", value: layout.rotationY ?? 0, unit: "°", step: 1,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "perspective", label: t("perspective"), control: "number", value: layout.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+              minimum: 100, maximum: 10000, unit: "px", step: 10,
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "backfaceVisible", label: t("backfaceVisible"), control: "boolean", value: layout.backfaceVisible !== false,
               ...(writable ? { editable: true as const } : {}) },
             { id: "anchorX", label: t("anchorX"), control: "number", value: (layout.anchorX ?? 0.5) * 100, unit: "%", step: 1,
               ...(writable ? { editable: true as const } : {}) },
@@ -1594,11 +1613,25 @@ export function createNleInspectorPresentationHost(
         const pictureItem = located.item;
         const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
-          || fieldId === "rotationDegrees" || fieldId === "contentX" || fieldId === "contentY") {
+          || fieldId === "rotationX" || fieldId === "rotationY" || fieldId === "rotationZ"
+          || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector layout ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
             kind: "layout.update", fields: { [fieldId]: value },
+          }, scope);
+        }
+        if (fieldId === "perspective") {
+          assert(typeof value === "number" && Number.isFinite(value) && value > 0,
+            "NLE Inspector layout perspective requires a positive number.");
+          return planNleSpatialEdit(project, id, {
+            kind: "layout.update", fields: { perspective: value },
+          }, scope);
+        }
+        if (fieldId === "backfaceVisible") {
+          assert(typeof value === "boolean", "NLE Inspector backfaceVisible requires a boolean.");
+          return planNleSpatialEdit(project, id, {
+            kind: "layout.update", fields: { backfaceVisible: value },
           }, scope);
         }
         if (fieldId === "scaleX" || fieldId === "scaleY") {

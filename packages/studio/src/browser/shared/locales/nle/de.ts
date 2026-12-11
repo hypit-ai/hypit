@@ -17,6 +17,7 @@ const de: NleMessages = {
   "inspector.size": "Größe",
   "inspector.contentAlignX": "Horizontale Ausrichtung",
   "inspector.contentAlignY": "Vertikale Ausrichtung",
+  "inspector.perspective3d": "3D-Perspektive",
   "inspector.blend": "Mischung",
   "inspector.crop": "Zuschnitt",
   "inspector.cropHorizontal": "Horizontal",

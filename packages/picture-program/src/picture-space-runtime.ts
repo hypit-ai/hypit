@@ -84,17 +84,17 @@ function pictureMagnification(rect,m){
   if(m[3]===0&&m[7]===0&&m[15]!==0){
     const a=m[0]/m[15],b=m[1]/m[15],c=m[4]/m[15],d=m[5]/m[15];
     const x=a*a+b*b,y=c*c+d*d,z=a*c+b*d;
-    return Math.max(1,Math.sqrt((x+y+Math.hypot(x-y,2*z))/2));
+    return Math.min(8,Math.max(1,Math.sqrt((x+y+Math.hypot(x-y,2*z))/2)));
   }
   const corners=[[rect.x,rect.y],[rect.x+rect.width,rect.y],[rect.x,rect.y+rect.height],[rect.x+rect.width,rect.y+rect.height]];
   const w=corners.map(([x,y])=>m[3]*x+m[7]*y+m[15]);
   if(w.every(v=>v<=0))return 1;
   const minimum=Math.min(...w);if(minimum<=0)return 1;
-  // Conservative Jacobian bound over the finite input rectangle.
+  // Conservative Jacobian bound over the finite input rectangle (clamped for extreme near-plane perspective).
   const derivative=(a,b,c,p,q)=>Math.max(...corners.map(([x,y])=>Math.abs(a*(m[3]*x+m[7]*y+m[15])-(b*x+c*y+p)*q)))/(minimum*minimum);
   const dx=derivative(m[0],m[0],m[4],m[12],m[3]),dy=derivative(m[4],m[0],m[4],m[12],m[7]);
   const ex=derivative(m[1],m[1],m[5],m[13],m[3]),ey=derivative(m[5],m[1],m[5],m[13],m[7]);
-  return Math.max(1,Math.sqrt(Math.max(dx*dx+ex*ex,dy*dy+ey*ey)+Math.abs(dx*dy+ex*ey)));
+  return Math.min(4,Math.max(1,Math.sqrt(Math.max(dx*dx+ex*ex,dy*dy+ey*ey)+Math.abs(dx*dy+ex*ey))));
 }
 refreshPictureGeometry();
 `;

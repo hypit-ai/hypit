@@ -17,6 +17,7 @@ const ko: NleMessages = {
   "inspector.size": "크기",
   "inspector.contentAlignX": "프레임 내 수평 정렬",
   "inspector.contentAlignY": "프레임 내 수직 정렬",
+  "inspector.perspective3d": "3D 원근",
   "inspector.blend": "블렌드",
   "inspector.crop": "자르기",
   "inspector.cropHorizontal": "좌우",

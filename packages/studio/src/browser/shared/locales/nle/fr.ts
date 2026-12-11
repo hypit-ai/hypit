@@ -17,6 +17,7 @@ const fr: NleMessages = {
   "inspector.size": "Taille",
   "inspector.contentAlignX": "Alignement horizontal",
   "inspector.contentAlignY": "Alignement vertical",
+  "inspector.perspective3d": "Perspective 3D",
   "inspector.blend": "Fusion",
   "inspector.crop": "Recadrage",
   "inspector.cropHorizontal": "Horizontal",

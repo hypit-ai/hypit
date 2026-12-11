@@ -17,6 +17,7 @@ const ja: NleMessages = {
   "inspector.size": "サイズ",
   "inspector.contentAlignX": "枠内の水平位置",
   "inspector.contentAlignY": "枠内の垂直位置",
+  "inspector.perspective3d": "3D 遠近",
   "inspector.blend": "合成",
   "inspector.crop": "クロップ",
   "inspector.cropHorizontal": "左右",
