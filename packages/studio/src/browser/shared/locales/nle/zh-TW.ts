@@ -372,7 +372,7 @@ const zhTW: NleMessages = {
   "export.estimatedSize": "預估 {size}",
   "export.cancel": "取消",
   "export.download": "下載",
-  "export.again": "再次匯出",
+  "export.openFolder": "開啟資料夾",
   "export.start": "匯出",
 
   "track.picture": "畫面軌道",

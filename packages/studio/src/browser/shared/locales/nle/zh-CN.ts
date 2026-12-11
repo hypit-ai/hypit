@@ -372,7 +372,7 @@ const zhCN: NleMessages = {
   "export.estimatedSize": "预计 {size}",
   "export.cancel": "取消",
   "export.download": "下载",
-  "export.again": "再次导出",
+  "export.openFolder": "打开文件夹",
   "export.start": "导出",
 
   "track.picture": "画面轨道",

@@ -372,7 +372,7 @@ const ko: NleMessages = {
   "export.estimatedSize": "예상 {size}",
   "export.cancel": "취소",
   "export.download": "다운로드",
-  "export.again": "다시 내보내기",
+  "export.openFolder": "폴더 열기",
   "export.start": "내보내기",
 
   "track.picture": "비디오 트랙",

@@ -372,7 +372,7 @@ const pt: NleMessages = {
   "export.estimatedSize": "Est. {size}",
   "export.cancel": "Cancelar",
   "export.download": "Baixar",
-  "export.again": "Exportar novamente",
+  "export.openFolder": "Abrir pasta",
   "export.start": "Exportar",
 
   "track.picture": "Trilha de vídeo",

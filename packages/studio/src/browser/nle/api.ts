@@ -628,6 +628,10 @@ export async function cancelAction(handle: string): Promise<NleStudioActionObser
   return value;
 }
 
+export async function openActionFolder(handle: string): Promise<void> {
+  await request<{ readonly ok: true }>(`api/actions/${encodeURIComponent(handle)}/open-folder`, {});
+}
+
 export function saveSession(): Promise<NleStudioOperationReceipt> {
   return request("api/save", {});
 }

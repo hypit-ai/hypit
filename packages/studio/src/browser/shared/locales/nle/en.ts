@@ -390,7 +390,7 @@ export const nleEn = {
   "export.estimatedSize": "Est. {size}",
   "export.cancel": "Cancel",
   "export.download": "Download",
-  "export.again": "Export again",
+  "export.openFolder": "Open folder",
   "export.start": "Export",
 
   // Track & role names

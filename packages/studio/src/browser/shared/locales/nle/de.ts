@@ -372,7 +372,7 @@ const de: NleMessages = {
   "export.estimatedSize": "Ca. {size}",
   "export.cancel": "Abbrechen",
   "export.download": "Herunterladen",
-  "export.again": "Erneut exportieren",
+  "export.openFolder": "Ordner öffnen",
   "export.start": "Exportieren",
 
   "track.picture": "Videospur",

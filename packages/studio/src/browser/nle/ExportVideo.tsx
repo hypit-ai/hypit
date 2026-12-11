@@ -6,7 +6,7 @@ import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine, Check, CircleAlert, Link2, Unlink2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
-import { cancelAction, readAction, resolveStudioUrl, startAction } from "./api.js";
+import { cancelAction, openActionFolder, readAction, resolveStudioUrl, startAction } from "./api.js";
 import { NumberField, Row, SelectField } from "./controls.js";
 import { FrameRateField } from "./FrameRateField.js";
 import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
@@ -70,15 +70,6 @@ function defaultExportStem(projectName: string): string {
   return cleaned || "Hypit";
 }
 
-function nextExportStem(stem: string): string {
-  const trimmed = stem.trim().replace(/\.mp4$/iu, "");
-  const match = /^(.*?)(?:-(\d+))?$/u.exec(trimmed);
-  if (match === null) return `${trimmed}-2`;
-  const base = match[1]!;
-  const num = match[2] === undefined ? 2 : Number(match[2]) + 1;
-  return `${base}-${num}`;
-}
-
 function resolveExportDestination(stemInput: string): string {
   const cleaned = stemInput.trim().replace(/\.mp4$/iu, "");
   if (cleaned.length === 0) return "";
@@ -137,6 +128,8 @@ export function ExportVideo({
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState("");
   const [cancelling, setCancelling] = useState(false);
+  const [openingFolder, setOpeningFolder] = useState(false);
+  const [submittedRevision, setSubmittedRevision] = useState<number>();
   const [stemDraft, setStemDraft] = useState<string>();
   const [submittedPath, setSubmittedPath] = useState<string>();
   const [resolutionPreset, setResolutionPreset] = useState<string>("source");
@@ -169,6 +162,13 @@ export function ExportVideo({
     void poll();
     return () => { active = false; };
   }, [pendingHandle]);
+
+  useEffect(() => {
+    if (action?.state === "complete" && submittedRevision !== undefined && session.status.projectRevision !== submittedRevision) {
+      setAction(undefined);
+      setFailure("");
+    }
+  }, [action?.state, submittedRevision, session.status.projectRevision]);
 
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
@@ -216,7 +216,14 @@ export function ExportVideo({
     hint: formatMbps(computeVideoBitrateBps(tier.value, width, height, fps)),
   }));
 
+  const clearCompleted = () => {
+    if (action?.state !== "complete") return;
+    setAction(undefined);
+    setFailure("");
+  };
+
   const handleSelectResolution = (value: string) => {
+    clearCompleted();
     if (value === "custom") {
       setOutputWidth(width);
       setOutputHeight(height);
@@ -227,12 +234,14 @@ export function ExportVideo({
   };
 
   const handleWidthCommit = (next: number) => {
+    clearCompleted();
     const clamped = evenSize(next);
     setOutputWidth(clamped);
     if (lockAspect) setOutputHeight(evenSize(clamped / nativeRatio));
   };
 
   const handleHeightCommit = (next: number) => {
+    clearCompleted();
     const clamped = evenSize(next);
     setOutputHeight(clamped);
     if (lockAspect) setOutputWidth(evenSize(clamped * nativeRatio));
@@ -240,22 +249,16 @@ export function ExportVideo({
 
   const begin = async () => {
     if (busy || disabled || !delivery.hasProgramme || validation !== undefined || renderer === undefined) return;
-    let targetStem = activeStem;
-    let targetDestination = destination;
-    if (action?.state === "complete" && submittedPath !== undefined && targetDestination === submittedPath) {
-      targetStem = nextExportStem(activeStem);
-      targetDestination = resolveExportDestination(targetStem);
-      setStemDraft(targetStem);
-    }
     setStarting(true);
     setAction(undefined);
-    setSubmittedPath(targetDestination);
+    setSubmittedPath(destination);
+    setSubmittedRevision(session.status.projectRevision);
     setFailure("");
     try {
       setAction(deliveryAction(await startAction({
         kind: "delivery",
         expectedProjectRevision: session.status.projectRevision,
-        destination: targetDestination,
+        destination,
         renderer,
         profile: {
           picture: { width, height, frameRate, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality },
@@ -264,6 +267,15 @@ export function ExportVideo({
       })));
     } catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
     finally { setStarting(false); }
+  };
+
+  const openFolder = async () => {
+    if (action?.state !== "complete" || openingFolder) return;
+    setOpeningFolder(true);
+    setFailure("");
+    try { await openActionFolder(action.handle); }
+    catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
+    finally { setOpeningFolder(false); }
   };
 
   const stop = async () => {
@@ -303,14 +315,14 @@ export function ExportVideo({
       <Dialog.Backdrop className="studio-dialog-backdrop"/>
       <Dialog.Popup className="studio-dialog nle-editor-dialog nle-export-dialog" initialFocus={false}>
         <Dialog.Title>{t("export.title")}</Dialog.Title>
-        <form onSubmit={event => { event.preventDefault(); void begin(); }}>
+        <form onSubmit={event => { event.preventDefault(); if (action?.state !== "complete") void begin(); }}>
           <div className="nle-export-fields">
             <Row label={t("export.filename")}>
               <div className="nle-export-filename" data-invalid={nameError !== undefined || undefined} title={destination || undefined}>
                 {!activeStem.includes("/") && <span className="nle-export-filename-affix" aria-hidden="true">exports/</span>}
                 <input className="nle-export-filename-input" aria-label={t("export.filenameAria")}
                   aria-invalid={nameError !== undefined} spellCheck={false}
-                  value={activeStem} disabled={busy} onChange={event => setStemDraft(event.target.value)}/>
+                  value={activeStem} disabled={busy} onChange={event => { clearCompleted(); setStemDraft(event.target.value); }}/>
                 <span className="nle-export-filename-affix" aria-hidden="true">.mp4</span>
               </div>
             </Row>
@@ -331,13 +343,14 @@ export function ExportVideo({
               </div>
             </Row>
             <Row label={t("export.frameRate")}>
-              <FrameRateField label={t("export.frameRateAria")} value={frameRate} timelineRate={editRate} size="long" disabled={busy} onChange={setOutputRate}/>
+              <FrameRateField label={t("export.frameRateAria")} value={frameRate} timelineRate={editRate} size="long" disabled={busy}
+                onChange={rate => { clearCompleted(); setOutputRate(rate); }}/>
             </Row>
             <Row label={t("export.bitrate")}>
               <SelectField label={t("export.bitrateAria")} value={quality} options={bitrateOptions}
                 size="long" showHintInTrigger disabled={busy} onChange={value => {
                   const selected = bitrateTiers.find(option => option.value === value);
-                  if (selected !== undefined) setQuality(selected.value);
+                  if (selected !== undefined) { clearCompleted(); setQuality(selected.value); }
                 }}/>
             </Row>
           </div>
@@ -383,13 +396,15 @@ export function ExportVideo({
             <div className="nle-export-footer-actions">
               <Dialog.Close className="button">{t("common.close")}</Dialog.Close>
               {pending ? <button type="button" className="button" disabled={cancelling} onClick={() => void stop()}>{t("export.cancel")}</button>
-                : <>
-                  {action?.state === "complete" && <a className="button" href={resolveStudioUrl(action.result.resource)}
-                    download={submittedPath?.split("/").at(-1)}>{t("export.download")}</a>}
-                  <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
-                    {action?.state === "complete" ? t("export.again") : t("export.start")}
+                : action?.state === "complete" ? <>
+                  <a className="button" href={resolveStudioUrl(action.result.resource)}
+                    download={submittedPath?.split("/").at(-1)}>{t("export.download")}</a>
+                  <button type="button" className="button primary" disabled={openingFolder} onClick={() => void openFolder()}>
+                    {t("export.openFolder")}
                   </button>
-                </>}
+                </> : <button type="submit" className="button primary" disabled={busy || disabled || !delivery.hasProgramme || validation !== undefined}>
+                  {t("export.start")}
+                </button>}
             </div>
           </footer>
         </form>

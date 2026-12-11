@@ -1,9 +1,10 @@
 import type { NleDraftRequest, NleDraftEdit } from "../surface/index.js";
+import { spawn } from "node:child_process";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter } from "@hypit/application/node";
 import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource } from "@hypit/media";
@@ -980,6 +981,37 @@ function byteRange(value: string | undefined, size: number): ByteRange | undefin
   return { start, end: Math.min(end, size - 1) };
 }
 
+async function revealFileInFolder(filePath: string): Promise<void> {
+  const folderPath = dirname(filePath);
+  const fileExists = await stat(filePath).then(info => info.isFile(), () => false);
+  if (!fileExists) {
+    const folderExists = await stat(folderPath).then(info => info.isDirectory(), () => false);
+    if (!folderExists) throw new Error("Exported output folder does not exist.");
+  }
+  const command = process.platform === "darwin"
+    ? "open"
+    : process.platform === "win32"
+      ? "explorer.exe"
+      : "xdg-open";
+  const args = process.platform === "darwin"
+    ? (fileExists ? ["-R", filePath] : [folderPath])
+    : process.platform === "win32"
+      ? (fileExists ? [`/select,${filePath}`] : [folderPath])
+      : [folderPath];
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: process.platform === "win32",
+    });
+    child.once("error", error => reject(error));
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
 async function sendResource(
   resource: MediaResource,
   request: IncomingMessage,
@@ -1279,6 +1311,15 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
       }
       if (request.method === "POST" && pathname === "/api/actions") {
         sendJson(response, 202, await studio.startAction(actionRequest(await jsonBody(request))));
+        return true;
+      }
+      if (request.method === "POST"
+        && pathname.startsWith("/api/actions/")
+        && pathname.endsWith("/open-folder")) {
+        const handle = decodeURIComponent(pathname.slice("/api/actions/".length, -"/open-folder".length));
+        if (handle.length === 0 || handle.includes("/")) throw new Error("NLE Studio Action handle is invalid.");
+        await revealFileInFolder(studio.deliveryOutputPath(handle));
+        sendJson(response, 200, { ok: true });
         return true;
       }
       if ((request.method === "GET" || request.method === "DELETE")

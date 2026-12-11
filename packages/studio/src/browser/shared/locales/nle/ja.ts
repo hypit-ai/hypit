@@ -372,7 +372,7 @@ const ja: NleMessages = {
   "export.estimatedSize": "推定 {size}",
   "export.cancel": "キャンセル",
   "export.download": "ダウンロード",
-  "export.again": "もう一度書き出し",
+  "export.openFolder": "フォルダを開く",
   "export.start": "書き出し",
 
   "track.picture": "映像トラック",

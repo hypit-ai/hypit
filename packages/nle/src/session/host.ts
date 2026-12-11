@@ -3406,6 +3406,18 @@ export class NleStudioProductSession {
     throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
   }
 
+  deliveryOutputPath(handle: string): string {
+    this.#assertOpen();
+    if (!this.#deliveryHandles.has(handle)) {
+      throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
+    }
+    const delivery = this.#delivery!.observe(handle);
+    if (delivery.state !== "complete") {
+      throw new Error(`NLE Studio Action ${handle} has not completed.`);
+    }
+    return delivery.result.resource.address;
+  }
+
   #withProjectFile<Result>(operation: () => Promise<Result>): Promise<Result> {
     const service = this.#projectLease.service;
     const prior = projectFileOperations.get(service) ?? Promise.resolve();
