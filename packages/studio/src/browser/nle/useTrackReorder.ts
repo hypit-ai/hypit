@@ -3,6 +3,7 @@ import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { labelWidth, rulerHeight, timelineStartPadding } from "./timelineGeometry.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type DropPosition = { readonly trackId: string; readonly top?: number };
 
@@ -108,7 +109,8 @@ export function useTrackReorder(
     const { clientY: startY } = event;
     const bounds = source.getBoundingClientRect();
     const grabOffset = startY - bounds.top;
-    let pointerY = startY, destination = originalIndex, animation = 0;
+    let pointerY = startY, destination = originalIndex;
+    let stopAutoScroll = () => {};
     let ghost: ReturnType<typeof makeTrackGhost> | undefined;
     const insideDrop = () => {
       const rect = viewport.getBoundingClientRect();
@@ -140,19 +142,8 @@ export function useTrackReorder(
       if (ghost === undefined && Math.abs(pointerY - startY) > 4) ghost = makeTrackGhost(source, viewport, host);
       locate();
     };
-    const scroll = () => {
-      if (ghost !== undefined) {
-        const rect = viewport.getBoundingClientRect();
-        const upper = rect.top + rulerHeight + 24;
-        const lower = rect.top + viewport.clientHeight - 24;
-        const delta = pointerY < upper ? -Math.min(12, (upper - pointerY) / 4)
-          : pointerY > lower ? Math.min(12, (pointerY - lower) / 4) : 0;
-        if (delta !== 0) viewport.scrollTop += delta;
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     const cleanup = () => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       viewport.removeEventListener("scroll", locate);
       ghost?.remove();
       setPosition(undefined);
@@ -168,7 +159,13 @@ export function useTrackReorder(
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: finish, cancel: cleanup });
     viewport.addEventListener("scroll", locate);
-    animation = requestAnimationFrame(scroll);
+    stopAutoScroll = startEdgeAutoScroll({
+      viewport: () => viewport,
+      pointer: () => ({ x: 0, y: pointerY }),
+      active: () => ghost !== undefined,
+      horizontal: false,
+      vertical: { insetStart: rulerHeight },
+    });
   };
   return { position, ordered, pending, start };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { trackPointerGesture } from "./pointer-gesture.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type Point = { readonly x: number; readonly y: number };
 type Box = { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
@@ -7,13 +8,6 @@ type Box = { readonly left: number; readonly top: number; readonly width: number
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
-}
-
-function scrollStep(position: number, start: number, end: number, maximum: number): number {
-  const zone = 24;
-  const before = clamp((start + zone - position) / zone, 0, 1);
-  const after = clamp((position - end + zone) / zone, 0, 1);
-  return Math.round(maximum * (after - before));
 }
 
 export function useMarqueeSelection({
@@ -61,7 +55,7 @@ export function useMarqueeSelection({
     const startPointer = { x: event.clientX, y: event.clientY };
     let pointer = startPointer;
     let active = false;
-    let animation = 0;
+    let stopAutoScroll = () => {};
     let hitIds: string[] | undefined;
 
     const locate = () => {
@@ -107,7 +101,7 @@ export function useMarqueeSelection({
       locate();
     };
     const cleanup = () => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       element.removeEventListener("scroll", locate);
       setBox(undefined);
       cleanupGesture.current = undefined;
@@ -117,22 +111,18 @@ export function useMarqueeSelection({
       cleanup();
       if (!active && !additive) onBlankClick?.(origin);
     };
-    const scroll = () => {
-      if (active) {
-        const view = viewport();
-        const { scrollLeft, scrollTop } = element;
-        const nextLeft = clamp(scrollLeft + scrollStep(pointer.x, view.left, view.right, 10), 0, element.scrollWidth - element.clientWidth);
-        const nextTop = clamp(scrollTop + scrollStep(pointer.y, view.top, view.bottom, 8), 0, element.scrollHeight - element.clientHeight);
-        if (nextLeft !== scrollLeft || nextTop !== scrollTop) element.scrollTo(nextLeft, nextTop);
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     cleanupGesture.current = trackPointerGesture(element, event.pointerId, { move, release: up, cancel: reason => {
       cleanup();
       if (reason !== "scope") onSelect(selection);
     } });
     if (!additive) onSelect([]);
-    animation = requestAnimationFrame(scroll);
+    stopAutoScroll = startEdgeAutoScroll({
+      viewport: () => element,
+      pointer: () => pointer,
+      active: () => active,
+      horizontal: { insetStart: insetLeft },
+      vertical: { insetStart: insetTop },
+    });
     element.addEventListener("scroll", locate, { passive: true });
     return true;
   };

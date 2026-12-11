@@ -3,10 +3,7 @@ import { studioGridPosition } from "@hypit/nle/session/shared";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { timelineOrigin, timelineStartPadding, snapTimelineEdges, type TimelineSnap } from './timelineGeometry.js';
 import { trackPointerGesture } from './pointer-gesture.js';
-
-function edgeScrollSpeed(distance: number): number {
-  return Math.min(48, Math.max(2, distance / 2.5 + (distance > 28 ? (distance - 28) * 0.5 : 0)));
-}
+import { startEdgeAutoScroll } from './edge-auto-scroll.js';
 
 export type SeekPhase = "scrub" | "commit";
 
@@ -26,7 +23,8 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     setActive(true);
     // The arrow cursor stays while scrubbing, whatever the pointer passes over.
     document.documentElement.classList.add('nle-seeking');
-    let x = event.clientX, animation = 0, last = -1;
+    let x = event.clientX, last = -1;
+    let stopAutoScroll = () => {};
     const grabOffset = anchorFrame === undefined ? 0
       : anchorFrame * pixels - (x - viewport.getBoundingClientRect().left - timelineOrigin + viewport.scrollLeft);
     let dragged = false, alt = event.altKey;
@@ -64,7 +62,7 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
       locate("scrub");
     };
     const cleanup = (commit: boolean) => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       document.documentElement.classList.remove('nle-seeking');
       setActive(false); setSnapped(false); cancel.current = () => {};
       if (commit && last >= 0) seek.current(last, "commit");
@@ -76,21 +74,16 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
       locate("commit");
       cleanup(false);
     };
-    const scroll = () => {
-      const bounds = viewport.getBoundingClientRect(), right = bounds.left + viewport.clientWidth;
-      const leftEdge = bounds.left + timelineOrigin + 24;
-      const rightEdge = right - 24;
-      const delta = x < leftEdge ? -edgeScrollSpeed(leftEdge - x)
-        : x > rightEdge ? edgeScrollSpeed(x - rightEdge) : 0;
-      if (dragged && delta) {
-        const before = viewport.scrollLeft;
-        viewport.scrollLeft += delta;
-        if (viewport.scrollLeft !== before) locate("scrub");
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: () => cleanup(true) });
-    locate("scrub"); animation = requestAnimationFrame(scroll);
+    locate("scrub");
+    stopAutoScroll = startEdgeAutoScroll({
+      viewport: () => viewport,
+      pointer: () => ({ x, y: 0 }),
+      active: () => dragged,
+      horizontal: { insetStart: timelineOrigin, maxSpeedPxPerSec: 1_800 },
+      vertical: false,
+      onScroll: () => locate("scrub"),
+    });
   };
   return { start, active, snapped };
 }

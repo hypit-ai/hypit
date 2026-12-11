@@ -2,6 +2,7 @@ import { addExactTemporalValues, subtractExactTemporalValues, type ExactTemporal
 import { studioGridPosition, studioPositionTime, studioFramePosition } from "@hypit/nle/session/shared";
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
@@ -204,7 +205,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
     const movingEdges = members.flatMap(({ item }) => [startOf(item), startOf(item) + item.durationFrames]);
     const anchorLaneItems = track.items.filter(candidate => ids.has(candidate.id));
     const minimum = -Math.min(...members.map(({ item }) => startOf(item)));
-    let active = false, animation = 0;
+    let active = false;
     let pointer = { x: startX, y: startY, alt: event.altKey };
     let proposed: ItemDropIntent | undefined;
     let followAnchorTrack = false;
@@ -309,19 +310,9 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       active ||= Math.abs(pointer.x - startX) > 3 || Math.abs(pointer.y - startY) > 3;
       locate();
     };
-    const scroll = () => {
-      if (active) {
-        const bounds = viewport.getBoundingClientRect();
-        const dx = pointer.x < bounds.left + labelWidth + 24 ? -Math.min(12, (bounds.left + labelWidth + 24 - pointer.x) / 4)
-          : pointer.x > bounds.right - 24 ? Math.min(12, (pointer.x - bounds.right + 24) / 4) : 0;
-        const dy = pointer.y < bounds.top + rulerHeight + 24 ? -Math.min(10, (bounds.top + rulerHeight + 24 - pointer.y) / 4)
-          : pointer.y > bounds.bottom - 24 ? Math.min(10, (pointer.y - bounds.bottom + 24) / 4) : 0;
-        if (dx || dy) { viewport.scrollLeft += dx; viewport.scrollTop += dy; locate(); }
-      }
-      animation = requestAnimationFrame(scroll);
-    };
+    let stopAutoScroll = () => {};
     const cleanup = () => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       setGesture(undefined); cancel.current = () => undefined;
     };
     const up = (next: globalThis.PointerEvent) => {
@@ -336,7 +327,14 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       void onMove(accepted, continuation).then(done, done);
     };
     cancel.current = trackPointerGesture(capture, event.pointerId, { move, release: up, cancel: cleanup });
-    animation = requestAnimationFrame(scroll);
+    stopAutoScroll = startEdgeAutoScroll({
+      viewport: () => viewport,
+      pointer: () => pointer,
+      active: () => active,
+      horizontal: { insetStart: labelWidth },
+      vertical: { insetStart: rulerHeight },
+      onScroll: locate,
+    });
   };
 
   if (submitted.length === 0 && gesture === undefined) {
