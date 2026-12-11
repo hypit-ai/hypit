@@ -25,7 +25,7 @@ import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackAudioSettin
 import { labelWidth, rowHeight, rowSize, rulerHeight, snapTimelineEdges, timelineItemLabel, timelineEndPadding,
   timelineOrigin, timelineSnapBoundaries, timelineStartPadding, timelineTrackPresentation, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
-import { useTimelineSeek } from "./useTimelineSeek.js";
+import { useTimelineSeek, type SeekPhase } from "./useTimelineSeek.js";
 import { useTrackReorder } from "./useTrackReorder.js";
 import { useItemGesture, type ItemDropContinuation, type ItemDropIntent } from "./useItemGesture.js";
 import { TimelineSourcePreview, useTimelineBackgroundPrefetch, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
@@ -219,7 +219,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly reveal: { readonly frame: number } | undefined;
   readonly selection: readonly string[];
   readonly canvasDragging: boolean;
-  readonly onSeek: (frame: number) => void;
+  readonly onSeek: (frame: number, phase: SeekPhase) => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
   readonly onTrim: (items: readonly string[], edge: "start" | "end", position: number) => void;
@@ -282,7 +282,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     onBlankClick: origin => {
       const raw = Math.max(0, (origin.x - timelineOrigin) / pixels);
       const at = (snap ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels) : undefined)?.frame ?? quantize(raw);
-      onSeek(Math.max(0, Math.min(seekEnd, at)));
+      onSeek(Math.max(0, Math.min(seekEnd, at)), "commit");
     },
   });
   useLayoutEffect(() => cancelMarquee, [cancelMarquee, editVersion, pixels, tool, present]);
@@ -726,7 +726,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       <IconButton label={t("timeline.undo")} disabled={!canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={t("timeline.redo")} disabled={!canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
       <span className="nle-toolbar-separator" aria-hidden="true"/>
-      {playing && selection.length > 0
+      {(playing || seek.active) && selection.length > 0
         ? <PlaybackCutButtons playheadClock={playheadClock} scene={scene} selection={selection}
             clipTransitions={clipTransitions} onSplit={onSplit} onTrim={onTrim}/>
         : <>

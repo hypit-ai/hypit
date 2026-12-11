@@ -153,10 +153,16 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
   readonly fps: number;
   readonly frameGrid: boolean;
   readonly canSeek: boolean;
-  readonly onSeek: (frame: number) => void;
+  readonly onSeek: (frame: number, phase?: "scrub" | "commit") => void;
 }) {
   const t = useNleT();
   const frame = usePlayheadFrame(playheadClock);
+  const dragging = useRef(false);
+  const finishDrag = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    onSeek(playheadClock.read(), "commit");
+  };
   const seekPosition = Math.min(frame, end);
   const fraction = end > 0 ? seekPosition / end : 0;
   const currentLabel = timecode(Math.floor(frame), fps);
@@ -167,7 +173,11 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
       style={{ "--monitor-progress": `${fraction * 100}%` } as CSSProperties}
       aria-label={t("monitor.timelinePlayhead")}
       aria-valuetext={currentLabel}
-      onChange={event => onSeek(event.currentTarget.valueAsNumber)}/>
+      onPointerDown={() => { dragging.current = true; }}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onBlur={finishDrag}
+      onChange={event => onSeek(event.currentTarget.valueAsNumber, dragging.current ? "scrub" : "commit")}/>
     <span className="nle-transport-time">
       <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
       <span className="separator">/</span><span className="total">{endLabel}</span></span>
@@ -241,7 +251,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
     readonly playing: boolean;
     readonly canPlay: boolean;
     readonly toggle: () => void;
-    readonly seek: (frame: number) => void;
+    readonly seek: (frame: number, phase?: "scrub" | "commit") => void;
     readonly step: (delta: number) => void;
   };
   readonly muted: boolean;

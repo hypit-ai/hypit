@@ -25,6 +25,7 @@ import type {
   NleStudioOperation,
   NleStudioOperationReceipt,
   NleStudioPreviewProjection,
+  NleStudioProgrammeProjection,
   NleStudioProcessEdit,
   NleStudioRenderSegmentsProjection,
   NleStudioSingleObservationRequest,
@@ -192,6 +193,29 @@ export type StudioProps = {
   readonly active?: boolean;
 };
 
+function isInActiveProgramme(at: number, playbackEnd: number, editEnd: number): boolean {
+  return playbackEnd > 0 && (at < playbackEnd || (at === playbackEnd && editEnd === playbackEnd));
+}
+
+function ProgrammePreviewIframe({ entry, title, visible, playheadClock, playbackEnd, editEnd, onLoad }: {
+  readonly entry: NleStudioProgrammeProjection;
+  readonly title: string;
+  readonly visible: boolean;
+  readonly playheadClock: PlayheadClock;
+  readonly playbackEnd: number;
+  readonly editEnd: number;
+  readonly onLoad: (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => void;
+}) {
+  const active = useSyncExternalStore(
+    playheadClock.subscribe,
+    () => isInActiveProgramme(playheadClock.read(), playbackEnd, editEnd),
+  );
+  return <iframe title={title} sandbox="allow-scripts" tabIndex={-1}
+    className="studio-programme-preview" src={entry.document}
+    data-active={visible && active}
+    onLoad={event => onLoad(entry, event.currentTarget)}/>;
+}
+
 function LiveReviewPanel({ playheadClock, ...rest }: Omit<Parameters<typeof ReviewPanel>[0], "currentFrame"> & {
   readonly playheadClock: PlayheadClock;
 }) {
@@ -254,22 +278,22 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     try { localStorage.setItem("hypit.nle.frame-grid", String(value)); } catch { /* Preference can remain session-local. */ }
   };
   const [timelineReveal, setTimelineReveal] = useState<{ frame: number }>();
+  const [scrubbing, setScrubbing] = useState(false);
+  const scrubbingRef = useRef(false);
   const frameRef = useRef(0);
   const playheadClock = useMemo(() => createPlayheadClock(0), []);
   const playheadTime = useRef<ExactTemporalValue>(exactTemporalZero());
   const resolveEditTime = useRef<(position: number) => ExactTemporalValue>(() => exactTemporalZero());
-  const setFrame = useCallback((value: number | ((previous: number) => number), exact?: ExactTemporalValue) => {
-    const next = typeof value === "function" ? value(frameRef.current) : value;
+  const publishPlayhead = useCallback((next: number, exact?: ExactTemporalValue) => {
     playheadTime.current = exact ?? resolveEditTime.current(next);
     frameRef.current = next;
     playheadClock.publish(next);
+  }, [playheadClock]);
+  const setFrame = useCallback((value: number | ((previous: number) => number), exact?: ExactTemporalValue) => {
+    const next = typeof value === "function" ? value(frameRef.current) : value;
+    publishPlayhead(next, exact);
     updateFrame(next);
-  }, [playheadClock]);
-  const advancePlaybackFrame = useCallback((next: number) => {
-    playheadTime.current = resolveEditTime.current(next);
-    frameRef.current = next;
-    playheadClock.publish(next);
-  }, [playheadClock]);
+  }, [publishPlayhead]);
   const navigationFrame = useRef<number | undefined>(undefined);
   const clipboardToken = useRef<string | undefined>(undefined);
   const [sourceId, setSourceId] = useState<string>();
@@ -444,7 +468,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const composition = session?.canvas.composition;
   const playbackEnd = session?.timeline.scene.programmeEndFrame ?? 0;
   const editEnd = Math.max(playbackEnd, session?.timeline.scene.editEndFrame ?? 0);
-  const inActiveProgramme = playbackEnd > 0 && (frame < playbackEnd || (frame === playbackEnd && editEnd === playbackEnd));
+  const inActiveProgramme = isInActiveProgramme(frame, playbackEnd, editEnd);
   const previewFrame = Math.min(Math.floor(frame), Math.max(0, playbackEnd - 1));
   const editRate = session?.timeline.scene.editRate;
   const canPreview = source === undefined && session !== undefined;
@@ -463,11 +487,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     updateFrame(frameRef.current);
   }, []);
   const programme = useProgrammePreview(
-    picture, previewFrame, canPreview,
+    picture, playheadClock, playbackEnd, canPreview, scrubbing,
     renderSegments?.composition === composition ? renderSegments : undefined,
     {
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
-      muted, mode: previewTransport, onFrame: advancePlaybackFrame,
+      muted, mode: previewTransport, onFrame: publishPlayhead,
       onPresented: previewQuality,
       onProgress: setPlaybackProgress,
       onEnd: () => { setFrame(playbackEnd); setPlaying(false); setPlaybackProgress(undefined); },
@@ -1608,11 +1632,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const target = Math.max(0, Math.min(editEnd, value));
     setFrame(target); setTimelineReveal({ frame: target });
   };
-  const seekProgramme = (value: number, reveal = true) => {
-    setPlaying(false);
-    showProgramme();
-    if (reveal) revealProgrammeFrame(value);
-    else setFrame(Math.max(0, Math.min(editEnd, value)));
+  const seekProgramme = (value: number, reveal = true, phase: "scrub" | "commit" = "commit") => {
+    const target = Math.max(0, Math.min(editEnd, value));
+    if (playing) {
+      setPlaying(false);
+      setPlaybackProgress(undefined);
+    }
+    if (sourceId !== undefined) showProgramme();
+    if (phase === "scrub") {
+      if (!scrubbingRef.current) {
+        scrubbingRef.current = true;
+        setScrubbing(true);
+      }
+      publishPlayhead(target);
+      return;
+    }
+    if (scrubbingRef.current) {
+      scrubbingRef.current = false;
+      setScrubbing(false);
+    }
+    if (reveal) revealProgrammeFrame(target);
+    else setFrame(target);
   };
   const changeReviewMode = (next: boolean) => {
     if (next === reviewing) return;
@@ -1674,8 +1714,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     return visibleReviewComments.find(entry => entry.frame > roundedPlayheadFrame);
   })();
 
-  const seekReviewPlayhead = (targetFrame: number) => {
-    seekProgramme(targetFrame);
+  const seekReviewPlayhead = (targetFrame: number, phase: "scrub" | "commit" = "commit") => {
+    seekProgramme(targetFrame, phase === "commit", phase);
+    if (phase === "scrub") return;
     const roundedTarget = Math.round(Math.max(0, Math.min(playbackEnd, targetFrame)));
     setReviewState(current => {
       if (current.kind !== "review" || current.selectedId === undefined) return current;
@@ -2497,10 +2538,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           } } : {})}
           programme={{ playheadClock, frameGrid, end: playbackEnd, fps, playing, canPlay: canPlayProgramme,
             toggle: togglePlayback,
-            seek: value => {
+            seek: (value, phase = "commit") => {
               const target = studioGridPosition(value, scene.editRate, frameGrid);
-              if (reviewing) seekReviewPlayhead(target);
-              else seekProgramme(target);
+              if (reviewing) seekReviewPlayhead(target, phase);
+              else seekProgramme(target, phase === "commit", phase);
             },
             step: delta => {
               const target = delta > 0 ? Math.floor(frameRef.current) + delta : Math.ceil(frameRef.current) + delta;
@@ -2508,10 +2549,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               else seekProgramme(target);
             } }}>
           <div className="nle-editable-preview" style={{ "--canvas-ratio": session.canvas.canvas.width / session.canvas.canvas.height } as React.CSSProperties}><div className="studio-canvas">
-            {programme.documents.map(entry => <iframe key={`${entry.generation}:${programme.mountRevision}`} title={t("studio.programmePreview")} sandbox="allow-scripts" tabIndex={-1}
-              className="studio-programme-preview" src={entry.document}
-              data-active={visibleGeneration !== undefined && inActiveProgramme}
-              onLoad={event => programme.loaded(entry, event.currentTarget)}/>)}
+            {programme.documents.map(entry => <ProgrammePreviewIframe key={`${entry.generation}:${programme.mountRevision}`}
+              entry={entry} title={t("studio.programmePreview")} visible={visibleGeneration !== undefined}
+              playheadClock={playheadClock} playbackEnd={playbackEnd} editEnd={editEnd}
+              onLoad={programme.loaded}/>)}
             {!reviewing && inActiveProgramme && visibleGeneration === undefined
               && session.canvas.layers.filter(layer => layer.enabled && layer.trackEnabled && activeItems.has(layer.id) && layer.layout !== undefined)
                 .map(layer => {
@@ -2565,7 +2606,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               onSaveEdit={handleSaveReviewEdit}
               onCancelEdit={handleCancelReviewEdit}
             />}
-            {!reviewing && !playing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
+            {!reviewing && !playing && !scrubbing && source === undefined && <CanvasControls scene={session.canvas} active={activeItems} selection={selection}
               disabled={!inActiveProgramme || visibleGeneration === undefined} onSelect={select} pendingFrames={pendingCanvas.byItem}
               scope={`${scene.composition}:${editVersion}:${previewFrame}`} sourceExtent={programme.sourceExtent}
               onGesture={setCanvasDragging} onDraft={drawCanvasDraft} onCommit={commitCanvasDraft}/>}
@@ -2612,7 +2653,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={(value, phase) => seekProgramme(value, false, phase)} onSelect={selectTimeline}
         selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft}
