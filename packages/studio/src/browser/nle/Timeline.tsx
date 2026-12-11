@@ -28,7 +28,7 @@ import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek } from "./useTimelineSeek.js";
 import { useTrackReorder } from "./useTrackReorder.js";
 import { useItemGesture, type ItemDropContinuation, type ItemDropIntent } from "./useItemGesture.js";
-import { TimelineSourcePreview, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
+import { TimelineSourcePreview, useTimelineBackgroundPrefetch, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
 import { TimelineRuler } from "./TimelineRuler.js";
 import { resolveStudioUrl } from "./api.js";
 
@@ -343,6 +343,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       : rows.find(row => row.dataset.trackId === resolvedGap.before)?.offsetTop);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
   const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding, interacting);
+  useTimelineBackgroundPrefetch(session.timeline, visibleTracks, pixels, timeViewport, trackPadding,
+    session.media.generation, scene.editRate, !interacting && !playing && present);
   const { previewTrims, durationEdits } = useMemo(() => {
     const edits = new Map<string, PendingTrim[]>();
     for (const trim of [...pendingTrims, ...(draft?.change.kind === "item-edges" ? draft.change.edits : [])]) {
