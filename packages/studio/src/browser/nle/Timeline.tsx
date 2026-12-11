@@ -15,7 +15,7 @@ import {
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
   Ungroup, Volume2,
 } from "lucide-react";
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Fragment, memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection,
   NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
@@ -28,7 +28,7 @@ import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek } from "./useTimelineSeek.js";
 import { useTrackReorder } from "./useTrackReorder.js";
 import { useItemGesture, type ItemDropContinuation, type ItemDropIntent } from "./useItemGesture.js";
-import { TimelineSourcePreview, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
+import { TimelineSourcePreview, useTimelineBackgroundPrefetch, useTimelineMedia, type TimelinePreviewTrim } from "./TimelineMedia.js";
 import { TimelineRuler } from "./TimelineRuler.js";
 import { resolveStudioUrl } from "./api.js";
 
@@ -42,6 +42,15 @@ import { ClipMenu, type ClipMenuAction } from "./ClipMenu.js";
 import { directionalSelection, editableSelection, resolveGroupSelection, selectionAtFrame } from "./selection.js";
 import { fadeMotion, softEase } from "./motion.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
+import {
+  buildTrackItemIndices,
+  computeTimelineTrackBands,
+  computeTimelineVirtualWindow,
+  findClipsInTimelineRect,
+  selectVirtualizedTrackItems,
+  selectVirtualizedTransitions,
+  type TimelineRect,
+} from "./timeline-virtualization.js";
 import { useMarqueeSelection } from "./useMarqueeSelection.js";
 
 type TimelinePositionRange = { readonly minimum: number; readonly maximum: number };
@@ -50,7 +59,7 @@ type TrimEdge = "start" | "end";
 
 type TimelineBadge = keyof typeof timelineBadgeIcons;
 
-function ClipLabel({ title, duration, badges }: {
+const ClipLabel = memo(function ClipLabel({ title, duration, badges }: {
   readonly title: string;
   readonly duration: string;
   readonly badges?: readonly TimelineBadge[];
@@ -67,7 +76,7 @@ function ClipLabel({ title, duration, badges }: {
       <span className="nle-clip-chip">{duration}</span>
     </span>
   </span>;
-}
+});
 
 function CrossfadeCurveVisual({ curve, width }: {
   readonly curve: NleAudioCrossfadeCurve;
@@ -80,7 +89,6 @@ function CrossfadeCurveVisual({ curve, width }: {
       : <><path d="M 0 2 Q 50 2 100 98"/><path d="M 0 98 Q 50 2 100 2"/></>}
   </svg>;
 }
-
 type PendingTrim = TimelinePreviewTrim & { readonly item: string };
 type BoundaryChange =
   | { readonly kind: "item-edges"; readonly edits: readonly PendingTrim[] }
@@ -171,12 +179,11 @@ function TimelineGuides({ playheadClock, viewport, pixels, guide, seekSnapped, s
   </div>;
 }
 
-function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, busy, onSplit, onTrim }: {
+function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, onSplit, onTrim }: {
   readonly playheadClock: PlayheadClock;
   readonly scene: NleTimelineScene;
   readonly selection: readonly string[];
   readonly clipTransitions: ReadonlyMap<string, ClipTransitions>;
-  readonly busy: boolean;
   readonly onSplit: (items: readonly string[], frame: number) => void;
   readonly onTrim: (items: readonly string[], edge: TrimEdge, frame: number) => void;
 }) {
@@ -188,13 +195,13 @@ function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, 
   const trimStart = targets.length > 0 && targets.every(item => item.affordances.trimStart);
   const trimEnd = targets.length > 0 && targets.every(item => item.affordances.trimEnd);
   return <>
-    <IconButton label={t("timeline.split")} disabled={busy || !split} onClick={() => onSplit(items, frame)}><Scissors size={18} strokeWidth={1.6}/></IconButton>
-    <IconButton label={t("timeline.trimStart")} disabled={busy || !trimStart} onClick={() => onTrim(items, "start", frame)}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
-    <IconButton label={t("timeline.trimEnd")} disabled={busy || !trimEnd} onClick={() => onTrim(items, "end", frame)}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={t("timeline.split")} disabled={!split} onClick={() => onSplit(items, frame)}><Scissors size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={t("timeline.trimStart")} disabled={!trimStart} onClick={() => onTrim(items, "start", frame)}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={t("timeline.trimEnd")} disabled={!trimEnd} onClick={() => onTrim(items, "end", frame)}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
   </>;
 }
 
-export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, busy, gestureBlocked, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
   onItemEnabled, onTrackEnabled, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
@@ -237,8 +244,6 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly playing: boolean;
   readonly reveal: { readonly frame: number } | undefined;
   readonly selection: readonly string[];
-  readonly busy: boolean;
-  readonly gestureBlocked: boolean;
   readonly canvasDragging: boolean;
   readonly onSeek: (frame: number) => void;
   readonly onSelect: (ids: readonly string[]) => void;
@@ -293,11 +298,13 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const snapBoundaries = useMemo(() => timelineSnapBoundaries(scene), [scene]);
   const seekEnd = Math.max(scene.programmeEndFrame, scene.editEndFrame);
   const seek = useTimelineSeek(scroller, pixels, seekEnd, snap ? snapBoundaries : undefined, onSeek, present, scene.editRate, frameGrid);
+  const marqueeResolverRef = useRef<(rect: TimelineRect) => readonly string[]>(() => []);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
-    selection, onSelect, disabled: busy || !present,
+    selection, onSelect, disabled: !present,
     targetAttribute: "data-clip-id", exclude: ".nle-clip,.nle-track-label,.nle-ruler,button",
     insetLeft: labelWidth, insetTop: rulerHeight,
     filterSelection: ids => editableSelection(scene, ids),
+    resolveTargetsInRect: rect => marqueeResolverRef.current(rect),
     onBlankClick: origin => {
       const raw = Math.max(0, (origin.x - timelineOrigin) / pixels);
       const at = (snap ? snapTimelineEdges([raw], undefined, snapBoundaries, pixels) : undefined)?.frame ?? quantize(raw);
@@ -318,14 +325,14 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   }, [scene.tracks]);
   const displayedTracks = useMemo(() => scene.tracks.filter(track => track.items.length > 0 || emptyDestinations.has(track.id)),
     [scene.tracks, emptyDestinations]);
-  const reorder = useTrackReorder(scroller, displayedTracks, busy || gestureBlocked || !present, editVersion, onTrackMove);
+  const reorder = useTrackReorder(scroller, displayedTracks, !present, editVersion, onTrackMove);
   const visibleTracks = reorder.ordered;
   const placementTarget = placement?.target;
   const placementGap = placementTarget !== undefined && "gap" in placementTarget ? placementTarget : undefined;
   const shiftedByMedia = useMemo(() => new Set(placement?.shifted), [placement?.shifted]);
   const shift = placement?.position.durationFrames ?? 0;
   const trackLayout = useMemo(() => JSON.stringify(visibleTracks.map(track => [track.id, rowSize(track)])), [visibleTracks]);
-  const itemGesture = useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy: gestureBlocked || !present, editVersion, selection, onSelect, onMove });
+  const itemGesture = useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy: !present, editVersion, selection, onSelect, onMove });
   const [resolvedDrop, setResolvedDrop] = useState<{ key: string; value: NleStudioDropDestination }>();
   const itemDrag = itemGesture.gesture;
   const intent = itemDrag?.intent;
@@ -358,7 +365,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     : resolvedGap.before === undefined ? (after === undefined ? rulerHeight + trackPadding : after.offsetTop + after.offsetHeight)
       : rows.find(row => row.dataset.trackId === resolvedGap.before)?.offsetTop);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
-  const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding);
+  const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding, interacting);
+  useTimelineBackgroundPrefetch(session.timeline, visibleTracks, pixels, timeViewport, trackPadding,
+    session.media.generation, scene.editRate, !interacting && !playing && present);
   const { previewTrims, durationEdits } = useMemo(() => {
     const edits = new Map<string, PendingTrim[]>();
     for (const trim of [...pendingTrims, ...(draft?.change.kind === "item-edges" ? draft.change.edits : [])]) {
@@ -484,8 +493,61 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     const audioBusById = new Map(scene.audioBuses.map(bus => [bus.id, bus.name] as const));
     return { zoneCounts: { picture, audio }, audioBusById, trackGaps };
   }, [visibleTracks, scene.audioBuses]);
-  const clipMenuMeta = useMemo(() => {
-    const build = (ids: readonly string[]) => {
+  const indexedTracks = useMemo(() => buildTrackItemIndices(visibleTracks), [visibleTracks]);
+  const trackBands = useMemo(() => computeTimelineTrackBands(visibleTracks, trackPadding), [visibleTracks, trackPadding]);
+  const virtualWindow = useMemo(() => computeTimelineVirtualWindow(timeViewport, interacting), [timeViewport, interacting]);
+  marqueeResolverRef.current = (rect: TimelineRect) => findClipsInTimelineRect(
+    visibleTracks,
+    indexedTracks,
+    trackBands.list,
+    rect,
+    {
+      pixels,
+      resolveWindow: item => {
+        const edits = previewTrims.get(item.id);
+        const unshifted = itemWindow(item, edits ?? []);
+        return shiftedByMedia.has(item.id) ? { ...unshifted, start: unshifted.start + shift } : unshifted;
+      },
+    },
+  );
+  const { pinnedClipIds, pinnedTransitionIds } = useMemo(() => {
+    const clips = new Set<string>(selectionSet);
+    for (const id of itemGesture.moving) clips.add(id);
+    for (const id of itemGesture.pendingItems.keys()) clips.add(id);
+    for (const id of previewTrims.keys()) clips.add(id);
+    if (drop?.item !== undefined) clips.add(drop.item);
+
+    const transitions = new Set<string>();
+    if (selectedTransition !== undefined) transitions.add(selectedTransition);
+    if (selectedCrossfade !== undefined) transitions.add(selectedCrossfade);
+    if (transitionDrop?.transition !== undefined) transitions.add(transitionDrop.transition);
+    for (const key of durationEdits.keys()) {
+      const sep = key.indexOf(":");
+      transitions.add(sep >= 0 ? key.slice(sep + 1) : key);
+    }
+    for (const relation of [...scene.transitions, ...scene.crossfades]) {
+      if (transitions.has(relation.id)) {
+        clips.add(relation.outgoing);
+        clips.add(relation.incoming);
+      } else if (
+        selectionSet.has(relation.outgoing)
+        || selectionSet.has(relation.incoming)
+        || previewTrims.has(relation.outgoing)
+        || previewTrims.has(relation.incoming)
+      ) {
+        transitions.add(relation.id);
+      }
+    }
+    return { pinnedClipIds: clips, pinnedTransitionIds: transitions };
+  }, [selectionSet, itemGesture.moving, itemGesture.pendingItems, previewTrims, drop?.item,
+    selectedTransition, selectedCrossfade, transitionDrop?.transition, durationEdits, scene.transitions, scene.crossfades]);
+  const buildMenuMeta = useMemo(() => {
+    const singleCache = new Map<string, {
+      readonly menuIds: readonly string[];
+      readonly rippleItems: readonly NleTimelineSceneItem[];
+      readonly canRippleRemove: boolean;
+    }>();
+    const compute = (ids: readonly string[]) => {
       const menuIds = editableSelection(scene, ids);
       const rippleItems = menuIds.flatMap(id => {
         const entry = sceneItems.get(id);
@@ -499,37 +561,52 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       });
       return { menuIds, rippleItems, canRippleRemove: rippleItems.length > 0 && contiguous };
     };
-    const selectedMeta = selection.length > 0 ? build(selection) : undefined;
-    const byItem = new Map<string, ReturnType<typeof build>>();
-    for (const item of sceneItems.values()) {
-      byItem.set(item.id, selectedMeta !== undefined && selectionSet.has(item.id) ? selectedMeta : build([item.id]));
-    }
-    return byItem;
-  }, [scene, sceneItems, selection, selectionSet]);
+    return {
+      compute,
+      forSingle(itemId: string) {
+        let cached = singleCache.get(itemId);
+        if (cached === undefined) {
+          cached = compute([itemId]);
+          singleCache.set(itemId, cached);
+        }
+        return cached;
+      },
+    };
+  }, [scene, sceneItems]);
+  const selectedMenuMeta = useMemo(() => selection.length > 0 ? buildMenuMeta.compute(selection) : undefined, [buildMenuMeta, selection]);
+  const getClipMenuMeta = (itemId: string) => selectedMenuMeta !== undefined && selectionSet.has(itemId)
+    ? selectedMenuMeta
+    : buildMenuMeta.forSingle(itemId);
   const trimRanges = useMemo(() => Object.fromEntries(Object.entries(session.timeline.trimRanges).map(([id, range]) => [id, {
     ...(range.start ? { start: timeRange(range.start) } : {}), ...(range.end ? { end: timeRange(range.end) } : {}),
   }])), [session.timeline.trimRanges, scene.editRate]);
-  const cutIntent = playing || selection.length === 0 ? undefined : JSON.stringify({
+  const cutTarget = playing || selection.length === 0 ? undefined : JSON.stringify({
+    composition: scene.composition, items: selection, at: editTime(frame),
+  });
+  const cutIntent = cutTarget === undefined ? undefined : JSON.stringify({
     composition: scene.composition, expectedProjectRevision: session.status.projectRevision,
     items: selection, at: editTime(frame),
   });
-  const [resolvedCuts, setResolvedCuts] = useState<{ key: string; scene: typeof scene; value: NleStudioTimelineCutsProjection }>();
+  const [resolvedCuts, setResolvedCuts] = useState<{ key: string; target: string; scene: typeof scene; value: NleStudioTimelineCutsProjection }>();
   useEffect(() => {
-    if (cutIntent === undefined) return;
+    if (cutIntent === undefined || cutTarget === undefined) return;
     let active = true;
     const timer = window.setTimeout(() => {
       void readTimelineCuts(JSON.parse(cutIntent)).then(value => {
-        if (active) setResolvedCuts({ key: cutIntent, scene, value });
+        if (active) setResolvedCuts({ key: cutIntent, target: cutTarget, scene, value });
       }).catch(() => {
         if (active) setResolvedCuts(undefined);
       });
     }, 40);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [cutIntent, scene]);
-  const cuts: NleStudioTimelineCutsProjection | undefined = !playing && resolvedCuts?.key === cutIntent && resolvedCuts?.scene === scene ? resolvedCuts.value : undefined;
-  const splitAtPlayhead = () => { if (cuts?.split) onSplit(cuts.items, playheadClock.read()); };
+  }, [cutIntent, cutTarget, scene]);
+  const cuts: NleStudioTimelineCutsProjection | undefined = !playing && cutTarget !== undefined && resolvedCuts?.target === cutTarget
+    ? resolvedCuts.value : undefined;
+  const currentCuts: NleStudioTimelineCutsProjection | undefined = !playing && resolvedCuts?.key === cutIntent && resolvedCuts?.scene === scene
+    ? resolvedCuts.value : undefined;
+  const splitAtPlayhead = () => { if (currentCuts?.split) onSplit(currentCuts.items, playheadClock.read()); };
   const trimAtPlayhead = (edge: TrimEdge) => {
-    if (cuts?.[edge === "start" ? "trimStart" : "trimEnd"]) onTrim(cuts.items, edge, playheadClock.read());
+    if (currentCuts?.[edge === "start" ? "trimStart" : "trimEnd"]) onTrim(currentCuts.items, edge, playheadClock.read());
   };
   const compositionIntent = selection.length === 0 ? undefined : JSON.stringify({
     composition: scene.composition, expectedProjectRevision: session.status.projectRevision, items: selection,
@@ -619,7 +696,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }
     return actions;
   };
-  useLayoutEffect(() => () => cancelTrim.current(), [pixels, gestureBlocked, scene.composition, editVersion, tool, present]);
+  useLayoutEffect(() => () => cancelTrim.current(), [pixels, scene.composition, editVersion, tool, present]);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -691,7 +768,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     return (snap && !event.altKey ? snapTimelineEdges([raw], frame, snapBoundaries, pixels) : undefined)?.frame ?? quantize(raw);
   };
   const begin = (event: React.PointerEvent<HTMLElement>, item: NleTimelineSceneItem, mode: "move" | TrimEdge, track: NleTimelineSceneTrack) => {
-    if (gestureBlocked || (busy && tool !== "select") || event.button !== 0) return;
+    if (event.button !== 0) return;
     event.stopPropagation();
     const localFrame = frameInClip(event, item);
     if (tool === "cut") {
@@ -737,25 +814,25 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
 
   return <motion.section ref={ref} className="nle-timeline" {...fadeMotion(reduced)} inert={!present}>
     <CompositionTabs tabs={session.timeline.compositions} active={scene.composition} root={session.project.rootComposition} editVersion={editVersion}
-      canvas={session.canvas.canvas} busy={busy || gestureBlocked || !present}
+      canvas={session.canvas.canvas} busy={!present}
       onSelect={onComposition} onMove={onCompositionMove} onCreate={onCompositionCreate}
       onInsert={onCompositionInsert} onCopy={onCompositionCopy} onRoot={onCompositionRoot} onRemove={onCompositionRemove}/>
     <div className="nle-timeline-toolbar">
       <ToolSelector value={tool} onChange={value => { setTool(value); setCutCursor(undefined); }}/>
       <span className="nle-toolbar-separator" aria-hidden="true"/>
-      <IconButton label={t("timeline.undo")} disabled={busy || !canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={t("timeline.redo")} disabled={busy || !canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
+      <IconButton label={t("timeline.undo")} disabled={!canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
+      <IconButton label={t("timeline.redo")} disabled={!canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
       <span className="nle-toolbar-separator" aria-hidden="true"/>
       {playing && selection.length > 0
         ? <PlaybackCutButtons playheadClock={playheadClock} scene={scene} selection={selection}
-            clipTransitions={clipTransitions} busy={busy} onSplit={onSplit} onTrim={onTrim}/>
+            clipTransitions={clipTransitions} onSplit={onSplit} onTrim={onTrim}/>
         : <>
-          <IconButton label={t("timeline.split")} disabled={busy || !cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
-          <IconButton label={t("timeline.trimStart")} disabled={busy || !cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
-          <IconButton label={t("timeline.trimEnd")} disabled={busy || !cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+          <IconButton label={t("timeline.split")} disabled={!cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
+          <IconButton label={t("timeline.trimStart")} disabled={!cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+          <IconButton label={t("timeline.trimEnd")} disabled={!cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
         </>}
-      <IconButton label={t("common.delete")} disabled={busy || selectedCutTrackLocked || (selected === undefined && selectedTransition === undefined && selectedCrossfade === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
-      <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={t("timeline.backToParent")} disabled={busy}
+      <IconButton label={t("common.delete")} disabled={selectedCutTrackLocked || (selected === undefined && selectedTransition === undefined && selectedCrossfade === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
+      <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={t("timeline.backToParent")}
         onClick={onReturnComposition}><ArrowLeft size={18} strokeWidth={1.6}/></IconButton></motion.span>}</AnimatePresence>
       <span className="nle-toolbar-space"/>
       <IconButton label={t("timeline.snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
@@ -792,8 +869,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
         <TimelineRuler width={width} viewportLeft={timeViewport.left} viewportWidth={timeViewport.width} endFrame={endFrame}
           pixels={pixels} fps={fps} playheadClock={playheadClock} onSeek={seek.start}/>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
-        <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
+        <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map((track, trackIndex) => {
           const TrackIcon = studioIcons[track.role];
+          const clipStripHeight = Math.max(1, rowSize(track) - (trackIndex === 0 ? 10 : 9));
           const picture = track.kind === "picture";
           const hasLayout = picture && track.layoutCount > 0;
           const LayoutIcon = hasLayout ? trackLayoutLinkIcons.available : trackLayoutLinkIcons.unavailable;
@@ -807,15 +885,34 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
             ? `${t("timeline.track.audioSettings")} · ${busName}`
             : t("timeline.track.audioSettings");
           const gaps = trackGaps.get(track.id) ?? [];
+          const band = trackBands.byId.get(track.id);
+          const trackVerticallyVisible = band === undefined || (band.bottom > virtualWindow.top && band.top < virtualWindow.bottom);
+          const indexedTrack = indexedTracks.get(track.id);
+          const mountedItems = indexedTrack === undefined ? [] : selectVirtualizedTrackItems(indexedTrack, {
+            trackVerticallyVisible,
+            viewLeftPx: virtualWindow.left,
+            viewRightPx: virtualWindow.right,
+            pixels,
+            pinnedClipIds,
+            shiftFrames: shift,
+            shiftedByMedia,
+          });
+          const mountedTransitions = selectVirtualizedTransitions(trackTransitions.get(track.id) ?? [], {
+            trackVerticallyVisible,
+            viewLeftPx: virtualWindow.left,
+            viewRightPx: virtualWindow.right,
+            pixels,
+            pinnedTransitionIds,
+          });
           const fade = fadeMotion(reduced);
           return <motion.div {...fade} layout={reduced || reordering || reorder.pending ? false : "position"} layoutDependency={trackLayout}
             transition={{ ...fade.transition, layout: { duration: reduced ? 0 : .22, ease: softEase } }}
             className={`nle-track${rowSize(track) === 36 ? " compact" : ""}${track.locked ? " locked" : ""}`}
             data-track-id={track.id} data-track-kind={track.kind}
             data-reordering={reordering ? "" : undefined} key={track.id} style={{ height: rowSize(track) }}>
-          <TrackMenu disabled={busy || track.locked} pixels={pixels} gaps={gaps}
+          <TrackMenu disabled={track.locked} pixels={pixels} gaps={gaps}
             onCloseGap={frames => onCloseGap(track.id, frames)}>
-          <div className="nle-track-label" data-reorderable={!track.locked && !busy && !gestureBlocked && zoneCount > 1}
+          <div className="nle-track-label" data-reorderable={!track.locked && zoneCount > 1}
             data-track-process-drop={!picture ? track.id : undefined}
             data-drop-target={!picture && drop?.trackProcess === track.id ? "" : undefined}
             title={track.name ?? t(trackRoleKeys[track.role])}
@@ -825,35 +922,35 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               {picture ? <IconButton className="nle-track-signal"
                 label={adjustTrack ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
                   : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"))}
-                disabled={busy || track.locked}
+                disabled={track.locked}
                 data-slashed={!track.enabled || undefined}
                 aria-pressed={!track.enabled} onClick={() => onTrackEnabled(track.id, !track.enabled)}>
                 <Eye size={14} strokeWidth={1.75}/>
               </IconButton> : <IconButton className="nle-track-signal"
                 label={track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute")}
                 data-slashed={!track.enabled || undefined}
-                disabled={busy || track.locked}
+                disabled={track.locked}
                 aria-pressed={!track.enabled} onClick={() => onTrackEnabled(track.id, !track.enabled)}>
                 <Volume2 size={14} strokeWidth={1.75}/>
               </IconButton>}
               {picture ? <IconButton className="nle-track-signal nle-track-layout-link" label={!hasLayout ? t("timeline.track.noLinkableLayout")
                 : track.layoutLinked ? t("timeline.track.unlinkLayout") : t("timeline.track.linkLayout")}
-                disabled={!hasLayout || track.locked || busy || canvasDragging}
+                disabled={!hasLayout || track.locked || canvasDragging}
                 aria-pressed={hasLayout ? track.layoutLinked : undefined} onClick={() => onTrackLayoutLinked(track.id, !track.layoutLinked)}>
                 <LayoutIcon size={14} strokeWidth={1.75}/>
               </IconButton> : <IconButton className="nle-track-settings"
-                label={audioSettingsLabel} disabled={busy}
+                label={audioSettingsLabel}
                 aria-pressed={selectedTrack === track.id} onClick={() => onSelectTrack?.(track.id)}>
                 <AudioSettingsIcon size={14} strokeWidth={1.75}/>
               </IconButton>}
-              <IconButton label={track.locked ? t("timeline.track.unlock") : t("timeline.track.lock")} className="nle-track-lock" disabled={busy}
+              <IconButton label={track.locked ? t("timeline.track.unlock") : t("timeline.track.lock")} className="nle-track-lock"
                 aria-pressed={track.locked} onClick={() => onTrackLocked(track.id, !track.locked)}>
                 {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
               </IconButton>
             </span>
           </div>
           <div className="nle-track-content" data-drop-target={highlightedTrack === track.id ? "" : undefined} style={{ width }}>
-            <AnimatePresence initial={false}>{track.items.map(item => {
+            {mountedItems.map(item => {
               const edits = previewTrims.get(item.id);
               const unshifted = itemWindow(item, edits ?? []);
               const current = shiftedByMedia.has(item.id) ? { ...unshifted, start: unshifted.start + shift } : unshifted;
@@ -877,19 +974,19 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               const badges = clipBadges(item);
               const previewSource = session.timeline.previewSources[item.id];
               const previewActive = edits !== undefined || previewViewport.active.has(item.id);
-              const meta = clipMenuMeta.get(item.id);
-              const menuIds = meta?.menuIds ?? [];
-              const rippleItems = meta?.rippleItems ?? [];
+              const meta = getClipMenuMeta(item.id);
+              const menuIds = meta.menuIds;
+              const rippleItems = meta.rippleItems;
               const menuCuts = selected ? cuts : undefined;
-              return <Fragment key={item.id}><ClipMenu disabled={busy || track.locked}
+              return <Fragment key={item.id}><ClipMenu disabled={track.locked}
                 readActions={() => clipActions(menuIds, track)}
-                canRippleRemove={meta?.canRippleRemove === true}
+                canRippleRemove={meta.canRippleRemove === true}
                 canSplit={menuCuts?.split === true} canTrimStart={menuCuts?.trimStart === true} canTrimEnd={menuCuts?.trimEnd === true}
                 onSelect={() => onSelect(menuIds)} onSplit={splitAtPlayhead}
                 onTrimStart={() => trimAtPlayhead("start")} onTrimEnd={() => trimAtPlayhead("end")}
                 onRemove={onRemove} onRippleRemove={() => onRippleRemove(rippleItems)}
                 >
-                <motion.div {...fadeMotion(reduced)} data-timeline-object={item.id}
+                <div data-timeline-object={item.id}
                   data-clip-id={item.id} data-source={item.source} data-clip-presentation={timelineTrackPresentation(track.role)}
                   data-item-enabled={item.enabled}
                   data-drop-target={drop?.item === item.id ? "" : undefined}
@@ -904,34 +1001,35 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                   className={`nle-clip ${track.role}${selected ? " selected" : ""}${moving ? " drag-origin" : ""}`}
                   style={clipStyle}
                   onPointerDown={event => begin(event, item, "move", track)}
-                  onDoubleClick={() => { if (!busy && item.nestedComposition !== undefined) onEnterComposition(item.id); }}
+                  onDoubleClick={() => { if (item.nestedComposition !== undefined) onEnterComposition(item.id); }}
                   onKeyDown={event => {
-                    if (event.key !== "Enter" || busy) return;
+                    if (event.key !== "Enter") return;
                     event.preventDefault();
                     onSelect(editableSelection(scene, [item.id]));
                   }}
                   onPointerMove={event => {
-                    if (tool !== "cut" || busy || track.locked) return;
+                    if (tool !== "cut" || track.locked) return;
                     const at = frameInClip(event, item);
                     setCutCursor(canSplitAt(item, at, transitions) ? { track: track.id, frame: at } : undefined);
                   }} onPointerLeave={() => setCutCursor(undefined)}>
                 <div className="nle-clip-content">
                   {previewSource !== undefined && (previewActive || previewViewport.retained.has(item.id)) && <TimelineSourcePreview source={previewSource}
                     stamp={timelineTrackPresentation(track.role) === "stamp-bar"}
+                    stripHeight={clipStripHeight}
                     generation={session.media.generation} authored={item} window={current} trims={edits}
                     frameWidth={pixels} editRate={scene.editRate} viewport={previewViewport} active={previewActive}
                     visible={edits !== undefined || previewViewport.visible.has(item.id)} interacting={interacting}/>}
                 </div>
                 <ClipLabel title={label} duration={duration} badges={badges}/>
                 <div className={`nle-cut-line${tool === "cut" && cutCursor?.track === track.id && cutCursor.frame >= item.startFrame && cutCursor.frame <= item.startFrame + item.durationFrames ? " visible" : ""}`} style={{ left: ((cutCursor?.frame ?? item.startFrame) - item.startFrame) * pixels }}/>
-            </motion.div></ClipMenu>
+            </div></ClipMenu>
               {selected && !moving && (trim?.start || trim?.end) &&
                 <div className="nle-clip-trims" data-narrow={span < 8 ? "" : undefined} style={{ left: clipLeft, width: span }}>
                   {trim.start && <div className="nle-trim start" aria-label={t("timeline.trimStart")} onPointerDown={event => begin(event, item, "start", track)}/>}
                   {trim.end && <div className="nle-trim end" aria-label={t("timeline.trimEnd")} onPointerDown={event => begin(event, item, "end", track)}/>}
                 </div>}
-              </Fragment>; })}</AnimatePresence>
-            <AnimatePresence initial={false}>{(trackTransitions.get(track.id) ?? []).map(window => {
+              </Fragment>; })}
+            {mountedTransitions.map(window => {
               const { id, kind, enabled, curve, start, end, middle, cut, outgoing, incoming } = window;
               const isCrossfade = kind === "crossfade";
               const transitionWidth = (end - start) * pixels;
@@ -949,7 +1047,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               const durationRange = exactDurationRange === undefined ? undefined : timeRange(exactDurationRange);
               const rollEdge = selection.includes(outgoing) ? "end" : selection.includes(incoming) ? "start" : undefined;
               const handlesVisible = tool === "select" && placement === undefined && itemDrag === undefined;
-              const endpointsBusy = gestureBlocked || pendingTrims.some(edit => edit.item === outgoing || edit.item === incoming);
+              const endpointsBusy = pendingTrims.some(edit => edit.item === outgoing || edit.item === incoming);
               const rollBlocked = endpointsBusy || pending.some(edit => edit.kind === "cut-duration" && edit.cutKind === kind && edit.id === id);
               const rollAt = (position: number): BoundaryChange => ({ kind: "item-edges", edits: [
                 { item: outgoing, edge: "end", position, at: editTime(position) }, { item: incoming, edge: "start", position, at: editTime(position) },
@@ -971,7 +1069,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                 rightHold = heldPictureFrames(half, resolved?.room.outgoing, delta, -1);
               }
               const handleSpan = Math.max(12, transitionWidth);
-              return <Fragment key={`${kind}:${id}`}><motion.button {...fadeMotion(reduced)} data-timeline-object={id} type="button"
+              return <Fragment key={`${kind}:${id}`}><button data-timeline-object={id} type="button"
                 data-transition-id={isCrossfade ? undefined : id}
                 data-crossfade-id={isCrossfade ? id : undefined}
                 data-curve={isCrossfade ? (curve ?? "equal-power") : undefined}
@@ -990,7 +1088,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                   </>}
                 <span className="nle-transition-divider" aria-hidden="true"/>
                 <ClipLabel title={title} duration={duration}/>
-              </motion.button>
+              </button>
                 {handlesVisible && !selected && rollEdge !== undefined && rollRange !== undefined &&
                   <button type="button" className={`nle-trim ${rollEdge} nle-roll-handle`}
                     style={{ left: middle * pixels - (rollEdge === "end" ? 8 : 0) }}
@@ -1040,14 +1138,13 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                       }}/>)}
                   </div>}
               </Fragment>;
-            })}</AnimatePresence>
+            })}
             {!picture && !track.locked && tool === "select" && placement === undefined && itemDrag === undefined
               && (trackCrossfadeCuts.get(track.id) ?? []).map(cut => {
                 if (selectionSet.has(cut.outgoing) || selectionSet.has(cut.incoming)) return null;
                 return <button key={`cf-cut:${cut.outgoing}:${cut.incoming}`} type="button"
                   className="nle-crossfade-cut-hit"
                   style={{ left: cut.frame * pixels }}
-                  disabled={busy || gestureBlocked}
                   aria-label={t("timeline.crossfade.add")}
                   title={t("timeline.crossfade.add")}
                   onPointerDown={event => event.stopPropagation()}
@@ -1079,7 +1176,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       const authored = sceneItems.get(item.id);
       const entry = item.pending ? authored : undefined;
       const track = entry === undefined ? undefined : scene.tracks.find(row => row.id === entry.track);
-      const canDrag = tool === "select" && !gestureBlocked && entry !== undefined && track !== undefined;
+      const canDrag = tool === "select" && entry !== undefined && track !== undefined;
       const bounds = item.pending ? scroller.current?.getBoundingClientRect() : undefined;
       const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - item.top)}px ${
         Math.max(0, item.left + item.width - bounds.right)}px ${Math.max(0, item.top + item.height - bounds.bottom)}px ${

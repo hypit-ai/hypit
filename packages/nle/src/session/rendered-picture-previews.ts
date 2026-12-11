@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/picture-program/video";
 import { isPicturePreviewRate, type MediaResource } from "@hypit/media";
 import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
@@ -34,14 +34,16 @@ type PicturePage = {
   closing?: Promise<void> | undefined;
 };
 
-const cacheBudget = 64 * 1024 * 1024;
+const cacheBudget = 128 * 1024 * 1024;
+const diskCacheBudget = 256 * 1024 * 1024;
+const diskSweepIntervalWrites = 48;
 const actionLimit = 24;
-const pendingLimit = 8;
+const pendingLimit = 12;
 const maxPositions = 24;
 const pageSamples = 120;
-const pageLimit = 12;
-const openPageLimit = 1;
-const idleMs = 15_000;
+const pageLimit = 16;
+const openPageLimit = 3;
+const idleMs = 90_000;
 
 function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesPerSecond: bigint): SampleGrid {
   const frame = (time: ExactTemporalValue, ceil: boolean) => {
@@ -97,6 +99,8 @@ export class RenderedPicturePreviews {
   readonly #resources = new Map<string, MediaResource>();
   readonly #actions = new Map<string, Action>();
   #bytes = 0;
+  #diskWritesSinceSweep = 0;
+  #diskSweeping = false;
   #directory: Promise<string> | undefined;
   #queue = Promise.resolve();
 
@@ -107,7 +111,51 @@ export class RenderedPicturePreviews {
     private readonly publish: (state: NleStudioActionObservation) => void,
     private readonly measurePictures?: MeasureHtmlPictures,
     private readonly compilationCache?: NleCompilationCache,
+    private readonly persistentCacheDir?: string,
   ) {}
+
+  #persistentFramePath(key: string, ordinal: number): string | undefined {
+    if (this.persistentCacheDir === undefined) return undefined;
+    return join(this.persistentCacheDir, key.slice(0, 2), `${key}-${ordinal}.png`);
+  }
+
+  #scheduleDiskSweep(): void {
+    if (this.persistentCacheDir === undefined || this.#diskSweeping) return;
+    if (this.#diskWritesSinceSweep < diskSweepIntervalWrites) return;
+    this.#diskWritesSinceSweep = 0;
+    this.#diskSweeping = true;
+    const root = this.persistentCacheDir;
+    void (async () => {
+      try {
+        const buckets = await readdir(root, { withFileTypes: true }).catch(() => []);
+        const entries: { readonly path: string; readonly size: number; readonly mtimeMs: number }[] = [];
+        let total = 0;
+        for (const bucket of buckets) {
+          if (!bucket.isDirectory()) continue;
+          const dir = join(root, bucket.name);
+          const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
+          for (const file of files) {
+            if (!file.isFile() || !file.name.endsWith(".png")) continue;
+            const full = join(dir, file.name);
+            const info = await stat(full).catch(() => undefined);
+            if (info === undefined) continue;
+            total += info.size;
+            entries.push({ path: full, size: info.size, mtimeMs: info.mtimeMs });
+          }
+        }
+        if (total <= diskCacheBudget) return;
+        entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
+        const target = Math.floor(diskCacheBudget * 0.8);
+        for (const entry of entries) {
+          if (total <= target) break;
+          await rm(entry.path, { force: true }).catch(() => undefined);
+          total -= entry.size;
+        }
+      } finally {
+        this.#diskSweeping = false;
+      }
+    })();
+  }
 
   start(request: NleStudioRenderedPicturePreviewRequest, project: NleProject, subject: Subject,
     validate: () => Promise<void>): NleStudioActionObservation {
@@ -204,35 +252,72 @@ export class RenderedPicturePreviews {
       for (const ordinal of new Set(ordinals)) {
         const frameKey = `${key}:${ordinal}`;
         const cached = this.#cache.get(frameKey);
-        if (cached === undefined) { missing.push(ordinal); continue; }
-        this.#cache.delete(frameKey);
-        this.#cache.set(frameKey, cached);
-        available.set(ordinal, cached);
+        if (cached !== undefined) {
+          this.#cache.delete(frameKey);
+          this.#cache.set(frameKey, cached);
+          available.set(ordinal, cached);
+          continue;
+        }
+        // Check content-addressed persistent disk cache before spawning or invoking headless Chromium.
+        const diskPath = this.#persistentFramePath(key, ordinal);
+        if (diskPath !== undefined) {
+          const info = await stat(diskPath).catch(() => undefined);
+          if (info !== undefined && info.isFile() && info.size > 0) {
+            const token = randomUUID();
+            const resource = { address: diskPath, size: info.size, mediaType: "image/png" };
+            const hit = { token, resource };
+            this.#cache.set(frameKey, hit);
+            this.#resources.set(token, resource);
+            this.#bytes += info.size;
+            available.set(ordinal, hit);
+            continue;
+          }
+        }
+        missing.push(ordinal);
       }
       if (missing.length > 0) {
         const images = await this.#capturePage(key, compiled, missing, signal);
         if (await this.#pageFingerprint(compiled.program) !== key) {
           throw new Error("A Picture resource changed during sampling.");
         }
-        let dirPromise = this.#directory;
-        if (dirPromise === undefined) {
-          dirPromise = mkdtemp(join(tmpdir(), "hypit-picture-preview-")).catch(error => {
-            if (this.#directory === dirPromise) this.#directory = undefined;
-            throw error;
-          });
-          this.#directory = dirPromise;
+        let ephemeralDir: string | undefined;
+        if (this.persistentCacheDir === undefined) {
+          let dirPromise = this.#directory;
+          if (dirPromise === undefined) {
+            dirPromise = mkdtemp(join(tmpdir(), "hypit-picture-preview-")).catch(error => {
+              if (this.#directory === dirPromise) this.#directory = undefined;
+              throw error;
+            });
+            this.#directory = dirPromise;
+          }
+          ephemeralDir = await dirPromise;
         }
-        const directory = await dirPromise;
         for (const [index, ordinal] of missing.entries()) {
           signal.throwIfAborted();
           const bytes = images[index]!;
           const token = randomUUID();
-          const address = join(directory, token + ".png");
-          try {
-            await writeFile(address, bytes, { signal });
-          } catch (error) {
-            await rm(address, { force: true }).catch(() => undefined);
-            throw error;
+          const persistentPath = this.#persistentFramePath(key, ordinal);
+          let address: string;
+          if (persistentPath !== undefined) {
+            await mkdir(dirname(persistentPath), { recursive: true });
+            const tempPath = `${persistentPath}.tmp-${token}`;
+            try {
+              await writeFile(tempPath, bytes, { signal });
+              await rename(tempPath, persistentPath);
+            } catch (error) {
+              await rm(tempPath, { force: true }).catch(() => undefined);
+              throw error;
+            }
+            address = persistentPath;
+            this.#diskWritesSinceSweep += 1;
+          } else {
+            address = join(ephemeralDir!, token + ".png");
+            try {
+              await writeFile(address, bytes, { signal });
+            } catch (error) {
+              await rm(address, { force: true }).catch(() => undefined);
+              throw error;
+            }
           }
           const resource = { address, size: bytes.byteLength, mediaType: "image/png" };
           const cached = { token, resource };
@@ -241,6 +326,7 @@ export class RenderedPicturePreviews {
           this.#bytes += bytes.byteLength;
           available.set(ordinal, cached);
         }
+        this.#scheduleDiskSweep();
       }
       for (const [index, sample] of wanted.entries()) results.set(sample.slot, available.get(ordinals[index]!)!);
     }
@@ -322,7 +408,10 @@ export class RenderedPicturePreviews {
         this.#cache.delete(id);
         this.#resources.delete(entry.token);
         this.#bytes -= entry.resource.size;
-        await rm(entry.resource.address, { force: true }).catch(() => undefined);
+        // Preserve persistent disk-backed cache entries across evictions; only delete ephemeral temp files.
+        if (this.persistentCacheDir === undefined) {
+          await rm(entry.resource.address, { force: true }).catch(() => undefined);
+        }
       }
     }
   }

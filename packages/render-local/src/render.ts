@@ -32,7 +32,7 @@ import {
   concatMediaSegmentsLosslessly,
   extractPassthroughMp4Segment,
   planDeliveryExecution,
-  splitWorkStealingGopChunks,
+  planWorkStealingGopLanes,
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
@@ -860,10 +860,15 @@ async function executeDeliveryPlan(input: {
     (sum, item) => sum + (item.span.endFrameExclusive - item.span.startFrame),
     0,
   );
-  const requestedBudget = parallelExportBudget(
-    options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers },
-  );
-  const minParallelFrames = typeof options.parallelExportWorkers === "number" ? 4 : 180;
+  const observedGpuRenderer = options.warmWorker?.gpuInfo?.renderer;
+  const requestedBudget = parallelExportBudget({
+    ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
+    ...(observedGpuRenderer === undefined ? {} : { gpuRenderer: observedGpuRenderer }),
+    canvasPixels: request.program.canvas.width * request.program.canvas.height,
+  });
+  // Parallelize whenever the span covers at least 3 closed GOPs so sibling BrowserContext
+  // cold-start is amortized and FSS work-stealing has tail slack (or >= 4 frames on explicit override).
+  const minParallelFrames = typeof options.parallelExportWorkers === "number" ? 4 : Math.max(3 * gopFrames, 144);
   // Encoded H.264 (WebCodecs) and parallel-capable formats (ProRes 422 HQ / 4444 / VP9) splice losslessly across chunks;
   // keep FFmpeg H.264 fallback, HEVC, animated images (GIF/WebP), and still images single-worker.
   const sinkSupportsParallel = sink.kind === "encoded-h264"
@@ -878,20 +883,38 @@ async function executeDeliveryPlan(input: {
       const taskId = nextTaskId++;
       return { taskId, segIdx, subIdx: 0, span, path: join(tmpDir, `task-${taskId}${chunkExt}`) };
     });
+    const parallelLaneBudget = sequentialTasks.length > 0 ? Math.max(1, requestedBudget - 1) : requestedBudget;
     const parallelTasks: GpuTask[] = [];
-    for (const { segIdx, span } of parallelGpuSegs) {
-      const spanFrames = span.endFrameExclusive - span.startFrame;
-      const shouldSplitSpan = allowParallel && (parallelGpuSegs.length === 1 || spanFrames >= gopFrames * 2);
-      const pieces = shouldSplitSpan ? splitWorkStealingGopChunks(span, fps, requestedBudget) : [span];
-      for (let subIdx = 0; subIdx < pieces.length; subIdx += 1) {
+    let plannedParallelLanes: readonly { readonly head: number; readonly tail: number }[] | undefined;
+    if (allowParallel && parallelGpuSegs.length === 1) {
+      const { segIdx, span } = parallelGpuSegs[0]!;
+      const fssPlan = planWorkStealingGopLanes(span, fps, parallelLaneBudget);
+      for (let subIdx = 0; subIdx < fssPlan.chunks.length; subIdx += 1) {
         const taskId = nextTaskId++;
         parallelTasks.push({
           taskId,
           segIdx,
           subIdx,
-          span: pieces[subIdx]!,
+          span: fssPlan.chunks[subIdx]!,
           path: join(tmpDir, `task-${taskId}${chunkExt}`),
         });
+      }
+      plannedParallelLanes = fssPlan.lanes;
+    } else {
+      for (const { segIdx, span } of parallelGpuSegs) {
+        const spanFrames = span.endFrameExclusive - span.startFrame;
+        const shouldSplitSpan = allowParallel && spanFrames >= gopFrames * 2;
+        const pieces = shouldSplitSpan ? planWorkStealingGopLanes(span, fps, parallelLaneBudget).chunks : [span];
+        for (let subIdx = 0; subIdx < pieces.length; subIdx += 1) {
+          const taskId = nextTaskId++;
+          parallelTasks.push({
+            taskId,
+            segIdx,
+            subIdx,
+            span: pieces[subIdx]!,
+            path: join(tmpDir, `task-${taskId}${chunkExt}`),
+          });
+        }
       }
     }
 
@@ -901,8 +924,12 @@ async function executeDeliveryPlan(input: {
     const activeWorkerCount = !allowParallel
       ? 1
       : sequentialTasks.length === 0
-        ? (parallelTasks.length >= 2 ? Math.min(requestedBudget, parallelTasks.length) : 1)
-        : (parallelTasks.length >= 1 ? Math.min(requestedBudget, parallelTasks.length + 1) : 1);
+        ? (plannedParallelLanes !== undefined
+            ? Math.min(requestedBudget, plannedParallelLanes.length)
+            : (parallelTasks.length >= 2 ? Math.min(requestedBudget, parallelTasks.length) : 1))
+        : (parallelTasks.length >= 1
+            ? Math.min(requestedBudget, (plannedParallelLanes?.length ?? parallelTasks.length) + 1)
+            : 1);
 
     const directSingleOutput = plan.cachedFrames === 0 && totalTaskCount === 1;
     const ffmpegThreads = sink.kind === "raw-rgba" && activeWorkerCount > 1
@@ -918,20 +945,36 @@ async function executeDeliveryPlan(input: {
 
     const taskOutputs = new Array<GpuTaskOutput | undefined>(totalTaskCount);
 
-    // Contiguous-range work-stealing deques over `parallelTasks`: each lane pops from its own head
-    // (preserving VideoDecoder sequential locality with zero seek resets) and steals from the tail
-    // of the busiest peer once its own slice drains.
+    // Contiguous-range FSS work-stealing deques over `parallelTasks`: each lane pops from its own head
+    // (largest FSS chunk first, preserving VideoDecoder sequential locality with zero seek resets)
+    // and steals the smallest tail chunk from the peer with the most remaining frames.
     const laneHead = new Array<number>(activeWorkerCount).fill(0);
     const laneTail = new Array<number>(activeWorkerCount).fill(0);
     if (parallelTasks.length > 0) {
       const firstParallelLane = sequentialTasks.length > 0 && activeWorkerCount > 1 ? 1 : 0;
       const parallelLaneCount = activeWorkerCount - firstParallelLane;
-      for (let idx = 0; idx < parallelLaneCount; idx += 1) {
-        const lane = firstParallelLane + idx;
-        laneHead[lane] = Math.floor((idx * parallelTasks.length) / parallelLaneCount);
-        laneTail[lane] = Math.floor(((idx + 1) * parallelTasks.length) / parallelLaneCount);
+      if (plannedParallelLanes !== undefined && plannedParallelLanes.length === parallelLaneCount) {
+        for (let idx = 0; idx < parallelLaneCount; idx += 1) {
+          const lane = firstParallelLane + idx;
+          laneHead[lane] = plannedParallelLanes[idx]!.head;
+          laneTail[lane] = plannedParallelLanes[idx]!.tail;
+        }
+      } else {
+        for (let idx = 0; idx < parallelLaneCount; idx += 1) {
+          const lane = firstParallelLane + idx;
+          laneHead[lane] = Math.floor((idx * parallelTasks.length) / parallelLaneCount);
+          laneTail[lane] = Math.floor(((idx + 1) * parallelTasks.length) / parallelLaneCount);
+        }
       }
     }
+    const remainingFramesInLane = (lane: number): number => {
+      let frames = 0;
+      for (let i = laneHead[lane]!; i < laneTail[lane]!; i += 1) {
+        const span = parallelTasks[i]!.span;
+        frames += span.endFrameExclusive - span.startFrame;
+      }
+      return frames;
+    };
     const hasRemainingParallel = (): boolean => {
       for (let w = 0; w < activeWorkerCount; w += 1) {
         if (laneHead[w]! < laneTail[w]!) return true;
@@ -945,11 +988,11 @@ async function executeDeliveryPlan(input: {
         return parallelTasks[idx];
       }
       let victim = -1;
-      let bestRemaining = 0;
+      let bestRemainingFrames = 0;
       for (let w = 0; w < activeWorkerCount; w += 1) {
-        const rem = laneTail[w]! - laneHead[w]!;
-        if (rem > bestRemaining) {
-          bestRemaining = rem;
+        const remFrames = remainingFramesInLane(w);
+        if (remFrames > bestRemainingFrames) {
+          bestRemainingFrames = remFrames;
           victim = w;
         }
       }

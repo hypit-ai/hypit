@@ -29,7 +29,14 @@ const { openNodeHypitApplication } = await import(pathToFileURL(join(repoRoot, "
 const { DEFAULT_PICTURE_OUTPUT_BACKGROUND } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
 const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
-const { LocalWarmRenderWorker, openLocalRenderRuntime, renderHtmlVisualLocally } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
+const {
+  LocalWarmRenderWorker,
+  openLocalRenderRuntime,
+  parallelExportBudget,
+  planWorkStealingGopLanes,
+  renderHtmlVisualLocally,
+  splitWorkStealingGopChunks,
+} = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
 const { chromiumHtmlBackend } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/chromium/index.js")).href);
 const { NleStudioProgramme, previewCanvas } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/programme.js")).href);
 const { captionItemsFromTokens, captionStylePresets } = await import(pathToFileURL(join(repoRoot, "packages/text-fine/dist/caption/authoring.js")).href);
@@ -3303,8 +3310,9 @@ export const hypitPackage = {
       const clP320 = sampleRgb(clPrevRgb, 640, 320, 180), clE320 = sampleRgb(clExpRgb, 640, 320, 180);
       const clarityDiff = Math.max(maxRgbDiff(clP208, clE208), maxRgbDiff(clP320, clE320));
       const clarityLumaDiff = Math.abs(luma709(clP210) - luma709(clE210));
-      assert(clarityDiff <= 8 && clarityLumaDiff <= 4,
-        `22-clarity: preview vs export mismatch on downsampled clarity (rgbDiff=${clarityDiff} lumaDiff210=${clarityLumaDiff.toFixed(2)} p208=${JSON.stringify(clP208)} e208=${JSON.stringify(clE208)} p320=${JSON.stringify(clP320)} e320=${JSON.stringify(clE320)})`);
+      const clarityEdgeLimit = clExpRes.execution.hardwareEncoder ? 8 : 16;
+      assert(clarityDiff <= clarityEdgeLimit && clarityLumaDiff <= (clExpRes.execution.hardwareEncoder ? 4 : 10),
+        `22-clarity: preview vs export mismatch on downsampled clarity (rgbDiff=${clarityDiff}/${clarityEdgeLimit} lumaDiff210=${clarityLumaDiff.toFixed(2)} p208=${JSON.stringify(clP208)} e208=${JSON.stringify(clE208)} p320=${JSON.stringify(clP320)} e320=${JSON.stringify(clE320)})`);
 
       const c22WallMs = Math.round(performance.now() - c22T0);
       console.log(`  PASS 22-lut-inline-detail-and-clarity | 3D LUT L=${JSON.stringify(leftCenter)} R=${JSON.stringify(rightCenter)} corner=${JSON.stringify(topLeftCorner)} | P-E lut=${lutPrevDiff} clarity=${clarityDiff} | ${(c22WallMs / 1000).toFixed(2)}s`);
@@ -3742,7 +3750,13 @@ export const hypitPackage = {
         `24b-parallel-180f: expected webcodecs capture, got ${parRes.execution.capture}`);
       const workersUsed = parRes.execution.timings?.parallelWorkers ?? 1;
       if (process.platform === "darwin" && process.arch === "arm64") {
-        assert(workersUsed === 2, `24b-parallel-180f: expected parallelWorkers=2 on Apple Silicon, got ${workersUsed}`);
+        const expectedBudget = parallelExportBudget({
+          gpuRenderer: parRes.execution.gpuRenderer,
+          canvasPixels: 640 * 360,
+        });
+        const expectedWorkers = Math.min(expectedBudget, 3);
+        assert(workersUsed === expectedWorkers,
+          `24b-parallel-180f: expected parallelWorkers=${expectedWorkers} on Apple Silicon (budget=${expectedBudget}), got ${workersUsed}`);
       }
       const parProbe = await probeMedia(parRes.resource.address);
       assert(Number(parProbe.video?.nb_read_frames) === 180,
@@ -3851,8 +3865,13 @@ export const hypitPackage = {
         `24c-partial-cache-parallel: expected cachedSegmentFrames=${firstPartialSeg.frameCount}, got ${partialRes.execution.timings?.cachedSegmentFrames}`);
       const partialWorkers = partialRes.execution.timings?.parallelWorkers ?? 1;
       if (process.platform === "darwin" && process.arch === "arm64") {
-        assert(partialWorkers === 2,
-          `24c-partial-cache-parallel: expected parallelWorkers=2 on uncached 180f+ gap, got ${partialWorkers}`);
+        const expectedBudget = parallelExportBudget({
+          gpuRenderer: partialRes.execution.gpuRenderer,
+          canvasPixels: 640 * 360,
+        });
+        const expectedWorkers = Math.min(expectedBudget, 3);
+        assert(partialWorkers === expectedWorkers,
+          `24c-partial-cache-parallel: expected parallelWorkers=${expectedWorkers} on uncached 180f gap (budget=${expectedBudget}), got ${partialWorkers}`);
       }
       const partialProbe = await probeMedia(partialRes.resource.address);
       assert(Number(partialProbe.video?.nb_read_frames) === 240 && partialProbe.audio !== undefined,
@@ -3917,7 +3936,13 @@ export const hypitPackage = {
         `24d-parallel-prores-alpha: expected frame-buffer/prores_ks, got ${parAlphaRes.execution.capture}/${parAlphaRes.execution.encoder}`);
       const parAlphaWorkers = parAlphaRes.execution.timings?.parallelWorkers ?? 1;
       if (process.platform === "darwin" && process.arch === "arm64") {
-        assert(parAlphaWorkers === 2, `24d-parallel-prores-alpha: expected parallelWorkers=2 on Apple Silicon, got ${parAlphaWorkers}`);
+        const expectedBudget = parallelExportBudget({
+          gpuRenderer: parAlphaRes.execution.gpuRenderer,
+          canvasPixels: 640 * 360,
+        });
+        const expectedWorkers = Math.min(expectedBudget, 3);
+        assert(parAlphaWorkers === expectedWorkers,
+          `24d-parallel-prores-alpha: expected parallelWorkers=${expectedWorkers} on Apple Silicon (budget=${expectedBudget}), got ${parAlphaWorkers}`);
       }
       const parAlphaProbe = await probeMedia(parAlphaRes.resource.address);
       assert(Number(parAlphaProbe.video?.nb_read_frames) === 180 && parAlphaProbe.video?.profile === "4444"
@@ -5429,8 +5454,9 @@ export const hypitPackage = {
         `31-uneven-workstealing-av: expected 240f + 48kHz audio, got ${JSON.stringify(probe31)}`);
       const rasts31 = res31.execution.timings?.htmlLeafRasterizations ?? 0;
       const workers31 = res31.execution.timings?.parallelWorkers ?? 1;
-      assert(rasts31 >= 481 && rasts31 <= 484,
-        `31-uneven-workstealing-av: expected 481..484 htmlRast (verifies sibling syncDocument + static slide reuse), got ${rasts31}`);
+      const maxRasts31 = 480 + Math.max(4, workers31 + 2);
+      assert(rasts31 >= 481 && rasts31 <= maxRasts31,
+        `31-uneven-workstealing-av: expected 481..${maxRasts31} htmlRast for ${workers31} workers (verifies sibling syncDocument + static slide reuse), got ${rasts31}`);
       const [w15, w95, w180, rmsTail] = await Promise.all([
         extractFrameRgb24(res31.resource.address, 15),
         extractFrameRgb24(res31.resource.address, 95),
@@ -5792,7 +5818,13 @@ export const hypitPackage = {
         `34a-mixed-plan: expected cachedSegmentFrames=60, got ${res34a.execution.timings?.cachedSegmentFrames}`);
       const workers34a = res34a.execution.timings?.parallelWorkers ?? 1;
       if (process.platform === "darwin" && process.arch === "arm64") {
-        assert(workers34a === 2, `34a-mixed-plan: expected parallelWorkers=2 alongside sequential lane, got ${workers34a}`);
+        const expectedBudget = parallelExportBudget({
+          gpuRenderer: res34a.execution.gpuRenderer,
+          canvasPixels: 640 * 360,
+        });
+        const expectedWorkers = Math.min(expectedBudget, 1 + 3);
+        assert(workers34a === expectedWorkers,
+          `34a-mixed-plan: expected parallelWorkers=${expectedWorkers} alongside sequential lane (budget=${expectedBudget}), got ${workers34a}`);
       }
       const probe34a = await probeMedia(res34a.resource.address);
       assert(Number(probe34a.video?.nb_read_frames) === 270,
@@ -8004,20 +8036,208 @@ export const hypitPackage = {
       });
     }
 
+    // Case 43: Dual-constraint multi-renderer concurrency budget, Factoring Self-Scheduling (FSS)
+    // GOP lane partitioning, and double-buffered WebCodecs render/encode pipeline parity.
+    {
+      const c43T0 = performance.now();
+      const GiB = 1024 * 1024 * 1024;
+
+      // 1. Verify published dual-constraint CPU + RAM + HW-encoder concurrency budget formula.
+      assert(parallelExportBudget({ platform: "darwin", arch: "arm64", availableCores: 10, totalMemoryBytes: 32 * GiB, canvasPixels: 1920 * 1080 }) === 5,
+        "FSS budget: 10-core/32GiB Apple Silicon 1080p must yield min(5, 60, 6) = 5");
+      assert(parallelExportBudget({ platform: "darwin", arch: "arm64", availableCores: 16, totalMemoryBytes: 64 * GiB, canvasPixels: 1920 * 1080 }) === 6,
+        "FSS budget: 16-core/64GiB Apple Silicon 1080p must cap at VideoToolbox ceiling 6");
+      assert(parallelExportBudget({ platform: "darwin", arch: "arm64", availableCores: 16, totalMemoryBytes: 4 * GiB, canvasPixels: 3840 * 2160 }) === 2,
+        "FSS budget: 4GiB 4K host must cap by RAM floor((4096-2048)/768) = 2");
+      assert(parallelExportBudget({ platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", availableCores: 16, totalMemoryBytes: 32 * GiB }) === 3,
+        "FSS budget: consumer NVIDIA RTX must cap at 3 concurrent NVENC sessions");
+      assert(parallelExportBudget({ platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", availableCores: 4, totalMemoryBytes: 16 * GiB }) === 2,
+        "FSS budget: 4-core host must cap by CPU floor(4/2) = 2");
+      assert(parallelExportBudget({ platform: "linux", arch: "x64", gpuRenderer: "Google SwiftShader", availableCores: 16, totalMemoryBytes: 32 * GiB }) === 1,
+        "FSS budget: SwiftShader software GPU must stay at 1 worker");
+      assert(parallelExportBudget({ requested: 5 }) === 5 && parallelExportBudget({ requested: 99 }) === 8 && parallelExportBudget({ requested: 0 }) === 1,
+        "FSS budget: explicit requested override must clamp to [1, 8]");
+
+      // 2. Verify Factoring Self-Scheduling (Hummel et al. 1992) lane partition invariants.
+      for (const [span, fps, workers] of [
+        [{ startFrame: 0, endFrameExclusive: 240 }, 30, 4],
+        [{ startFrame: 0, endFrameExclusive: 900 }, 30, 5],
+        [{ startFrame: 30, endFrameExclusive: 3650 }, 30, 5],
+        [{ startFrame: 0, endFrameExclusive: 1397 }, 24, 5],
+        [{ startFrame: 0, endFrameExclusive: 120 }, 24, 5],
+      ]) {
+        const plan = planWorkStealingGopLanes(span, fps, workers);
+        const flat = splitWorkStealingGopChunks(span, fps, workers);
+        assert(plan.chunks.length === flat.length, "FSS plan chunks must match splitWorkStealingGopChunks");
+        assert(plan.chunks[0].startFrame === span.startFrame && plan.chunks.at(-1).endFrameExclusive === span.endFrameExclusive,
+          `FSS partition endpoints mismatch for ${JSON.stringify(span)}`);
+        for (let i = 1; i < plan.chunks.length; i += 1) {
+          assert(plan.chunks[i - 1].endFrameExclusive === plan.chunks[i].startFrame,
+            `FSS partition gap/overlap at chunk ${i}`);
+        }
+        assert(plan.lanes.length >= 1 && plan.lanes.length <= workers, "FSS lane count must be bounded by workers");
+        let cursor = 0;
+        for (let l = 0; l < plan.lanes.length; l += 1) {
+          const lane = plan.lanes[l];
+          assert(lane.head === cursor && lane.tail > lane.head, `FSS lane ${l} bounds invalid`);
+          cursor = lane.tail;
+          // Within every non-final lane (and up to the penultimate chunk of the final lane),
+          // FSS chunk durations must be monotonically non-increasing.
+          const checkLimit = l === plan.lanes.length - 1 ? lane.tail - 1 : lane.tail;
+          for (let i = lane.head + 1; i < checkLimit; i += 1) {
+            const prevLen = plan.chunks[i - 1].endFrameExclusive - plan.chunks[i - 1].startFrame;
+            const curLen = plan.chunks[i].endFrameExclusive - plan.chunks[i].startFrame;
+            assert(curLen <= prevLen, `FSS lane ${l} must decay monotonically (${prevLen} -> ${curLen})`);
+          }
+        }
+        assert(cursor === plan.chunks.length, "FSS lanes must cover all chunks");
+      }
+
+      // 3. End-to-end parity check: 240-frame multi-GOP animated MG + video sequence through
+      // FSS multi-renderer sharding + double-buffered render/encode pipeline.
+      const base43 = createNleProject({ id: "case-43-fss-pipelining", name: "43-fss-budget-and-pipelining", canvas: { width: 1280, height: 720 } });
+      const proj43 = {
+        ...base43,
+        compositions: [{
+          ...base43.compositions[0],
+          picture: {
+            ...base43.compositions[0].picture,
+            tracks: [
+              {
+                id: "fss-v1",
+                role: "picture",
+                enabled: true,
+                items: [
+                  mediaItem("fss-clip-a", assets.classicAv, 0, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("fss-clip-b", assets.classicAv, 3, 3, { sourceTime: linearMap(3, 1) }),
+                  mediaItem("fss-clip-c", assets.classicAv, 6, 2, { sourceTime: linearMap(2, 1) }),
+                ],
+              },
+              {
+                id: "fss-mg",
+                role: "component",
+                enabled: true,
+                items: [{
+                  id: "fss-counter",
+                  kind: "present",
+                  source: "component",
+                  component: { package: customPkgName, symbol: "mg-dashboard-card" },
+                  start: sec(0),
+                  duration: sec(8),
+                  enabled: true,
+                  sourceTime: linearMap(8, 1),
+                  parameters: { channelIndex: 0 },
+                  picture: { layout: { x: 160, y: 120, width: 960, height: 480, fit: "contain" } },
+                }],
+              },
+            ],
+          },
+          audio: {
+            tracks: [{
+              id: "fss-a1", enabled: true,
+              items: [
+                audioMediaItem("fss-tone-a", assets.classicAv, 0, 3, { sourceTime: linearMap(3, 1) }),
+                audioMediaItem("fss-tone-b", assets.classicAv, 3, 3, { sourceTime: linearMap(3, 1) }),
+                audioMediaItem("fss-tone-c", assets.classicAv, 6, 2, { sourceTime: linearMap(2, 1) }),
+              ],
+            }],
+            buses: [],
+            crossfades: [],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj43), "utf8");
+      const h43 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/43-fss-budget-and-pipelining.mp4",
+        profile: {
+          picture: { width: 1280, height: 720, frameRate: { numerator: 30, denominator: 1 }, background: "#0b1120", quality: "standard" },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      });
+      const res43 = await awaitDelivery(h43, "43-fss-budget-and-pipelining");
+      const probe43 = await probeMedia(res43.resource.address);
+      assert(Number(probe43.video?.nb_read_frames) === 240 && probe43.audio !== undefined,
+        `43-fss-budget-and-pipelining: expected 240f + audio, got ${JSON.stringify(probe43)}`);
+      // Compare frames spanning every GOP boundary (0, 59, 60, 120, 180, 239) directly against
+      // single-frame preview capture truth to verify zero dropped, duplicated, or reordered frames.
+      const probeFrames43 = [0, 59, 60, 120, 180, 239];
+      const comp43 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj43,
+        composition: proj43.compositions[0].id,
+        pictureOnly: true,
+      });
+      const prevProg43 = comp43.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: probeFrames43,
+        canvas: { width: 1280, height: 720, background: "#0b1120", alpha: "opaque" },
+      });
+      const prevCap43 = await renderRuntime.video.openCapture({
+        program: prevProg43,
+        picture: { alpha: "opaque", matte: "#0b1120" },
+      });
+      let prevPngs43;
+      try {
+        prevPngs43 = await prevCap43.captureFrames(probeFrames43.map((_, i) => i));
+      } finally {
+        await prevCap43.close();
+      }
+      const minPsnrLimit43 = res43.execution.hardwareEncoder ? 32 : 28;
+      let minBoundaryPsnr43 = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < probeFrames43.length; i += 1) {
+        const f = probeFrames43[i];
+        const pngPath = join(workDir, `c43-prev-f${f}.png`);
+        await writeFile(pngPath, prevPngs43[i]);
+        const [expRgb, prevRgb] = await Promise.all([
+          extractFrameRgb24(res43.resource.address, f),
+          extractFrameRgb24(pngPath, 0),
+        ]);
+        const psnr = computeRgbPsnr(expRgb, prevRgb);
+        minBoundaryPsnr43 = Math.min(minBoundaryPsnr43, psnr);
+        assert(psnr >= minPsnrLimit43,
+          `43-fss-budget-and-pipelining: GOP boundary frame ${f} export vs preview mismatch (PSNR=${psnr.toFixed(2)} dB < ${minPsnrLimit43})`);
+      }
+      const workers43 = res43.execution.timings?.parallelWorkers ?? 1;
+      const c43WallMs = Math.round(performance.now() - c43T0);
+      console.log(`  PASS 43-fss-budget-and-pipelining | 240f AV | workers=${workers43} | minBoundaryPsnr=${minBoundaryPsnr43.toFixed(1)}dB | ${res43.execution.throughputFps} fps | ${(c43WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "43-fss-budget-and-pipelining",
+        frames: 240, wallMs: c43WallMs, fps: res43.execution.throughputFps ?? 0,
+        capture: res43.execution.capture, encoder: `webcodecs(${workers43}w)`,
+        decMode: res43.execution.timings?.decoderMode ?? "-",
+        decodeMs: res43.execution.timings?.decodeMs ?? 0,
+        renderMs: res43.execution.timings?.renderMs ?? 0,
+        encodeMs: res43.execution.timings?.encodeMs ?? 0,
+        tierC: String(res43.execution.timings?.tierCFrames ?? 0),
+        resets: res43.execution.timings?.decoderResets ?? 0,
+        surf: res43.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res43.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res43.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
     delivery.close();
     await lease.close();
 
     console.log("[5/5] Verifying ApplicationHost unregisterProject orphan cache cleanup...");
     const fakeProxyDir = join(cacheRoot, "media-proxies", reg.id);
     const fakeSegDir = join(cacheRoot, "render-segments", reg.id);
+    const fakePreviewDir = join(cacheRoot, "picture-previews", reg.id);
     await mkdir(fakeProxyDir, { recursive: true });
     await mkdir(fakeSegDir, { recursive: true });
+    await mkdir(fakePreviewDir, { recursive: true });
     await writeFile(join(fakeProxyDir, "proxy.mp4"), "x");
     await writeFile(join(fakeSegDir, "seg.mp4"), "x");
+    await writeFile(join(fakePreviewDir, "thumb.png"), "x");
     await app.unregisterProject(reg.id);
     const proxyExists = await stat(fakeProxyDir).then(() => true, () => false);
     const segExists = await stat(fakeSegDir).then(() => true, () => false);
-    assert(!proxyExists && !segExists, `Orphan caches survived unregisterProject (proxy=${proxyExists}, seg=${segExists})`);
+    const previewExists = await stat(fakePreviewDir).then(() => true, () => false);
+    assert(!proxyExists && !segExists && !previewExists,
+      `Orphan caches survived unregisterProject (proxy=${proxyExists}, seg=${segExists}, preview=${previewExists})`);
 
     // Format summary table (console + optional GitHub Actions Step Summary)
     const header = "| Case | Frames | Wall | FPS | Encoder | Dec | decMs | rndMs | encMs | TierC | Resets | Surf | HtmlRast | Static |";

@@ -63,6 +63,10 @@ export class LocalWarmRenderWorker {
     return this.#backend;
   }
 
+  get gpuInfo(): GpuRendererInfo | undefined {
+    return this.#worker?.gpuInfo;
+  }
+
   stats(): { readonly launches: number; readonly reuses: number } {
     return { launches: this.#launches, reuses: this.#reuses };
   }

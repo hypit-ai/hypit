@@ -33,6 +33,7 @@ let hicPaintedFrameToken=-1;
 let hicPaintedCanvas=null;
 const hicOrigStyles=new WeakMap();
 const getHicFrameToken=()=>hicFrameToken;
+const bumpHicPaintEpoch=()=>{hicPaintEpoch+=1;};
 function mountHtmlInCanvasScene(){
   if(!supportsHtmlInCanvas)return;
   const pres=document.getElementById('hypit-presentation');

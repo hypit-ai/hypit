@@ -30,20 +30,38 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type PreviewSource =
   | { readonly media: string | undefined; readonly generation: number | undefined; readonly version?: string | undefined; readonly target?: never }
   | { readonly target: NleStudioRenderedPictureTarget; readonly version: string; readonly media?: never; readonly generation?: never };
-type PreviewPriority = "picture" | "waveform" | "nearby-picture" | "detail";
+type PreviewPriority = "picture" | "waveform" | "nearby-picture" | "detail" | "background";
 const refinementPriority = 3;
+const backgroundPriority = 4;
+export type BackgroundPreviewPrefetch = {
+  readonly source: PreviewSource;
+  readonly selection: Selection;
+};
+type BackgroundPrefetchEntry = {
+  readonly id: string;
+  readonly lane: Lane;
+  readonly request: Request;
+  readonly attempted: Set<number>;
+};
 type Request = PreviewSource & { readonly key: string; readonly selection: Selection; readonly priority: PreviewPriority };
 type Demand = Request & { readonly attempted: Set<number> };
 type Lane = "media" | "rendered-picture" | "rendered-audio";
 type Job = { readonly lane: Lane; readonly priority: number; readonly request: Request };
-const laneLimits = { media: 3, "rendered-picture": 1, "rendered-audio": 1 };
+const laneLimits = { media: 4, "rendered-picture": 2, "rendered-audio": 2 };
+const maxConcurrentJobs = 6;
+const maxCacheBytes = 256 * 1024 * 1024;
+const maxCacheKeys = 256;
 const empty: readonly SourcePreviewBlock[] = [];
 const cache = new Map<string, readonly SourcePreviewBlock[]>();
+const cachedKeyBytes = new Map<string, number>();
+let cachedTotalBytes = 0;
 const listeners = new Map<string, Set<() => void>>();
 const demandsByJob = new Map<string, Map<symbol, Demand>>();
 const running = new Map<string, Job & { readonly controller: AbortController }>();
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
-const retainedBlocks = 192;
+let backgroundPrefetchQueue: BackgroundPrefetchEntry[] = [];
+const backgroundAttemptedById = new Map<string, Set<number>>();
+const retainedBlocks = 512;
 let pumpScheduled = false;
 const blockBytes = ({ image, envelope }: SourcePreviewBlock) => {
   const imageBytes = image === undefined ? 0 : previewImageSize(image).width * previewImageSize(image).height * 4;
@@ -86,13 +104,36 @@ export function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: numb
   return undefined;
 }
 
+function blocksBytes(blocks: readonly SourcePreviewBlock[]): number {
+  let total = 0;
+  for (let i = 0; i < blocks.length; i += 1) total += blockBytes(blocks[i]!);
+  return total;
+}
+
+function setCachedBlocks(key: string, blocks: readonly SourcePreviewBlock[]): void {
+  const prevBytes = cachedKeyBytes.get(key) ?? 0;
+  const nextBytes = blocksBytes(blocks);
+  cache.delete(key);
+  cache.set(key, blocks);
+  cachedKeyBytes.set(key, nextBytes);
+  cachedTotalBytes += nextBytes - prevBytes;
+}
+
+function deleteCachedBlocks(key: string): void {
+  const prevBytes = cachedKeyBytes.get(key);
+  if (prevBytes !== undefined) {
+    cachedTotalBytes -= prevBytes;
+    cachedKeyBytes.delete(key);
+  }
+  cache.delete(key);
+}
+
 function trim(): void {
-  let bytes = [...cache.values()].flat().reduce((size, block) => size + blockBytes(block), 0);
-  for (const [key, blocks] of cache) {
-    if (bytes <= 128 * 1024 * 1024 && cache.size <= 48) break;
+  if (cachedTotalBytes <= maxCacheBytes && cache.size <= maxCacheKeys) return;
+  for (const key of cache.keys()) {
+    if (cachedTotalBytes <= maxCacheBytes && cache.size <= maxCacheKeys) break;
     if (listeners.has(key)) continue;
-    cache.delete(key);
-    for (const block of blocks) bytes -= blockBytes(block);
+    deleteCachedBlocks(key);
   }
 }
 
@@ -202,7 +243,7 @@ function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]
       if (block !== undefined) demanded.add(block);
     }
   }
-  cache.set(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
+  setCachedBlocks(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
   listeners.get(key)?.forEach(listener => listener());
   trim();
 }
@@ -249,18 +290,72 @@ function planJob(demands: ReadonlyMap<symbol, Demand>): Job | undefined {
   return { request, lane, priority };
 }
 
-function pump(): void {
-  for (const [id, job] of running) {
-    const positions = new Set(requested(job.request.selection));
-    const wanted = [...(demandsByJob.get(id)?.values() ?? [])].some(demand => listeners.has(demand.key)
-      && requested(demand.selection).some(position => positions.has(position)));
-    if (!wanted) job.controller.abort();
+function previewCacheKey(source: PreviewSource, selection: Selection | undefined): string | undefined {
+  if (selection === undefined) return undefined;
+  const density = selection.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
+  if (source.target !== undefined) return JSON.stringify([selection.preset, source.target, source.version, density]);
+  if (source.media === undefined || source.generation === undefined) return undefined;
+  return JSON.stringify(["media", source.media, source.version ?? source.generation, selection.preset, density]);
+}
+
+export function setBackgroundPreviewPrefetch(items: readonly BackgroundPreviewPrefetch[]): void {
+  const nextIds = new Set<string>();
+  const nextQueue: BackgroundPrefetchEntry[] = [];
+  for (const { source, selection } of items) {
+    const key = previewCacheKey(source, selection);
+    if (key === undefined) continue;
+    const id = `bg:${JSON.stringify([key, selection.preset === "waveform" ? selection.samplesPerPeak : null])}`;
+    if (nextIds.has(id)) continue;
+    nextIds.add(id);
+    const lane: Lane = source.target === undefined ? "media" : selection.preset === "filmstrip" ? "rendered-picture" : "rendered-audio";
+    const attempted = backgroundAttemptedById.get(id) ?? new Set<number>();
+    backgroundAttemptedById.set(id, attempted);
+    nextQueue.push({
+      id,
+      lane,
+      request: source.target === undefined
+        ? { key, media: source.media, generation: source.generation, version: source.version, selection, priority: "background" }
+        : { key, target: source.target, version: source.version, selection, priority: "background" },
+      attempted,
+    });
   }
+  backgroundPrefetchQueue = nextQueue;
+  for (const id of backgroundAttemptedById.keys()) {
+    if (!nextIds.has(id)) backgroundAttemptedById.delete(id);
+  }
+  for (const [id, job] of running) {
+    if (job.priority === backgroundPriority && !nextIds.has(id)) {
+      job.controller.abort();
+    }
+  }
+  if (nextQueue.length > 0) schedulePump();
+}
+
+function pump(): void {
   const jobs: { id: string; job: Job; demands: ReadonlyMap<symbol, Demand> }[] = [];
   for (const [id, demands] of demandsByJob) {
     if (running.has(id)) continue;
     const job = planJob(demands);
     if (job !== undefined) jobs.push({ id, job, demands });
+  }
+  const highPriorityLanes = new Set<Lane>();
+  for (const { job } of jobs) {
+    if (job.priority < refinementPriority) highPriorityLanes.add(job.lane);
+  }
+  for (const [id, job] of running) {
+    if (job.priority === backgroundPriority) {
+      if (backgroundPrefetchQueue.length === 0 || highPriorityLanes.has(job.lane)) job.controller.abort();
+      continue;
+    }
+    // Keep in-flight fetches alive while the clip remains within the widened overscan window
+    // so partially decoded thumbnails still land in cache rather than restarting from scratch.
+    if (listeners.has(job.request.key)) continue;
+    const positions = new Set(requested(job.request.selection));
+    const wanted = [...(demandsByJob.get(id)?.values() ?? [])].some(demand => listeners.has(demand.key)
+      && requested(demand.selection).some(position => positions.has(position)));
+    if (!wanted && (job.lane === "rendered-picture" || running.size >= maxConcurrentJobs)) {
+      job.controller.abort();
+    }
   }
   const counts = { media: 0, "rendered-picture": 0, "rendered-audio": 0 };
   let refining = false;
@@ -269,7 +364,7 @@ function pump(): void {
     if (job.priority === refinementPriority) refining = true;
   }
   for (const { id, job, demands } of jobs.sort((left, right) => left.job.priority - right.job.priority)) {
-    if (running.size >= 4) break;
+    if (running.size >= maxConcurrentJobs) break;
     if (counts[job.lane] >= laneLimits[job.lane] || (job.priority === refinementPriority && refining)) continue;
     const positions = requested(job.request.selection);
     for (const demand of demands.values()) for (const position of positions) demand.attempted.add(position);
@@ -289,6 +384,38 @@ function pump(): void {
       schedulePump();
     });
   }
+  if (backgroundPrefetchQueue.length === 0) return;
+  if (cachedTotalBytes >= maxCacheBytes * 0.75 || cache.size >= maxCacheKeys * 0.75) return;
+  const bgLaneLimits = { media: 2, "rendered-picture": 1, "rendered-audio": 2 };
+  for (const entry of backgroundPrefetchQueue) {
+    if (running.size >= maxConcurrentJobs) break;
+    if (highPriorityLanes.has(entry.lane)) continue;
+    if (running.has(entry.id) || counts[entry.lane] >= bgLaneLimits[entry.lane]) continue;
+    const blocks = cache.get(entry.request.key) ?? empty;
+    const pending = entry.request.selection.preset === "filmstrip"
+      ? { ...entry.request.selection, positions: entry.request.selection.positions.filter(p => !entry.attempted.has(mediaSeconds(p))) }
+      : { ...entry.request.selection, blocks: entry.request.selection.blocks.filter(i => !entry.attempted.has(i)) };
+    const needed = missing(pending, blocks);
+    if (needed === undefined) continue;
+    const limited = needed.preset === "filmstrip"
+      ? { ...needed, positions: needed.positions.slice(0, entry.lane === "rendered-picture" ? 24 : 48) }
+      : { ...needed, blocks: needed.blocks.slice(0, 64) };
+    const positions = requested(limited);
+    for (const position of positions) entry.attempted.add(position);
+    const controller = new AbortController();
+    const request: Request = { ...entry.request, selection: limited };
+    running.set(entry.id, { request, lane: entry.lane, priority: backgroundPriority, controller });
+    counts[entry.lane] += 1;
+    void load(request, controller.signal).catch(error => {
+      if (!controller.signal.aborted) console.warn("Background preview prefetch failed.", error);
+    }).finally(() => {
+      if (controller.signal.aborted) {
+        for (const position of positions) entry.attempted.delete(position);
+      }
+      running.delete(entry.id);
+      schedulePump();
+    });
+  }
 }
 
 function schedulePump(): void {
@@ -303,10 +430,7 @@ function schedulePump(): void {
 export function useSourcePreview(source: PreviewSource, selection: Selection | undefined, active: boolean,
   priority: PreviewPriority = "detail", allowFetch = true): readonly SourcePreviewBlock[] {
   const { media, generation, target, version } = source;
-  const density = selection?.preset === "filmstrip" ? selection.samplesPerSecond ?? 2 : undefined;
-  const key = selection === undefined ? undefined : target !== undefined
-    ? JSON.stringify([selection.preset, target, version, density])
-    : media === undefined || generation === undefined ? undefined : JSON.stringify(["media", media, version ?? generation, selection.preset, density]);
+  const key = previewCacheKey(source, selection);
   const positions = selection?.preset === "filmstrip" ? selection.positions : undefined;
   useLayoutEffect(() => {
     if (!active || key === undefined || positions === undefined) return;

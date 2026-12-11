@@ -380,7 +380,7 @@ export type NleStudioOpenProjection = {
   readonly clipboard: NleStudioClipboardProjection;
 };
 
-export type NleStudioObservationRequest =
+export type NleStudioSingleObservationRequest =
   | { readonly kind: "open" }
   | { readonly kind: "project" }
   | { readonly kind: "status" }
@@ -404,7 +404,11 @@ export type NleStudioObservationRequest =
   | { readonly kind: "action"; readonly handle: string }
   | { readonly kind: "clipboard" };
 
-export type NleStudioObservation =
+export type NleStudioObservationRequest =
+  | NleStudioSingleObservationRequest
+  | { readonly kind: "batch"; readonly requests: readonly NleStudioSingleObservationRequest[] };
+
+export type NleStudioSingleObservation =
   | { readonly kind: "open"; readonly value: NleStudioOpenProjection }
   | { readonly kind: "project"; readonly value: NleStudioOpenProjection["project"] }
   | { readonly kind: "status"; readonly value: NleStudioStatus }
@@ -427,6 +431,14 @@ export type NleStudioObservation =
   | { readonly kind: "delivery"; readonly value: NleStudioDeliveryProjection }
   | { readonly kind: "action"; readonly value: NleStudioActionObservation }
   | { readonly kind: "clipboard"; readonly value: NleStudioClipboardProjection };
+
+export type NleStudioBatchObservationResult =
+  | { readonly ok: true; readonly observation: NleStudioSingleObservation }
+  | { readonly ok: false; readonly error: string };
+
+export type NleStudioObservation =
+  | NleStudioSingleObservation
+  | { readonly kind: "batch"; readonly results: readonly NleStudioBatchObservationResult[] };
 
 export type NleStudioInvalidation =
   | "project"

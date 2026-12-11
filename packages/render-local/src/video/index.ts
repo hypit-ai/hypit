@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
-import { chromiumHtmlBackend, inspectChromiumExecutable } from "../chromium/index.js";
+import { chromiumHtmlBackend, inspectChromiumExecutable, type SharedChromiumBrowser } from "../chromium/index.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
 import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
@@ -54,6 +54,7 @@ async function publishDeliveryFile(source: string, destination: string): Promise
 }
 export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
+  readonly sharedBrowser?: SharedChromiumBrowser;
   readonly remuxCacheRoot?: string;
   readonly warmWorker?: LocalWarmRenderWorker;
   readonly segmentStore?: HtmlRenderSegmentStore;
@@ -79,7 +80,9 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
   constructor(tools: LocalHtmlVideoTools) {
     this.#tools = { ...tools };
     this.#media = resolveLocalMediaToolchain(tools);
-    this.#chromium = tools.chromePath === undefined ? undefined : chromiumHtmlBackend(tools.chromePath);
+    this.#chromium = tools.chromePath !== undefined || tools.sharedBrowser !== undefined
+      ? chromiumHtmlBackend(tools.chromePath, tools.sharedBrowser)
+      : undefined;
   }
 
   #frameBackend(): HtmlCaptureBackend {

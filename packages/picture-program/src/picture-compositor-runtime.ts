@@ -3973,6 +3973,16 @@ async function createPictureCompositor(canvas, epoch = 0, onDeviceLost = null) {
     const effectiveBackground = packOutput?.background ?? background;
     const bgRgba = overrideBgRgba ?? (effectiveAlpha === 'straight' ? [0, 0, 0, 0] : parseCssColor(effectiveBackground));
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
+    // Sync presentation canvas backing-store dimensions BEFORE HTML-in-Canvas pre-rasterization:
+    // Blink derives drawElementImageToTexture scale from the host canvas's backing-store-to-CSS
+    // ratio, so resizing after preRasterizeHtmlLeaves rasterizes frame 0 after a warm-worker
+    // resolution change (e.g. 480x270 -> 1280x720) at the stale previous scale.
+    if (overrideTargetSurf === null && !brokenCanvasSwapchain) {
+      let canvasResized = false;
+      if (canvas.width !== pixelW) { canvas.width = pixelW; canvasResized = true; }
+      if (canvas.height !== pixelH) { canvas.height = pixelH; canvasResized = true; }
+      if (canvasResized && typeof bumpHicPaintEpoch === 'function') bumpHicPaintEpoch();
+    }
     await preRasterizeHtmlLeaves(comp.root, canvasRegion, rootDensity);
     try {
       if (overrideTargetSurf !== null) {

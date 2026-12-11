@@ -41,6 +41,8 @@
 }
 .nle-workspace { --media-overlay-background: rgb(0 0 0 / 58%); display: flex; flex: 1; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); color: var(--text); }
 .nle-editor { display: flex; flex: 1; flex-direction: column; gap: 8px; height: 100%; min-height: 0; min-width: 0; padding: 0 8px 8px; color: var(--text); container-type: inline-size; }
+.nle-editor[data-edit-busy],
+.nle-editor[data-edit-busy] * { pointer-events: none !important; }
 .nle-loading { height: 100%; display: flex; justify-content: center; align-items: center; }
 .nle-workspace :is(input, textarea, select) { color: var(--text); }
 .nle-workspace .icon-button { color: var(--text); }
@@ -605,11 +607,25 @@
 :is(.library-editor, .nle-bin-main) .library-added { left: 6px; }
 :is(.library-editor, .nle-bin-main) .library-card-name { margin-top: 6px; color: var(--muted); font-size: var(--font-size-caption); line-height: 16px; }
 .library-editor .library-folder-name { display: block; max-width: 100%; text-overflow: ellipsis; }
+:is(.library-editor, .nle-bin-main) .library-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 108px;
+}
 :is(.library-editor, .nle-bin-main) .library-card-actions {
   top: auto; bottom: 28px; right: 6px; border: 0;
   background: var(--nle-chip-media-bg);
   box-shadow: var(--nle-chip-media-shadow);
+  visibility: hidden;
+}
+:is(.library-editor, .nle-bin-main) .library-card:is(:hover, :focus-within) .library-card-actions {
+  visibility: visible;
   backdrop-filter: blur(6px);
+}
+.nle-editor[data-timeline-interacting] :is(.nle-clip-chip, .library-added, .library-duration) {
+  backdrop-filter: none;
+}
+.nle-editor[data-timeline-interacting] .nle-timeline-scroll :is(.nle-clip, .nle-clip::after, .nle-track-content, .nle-track-label) {
+  transition: none;
 }
 :is(.library-editor, .nle-bin-main) .library-card-actions .icon-button { color: var(--nle-chip-ink); }
 
