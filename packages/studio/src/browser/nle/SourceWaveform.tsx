@@ -98,7 +98,7 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, l
   useLayoutEffect(() => {
     const element = canvas.current;
     const context = element?.getContext("2d");
-    if (!active || !element || !context || columns === 0 || rows === 0) return;
+    if ((!active && tier === undefined) || !element || !context || columns === 0 || rows === 0) return;
     if (tier === undefined) {
       if (paintedInterval.current?.[0] !== fromSeconds || paintedInterval.current?.[1] !== toSeconds) {
         paint.current = undefined;

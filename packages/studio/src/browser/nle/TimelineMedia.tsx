@@ -321,9 +321,9 @@ export function useTimelineBackgroundPrefetch(
     }, backgroundPrefetchDelayMs);
     return () => {
       clearTimeout(timer);
-      setBackgroundPreviewPrefetch([]);
     };
   }, [previewSources, tracks, frameWidth, trackPadding, generation, editRate, ready]);
+  useEffect(() => () => setBackgroundPreviewPrefetch([]), []);
 }
 
 function trimSourceTime(source: TemporalMap | undefined, start: ExactTemporalValue,
@@ -503,6 +503,17 @@ export const TimelineSourcePreview = memo(function TimelineSourcePreview({ sourc
   const { numerator, denominator } = editRate;
   const pixelsPerSecond = frameWidth * numerator / denominator;
   const range = picture !== undefined && "range" in picture ? picture.range : undefined;
+  const pictureKey = picture === undefined ? undefined
+    : "target" in picture
+      ? JSON.stringify([picture.target, picture.version])
+      : JSON.stringify([picture.media, generation, picture.version]);
+  const pictureSource = useMemo(() => picture === undefined ? undefined
+    : "target" in picture ? picture : { media: picture.media, generation, version: picture.version },
+    // Stabilize reference across timeline JSON refreshes when target/version did not change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pictureKey]);
+  const rangeStartKey = range === undefined ? undefined : `${range.start.ticks}/${range.start.timeBase.numerator}/${range.start.timeBase.denominator}`;
+  const rangeEndKey = range === undefined ? undefined : `${range.end.ticks}/${range.end.timeBase.numerator}/${range.end.timeBase.denominator}`;
   const rangeBounds = useMemo(() => {
     if (range === undefined) return undefined;
     const startSec = mediaSeconds(range.start);
@@ -510,33 +521,37 @@ export const TimelineSourcePreview = memo(function TimelineSourcePreview({ sourc
     const last = subtractExactTemporalValues(range.end, studioFrameTime(1, editRate));
     const lastSec = compareExactTemporalValues(last, range.start) > 0 ? mediaSeconds(last) : startSec;
     return { startSec, endSec, lastSec };
-  }, [range, editRate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeStartKey, rangeEndKey, editRate.numerator, editRate.denominator]);
   const sourceDurationSec = useMemo(() => sourceDuration === undefined ? undefined : mediaSeconds(sourceDuration), [sourceDuration]);
+  const sampleStartSec = sample.startSec;
+  const sampleDrafted = sample.drafted;
+  const sampleFastStages = sample.fastStages;
+  const sampleEvaluate = sample.evaluate;
+  const hasPictureSourceTime = picture?.sourceTime !== undefined;
   const sourceSecondsAt = useCallback((pixels: number): number | undefined => {
     const localSec = (drawFrom + pixels) / pixelsPerSecond;
     if (rangeBounds !== undefined) {
-      const timeSec = sample.startSec + localSec;
-      if (trims !== undefined && sample.drafted) {
+      const timeSec = sampleStartSec + localSec;
+      if (trims !== undefined && sampleDrafted) {
         // Component frames outside the committed window do not exist until the edit is published.
         if (timeSec < rangeBounds.startSec) return rangeBounds.startSec;
         if (timeSec >= rangeBounds.endSec) return rangeBounds.lastSec;
       }
       return timeSec < rangeBounds.endSec ? timeSec : undefined;
     }
-    if (picture?.sourceTime === undefined) return 0;
-    if (sample.fastStages !== undefined) {
-      const sec = evaluateFastAffineMap(sample.fastStages, localSec);
+    if (!hasPictureSourceTime) return 0;
+    if (sampleFastStages !== undefined) {
+      const sec = evaluateFastAffineMap(sampleFastStages, localSec);
       return sec !== undefined && sourceDurationSec !== undefined && sec < sourceDurationSec - 1e-9 ? sec : undefined;
     }
     const local = sampleTime(localSec);
-    const mapped = sample.evaluate?.(exactTemporalRational(local), "after");
+    const mapped = sampleEvaluate?.(exactTemporalRational(local), "after");
     const time = mapped === undefined ? undefined : projectTemporalMapSample(mapped, local.timeBase).position;
     return time !== undefined && sourceDuration !== undefined && compareExactTemporalValues(time, sourceDuration) < 0 ? mediaSeconds(time) : undefined;
-  }, [sample, pixelsPerSecond, drawFrom, sourceDuration, sourceDurationSec, picture?.sourceTime, rangeBounds, trims]);
+  }, [sampleStartSec, sampleDrafted, sampleFastStages, sampleEvaluate, pixelsPerSecond, drawFrom, sourceDuration, sourceDurationSec, hasPictureSourceTime, rangeBounds, trims]);
   const stripWidth = Math.max(0, drawUntil - drawFrom);
   const pictureLayout = useMemo(() => ({ width: stripWidth, height }), [stripWidth, height]);
-  const pictureSource = useMemo(() => picture === undefined ? undefined
-    : "target" in picture ? picture : { media: picture.media, generation, version: picture.version }, [picture, generation]);
   const waveform = drawFrom < drawUntil && audio !== undefined && sample.clock !== undefined
     ? <TimelineAudio source={audio} clock={sample.clock} generation={generation} pixelsPerSecond={pixelsPerSecond}
         stripHeight={height} from={drawFrom} until={drawUntil} active={drawing} visible={visible} interacting={interacting}/>
