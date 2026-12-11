@@ -552,6 +552,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
               aria-label={playing ? t("monitor.pause") : t("monitor.play")}
               title={playing ? t("monitor.pause") : t("monitor.play")}
               disabled={!canPlay && !playing}
+              onMouseDown={event => event.preventDefault()}
               onClick={programme.toggle}
             >
               {playing ? <Pause size={16}/> : <Play size={16}/>}
@@ -667,6 +668,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
               <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
               <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span></>}
         <button type="button" className="nle-play" aria-label={playing ? t("monitor.pause") : t("monitor.play")} disabled={!canPlay && !playing}
+          onMouseDown={event => event.preventDefault()}
           onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
         <span className="nle-transport-actions">
           <IconButton label={source === undefined ? t("monitor.prevFrame") : t("monitor.backFiveSeconds")}
