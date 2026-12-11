@@ -60,13 +60,56 @@ export function mediaDragSource(entry: NleStudioMediaEntry): NleStudioTimelinePr
   return { start: exactTemporalZero(), ...(picture === undefined ? {} : { picture }), ...(audio === undefined ? {} : { audio }) };
 }
 
-export function acceptsTimelinePlacement(track: NleTimelineSceneTrack, kind: NleTimelineSceneTrack["kind"],
-  role: NleTimelineSceneTrack["role"], media = false): boolean {
-  return track.kind === kind && !track.locked && (track.role === role || media && acceptsNleMediaTrackRole(track.role));
+export function matchesTimelineTrackRole(
+  track: NleTimelineSceneTrack,
+  kind: NleTimelineSceneTrack["kind"],
+  role: NleTimelineSceneTrack["role"],
+  media = false,
+): boolean {
+  return track.kind === kind && (track.role === role || media && acceptsNleMediaTrackRole(track.role));
 }
 
-export function trackHasRoom(track: NleTimelineSceneTrack, start: number, duration: number): boolean {
-  return track.items.every(clip => start + duration <= clip.startFrame || start >= clip.startFrame + clip.durationFrames);
+export function acceptsTimelinePlacement(track: NleTimelineSceneTrack, kind: NleTimelineSceneTrack["kind"],
+  role: NleTimelineSceneTrack["role"], media = false): boolean {
+  return !track.locked && matchesTimelineTrackRole(track, kind, role, media);
+}
+
+export function trackHasRoom(
+  track: NleTimelineSceneTrack,
+  start: number,
+  duration: number,
+  ignoreIds?: ReadonlySet<string>,
+): boolean {
+  return track.items.every(clip =>
+    ignoreIds?.has(clip.id) === true
+    || start + duration <= clip.startFrame
+    || start >= clip.startFrame + clip.durationFrames);
+}
+
+export function findNearestAvailableTrack(
+  layoutTracks: readonly { readonly track: NleTimelineSceneTrack; readonly top: number; readonly bottom: number }[],
+  pointerContentY: number,
+  isCompatible: (track: NleTimelineSceneTrack) => boolean,
+  hasRoom: (track: NleTimelineSceneTrack) => boolean,
+): NleTimelineSceneTrack | undefined {
+  let best: NleTimelineSceneTrack | undefined;
+  let bestEdgeDist = Infinity;
+  let bestCenterDist = Infinity;
+  for (const row of layoutTracks) {
+    if (row.track.locked || !isCompatible(row.track) || !hasRoom(row.track)) continue;
+    const edgeDist = pointerContentY < row.top
+      ? row.top - pointerContentY
+      : pointerContentY > row.bottom
+        ? pointerContentY - row.bottom
+        : 0;
+    const centerDist = Math.abs(pointerContentY - (row.top + row.bottom) / 2);
+    if (edgeDist < bestEdgeDist || (edgeDist === bestEdgeDist && centerDist < bestCenterDist)) {
+      best = row.track;
+      bestEdgeDist = edgeDist;
+      bestCenterDist = centerDist;
+    }
+  }
+  return best;
 }
 
 export function transitionCuts(scene: NleTimelineScene): TransitionCut[] {

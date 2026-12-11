@@ -11,6 +11,7 @@ import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
 import { labelWidth, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout, type TimelineLayout } from "./timeline-layout.js";
+import { findNearestAvailableTrack, trackHasRoom } from "./mediaDrag.js";
 
 export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "delta" | "alignment" | "target">;
 export type ItemDropContinuation = { readonly start: ExactTemporalValue; readonly followAnchorTrack: boolean };
@@ -238,24 +239,50 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       );
       const location = { ...dropLoc, bounds };
       edge = location.edge;
-      const lane = movedVertically ? scene.tracks.find(candidate => candidate.id === location.track) : track;
+      const directLane = movedVertically ? scene.tracks.find(candidate => candidate.id === location.track) : track;
       const before = location.gap?.before;
-      const target: ItemDropIntent["target"] | undefined = movedVertically && location.gap !== undefined
+      const directTarget: ItemDropIntent["target"] | undefined = movedVertically && location.gap !== undefined
         ? { kind: "gap", ...(before === undefined ? {} : { before }) }
-        : lane === undefined ? undefined : { kind: "track", track: lane.id };
-      const valid = location.inside && target !== undefined && (target.kind === "gap"
-        || lane?.kind === track.kind && lane.role === track.role && !lane.locked);
+        : directLane === undefined ? undefined : { kind: "track", track: directLane.id };
+      const directRoleCompatible = directLane !== undefined && directLane.kind === track.kind && directLane.role === track.role;
+      const directValid = location.inside && directTarget !== undefined && (directTarget.kind === "gap"
+        || (directRoleCompatible && !directLane.locked));
       const frameWidth = scale.current;
       const pointerDelta = timelineFrameAt(viewport, location.bounds, pointer.x, frameWidth) - pointerStart;
       const raw = Math.max(minimum, studioGridPosition(pointerDelta, scene.editRate, frameGrid && !pointer.alt));
-      const destination = snap && !pointer.alt && valid && (raw !== 0 || target.kind !== "gap")
+      const snapDelta = (value: TimelineSnap) => value.frame - movingEdges[value.movingEdge]!;
+      let lane = directLane;
+      let target = directTarget;
+      let valid = directValid;
+      let usedFallback = false;
+      if (!directValid && location.inside && movedVertically && location.gap === undefined && !directRoleCompatible) {
+        const pointerContentY = Math.max(rulerHeight, pointer.y - bounds.top) + viewport.scrollTop;
+        const tentativeSnap = snap && !pointer.alt
+          ? snapTimelineEdges(movingEdges.map(value => value + pointerDelta), frame, boundaries, frameWidth, {
+            held: heldSnap,
+            allows: value => snapDelta(value) >= minimum,
+          }) : undefined;
+        const tentativeDisp = tentativeSnap === undefined ? raw : snapDelta(tentativeSnap);
+        const fallback = findNearestAvailableTrack(
+          layoutNow.tracks,
+          pointerContentY,
+          candidate => candidate.kind === track.kind && candidate.role === track.role,
+          candidate => anchorLaneItems.every(moving => trackHasRoom(candidate, startOf(moving) + tentativeDisp, moving.durationFrames, ids)),
+        );
+        if (fallback !== undefined) {
+          lane = fallback;
+          target = { kind: "track", track: fallback.id };
+          valid = true;
+          usedFallback = true;
+        }
+      }
+      const destination = snap && !pointer.alt && valid && target !== undefined && (raw !== 0 || target.kind !== "gap")
         ? (target.kind === "track" ? `track:${target.track}` : `gap:${target.before ?? ""}`) : undefined;
       if (destination !== snapDestination) {
         heldNeighbor = undefined;
         heldSnap = undefined;
         snapDestination = destination;
       }
-      const snapDelta = (value: TimelineSnap) => value.frame - movingEdges[value.movingEdge]!;
       if (destination !== undefined) {
         const generalSnap = () => snapTimelineEdges(movingEdges.map(value => value + pointerDelta), frame, boundaries, frameWidth, {
           held: heldSnap,
@@ -279,6 +306,10 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
         : displacement === minimum ? subtractExactTemporalValues(editTime(0), editTime(-minimum))
         : studioPositionTime(displacement, scene.editRate);
       displacement = studioFramePosition(delta, scene.editRate);
+      if (usedFallback && lane !== undefined
+        && !anchorLaneItems.every(moving => trackHasRoom(lane, startOf(moving) + displacement, moving.durationFrames, ids))) {
+        valid = false;
+      }
       preview = members.flatMap((member): FloatingItem[] => {
         const { id } = member.item;
         const origin = origins.get(id);
@@ -299,7 +330,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
           durationFrames: member.item.durationFrames,
           ...(picture === undefined ? {} : { picture }) }];
       });
-      proposed = valid ? { anchor: item.id, items: seeds, delta, target,
+      proposed = valid && target !== undefined ? { anchor: item.id, items: seeds, delta, target,
         ...(heldNeighbor === undefined ? {} : { alignment: heldNeighbor.alignment }) } : undefined;
       setGesture({ ids: [...ids], floating: preview, ...(proposed === undefined ? {} : { intent: proposed }),
         ...(snapFrame === undefined ? {} : { snapFrame }) });

@@ -995,7 +995,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
             data-reordering={reordering ? "" : undefined} key={track.id} style={{ height: rowSize(track) }}>
           <div className="nle-track-label" data-reorderable={!track.locked && zoneCount > 1}
             data-track-process-drop={!picture ? track.id : undefined}
-            data-drop-target={!picture && drop?.trackProcess === track.id ? "" : undefined}
+            data-drop-target={highlightedTrack === track.id || (!picture && drop?.trackProcess === track.id) ? "" : undefined}
             title={track.name ?? t(trackRoleKeys[track.role])}
             onPointerDown={event => reorder.start(event, track)}>
             <span className="nle-track-icons">
