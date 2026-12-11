@@ -6,7 +6,7 @@ import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
-import { findNearestAvailableTrack, matchesTimelineTrackRole, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
+import { findNearestAvailableTrack, matchesTimelineTrackRole, scrollTrackIntoView, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout } from "./timeline-layout.js";
@@ -238,7 +238,12 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const up = (next: PointerEvent) => {
       move(next); const accepted = drop; clean();
       if (!moved) onClick();
-      else if (accepted) place(accepted);
+      else if (accepted) {
+        if (timeline !== undefined && accepted.target !== undefined && "track" in accepted.target) {
+          scrollTrackIntoView(timeline, accepted.target.track, readTimelineLayout(timeline));
+        }
+        place(accepted);
+      }
       else if (folder !== undefined) moveToFolder(id, folder);
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: clean });

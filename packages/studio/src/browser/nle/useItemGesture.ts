@@ -11,7 +11,7 @@ import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
 import { labelWidth, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout, type TimelineLayout } from "./timeline-layout.js";
-import { findNearestAvailableTrack, trackHasRoom } from "./mediaDrag.js";
+import { findNearestAvailableTrack, scrollTrackIntoView, trackHasRoom } from "./mediaDrag.js";
 
 export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "delta" | "alignment" | "target">;
 export type ItemDropContinuation = { readonly start: ExactTemporalValue; readonly followAnchorTrack: boolean };
@@ -353,6 +353,9 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
         && accepted.target.kind === "track" && accepted.target.track === track.id)) return;
       const pending: SubmittedMove = { floating: preview, pixels: scale.current, scrollTop: viewport.scrollTop };
       flushSync(() => setSubmitted(previous => [...previous, pending]));
+      if (accepted.target.kind === "track") {
+        scrollTrackIntoView(viewport, accepted.target.track, getLayout());
+      }
       const done = () => setSubmitted(previous => previous.filter(move => move !== pending));
       const continuation = fromPending ? { start: addExactTemporalValues(editTime(startOf(item)), accepted.delta), followAnchorTrack } : undefined;
       void onMove(accepted, continuation).then(done, done);

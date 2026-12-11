@@ -2,6 +2,7 @@ import { acceptsNleMediaTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { exactTemporalZero, identityTemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioMediaEntry, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
+import { rulerHeight } from "./timelineGeometry.js";
 
 export type TransitionCut = {
   readonly frame: number;
@@ -110,6 +111,38 @@ export function findNearestAvailableTrack(
     }
   }
   return best;
+}
+
+export function revealTrackScrollTop(
+  row: { readonly top: number; readonly bottom: number },
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  margin = 12,
+): number | undefined {
+  const visibleTop = scrollTop + rulerHeight;
+  const visibleBottom = scrollTop + clientHeight;
+  const maxScrollTop = Math.max(0, scrollHeight - clientHeight);
+  if (row.top < visibleTop) {
+    return Math.max(0, Math.min(maxScrollTop, row.top - rulerHeight - margin));
+  }
+  if (row.bottom > visibleBottom) {
+    return Math.max(0, Math.min(maxScrollTop, row.bottom - clientHeight + margin));
+  }
+  return undefined;
+}
+
+export function scrollTrackIntoView(
+  scroller: HTMLElement,
+  trackId: string,
+  layout: { readonly trackById: ReadonlyMap<string, { readonly top: number; readonly bottom: number }> } | undefined,
+): void {
+  const row = layout?.trackById.get(trackId);
+  if (row === undefined) return;
+  const nextTop = revealTrackScrollTop(row, scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight);
+  if (nextTop === undefined || Math.abs(nextTop - scroller.scrollTop) < 1) return;
+  const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  scroller.scrollTo({ top: nextTop, behavior: reduced ? "auto" : "smooth" });
 }
 
 export function transitionCuts(scene: NleTimelineScene): TransitionCut[] {
