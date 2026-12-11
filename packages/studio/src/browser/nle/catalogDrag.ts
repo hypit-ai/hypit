@@ -81,10 +81,10 @@ const componentRoles = new Set<NleComponentTrackRole>(["text", "subtitle", "stic
 const adjustRoles = new Set<NleAdjustTrackRole>(["filter", "effect"]);
 
 /**
- * Synthesize an accurate drag descriptor for a `resident: true` Global Library package card that has not
- * yet been adopted into `<project>/components/library/`, so users can drag resident cards straight onto the timeline.
+ * Synthesize an accurate drag descriptor for any compatible Global Library package card (whether already
+ * downloaded or not yet downloaded), so users can drag cards straight onto the timeline while downloading.
  */
-export function residentCardToDragActivation(
+export function libraryCardToDragActivation(
   card: StudioGlobalLibraryPackageCard,
   editRate: TemporalRate,
   locale?: string,
@@ -159,8 +159,8 @@ export const stockAssetDragPrefix = "stock-asset:";
 export const stockAssetDragId = (cardId: string) => `${stockAssetDragPrefix}${cardId}`;
 
 /**
- * Synthesize a draggable timeline entry for a `resident: true` stock asset card (`video`/`image`/`audio`/`lut`).
- * Non-timeline production assets (`font`/`lottie`/`model-3d`/`data`) return `undefined`.
+ * Synthesize a draggable timeline entry for any timeline-placeable stock asset card (`video`/`image`/`audio`/`lut`),
+ * even before download completes. Non-timeline production assets (`font`/`lottie`/`model-3d`/`data`) return `undefined`.
  */
 export function stockAssetToDragEntry(
   card: StudioGlobalLibraryAssetCard,
@@ -168,7 +168,6 @@ export function stockAssetToDragEntry(
   editRate: TemporalRate,
   locale?: string,
 ): NleStudioMediaEntry | undefined {
-  if (!card.resident) return undefined;
   const title = resolveLibraryText(card.title, locale) || fallbackName;
   const fps = editRate.numerator / editRate.denominator;
   const durationFrames = card.durationSeconds !== undefined && Number.isFinite(card.durationSeconds) && card.durationSeconds > 0

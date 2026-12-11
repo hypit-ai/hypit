@@ -17,7 +17,7 @@ import {
   cardToActivation,
   catalogDragId,
   defaultCatalogTab,
-  residentCardToDragActivation,
+  libraryCardToDragActivation,
   stockAssetToDragEntry,
   type StudioCatalogActivation,
   type StudioCatalogTab,
@@ -202,7 +202,7 @@ type UnifiedCatalogCardItem = {
   readonly resident: boolean;
   readonly incompatible?: boolean;
   readonly activation?: StudioCatalogActivation;
-  /** Defined whenever the card is locally resident and compatible (either already adopted or ready to adopt on drop). */
+  /** Defined whenever the card is compatible (whether already downloaded, resident, or still remote). */
   readonly dragActivation?: StudioCatalogActivation;
   readonly card?: StudioGlobalLibraryPackageCard;
 };
@@ -243,7 +243,7 @@ function CatalogCard({ item, disabled, unavailable, loading, onBeginDrag, onActi
     if (item.activation !== undefined) onActivate(item.activation);
     else if (item.card !== undefined) onEnsure?.(item.card);
   };
-  return <button type="button" className="nle-preset-card" disabled={disabled || loading || incompatible}
+  return <button type="button" className="nle-preset-card" disabled={disabled || incompatible}
     title={incompatible ? t("bin.incompatibleEngine") : undefined}
     onPointerEnter={event => {
       if (motion !== undefined && event.pointerType === "mouse" && event.buttons === 0
@@ -286,7 +286,7 @@ function isProjectLocalPackage(packageName: string, globalPackages: ReadonlySet<
 }
 
 function Browser({
-  category, entries, editRate, componentDiagnostics, globalLibrary, ensuringKey,
+  category, entries, editRate, componentDiagnostics, globalLibrary, ensuringKeys,
   onActivate, onEnsureComponent, disabled, onBeginDrag, processSignals,
 }: {
   readonly category: StudioCatalogTab;
@@ -296,7 +296,7 @@ function Browser({
   readonly entries: readonly NleStudioCatalogEntry[];
   readonly componentDiagnostics?: NleStudioCatalogProjection["componentDiagnostics"] | undefined;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
-  readonly ensuringKey?: string | undefined;
+  readonly ensuringKeys?: ReadonlySet<string> | undefined;
   readonly processSignals: ProcessSignals | undefined;
   readonly onActivate: (entry: StudioCatalogActivation) => void;
   readonly onEnsureComponent?: ((card: StudioGlobalLibraryPackageCard) => void) | undefined;
@@ -353,7 +353,7 @@ function Browser({
         const resident = card.resident || active !== undefined;
         const incompatible = card.incompatible === true && active === undefined;
         const dragActivation: StudioCatalogActivation | undefined = activation
-          ?? (resident && !incompatible ? residentCardToDragActivation(card, editRate, locale) : undefined);
+          ?? (!incompatible ? libraryCardToDragActivation(card, editRate, locale) : undefined);
         libraryList.push({
           key: card.id,
           package: card.package,
@@ -472,7 +472,7 @@ function Browser({
               const medium = item.activation?.kind === "process" ? item.activation.medium : (item.card?.medium ?? "picture");
               const incompatible = item.incompatible === true;
               const unavailable = disabled || incompatible || (item.resident && isProcess && !processSignals?.[medium]);
-              const loading = ensuringKey === item.key;
+              const loading = ensuringKeys?.has(item.key) === true;
               const actionLabel = incompatible
                 ? t("bin.incompatibleEngine")
                 : !item.resident
@@ -509,7 +509,7 @@ function Browser({
 }
 
 function AudioBin({
-  media, catalogEntries, editRate, globalLibrary, usedMedia, ensuringKey, disabled,
+  media, catalogEntries, editRate, globalLibrary, usedMedia, ensuringKeys, disabled,
   onPlaceMedia, onPreviewMedia, onBeginMediaDrag, onBeginPresetDrag, onEnsureAsset, onEnsureComponent, onActivateProcess, processSignals,
 }: {
   readonly media: NleStudioMediaProjection;
@@ -517,7 +517,7 @@ function AudioBin({
   readonly editRate: TemporalRate;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
   readonly usedMedia: readonly string[];
-  readonly ensuringKey?: string | undefined;
+  readonly ensuringKeys?: ReadonlySet<string> | undefined;
   readonly disabled: boolean;
   readonly onPlaceMedia: (entry: NleStudioMediaEntry) => void;
   readonly onPreviewMedia: (entry: NleStudioMediaEntry) => void;
@@ -611,7 +611,7 @@ function AudioBin({
         const resident = card.resident || active !== undefined;
         const incompatible = card.incompatible === true && active === undefined;
         const dragActivation = activation
-          ?? (resident && !incompatible ? residentCardToDragActivation(card, editRate, locale) : undefined);
+          ?? (!incompatible ? libraryCardToDragActivation(card, editRate, locale) : undefined);
         items.push({
           key: card.id,
           package: card.package,
@@ -785,16 +785,16 @@ function AudioBin({
             return <section key={section.id} ref={registerSection(section.id)} className="nle-bin-section">
               {showSectionHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
               <div className="nle-preset-grid">{section.items.map(card => {
-                const loading = ensuringKey === card.id;
+                const loading = ensuringKeys?.has(card.id) === true;
                 const assetTitle = resolveLibraryText(card.title, locale) || globalLibrary?.assets?.[card.asset]?.name || card.asset;
                 const dragEntry = stockAssetToDragEntry(card, assetTitle, editRate, locale);
                 const previewAudioUrl = card.preview?.audio;
                 const isPlaying = playingPreviewId === card.id;
                 return <article className="nle-preset" key={card.id}>
-                  <button type="button" className="nle-preset-card" disabled={disabled || loading}
+                  <button type="button" className="nle-preset-card" disabled={disabled}
                     onPointerDown={event => {
                       if (dragEntry !== undefined && event.button === 0) {
-                        onBeginMediaDrag(event, dragEntry, () => onEnsureAsset?.(card));
+                        onBeginMediaDrag(event, dragEntry, () => { if (!loading) onEnsureAsset?.(card); });
                       }
                     }}
                     onClick={event => {
@@ -836,7 +836,7 @@ function AudioBin({
           return <section key={section.id} ref={registerSection(section.id)} className="nle-bin-section">
             {showSectionHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
             <div className="nle-preset-grid">{section.items.map(item => {
-              const loading = ensuringKey === item.key;
+              const loading = ensuringKeys?.has(item.key) === true;
               const incompatible = item.incompatible === true;
               const scopes = item.activation?.kind === "process"
                 ? item.activation.scopes
@@ -928,14 +928,14 @@ const stockAssetCategoryLabelKeys: Readonly<Record<StockAssetGroup, NleMessageKe
 };
 
 function Assets({
-  media, library, editRate, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
+  media, library, editRate, globalLibrary, ensuringKeys, usedMedia, disabled, folderDrop,
   onImport, onEdit, onEditMedia, onPlace, onApplyLut, onPreview, onOpenFolder, onBeginDrag, onEnsureAsset,
 }: {
   readonly media: NleStudioMediaProjection;
   readonly library: NleStudioMediaLibraryProjection;
   readonly editRate: TemporalRate;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
-  readonly ensuringKey?: string | undefined;
+  readonly ensuringKeys?: ReadonlySet<string> | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
   readonly folderDrop: string | null | undefined;
@@ -1169,7 +1169,7 @@ function Assets({
             <section key={section.id} ref={registerStockSection(section.id)} className="nle-bin-section">
               {showHeaders && <h4 className="nle-bin-section-title">{section.label}</h4>}
               <div className="nle-preset-grid">{section.items.map(card => {
-                const loading = ensuringKey === card.id;
+                const loading = ensuringKeys?.has(card.id) === true;
                 const assetTitle = resolveLibraryText(card.title, locale) || globalLibrary?.assets?.[card.asset]?.name || card.asset;
                 const poster = card.preview?.poster;
                 const dragEntry = stockAssetToDragEntry(card, assetTitle, editRate, locale);
@@ -1180,10 +1180,10 @@ function Assets({
                     ? (card.resident ? t("bin.addToTimeline") : t("bin.audio.downloadAndAdd"))
                     : (card.resident ? t("bin.stock.addToProject") : t("bin.stock.downloadToProject"));
                 return <article className="nle-preset" key={card.id}>
-                  <button type="button" className="nle-preset-card" disabled={disabled || loading}
+                  <button type="button" className="nle-preset-card" disabled={disabled}
                     onPointerDown={event => {
                       if (dragEntry !== undefined && event.button === 0) {
-                        onBeginDrag(event, dragEntry, () => onEnsureAsset?.(card));
+                        onBeginDrag(event, dragEntry, () => { if (!loading) onEnsureAsset?.(card); });
                       }
                     }}
                     onClick={event => {
@@ -1362,7 +1362,7 @@ function Assets({
 }
 
 export function StudioBin({
-  tab, catalog, editRate, media, mediaLibrary, globalLibrary, ensuringKey, usedMedia, disabled, folderDrop,
+  tab, catalog, editRate, media, mediaLibrary, globalLibrary, ensuringKeys, usedMedia, disabled, folderDrop,
   onImportMedia, onEditLibrary, onEditMedia, onPlaceMedia, onApplyLutAsset,
   onPreviewMedia, onOpenMediaFolder, onBeginMediaDrag, onBeginPresetDrag,
   processSignals, onActivate, onEnsureGlobalComponent, onEnsureGlobalAsset,
@@ -1373,7 +1373,7 @@ export function StudioBin({
   readonly media: NleStudioMediaProjection;
   readonly mediaLibrary: NleStudioMediaLibraryProjection;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
-  readonly ensuringKey?: string | undefined;
+  readonly ensuringKeys?: ReadonlySet<string> | undefined;
   readonly folderDrop: string | null | undefined;
   readonly usedMedia: readonly string[];
   readonly disabled: boolean;
@@ -1391,12 +1391,12 @@ export function StudioBin({
   readonly onEnsureGlobalComponent?: ((card: StudioGlobalLibraryPackageCard) => void) | undefined;
   readonly onEnsureGlobalAsset?: ((card: StudioGlobalLibraryAssetCard) => void) | undefined;
 }) {
-  if (tab === "assets") return <Assets media={media} library={mediaLibrary} editRate={editRate} globalLibrary={globalLibrary} ensuringKey={ensuringKey}
+  if (tab === "assets") return <Assets media={media} library={mediaLibrary} editRate={editRate} globalLibrary={globalLibrary} ensuringKeys={ensuringKeys}
     usedMedia={usedMedia} disabled={disabled} folderDrop={folderDrop}
     onImport={onImportMedia} onEdit={onEditLibrary} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onApplyLut={onApplyLutAsset}
     onPreview={onPreviewMedia} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag} onEnsureAsset={onEnsureGlobalAsset}/>;
   if (tab === "audio") return <AudioBin media={media} catalogEntries={catalog.entries} editRate={editRate} globalLibrary={globalLibrary}
-    usedMedia={usedMedia} ensuringKey={ensuringKey} disabled={disabled}
+    usedMedia={usedMedia} ensuringKeys={ensuringKeys} disabled={disabled}
     onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onBeginMediaDrag={onBeginMediaDrag} onBeginPresetDrag={onBeginPresetDrag}
     onEnsureAsset={onEnsureGlobalAsset} onEnsureComponent={onEnsureGlobalComponent}
     onActivateProcess={onActivate} processSignals={processSignals}/>;
@@ -1404,7 +1404,7 @@ export function StudioBin({
     defaultCatalogTab(entry) === tab && (entry.kind !== "process" || entry.scopes.includes("item")))}
     editRate={editRate}
     componentDiagnostics={catalog.componentDiagnostics}
-    globalLibrary={globalLibrary} ensuringKey={ensuringKey}
+    globalLibrary={globalLibrary} ensuringKeys={ensuringKeys}
     disabled={disabled} processSignals={processSignals}
     onBeginDrag={onBeginPresetDrag} onActivate={onActivate}
     onEnsureComponent={onEnsureGlobalComponent}/>;
