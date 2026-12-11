@@ -194,30 +194,72 @@ export function createNleRenderResolver(
   const resolveScene = (scene: NleComponentScene, ownerPackage: string, itemId: string): NleComponentScene => {
     if (!Array.isArray(scene.layers)) throw new Error(`NLE Item ${itemId} scene requires layers.`);
     const seen = new Set<string>();
-    const layers = scene.layers.map((layer, index) => {
-      if (typeof layer.id !== "string" || layer.id.length === 0 || seen.has(layer.id)) {
-        throw new Error(`NLE Item ${itemId} scene layer ${index} requires a unique non-empty id.`);
+    const available = new Set<string>();
+    const assertLayerInputs = (
+      layerInputs: Readonly<Record<string, string>> | undefined,
+      mediaInputs: Readonly<Record<string, NlePictureMediaInput>> | undefined,
+      label: string,
+    ): void => {
+      if (layerInputs === undefined) return;
+      if (layerInputs === null || typeof layerInputs !== "object" || Array.isArray(layerInputs)) {
+        throw new Error(`${label} layerInputs must be a record of layer ids.`);
       }
-      seen.add(layer.id);
-      if (layer.content.kind === "html") assertHtmlVisual(layer.content.visual);
-      else if (layer.content.kind === "canvas") {
-        assertHtmlCanvasVisual(layer.content.visual);
-        assertMediaInputs(layer.content.mediaInputs, `NLE Item ${itemId} scene layer ${layer.id}`);
-      } else if (layer.content.kind === "shader") {
-        assertHtmlShaderVisual(layer.content.visual);
-        assertMediaInputs(layer.content.mediaInputs, `NLE Item ${itemId} scene layer ${layer.id}`);
-      } else if (layer.content.kind === "media") {
-        assertMediaInputs({ media: layer.content.input }, `NLE Item ${itemId} scene layer ${layer.id}`);
-      } else {
-        throw new Error(`NLE Item ${itemId} scene layer ${layer.id} has an unsupported content kind.`);
+      for (const [name, targetId] of Object.entries(layerInputs)) {
+        if (name.length === 0) throw new Error(`${label} layerInputs requires non-empty input names.`);
+        if (mediaInputs !== undefined && Object.prototype.hasOwnProperty.call(mediaInputs, name)) {
+          throw new Error(`${label} input "${name}" cannot be declared in both mediaInputs and layerInputs.`);
+        }
+        if (typeof targetId !== "string" || targetId.length === 0 || !available.has(targetId)) {
+          throw new Error(`${label} layerInput "${name}" references unknown or non-preceding scene layer "${String(targetId)}".`);
+        }
       }
-      if (layer.spatial !== undefined) assertHtmlPictureSpatialProgram(layer.spatial);
-      const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
-        validatePictureEffect(proc, ownerPackage, `NLE Item ${itemId} scene layer ${layer.id} process ${pIdx}`),
-      );
-      return processes === undefined ? layer : { ...layer, processes: processes as unknown as readonly NlePictureProcessEffect[] };
-    });
-    return { kind: "scene", layers };
+    };
+    const resolveLayers = (rawLayers: readonly NleComponentScene["layers"][number][]): readonly NleComponentScene["layers"][number][] =>
+      rawLayers.map((layer, index) => {
+        if (typeof layer.id !== "string" || layer.id.length === 0 || seen.has(layer.id)) {
+          throw new Error(`NLE Item ${itemId} scene layer ${index} requires a unique non-empty id.`);
+        }
+        seen.add(layer.id);
+        const label = `NLE Item ${itemId} scene layer ${layer.id}`;
+        if (layer.offscreen !== undefined && typeof layer.offscreen !== "boolean") {
+          throw new Error(`${label} offscreen must be a boolean.`);
+        }
+        let resolvedContent = layer.content;
+        if (layer.content.kind === "html") assertHtmlVisual(layer.content.visual);
+        else if (layer.content.kind === "canvas") {
+          assertHtmlCanvasVisual(layer.content.visual);
+          assertMediaInputs(layer.content.mediaInputs, label);
+          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, label);
+        } else if (layer.content.kind === "shader") {
+          assertHtmlShaderVisual(layer.content.visual);
+          assertMediaInputs(layer.content.mediaInputs, label);
+          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, label);
+        } else if (layer.content.kind === "media") {
+          assertMediaInputs({ media: layer.content.input }, label);
+        } else if (layer.content.kind === "group") {
+          if (!Array.isArray(layer.content.layers)) throw new Error(`${label} group requires layers.`);
+          if (layer.content.isolate !== undefined && typeof layer.content.isolate !== "boolean") {
+            throw new Error(`${label} group isolate must be a boolean.`);
+          }
+          const childLayers = resolveLayers(layer.content.layers);
+          resolvedContent = { ...layer.content, layers: childLayers };
+        } else {
+          throw new Error(`${label} has an unsupported content kind.`);
+        }
+        if (layer.spatial !== undefined) assertHtmlPictureSpatialProgram(layer.spatial);
+        const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
+          validatePictureEffect(proc, ownerPackage, `${label} process ${pIdx}`),
+        );
+        available.add(layer.id);
+        return processes === undefined && resolvedContent === layer.content
+          ? layer
+          : {
+              ...layer,
+              content: resolvedContent,
+              ...(processes === undefined ? {} : { processes: processes as unknown as readonly NlePictureProcessEffect[] }),
+            };
+      });
+    return { kind: "scene", layers: resolveLayers(scene.layers) };
   };
 
   return {

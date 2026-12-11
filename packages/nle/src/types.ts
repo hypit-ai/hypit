@@ -44,8 +44,16 @@ export type NlePictureLayout = {
   readonly scaleX?: number;
   /** Vertical transform scale about the anchor. Defaults to 1. */
   readonly scaleY?: number;
-  /** Clockwise rotation of the Item frame about its anchor in the parent Composition. */
-  readonly rotationDegrees?: number;
+  /** Pitch rotation (degrees) around the local horizontal +X axis about the anchor. Defaults to 0. */
+  readonly rotationX?: number;
+  /** Yaw rotation (degrees) around the local vertical +Y axis about the anchor. Defaults to 0. */
+  readonly rotationY?: number;
+  /** Clockwise roll rotation (degrees) around the +Z axis about the anchor in the parent Composition. Defaults to 0. */
+  readonly rotationZ?: number;
+  /** Perspective camera distance in logical pixels centered at the layer anchor. Defaults to 1200. */
+  readonly perspective?: number;
+  /** Whether the layer remains visible when rotated past 90° away from the viewer. Defaults to true. */
+  readonly backfaceVisible?: boolean;
   /** Reverse the frame's local X axis before rotating it into the Composition. */
   readonly mirrored?: boolean;
   /** Normalized alignment inside the Item frame. Both default to the centre. */
@@ -92,12 +100,12 @@ export const nlePictureBlendModes: readonly NlePictureBlendMode[] = [
 ];
 
 export const nlePictureScalarAnimatedProperties = [
-  "x", "y", "scaleX", "scaleY", "rotationDegrees", "opacity",
+  "x", "y", "scaleX", "scaleY", "rotationX", "rotationY", "rotationZ", "perspective", "opacity",
 ] as const;
 export type NlePictureScalarAnimatedProperty = typeof nlePictureScalarAnimatedProperties[number];
 
 export const nlePictureAnimatedProperties = [
-  "position", "x", "y", "scale", "scaleX", "scaleY", "rotationDegrees", "opacity",
+  "position", "x", "y", "scale", "scaleX", "scaleY", "rotationX", "rotationY", "rotationZ", "perspective", "opacity",
 ] as const;
 export type NlePictureAnimatedProperty = typeof nlePictureAnimatedProperties[number];
 

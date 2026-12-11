@@ -17,6 +17,7 @@ const zhCN: NleMessages = {
   "inspector.size": "尺寸",
   "inspector.contentAlignX": "框内左右对齐",
   "inspector.contentAlignY": "框内上下对齐",
+  "inspector.perspective3d": "3D 透视",
   "inspector.blend": "混合",
   "inspector.crop": "裁剪",
   "inspector.cropHorizontal": "左右",

@@ -2,7 +2,7 @@ import type { NleCanvasScene, NleCanvasSceneLayer } from "@hypit/nle/surface";
 import { normalizeNleRotation, type NlePictureExtent, type NlePictureFrameGesture } from "@hypit/nle";
 import { RotateCw } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { canvasAlignments, canvasFramePlacement, canvasFramePoint, canvasGestureDistance, canvasResizeCursor, handlePosition, solveCanvasFrame,
+import { canvasAlignments, canvasFramePlacement, canvasFramePoint, canvasFrameProjectedQuad, canvasGestureDistance, canvasResizeCursor, handlePosition, isCanvasFrame25d, solveCanvasFrame,
   type CanvasFrame, type CanvasGesture, type Guide } from "./canvas-geometry.js";
 import { useNleT } from "./i18n.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
@@ -69,8 +69,21 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
     const scale = scene.canvas.width / box.width;
     if (!Number.isFinite(scale) || scale <= 0) return;
     event.preventDefault(); event.stopPropagation(); onSelect([item.id]);
-    const { x, y, width, height, rotationDegrees = 0, mirrored = false } = pose;
-    const initial = { x, y, width, height, rotationDegrees, mirrored };
+    const {
+      x, y, width, height, rotationZ = 0, mirrored = false,
+      scaleX, scaleY, anchorX, anchorY, rotationX, rotationY, perspective, backfaceVisible,
+    } = pose;
+    const initial = {
+      x, y, width, height, rotationZ, mirrored,
+      ...(scaleX === undefined ? {} : { scaleX }),
+      ...(scaleY === undefined ? {} : { scaleY }),
+      ...(anchorX === undefined ? {} : { anchorX }),
+      ...(anchorY === undefined ? {} : { anchorY }),
+      ...(rotationX === undefined ? {} : { rotationX }),
+      ...(rotationY === undefined ? {} : { rotationY }),
+      ...(perspective === undefined ? {} : { perspective }),
+      ...(backfaceVisible === undefined ? {} : { backfaceVisible }),
+    };
     const targets = canvasAlignments([{ x: 0, y: 0, ...scene.canvas }, ...layers.flatMap(layer =>
       !layer.layout || layer.id === item.id
         ? [] : [pendingFrames.get(layer.id) ?? layer.layout])]);
@@ -107,7 +120,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
         rotation.delta += ((angle - rotation.angle) * 180 / Math.PI + 540) % 360 - 180;
         rotation.angle = angle;
       }
-      const raw = (current.initial.rotationDegrees ?? 0) + rotation.delta;
+      const raw = (current.initial.rotationZ ?? 0) + rotation.delta;
       const nearest = Math.round(raw / 90) * 90;
       const snap = event.altKey ? undefined
         : rotation.snap !== undefined && Math.abs(raw - rotation.snap) <= 6 ? rotation.snap
@@ -117,7 +130,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
       const center = { x: current.initial.x + current.initial.width / 2, y: current.initial.y + current.initial.height / 2 };
       const axis = snap === undefined ? undefined : (Math.abs(snap / 90) % 2 === 0 ? "x" : "y");
       return { ...draft, ...(axis === undefined ? {} : { guides: [{ axis, at: center[axis], fraction: .5 }] }),
-        frame: { ...current.initial, rotationDegrees: normalizeNleRotation(snap ?? Math.round(raw * 100) / 100) } };
+        frame: { ...current.initial, rotationZ: normalizeNleRotation(snap ?? Math.round(raw * 100) / 100) } };
     }
     const dx = xMotion * current.scale, dy = yMotion * current.scale;
     const snap = !event.altKey && motion > 1e-6;
@@ -150,7 +163,9 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
   const pose = selected === undefined ? undefined : poseOf(selected);
   const resizeDrag = liveDraft === undefined || gesture.current?.mode === "move" || gesture.current?.mode === "rotate" ? undefined : gesture.current;
   const frame = pose === undefined || resizeDrag === undefined ? pose
-    : { ...pose, rotationDegrees: resizeDrag.initial.rotationDegrees ?? 0 };
+    : { ...pose, rotationZ: resizeDrag.initial.rotationZ ?? 0 };
+  const is25d = frame !== undefined && isCanvasFrame25d(frame);
+  const quadPoints = is25d ? canvasFrameProjectedQuad(frame).map(pt => `${pt.x},${pt.y}`).join(" ") : undefined;
   const collapsed = frame?.width === 0 || frame?.height === 0;
   const resize = selected?.affordances.resize;
   const handleUnit = scene.canvas.width / Math.max(1, svg.current?.getBoundingClientRect().width ?? scene.canvas.width);
@@ -161,10 +176,18 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
       onPointerDown={event => { if (event.button === 0) onSelect([]); }}/>}
     {!disabled && <g clipPath={`url(#${hitClip})`}>{layers.map(layer => {
       const value = poseOf(layer)!;
+      if (isCanvasFrame25d(value)) {
+        const pts = canvasFrameProjectedQuad(value).map(pt => `${pt.x},${pt.y}`).join(" ");
+        return <polygon key={layer.id} className="nle-transform-hit" points={pts}
+          onPointerDown={event => begin(event, layer, "move")}/>;
+      }
       return <rect key={layer.id} className="nle-transform-hit" transform={frameTransform(value)} width={value.width} height={value.height}
         onPointerDown={event => begin(event, layer, "move")}/>;
     })}</g>}
-    {selected && frame && <g className="nle-transform-selection" transform={frameTransform(frame)}>
+    {selected && frame && is25d && quadPoints !== undefined && <g className="nle-transform-selection">
+      <polygon points={quadPoints} fill="none" stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
+    </g>}
+    {selected && frame && !is25d && <g className="nle-transform-selection" transform={frameTransform(frame)}>
       {collapsed
         ? <line x2={frame.width} y2={frame.height} stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
         : <rect width={frame.width} height={frame.height} fill="none" stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"
@@ -176,7 +199,7 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
         const props = {
           className: "nle-transform-handle",
           "data-handle": handle,
-          style: { cursor: canvasResizeCursor(handle, frame.rotationDegrees ?? 0) },
+          style: { cursor: canvasResizeCursor(handle, frame.rotationZ ?? 0) },
           onPointerDown: (event: React.PointerEvent<SVGElement>) => begin(event, selected, handle),
         };
         if (handle.length === 2) {
@@ -196,10 +219,10 @@ export function CanvasControls({ scene, active, selection, disabled, pendingFram
           const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
           if (disabled || step === 0 || gesture.current !== undefined) return;
           event.preventDefault(); event.stopPropagation();
-          const { x, y, width, height, rotationDegrees = 0, mirrored = false } = frame;
-          const initial = { x, y, width, height, rotationDegrees, mirrored };
+          const { x, y, width, height, rotationZ = 0, mirrored = false } = frame;
+          const initial = { x, y, width, height, rotationZ, mirrored };
           onCommit({ id: selected.id, from: initial, anchor: { x: .5, y: .5 }, frame: { ...initial,
-            rotationDegrees: normalizeNleRotation(rotationDegrees + step * (event.shiftKey ? 15 : 1)) } });
+            rotationZ: normalizeNleRotation(rotationZ + step * (event.shiftKey ? 15 : 1)) } });
         }}>
         <title>{rotateFrameLabel}</title>
         <line y2={(rotationY > frame.height ? frame.height : 0) - rotationY} vectorEffect="non-scaling-stroke"/>

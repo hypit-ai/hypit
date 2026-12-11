@@ -121,7 +121,7 @@ Picture `<process>` children:
   </source-time>
   <crop left="0.25" />
   <layout x="0" y="0" width="1920" height="1080"
-          fit="cover" content-x="0.5" content-y="0.5" anchor-x="0.5" anchor-y="0.5" rotation-degrees="15" />
+          fit="cover" content-x="0.5" content-y="0.5" anchor-x="0.5" anchor-y="0.5" rotation-z="15" />
   <animate property="opacity">
     <keyframe at="0/1" value="0" easing="ease-out" />
     <keyframe at="1/2" value="1" />
@@ -172,11 +172,16 @@ independent of frame placement.
 `<layout>` stores one base frame with explicit positive `width` and `height` defining the Item's local source-fitting
 and texture-processing frame, plus optional transform attributes `scale-x` and `scale-y` (positive finite scale factors
 about the anchor, default `1`), `anchor-x` and `anchor-y` (finite normalized frame coordinates, default `0.5`),
-`mirrored="true"` (reversing the local X axis), and `rotation-degrees` (clockwise degrees about the anchor in parent
-Composition space, normalized to `[0°, 360°)`). `fit` is `fill`, `contain` or `cover`, with optional normalized focal
-coordinates `content-x` and `content-y`. `cover` clips its fitted Picture at the frame edges before local Processes.
-Defaults are omitted on canonical serialization. New Media and nested Composition Picture materialization use a
-centered frame with the selected Source aspect and `fit="fill"` when no layout is supplied.
+`mirrored="true"` (reversing the local X axis), three-axis rotations `rotation-x` (signed pitch degrees around the local
+horizontal axis, default `0`), `rotation-y` (signed yaw degrees around the local vertical axis, default `0`), and
+`rotation-z` (clockwise roll degrees about the anchor in parent Composition space, normalized to `[0°, 360)`), optional
+anchor-centered `perspective` (positive logical pixels, default `1200`), and `backface-visible` (`true` default; when
+`false`, hides the layer whenever its 2.5D plane faces away from the viewer). When `rotation-x` and `rotation-y` are zero
+and `backface-visible` is `true`, placement reduces identically to 2D affine projection with zero overhead. `fit` is
+`fill`, `contain` or `cover`, with optional normalized focal coordinates `content-x` and `content-y`. `cover` clips its
+fitted Picture at the frame edges before local Processes. Defaults are omitted on canonical serialization. New Media and
+nested Composition Picture materialization use a centered frame with the selected Source aspect and `fit="fill"` when no
+layout is supplied.
 
 ### Component parameters and Asset inputs
 
@@ -283,7 +288,7 @@ Optional `<animate property="..." type?="..." loop?="..." auto-orient?="...">` e
 curves directly on any property-owning host:
 
 - **Finite-duration hosts** (`edge="start"` default or `edge="end"` relative to host window duration):
-  - Picture `<present>`: built-in scalar properties `x`, `y`, `scaleX`, `scaleY`, `rotationDegrees`, `opacity`, plus coupled `vec2` properties `position` (mutually exclusive with `x`/`y`, optionally carrying `auto-orient="true"` to add the path tangent angle `atan2(dy, dx)` onto `rotationDegrees`) and `scale` (`>= 0`, mutually exclusive with `scaleX`/`scaleY`).
+  - Picture `<present>`: built-in scalar properties `x`, `y`, `scaleX`, `scaleY`, `rotationX`, `rotationY`, `rotationZ`, `perspective` (`>= 1`), `opacity`, plus coupled `vec2` properties `position` (mutually exclusive with `x`/`y`, optionally carrying `auto-orient="true"` to add the path tangent angle `atan2(dy, dx)` onto `rotationZ`) and `scale` (`>= 0`, mutually exclusive with `scaleX`/`scaleY`).
   - Audio `<present>`: built-in scalar properties `gain` (`>= 0`, default `1`) and `pan` (`[-1, 1]`, default `0`).
   - `<component>`, `<process>` (item-scoped, or track/bus-scoped with explicit `active-start`/`active-end`), `<adjust>`, `<transition>`: open dot-separated parameter paths validated by the owning package's schema (e.g. `radius`, `color`, `offset` or `offset.0`/`offset.1`, `hsl.range-1.hue`, `entries.wife.scale`).
   - `<mask>`: built-in effect mask properties (`paths.<id>.path`, `paths.<id>.opacity`, `feather`, `expansion`, `opacity`).

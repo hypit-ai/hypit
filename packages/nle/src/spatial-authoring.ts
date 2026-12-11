@@ -5,7 +5,7 @@ import type { NlePictureCrop, NlePictureLayout, NlePicturePresentItem, NleProjec
 import { nlePicturePlacement, normalizeNlePictureLayout, normalizeNleRotation } from "./picture.js";
 
 export type NlePictureFrame = Pick<NlePictureLayout, "x" | "y" | "width" | "height">;
-export type NlePicturePose = NlePictureFrame & Pick<NlePictureLayout, "rotationDegrees" | "mirrored">;
+export type NlePicturePose = NlePictureFrame & Pick<NlePictureLayout, "rotationZ" | "mirrored">;
 export type NlePictureFrameGesture = {
   readonly from: NlePicturePose;
   readonly to: NlePicturePose;
@@ -20,8 +20,8 @@ export type NleSpatialEdit =
   | ({ readonly kind: "frame.transform" } & NlePictureFrameGesture)
   | { readonly kind: "frame.translate"; readonly deltaX: number; readonly deltaY: number }
   | { readonly kind: "frame.resize"; readonly frame: NlePictureFrame;
-      readonly orientation?: { readonly rotationDegrees: number; readonly mirrored: boolean } }
-  | { readonly kind: "frame.rotate"; readonly rotationDegrees: number }
+      readonly orientation?: { readonly rotationZ: number; readonly mirrored: boolean } }
+  | { readonly kind: "frame.rotate"; readonly rotationZ: number }
   | { readonly kind: "fit.set"; readonly fit: NlePictureLayout["fit"] }
   | { readonly kind: "focus.set"; readonly contentX: number; readonly contentY: number }
   | { readonly kind: "crop.set"; readonly crop: NlePictureCrop | null };
@@ -47,7 +47,7 @@ function assertFocus(value: number, label: string): void {
 
 function assertPose(pose: NlePicturePose): void {
   assertFrame(pose);
-  if (pose.rotationDegrees !== undefined) assertFinite(pose.rotationDegrees, "NLE Picture rotationDegrees");
+  if (pose.rotationZ !== undefined) assertFinite(pose.rotationZ, "NLE Picture rotationZ");
   if (pose.mirrored !== undefined && typeof pose.mirrored !== "boolean") throw new Error("NLE Picture mirrored must be boolean.");
 }
 
@@ -60,11 +60,11 @@ function anchorPoint(pose: NlePicturePose, anchor: NlePictureFrameGesture["ancho
 /** Replay a canvas gesture about each frame's own matching point. This also accepts a zero-size pointer draft. */
 export function transformNlePictureFrame(
   pose: NlePicturePose, { from, to, anchor }: NlePictureFrameGesture,
-): NlePictureFrame & { readonly rotationDegrees: number; readonly mirrored: boolean } {
+): NlePictureFrame & { readonly rotationZ: number; readonly mirrored: boolean } {
   if (pose.x === from.x && pose.y === from.y && pose.width === from.width && pose.height === from.height
-    && (pose.rotationDegrees ?? 0) === (from.rotationDegrees ?? 0) && (pose.mirrored ?? false) === (from.mirrored ?? false)) {
-    const { x, y, width, height, rotationDegrees = 0, mirrored = false } = to;
-    return { x, y, width, height, rotationDegrees, mirrored };
+    && (pose.rotationZ ?? 0) === (from.rotationZ ?? 0) && (pose.mirrored ?? false) === (from.mirrored ?? false)) {
+    const { x, y, width, height, rotationZ = 0, mirrored = false } = to;
+    return { x, y, width, height, rotationZ, mirrored };
   }
   const fromAnchor = { ...anchor, x: from.mirrored ? 1 - anchor.x : anchor.x };
   const ownAnchor = { ...anchor, x: pose.mirrored ? 1 - anchor.x : anchor.x };
@@ -72,7 +72,7 @@ export function transformNlePictureFrame(
   const original = anchorPoint(pose, ownAnchor);
   const next = {
     x: 0, y: 0, width: pose.width * (to.width / from.width), height: pose.height * (to.height / from.height),
-    rotationDegrees: normalizeNleRotation((pose.rotationDegrees ?? 0) + (to.rotationDegrees ?? 0) - (from.rotationDegrees ?? 0)),
+    rotationZ: normalizeNleRotation((pose.rotationZ ?? 0) + (to.rotationZ ?? 0) - (from.rotationZ ?? 0)),
     mirrored: Boolean(pose.mirrored) !== (Boolean(from.mirrored) !== Boolean(to.mirrored)),
   };
   const moved = anchorPoint(next, ownAnchor);
@@ -151,14 +151,14 @@ export function planNleSpatialEdit(
       const { x, y, width, height } = edit.frame;
       const orientation = edit.orientation;
       if (orientation !== undefined) {
-        assertFinite(orientation.rotationDegrees, "NLE Picture rotationDegrees");
+        assertFinite(orientation.rotationZ, "NLE Picture rotationZ");
         if (typeof orientation.mirrored !== "boolean") throw new Error("NLE Picture mirrored must be boolean.");
       }
       return update(layout => ({ ...layout, x, y, width, height, ...orientation }));
     }
     case "frame.rotate":
-      assertFinite(edit.rotationDegrees, "NLE Picture rotationDegrees");
-      return update(layout => ({ ...layout, rotationDegrees: edit.rotationDegrees }));
+      assertFinite(edit.rotationZ, "NLE Picture rotationZ");
+      return update(layout => ({ ...layout, rotationZ: edit.rotationZ }));
     case "fit.set":
       if (edit.fit !== "fill" && edit.fit !== "contain" && edit.fit !== "cover") {
         throw new Error(`Unknown NLE Picture fit: ${String(edit.fit)}.`);

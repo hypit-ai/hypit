@@ -472,6 +472,7 @@ export const hypitPackage = {
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-vector-badge" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-nested-canvas-leaf" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-static-slide" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "scene-group-dag" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           animBadgeDef,
         ],
       },
@@ -689,6 +690,122 @@ export const hypitPackage = {
               visual: {
                 html: '<div class="st-slide">WORK-STEALING TAIL SLIDE</div>',
                 css: ':scope .st-slide{width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#1e293b;border:3px solid #64748b;border-radius:20px;color:#f8fafc;font-family:sans-serif;font-size:46px;font-weight:800;box-sizing:border-box}',
+              },
+            };
+          },
+        },
+        {
+          symbol: "scene-group-dag",
+          prepare(input) {
+            if (input.parameters?.badForwardRef === true) {
+              return {
+                region: { x: 0, y: 0, width: 480, height: 270 },
+                visual: {
+                  kind: "scene",
+                  layers: [
+                    {
+                      id: "bad-consumer",
+                      content: {
+                        kind: "canvas",
+                        layerInputs: { future: "later-layer" },
+                        visual: { kind: "canvas", temporal: { mode: "pure" }, setup: "return () => {};" },
+                      },
+                    },
+                    {
+                      id: "later-layer",
+                      content: { kind: "html", visual: { html: '<div style="width:100%;height:100%;background:#ffffff"></div>' } },
+                    },
+                  ],
+                },
+              };
+            }
+            return {
+              region: { x: 0, y: 0, width: 480, height: 270 },
+              visual: {
+                kind: "scene",
+                layers: [
+                  {
+                    id: "card-group",
+                    rect: { x: 0, y: 0, width: 200, height: 120 },
+                    offscreen: true,
+                    clip: true,
+                    content: {
+                      kind: "group",
+                      isolate: true,
+                      layers: [
+                        {
+                          id: "card-bg",
+                          content: { kind: "html", visual: { html: '<div style="width:100%;height:100%;background:#1040f0"></div>' } },
+                        },
+                        {
+                          id: "card-red",
+                          rect: { x: 100, y: 0, width: 100, height: 120 },
+                          content: { kind: "html", visual: { html: '<div style="width:100%;height:100%;background:#f02020"></div>' } },
+                        },
+                        {
+                          id: "card-yellow-clip",
+                          rect: { x: 180, y: 0, width: 60, height: 120 },
+                          content: { kind: "html", visual: { html: '<div style="width:100%;height:100%;background:#f0e010"></div>' } },
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    id: "shared-badge",
+                    rect: { x: 20, y: 150, width: 100, height: 100 },
+                    content: { kind: "html", visual: { html: '<div style="width:100%;height:100%;background:#10e030"></div>' } },
+                  },
+                  {
+                    id: "consumer-canvas-a",
+                    rect: { x: 220, y: 20, width: 220, height: 120 },
+                    content: {
+                      kind: "canvas",
+                      layerInputs: { card: "card-group", badge: "shared-badge" },
+                      visual: {
+                        kind: "canvas",
+                        temporal: { mode: "pure" },
+                        setup: \`const ctx = canvas.getContext('2d');
+                          return (_time, _density, renderCtx) => {
+                            ctx.clearRect(0, 0, canvas.width, canvas.height);
+                            const card = renderCtx.input('card');
+                            const badge = renderCtx.input('badge');
+                            if (card) ctx.drawImage(card, 0, 0, Math.round(canvas.width * 140 / 220), canvas.height);
+                            if (badge) ctx.drawImage(
+                              badge,
+                              Math.round(canvas.width * 150 / 220),
+                              Math.round(canvas.height * 10 / 120),
+                              Math.round(canvas.width * 60 / 220),
+                              Math.round(canvas.height * 100 / 120),
+                            );
+                          };\`,
+                      },
+                    },
+                  },
+                  {
+                    id: "consumer-canvas-b",
+                    rect: { x: 220, y: 160, width: 200, height: 90 },
+                    content: {
+                      kind: "canvas",
+                      layerInputs: { card: "card-group" },
+                      visual: {
+                        kind: "canvas",
+                        temporal: { mode: "pure" },
+                        setup: \`const ctx = canvas.getContext('2d');
+                          return (_time, _density, renderCtx) => {
+                            ctx.clearRect(0, 0, canvas.width, canvas.height);
+                            const card = renderCtx.input('card');
+                            if (card) {
+                              ctx.save();
+                              ctx.translate(canvas.width, 0);
+                              ctx.scale(-1, 1);
+                              ctx.drawImage(card, 0, 0, canvas.width, canvas.height);
+                              ctx.restore();
+                            }
+                          };\`,
+                      },
+                    },
+                  },
+                ],
               },
             };
           },
@@ -6902,6 +7019,350 @@ export const hypitPackage = {
         htmlRast: res38.execution.timings?.htmlLeafRasterizations ?? 0,
         staticReuse: res38.execution.timings?.staticReuseFrames ?? 0,
         minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 39: First-class <present> 2.5D perspective pose (rotation-x/y/z, perspective, backface-visible),
+    //          SVML canonical round-trip + obsolete rotation-degrees rejection, perspective foreshortening,
+    //          analytical backface culling (including mirrored front-face preservation), and Preview vs Export parity
+    {
+      const c39T0 = performance.now();
+      const w39 = 640, h39 = 360, frames39 = 30;
+      const sampleRgb39 = (buf, x, y) => {
+        const off = (y * w39 + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const isYellow39 = ([r, g, b]) => r > 180 && g > 150 && b < 80;
+      const card25dPath = join(mediaDir, "card-25d-yellow.png");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=#ffe000:s=240x180:d=0.1",
+        "-frames:v", "1", card25dPath,
+      ]);
+      const card25dAsset = await adopt(card25dPath, "image/png");
+
+      const base39 = createNleProject({ id: "case-39-present-25d", name: "Case 39 2.5D Pose", canvas: { width: w39, height: h39 } });
+      const proj39 = {
+        ...base39,
+        compositions: [{
+          ...base39.compositions[0],
+          picture: {
+            ...base39.compositions[0].picture,
+            tracks: [
+              {
+                id: "v1", role: "picture", enabled: true,
+                items: [{
+                  id: "card-tilt-static", kind: "present", source: "media",
+                  asset: { path: card25dAsset },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1),
+                  picture: {
+                    layout: {
+                      x: 40, y: 90, width: 240, height: 180, fit: "fill",
+                      rotationY: 50, perspective: 450, backfaceVisible: false,
+                    },
+                  },
+                }],
+              },
+              {
+                id: "v2", role: "picture", enabled: true,
+                items: [{
+                  id: "card-flip-anim", kind: "present", source: "media",
+                  asset: { path: card25dAsset },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1),
+                  picture: {
+                    layout: {
+                      x: 340, y: 90, width: 240, height: 180, fit: "fill",
+                      perspective: 600, backfaceVisible: false,
+                    },
+                    animations: {
+                      rotationY: {
+                        type: "number",
+                        keyframes: [
+                          { at: sec(0), value: 0, easing: "linear" },
+                          { at: sec(1), value: 180 },
+                        ],
+                      },
+                    },
+                  },
+                }],
+              },
+              {
+                id: "v3", role: "picture", enabled: true,
+                items: [{
+                  id: "card-mirrored-front", kind: "present", source: "media",
+                  asset: { path: card25dAsset },
+                  start: sec(0), duration: sec(1), enabled: true,
+                  sourceTime: linearMap(1),
+                  picture: {
+                    layout: {
+                      x: 540, y: 15, width: 80, height: 50, fit: "fill",
+                      mirrored: true, rotationZ: 15, backfaceVisible: false,
+                    },
+                  },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+
+      const svml39 = serializeNleProject(proj39);
+      assert(svml39.includes('rotation-y="50"') && svml39.includes('perspective="450"')
+        && svml39.includes('backface-visible="false"') && svml39.includes('rotation-z="15"')
+        && svml39.includes('property="rotationY"') && !svml39.includes("rotation-degrees"),
+      `39-25d: unexpected canonical SVML output:\n${svml39}`);
+      const reparsed39 = readNleProject(svml39);
+      const rItems39 = reparsed39.compositions[0].picture.tracks.map(t => t.items[0]);
+      assert(rItems39[0].picture.layout.rotationY === 50 && rItems39[0].picture.layout.perspective === 450
+        && rItems39[0].picture.layout.backfaceVisible === false
+        && rItems39[1].picture.animations?.rotationY?.keyframes.length === 2
+        && rItems39[2].picture.layout.rotationZ === 15 && rItems39[2].picture.layout.mirrored === true,
+      `39-25d: SVML round-trip mismatch: ${JSON.stringify(rItems39.map(i => i.picture))}`);
+      let obsoleteRejected = false;
+      try {
+        readNleProject(svml39.replace('rotation-z="15"', 'rotation-degrees="15"'));
+      } catch {
+        obsoleteRejected = true;
+      }
+      assert(obsoleteRejected, "39-25d: obsolete rotation-degrees attribute was not rejected structurally");
+
+      await writeFile(join(projRoot, "timeline.svml"), svml39, "utf8");
+
+      // Preview capture on frames 3 (front-facing flip) and 24 (culled back-facing flip)
+      const comp39 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: reparsed39,
+        composition: reparsed39.compositions[0].id,
+        pictureOnly: true,
+      });
+      const prevProg39 = comp39.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [3, 24],
+        canvas: { width: w39, height: h39, background: "#000000", alpha: "opaque" },
+      });
+      const prevCap39 = await renderRuntime.video.openCapture({
+        program: prevProg39,
+        picture: { alpha: "opaque", matte: "#000000" },
+      });
+      let prevPng39F3, prevPng39F24;
+      try {
+        [prevPng39F3, prevPng39F24] = await prevCap39.captureFrames([0, 1]);
+      } finally {
+        await prevCap39.close();
+      }
+      const prevPath39F3 = join(workDir, "c39-preview-f3.png");
+      const prevPath39F24 = join(workDir, "c39-preview-f24.png");
+      await Promise.all([writeFile(prevPath39F3, prevPng39F3), writeFile(prevPath39F24, prevPng39F24)]);
+
+      const h39Export = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/39-present-25d-pose.mp4",
+        profile: {
+          picture: { width: w39, height: h39, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" },
+        },
+      });
+      const res39 = await awaitDelivery(h39Export, "39-present-25d-pose");
+      const probe39 = await probeMedia(res39.resource.address);
+      assert(probe39.video?.width === w39 && probe39.video?.height === h39 && Number(probe39.video?.nb_read_frames) === frames39,
+        `39-25d: expected ${frames39} frames @ ${w39}x${h39}, got ${JSON.stringify(probe39.video)}`);
+      const stats39 = await probeSignalStats(res39.resource.address);
+
+      const [expF3, expF24, prevRgb39F3, prevRgb39F24] = await Promise.all([
+        extractFrameRgb24(res39.resource.address, 3),
+        extractFrameRgb24(res39.resource.address, 24),
+        extractFrameRgb24(prevPath39F3, 0),
+        extractFrameRgb24(prevPath39F24, 0),
+      ]);
+
+      // 1) True perspective foreshortening on static rotationY=50deg card: left column taller than right column
+      const columnYellowSpan = (buf, x) => {
+        let minY = h39, maxY = -1;
+        for (let y = 0; y < h39; y += 1) {
+          if (isYellow39(sampleRgb39(buf, x, y))) {
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+        return maxY >= minY ? (maxY - minY + 1) : 0;
+      };
+      const leftSpan39 = columnYellowSpan(expF3, 80);
+      const rightSpan39 = columnYellowSpan(expF3, 210);
+      assert(leftSpan39 >= 180 && rightSpan39 >= 120 && leftSpan39 - rightSpan39 >= 35,
+        `39-25d: expected projective foreshortening (leftSpan=${leftSpan39}, rightSpan=${rightSpan39})`);
+
+      // 2) Animated flip card: visible front-face at frame 3 (18deg), analytically culled back-face at frame 24 (144deg)
+      const flipFrontPx = sampleRgb39(expF3, 460, 180);
+      assert(isYellow39(flipFrontPx), `39-25d: expected front-facing animated card at frame 3, got ${flipFrontPx}`);
+      let flipBackMax = 0;
+      for (let y = 95; y <= 265; y += 4) {
+        for (let x = 345; x <= 575; x += 4) {
+          const px = sampleRgb39(expF24, x, y);
+          flipBackMax = Math.max(flipBackMax, px[0], px[1], px[2]);
+        }
+      }
+      assert(flipBackMax <= 10, `39-25d: expected culled back-facing card at frame 24 (max=${flipBackMax})`);
+
+      // 3) Mirrored front-facing card with backfaceVisible=false stays visible on both frames
+      const mirF3 = sampleRgb39(expF3, 580, 40);
+      const mirF24 = sampleRgb39(expF24, 580, 40);
+      assert(isYellow39(mirF3) && isYellow39(mirF24),
+        `39-25d: expected mirrored front-face visible (f3=${mirF3}, f24=${mirF24})`);
+
+      // 4) Preview vs Export parity
+      const psnr39F3 = computeRgbPsnr(expF3, prevRgb39F3);
+      const psnr39F24 = computeRgbPsnr(expF24, prevRgb39F24);
+      assert(psnr39F3 >= 34 && psnr39F24 >= 34,
+        `39-25d: Preview vs Export PSNR mismatch (f3=${psnr39F3}dB, f24=${psnr39F24}dB)`);
+      assert((res39.execution.timings?.decoderResets ?? 0) === 0,
+        `39-25d: unexpected decoder resets (${res39.execution.timings?.decoderResets})`);
+
+      const c39WallMs = Math.round(performance.now() - c39T0);
+      console.log(`  PASS 39-present-25d-pose-and-backface | foreshorten(${leftSpan39}px>${rightSpan39}px) | backface(front=${flipFrontPx.join(",")},backMax=${flipBackMax}) | mirror=ok | psnr=${psnr39F3}/${psnr39F24}dB | ${(c39WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "39-present-25d-pose-and-backface",
+        frames: frames39, wallMs: c39WallMs, fps: res39.execution.throughputFps ?? 0,
+        capture: res39.execution.capture, encoder: res39.execution.encoder ?? "h264",
+        decMode: res39.execution.timings?.decoderMode ?? "-",
+        decodeMs: res39.execution.timings?.decodeMs ?? 0,
+        renderMs: res39.execution.timings?.renderMs ?? 0,
+        encodeMs: res39.execution.timings?.encodeMs ?? 0,
+        tierC: String(res39.execution.timings?.tierCFrames ?? 0),
+        resets: res39.execution.timings?.decoderResets ?? 0,
+        surf: res39.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res39.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res39.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats39.minYavg, maxYdif: stats39.maxYdif,
+      });
+    }
+
+    // Case 40: NleComponentScene recursive group + offscreen + multi-consumer Canvas2D layerInputs DAG sharing
+    {
+      const c40T0 = performance.now();
+      const w40 = 480, h40 = 270, frames40 = 10;
+      const sampleRgb40 = (buf, x, y) => {
+        const off = (y * w40 + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+
+      // 1) Verify forward/unknown layerInputs references fail deterministically during compilation
+      const base40Bad = createNleProject({ id: "case-40-bad-ref", name: "Case 40 Bad Ref", canvas: { width: w40, height: h40 } });
+      const proj40Bad = {
+        ...base40Bad,
+        compositions: [{
+          ...base40Bad.compositions[0],
+          picture: {
+            ...base40Bad.compositions[0].picture,
+            tracks: [{
+              id: "c1", role: "component", enabled: true,
+              items: [{
+                id: "bad-scene", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "scene-group-dag" },
+                start: sec(0), duration: sec(1, 3), enabled: true,
+                sourceTime: linearMap(1, 3),
+                parameters: { badForwardRef: true },
+                picture: { layout: { x: 0, y: 0, width: w40, height: h40, fit: "fill" } },
+              }],
+            }],
+          },
+        }],
+      };
+      let badRefRejected = false;
+      try {
+        await prepareNleCompilation({
+          host,
+          document: "timeline.svml",
+          snapshot: proj40Bad,
+          composition: proj40Bad.compositions[0].id,
+          pictureOnly: true,
+        });
+      } catch (err) {
+        badRefRejected = String(err?.message ?? err).includes("non-preceding scene layer");
+      }
+      assert(badRefRejected, "40-scene-dag: expected forward layerInputs reference to be rejected");
+
+      // 2) Render real scene with offscreen clipped group + visible shared layer + two Canvas2D layerInputs consumers
+      const base40 = createNleProject({ id: "case-40-scene-dag", name: "Case 40 Scene DAG", canvas: { width: w40, height: h40 } });
+      const proj40 = {
+        ...base40,
+        compositions: [{
+          ...base40.compositions[0],
+          picture: {
+            ...base40.compositions[0].picture,
+            tracks: [{
+              id: "c1", role: "component", enabled: true,
+              items: [{
+                id: "dag-scene", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "scene-group-dag" },
+                start: sec(0), duration: sec(1, 3), enabled: true,
+                sourceTime: linearMap(1, 3),
+                parameters: {},
+                picture: { layout: { x: 0, y: 0, width: w40, height: h40, fit: "fill" } },
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj40), "utf8");
+      const h40Export = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/40-component-scene-dag.mp4",
+        profile: {
+          picture: { width: w40, height: h40, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" },
+        },
+      });
+      const res40 = await awaitDelivery(h40Export, "40-component-scene-dag");
+      const probe40 = await probeMedia(res40.resource.address);
+      assert(probe40.video?.width === w40 && probe40.video?.height === h40 && Number(probe40.video?.nb_read_frames) === frames40,
+        `40-scene-dag: expected ${frames40} frames @ ${w40}x${h40}, got ${JSON.stringify(probe40.video)}`);
+      const stats40 = await probeSignalStats(res40.resource.address);
+      const f40 = await extractFrameRgb24(res40.resource.address, 5);
+
+      const offscreenSpot = sampleRgb40(f40, 50, 50);
+      const sharedDirect = sampleRgb40(f40, 70, 200);
+      const canvasABlue = sampleRgb40(f40, 250, 80);
+      const canvasARed = sampleRgb40(f40, 315, 80);
+      const canvasABadge = sampleRgb40(f40, 400, 80);
+      const canvasBFlipYellow = sampleRgb40(f40, 228, 205);
+      const canvasBFlipRed = sampleRgb40(f40, 280, 205);
+      const canvasBFlipBlue = sampleRgb40(f40, 370, 205);
+
+      assert(offscreenSpot[0] <= 10 && offscreenSpot[1] <= 10 && offscreenSpot[2] <= 10,
+        `40-scene-dag: offscreen group leaked onto canvas at (50,50): ${offscreenSpot}`);
+      assert(sharedDirect[1] >= 180 && sharedDirect[0] <= 60 && sharedDirect[2] <= 80,
+        `40-scene-dag: expected visible green shared-badge at (70,200), got ${sharedDirect}`);
+      assert(canvasABlue[2] >= 180 && canvasABlue[0] <= 60,
+        `40-scene-dag: expected consumer-a sampled group blue at (250,80), got ${canvasABlue}`);
+      assert(canvasARed[0] >= 180 && canvasARed[2] <= 60,
+        `40-scene-dag: expected consumer-a sampled group red at (315,80), got ${canvasARed}`);
+      assert(canvasABadge[1] >= 180 && canvasABadge[0] <= 60,
+        `40-scene-dag: expected consumer-a sampled shared-badge green at (400,80), got ${canvasABadge}`);
+      assert(canvasBFlipYellow[0] >= 180 && canvasBFlipYellow[1] >= 160 && canvasBFlipYellow[2] <= 70,
+        `40-scene-dag: expected consumer-b flipped clipped yellow edge at (228,205), got ${canvasBFlipYellow}`);
+      assert(canvasBFlipRed[0] >= 180 && canvasBFlipRed[2] <= 60,
+        `40-scene-dag: expected consumer-b flipped group red at (280,205), got ${canvasBFlipRed}`);
+      assert(canvasBFlipBlue[2] >= 180 && canvasBFlipBlue[0] <= 60,
+        `40-scene-dag: expected consumer-b flipped group blue at (370,205), got ${canvasBFlipBlue}`);
+      assert((res40.execution.timings?.decoderResets ?? 0) === 0,
+        `40-scene-dag: unexpected decoder resets (${res40.execution.timings?.decoderResets})`);
+
+      const c40WallMs = Math.round(performance.now() - c40T0);
+      console.log(`  PASS 40-component-scene-group-and-layer-inputs | offscreen=hidden | sharedBadge=${sharedDirect.join(",")} | canvasA(B/R/G) | canvasB-flip(Y/R/B) | ${(c40WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "40-component-scene-group-and-layer-inputs",
+        frames: frames40, wallMs: c40WallMs, fps: res40.execution.throughputFps ?? 0,
+        capture: res40.execution.capture, encoder: res40.execution.encoder ?? "h264",
+        decMode: res40.execution.timings?.decoderMode ?? "-",
+        decodeMs: res40.execution.timings?.decodeMs ?? 0,
+        renderMs: res40.execution.timings?.renderMs ?? 0,
+        encodeMs: res40.execution.timings?.encodeMs ?? 0,
+        tierC: String(res40.execution.timings?.tierCFrames ?? 0),
+        resets: res40.execution.timings?.decoderResets ?? 0,
+        surf: res40.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res40.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res40.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats40.minYavg, maxYdif: stats40.maxYdif,
       });
     }
 

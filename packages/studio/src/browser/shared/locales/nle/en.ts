@@ -17,6 +17,7 @@ export const nleEn = {
   "inspector.size": "Size",
   "inspector.contentAlignX": "Horizontal frame align",
   "inspector.contentAlignY": "Vertical frame align",
+  "inspector.perspective3d": "3D Perspective",
   "inspector.blend": "Blend",
   "inspector.crop": "Crop",
   "inspector.cropHorizontal": "Horizontal",

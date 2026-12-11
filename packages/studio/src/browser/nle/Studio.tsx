@@ -2406,7 +2406,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
                     onClick={() => select([layer.id])} style={{
                       left: `${layout.x / canvas.width * 100}%`, top: `${layout.y / canvas.height * 100}%`,
                       width: `${layout.width / canvas.width * 100}%`, height: `${layout.height / canvas.height * 100}%`,
-                      transform: `rotate(${layout.rotationDegrees ?? 0}deg) scaleX(${layout.mirrored ? -1 : 1})`,
+                      transform: `${(layout.rotationX ?? 0) !== 0 || (layout.rotationY ?? 0) !== 0 ? `perspective(${layout.perspective ?? 1200}px) ` : ""}rotateZ(${layout.rotationZ ?? 0}deg) rotateY(${layout.rotationY ?? 0}deg) rotateX(${layout.rotationX ?? 0}deg) scaleX(${layout.mirrored ? -1 : 1})`,
+                      backfaceVisibility: layout.backfaceVisible === false ? "hidden" : undefined,
                     }}>
                     {media?.resource && media.mediaType?.startsWith("image/") ? <img src={resolveStudioUrl(media.resource)} style={{ objectFit: layout.fit }}/>
                       : media?.resource && media.mediaType?.startsWith("video/") ? <video src={resolveStudioUrl(media.resource)} muted playsInline style={{ objectFit: layout.fit }}/> : undefined}

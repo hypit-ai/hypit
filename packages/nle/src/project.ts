@@ -151,7 +151,11 @@ function assertCanvas(value: unknown): asserts value is NleCanvas {
 
 export function assertNlePictureLayout(value: unknown, label = "NLE Picture layout"): asserts value is NlePictureLayout {
   record(value, label);
-  onlyKeys(value, ["x", "y", "width", "height", "fit", "scaleX", "scaleY", "contentX", "contentY", "anchorX", "anchorY", "rotationDegrees", "mirrored"], label);
+  onlyKeys(value, [
+    "x", "y", "width", "height", "fit", "scaleX", "scaleY",
+    "contentX", "contentY", "anchorX", "anchorY",
+    "rotationX", "rotationY", "rotationZ", "perspective", "backfaceVisible", "mirrored",
+  ], label);
   for (const name of ["x", "y", "width", "height"] as const) {
     assert(typeof value[name] === "number" && Number.isFinite(value[name]), `${label}.${name} must be finite.`);
   }
@@ -162,8 +166,15 @@ export function assertNlePictureLayout(value: unknown, label = "NLE Picture layo
     assert(scale === undefined || typeof scale === "number" && Number.isFinite(scale) && scale > 0,
       `${label}.${name} must be finite and positive.`);
   }
-  assert(value.rotationDegrees === undefined || typeof value.rotationDegrees === "number" && Number.isFinite(value.rotationDegrees),
-    `${label}.rotationDegrees must be finite.`);
+  for (const name of ["rotationX", "rotationY", "rotationZ"] as const) {
+    const angle = value[name];
+    assert(angle === undefined || typeof angle === "number" && Number.isFinite(angle),
+      `${label}.${name} must be finite.`);
+  }
+  assert(value.perspective === undefined || typeof value.perspective === "number" && Number.isFinite(value.perspective) && value.perspective > 0,
+    `${label}.perspective must be finite and positive.`);
+  assert(value.backfaceVisible === undefined || typeof value.backfaceVisible === "boolean",
+    `${label}.backfaceVisible must be boolean.`);
   assert(value.mirrored === undefined || typeof value.mirrored === "boolean", `${label}.mirrored must be boolean.`);
   for (const name of ["contentX", "contentY"] as const) {
     const coordinate = value[name];
@@ -548,7 +559,9 @@ function assertPictureAppearance(value: unknown, duration: ExactTemporalValue, l
         ? { min: 0, max: 1 }
         : property === "scaleX" || property === "scaleY"
           ? { min: 0 }
-          : undefined;
+          : property === "perspective"
+            ? { min: 1 }
+            : undefined;
       assertNleAnimatedTrack(track, `${label}.animations.${property}`, { expectedType: "number", allowEndEdge: true, ...(bounds === undefined ? {} : { bounds }) });
     }
   }

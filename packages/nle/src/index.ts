@@ -130,11 +130,16 @@ export {
 } from "./source-time.js";
 export { nleProcessControlDuration, resolveNleProcessTime, sliceNleActiveRange, sliceNleProcessTime } from "./process-time.js";
 export {
+  DEFAULT_NLE_PERSPECTIVE,
   centeredNlePictureLayout,
   cropNlePictureSource,
   fitNlePictureContent,
+  hasNlePicture25d,
+  isNlePictureBackfaceCulled,
   nlePicturePlacement,
+  nlePictureTransform4x4,
   normalizeNleRotation,
+  projectNlePicturePoint,
   type NlePictureExtent,
   type NlePictureRect,
 } from "./picture.js";

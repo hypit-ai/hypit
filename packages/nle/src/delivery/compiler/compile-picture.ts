@@ -446,52 +446,96 @@ export function compilePicture(
       };
     };
     const clockKey = JSON.stringify(positions, (_key,value:unknown) => typeof value === "bigint" ? value.toString() : value);
+    const emitted = new Set<string>();
+    let refSeq = 0;
+    const isTreeConsistent = (el: HtmlPictureElement): boolean => {
+      const localEmitted = new Set<string>();
+      const check = (node: HtmlPictureElement): boolean => {
+        if (node.kind === "ref") {
+          return emitted.has(node.target) || localEmitted.has(node.target);
+        }
+        if (emitted.has(node.id) || localEmitted.has(node.id)) return false;
+        localEmitted.add(node.id);
+        for (const childEl of children(node)) {
+          if (!check(childEl)) return false;
+        }
+        return true;
+      };
+      return check(el);
+    };
+    const registerConcrete = (el: HtmlPictureElement): void => {
+      if (el.kind === "ref") return;
+      emitted.add(el.id);
+      for (const childEl of children(el)) registerConcrete(childEl);
+    };
+    const geomId = (el: HtmlPictureElement): string => (el.kind === "ref" ? el.target : el.id);
     const build = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
       coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
+      const node = graph.nodes[nodeId]!;
+      const domain = localDomains.get(nodeId)!;
+      const elementId = `${scope}/${branch}/${nodeId}`;
+      const visible = node.kind === "restrict" ? intersectSpans(coverage, spansForRange(node.range)) : coverage;
+      const sharedTarget = sharedNodes?.get(nodeId);
+      if (sharedTarget !== undefined && visible.length > 0) {
+        return { kind: "ref", id: `${elementId}#ref-${++refSeq}`, target: sharedTarget, spans: visible, style: domainStyle(domain) };
+      }
+      if (emitted.has(elementId)) {
+        return { kind: "ref", id: `${elementId}#ref-${++refSeq}`, target: elementId, spans: visible, style: domainStyle(domain) };
+      }
       const key = `${scope}/${branch}/${nodeId}`;
       const context = JSON.stringify([density, [...(sharedNodes ?? [])], coverage, clockKey]);
-      return sampling.sample(program, nodeId, key, context, () => {
+      const createWithGeometry = (): HtmlPictureElement => {
         const element = buildNode(nodeId, density, sharedNodes, coverage, branch);
-        const node = graph.nodes[nodeId]!, region = localDomains.get(nodeId)!.region;
+        const region = domain.region;
         const reference = { x: 0, y: 0, width: region.width, height: region.height };
         let geometry: HtmlPictureGeometry = { kind: "leaf", reference };
-        if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [element.content.id] };
-        else if (element.kind === "spatial") geometry = { kind: "union", reference, inputs: [element.content.id] };
-        else if (element.kind === "temporal") geometry = { kind: "union", reference, inputs: [element.content.id] };
-        else if (element.kind === "blur") geometry = { kind: "union", reference, inputs: [element.content.id] };
-        else if (element.kind === "border") geometry = { kind: "effect", reference, inputs: [element.content.id], spatial: { includeReference: true } };
+        if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [geomId(element.content)] };
+        else if (element.kind === "spatial") geometry = { kind: "union", reference, inputs: [geomId(element.content)] };
+        else if (element.kind === "temporal") geometry = { kind: "union", reference, inputs: [geomId(element.content)] };
+        else if (element.kind === "blur") geometry = { kind: "union", reference, inputs: [geomId(element.content)] };
+        else if (element.kind === "border") geometry = { kind: "effect", reference, inputs: [geomId(element.content)], spatial: { includeReference: true } };
         else if (element.kind === "shadow") geometry = element.shadow.outset === undefined
-          ? { kind: "union", reference, inputs: [element.content.id] }
-          : { kind: "effect", reference, inputs: [element.content.id], spatial: { outset: element.shadow.outset } };
-        else if (element.kind === "dissolve") geometry = { kind: "union", reference, inputs: [element.outgoing.id, element.incoming.id] };
+          ? { kind: "union", reference, inputs: [geomId(element.content)] }
+          : { kind: "effect", reference, inputs: [geomId(element.content)], spatial: { outset: element.shadow.outset } };
+        else if (element.kind === "dissolve") geometry = { kind: "union", reference, inputs: [geomId(element.outgoing), geomId(element.incoming)] };
         else if (element.kind === "shader") geometry = element.inputs.length === 0
           ? { kind: "leaf", reference }
-          : { kind: "union", reference, inputs: element.inputs.map(entry => entry.element.id) };
+          : { kind: "union", reference, inputs: element.inputs.map(entry => geomId(entry.element)) };
         else if (element.kind === "canvas") geometry = (element.inputs?.length ?? 0) === 0
           ? { kind: "leaf", reference }
-          : { kind: "union", reference, inputs: element.inputs!.map(entry => entry.element.id) };
+          : { kind: "union", reference, inputs: element.inputs!.map(entry => geomId(entry.element)) };
         else if (element.kind === "alpha-mask") geometry = (element.invert || (element.feather ?? 0) > 0 || element.featherParam !== undefined)
-          ? { kind: "union", reference, inputs: [element.content.id] }
-          : { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
-        else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
+          ? { kind: "union", reference, inputs: [geomId(element.content)] }
+          : { kind: "intersection", reference, inputs: [geomId(element.content), geomId(element.matte)] };
+        else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [geomId(element.content), geomId(element.effect)] };
         else if (element.kind === "box") {
           if ((node.kind === "over" || node.kind === "restrict" || node.kind === "composite") && element.children.length > 0) {
-            geometry = { kind: "union", reference, inputs: element.children.map(child => child.id) };
+            geometry = { kind: "union", reference, inputs: element.children.map(geomId) };
           }
           else if (node.kind === "crop") {
             const offset = element.children[0];
             const source = offset?.kind === "box" ? offset.children[0] : undefined;
             const input = source?.kind === "box" ? source.children[0] : undefined;
-            if (input) geometry = { kind: "crop", reference, input: input.id,
+            if (input) geometry = { kind: "crop", reference, input: geomId(input),
               rect: { ...node.region, x: node.region.x - region.x, y: node.region.y - region.y } };
           } else if (node.kind === "remap") {
             const wrapper = element.children[0];
             const input = wrapper?.kind === "box" ? wrapper.children[0] : undefined;
-            if (input) geometry = { kind: "map", reference, input: input.id, matrix: remapMatrix(node.mapping) };
+            if (input) geometry = { kind: "map", reference, input: geomId(input), matrix: remapMatrix(node.mapping) };
           }
         }
         return { ...element, geometry };
+      };
+      let builtFresh = false;
+      let result = sampling.sample(program, nodeId, key, context, () => {
+        builtFresh = true;
+        return createWithGeometry();
       });
+      if (!builtFresh && !isTreeConsistent(result)) {
+        result = createWithGeometry();
+      }
+      registerConcrete(result);
+      return result;
     };
     const buildNode = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
       coverage: readonly HtmlFrameSpan[] = active, branch = ""): HtmlPictureElement => {
@@ -513,10 +557,6 @@ export function compilePicture(
           raster: { width: Math.max(1, Math.round(size.width * density)), height: Math.max(1, Math.round(size.height * density)) },
         };
       };
-      const sharedTarget = sharedNodes?.get(nodeId);
-      if (sharedTarget !== undefined) {
-        return { kind: "ref", id: elementId, target: sharedTarget, spans: visible, style: domainStyle(domain) };
-      }
       const part = graph.placements?.[nodeId];
       if (part?.kind === "bounds") notify?.(part, elementId);
       if (node.kind === "transparent") return { kind: "box", id: elementId, spans: [], style: domainStyle(domain), children: [] };

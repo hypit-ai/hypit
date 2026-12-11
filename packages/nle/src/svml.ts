@@ -478,7 +478,10 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
 }
 
 function readLayout(value: XmlElement): NlePictureLayout {
-  attributes(value, ["x", "y", "width", "height", "fit"], ["scale-x", "scale-y", "content-x", "content-y", "anchor-x", "anchor-y", "rotation-degrees", "mirrored"]);
+  attributes(value, ["x", "y", "width", "height", "fit"], [
+    "scale-x", "scale-y", "content-x", "content-y", "anchor-x", "anchor-y",
+    "rotation-x", "rotation-y", "rotation-z", "perspective", "backface-visible", "mirrored",
+  ]);
   assertChildren(value, []);
   return normalizeNlePictureLayout({
     x: numberAttr(value, "x"),
@@ -492,7 +495,11 @@ function readLayout(value: XmlElement): NlePictureLayout {
     ...(optionalAttr(value, "content-y") === undefined ? {} : { contentY: numberAttr(value, "content-y") }),
     ...(optionalAttr(value, "anchor-x") === undefined ? {} : { anchorX: numberAttr(value, "anchor-x") }),
     ...(optionalAttr(value, "anchor-y") === undefined ? {} : { anchorY: numberAttr(value, "anchor-y") }),
-    ...(optionalAttr(value, "rotation-degrees") === undefined ? {} : { rotationDegrees: numberAttr(value, "rotation-degrees") }),
+    ...(optionalAttr(value, "rotation-x") === undefined ? {} : { rotationX: numberAttr(value, "rotation-x") }),
+    ...(optionalAttr(value, "rotation-y") === undefined ? {} : { rotationY: numberAttr(value, "rotation-y") }),
+    ...(optionalAttr(value, "rotation-z") === undefined ? {} : { rotationZ: numberAttr(value, "rotation-z") }),
+    ...(optionalAttr(value, "perspective") === undefined ? {} : { perspective: numberAttr(value, "perspective") }),
+    ...(optionalAttr(value, "backface-visible") === undefined ? {} : { backfaceVisible: booleanAttr(value, "backface-visible") }),
     ...(optionalAttr(value, "mirrored") === undefined ? {} : { mirrored: booleanAttr(value, "mirrored") }),
   });
 }
@@ -552,7 +559,10 @@ const pictureAnimateTypes: Readonly<Record<string, NleAnimatedValueType>> = {
   scale: "vec2",
   scaleX: "number",
   scaleY: "number",
-  rotationDegrees: "number",
+  rotationX: "number",
+  rotationY: "number",
+  rotationZ: "number",
+  perspective: "number",
   opacity: "number",
 };
 
@@ -1335,10 +1345,15 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
 
 function layout(value: NlePictureAppearance["layout"], depth: number): string {
   const indent = "  ".repeat(depth);
-  const { x, y, width, height, fit, scaleX, scaleY, contentX, contentY, anchorX, anchorY, rotationDegrees, mirrored } = normalizeNlePictureLayout(value);
+  const {
+    x, y, width, height, fit, scaleX, scaleY, contentX, contentY, anchorX, anchorY,
+    rotationX, rotationY, rotationZ, perspective, backfaceVisible, mirrored,
+  } = normalizeNlePictureLayout(value);
   return `${indent}<layout${a("x", x)}${a("y", y)}${a("width", width)}`
     + `${a("height", height)}${a("fit", fit)}${a("scale-x", scaleX)}${a("scale-y", scaleY)}${a("content-x", contentX)}`
-    + `${a("content-y", contentY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}${a("rotation-degrees", rotationDegrees)}${a("mirrored", mirrored)} />\n`;
+    + `${a("content-y", contentY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}`
+    + `${a("rotation-x", rotationX)}${a("rotation-y", rotationY)}${a("rotation-z", rotationZ)}`
+    + `${a("perspective", perspective)}${a("backface-visible", backfaceVisible)}${a("mirrored", mirrored)} />\n`;
 }
 
 function printAnimateTrack(property: string, track: NleAnimatedTrack, depth: number): string {

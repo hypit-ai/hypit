@@ -15,14 +15,17 @@ references and package symbols.
 
 Components, Processes, Adjusts and Transitions use closed parameters. Component Items can store a declared parameter
 group inline or reference a named Project record. The Editing Surface resolves the group and plans an edit to its authored source.
-Picture `<layout>` defines the static occurrence-local source-fitting frame, while unified `<animate>` tracks animate
-first-class Picture/Audio properties (including 2D/3D spatial Bezier motion paths, `roving` waypoints, and
-`auto-orient`) as well as open package parameters on Components, Processes, Adjusts, Masks, Transitions, Audio Tracks,
-Buses, and Sends. Package Processes also support explicit Control time and optional `active-range` clock windows.
+Picture `<layout>` defines the static occurrence-local source-fitting frame and optional 2.5D perspective pose
+(`rotation-x`, `rotation-y`, `rotation-z`, `perspective`, `backface-visible`), while unified `<animate>` tracks animate
+first-class Picture/Audio properties (including 2D spatial Bezier motion paths, `roving` waypoints, `auto-orient`,
+and 2.5D rotation/perspective tracks) as well as open package parameters on Components, Processes, Adjusts, Masks,
+Transitions, Audio Tracks, Buses, and Sends. Package Processes also support explicit Control time and optional
+`active-range` clock windows.
 
 Component Items may bind package-defined input names to portable Media Asset references. The Host resolves those
-references before rendering the Component Picture. A timed Media Picture can select a package sampling
-implementation for its exact source read.
+references before rendering the Component Picture. Multi-layer `NleComponentScene` outputs support nested `group`
+layers (with optional isolation), `offscreen` layers, and topological `layerInputs` DAG references across `canvas`
+and `shader` layers. A timed Media Picture can select a package sampling implementation for its exact source read.
 
 `NleProjectService` owns the process-local revision, undo/redo, dirty/savepoint state and observation for one open
 Project. The Project file contains none of those session facts. Saving and reload remain explicit Host operations;
