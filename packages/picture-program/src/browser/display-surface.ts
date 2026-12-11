@@ -18,6 +18,7 @@ export type PictureCompositorHandle = {
   clearTables(): void;
   invalidateLeaf(nodeId: string): void;
   invalidateAllLeaves(): void;
+  saveCanvasCheckpoint?(nodeId: string, leaf: unknown): void;
   precompileShaders?(): void;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   staticSignatureAt(frame: number): string | null;
@@ -37,7 +38,11 @@ export type PictureCompositorHandle = {
   readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal: AbortSignal): Promise<number>;
   discardPackedSlot?(slotIndex: 0 | 1): void;
   resetRenderStats?(): void;
-  getRenderStats?(): { readonly htmlLeafRasterizations: number };
+  getRenderStats?(): {
+    readonly htmlLeafRasterizations: number;
+    readonly float16Surfaces?: number;
+    readonly canvasInputCpuReadbacks?: number;
+  };
 };
 
 export type DisplaySurfaceDeps = {

@@ -473,6 +473,11 @@ export const hypitPackage = {
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-nested-canvas-leaf" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "mg-static-slide" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           { component: { package: ${JSON.stringify(customPkgName)}, symbol: "scene-group-dag" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "hdr-ramp" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "hdr-shader-chain" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "canvas-bridge-scene" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "webgl2-governed-leaf" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
+          { component: { package: ${JSON.stringify(customPkgName)}, symbol: "webgl2-checkpoint-leaf" }, role: "component", sourceTime: () => ({ kind: "timed" }) },
           animBadgeDef,
         ],
       },
@@ -806,6 +811,241 @@ export const hypitPackage = {
                     },
                   },
                 ],
+              },
+            };
+          },
+        },
+        {
+          symbol: "hdr-ramp",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 210, height: 360 },
+              visual: {
+                kind: "shader",
+                shader: {
+                  passes: [{
+                    id: "main",
+                    inputs: {},
+                    fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let v = 0.125 + 0.75 * clamp(in.uv.x, 0.0, 1.0); return vec4<f32>(v, v, v, 1.0); }",
+                  }],
+                },
+              },
+            };
+          },
+        },
+        {
+          symbol: "hdr-shader-chain",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 210, height: 360 },
+              visual: {
+                kind: "scene",
+                layers: [
+                  {
+                    id: "hdr-src",
+                    offscreen: true,
+                    content: {
+                      kind: "shader",
+                      visual: {
+                        kind: "shader",
+                        shader: {
+                          precision: "rgba16f",
+                          passes: [{
+                            id: "emit",
+                            inputs: {},
+                            fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { return vec4<f32>(2.0, 1.5, 0.5, 1.0); }",
+                          }],
+                        },
+                      },
+                    },
+                  },
+                  {
+                    id: "hdr-tonemap",
+                    content: {
+                      kind: "shader",
+                      layerInputs: { src: "hdr-src" },
+                      visual: {
+                        kind: "shader",
+                        shader: {
+                          passes: [{
+                            id: "scale",
+                            inputs: { src: "src" },
+                            fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let c = textureSampleLevel(src, samp, in.uv, 0.0); return vec4<f32>(c.rgb * 0.5, 1.0); }",
+                          }],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          },
+        },
+        {
+          symbol: "canvas-bridge-scene",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 480, height: 270 },
+              visual: {
+                kind: "scene",
+                layers: [
+                  {
+                    id: "hdr-anim-src",
+                    rect: { x: 0, y: 0, width: 200, height: 200 },
+                    offscreen: true,
+                    content: {
+                      kind: "shader",
+                      visual: {
+                        kind: "shader",
+                        shader: {
+                          precision: "rgba16f",
+                          passes: [{
+                            id: "anim",
+                            inputs: {},
+                            fragment: "@fragment fn main(in: FullOut) -> @location(0) vec4<f32> { let r = 0.1 + b.u_time * 3.5; let g = 0.2; let bl = max(0.05, 0.9 - b.u_time * 2.5); return vec4<f32>(r, g, bl, 1.0); }",
+                          }],
+                        },
+                      },
+                    },
+                  },
+                  {
+                    id: "consumer-2d",
+                    rect: { x: 20, y: 35, width: 200, height: 200 },
+                    content: {
+                      kind: "canvas",
+                      layerInputs: { src: "hdr-anim-src" },
+                      visual: {
+                        kind: "canvas",
+                        temporal: { mode: "pure" },
+                        setup: \`const ctx = canvas.getContext('2d');
+                          return (_time, _density, renderCtx) => {
+                            ctx.clearRect(0, 0, canvas.width, canvas.height);
+                            const src = renderCtx.input('src');
+                            if (src) ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+                          };\`,
+                      },
+                    },
+                  },
+                  {
+                    id: "consumer-webgl2",
+                    rect: { x: 260, y: 35, width: 200, height: 200 },
+                    content: {
+                      kind: "canvas",
+                      layerInputs: { src: "hdr-anim-src" },
+                      visual: {
+                        kind: "canvas",
+                        temporal: { mode: "pure" },
+                        setup: \`const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+                          if (!gl) throw new Error('WebGL2 unavailable in consumer-webgl2');
+                          const nl = String.fromCharCode(10);
+                          const vs = gl.createShader(gl.VERTEX_SHADER);
+                          gl.shaderSource(vs, ['#version 300 es', 'const vec2 P[3]=vec2[3](vec2(-1.0,-1.0),vec2(3.0,-1.0),vec2(-1.0,3.0));out vec2 vUv;void main(){vec2 p=P[gl_VertexID];vUv=vec2(p.x*0.5+0.5,0.5-p.y*0.5);gl_Position=vec4(p,0.0,1.0);}'].join(nl));
+                          gl.compileShader(vs);
+                          const fs = gl.createShader(gl.FRAGMENT_SHADER);
+                          gl.shaderSource(fs, ['#version 300 es', 'precision highp float;uniform sampler2D uTex;in vec2 vUv;out vec4 o;void main(){vec4 c=texture(uTex,vUv);o=vec4(c.g,c.r,c.b,1.0);}'].join(nl));
+                          gl.compileShader(fs);
+                          const prog = gl.createProgram();
+                          gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+                          const tex = gl.createTexture();
+                          gl.bindTexture(gl.TEXTURE_2D, tex);
+                          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+                          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+                          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+                          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+                          const vao = gl.createVertexArray();
+                          return {
+                            render(_time, _density, renderCtx) {
+                              if (gl.isContextLost()) throw new Error('WebGL2 context lost in consumer-webgl2');
+                              const src = renderCtx.input('src');
+                              gl.viewport(0, 0, canvas.width, canvas.height);
+                              gl.clearColor(0, 0, 0, 1);
+                              gl.clear(gl.COLOR_BUFFER_BIT);
+                              if (!src) return;
+                              gl.activeTexture(gl.TEXTURE0);
+                              gl.bindTexture(gl.TEXTURE_2D, tex);
+                              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+                              gl.useProgram(prog);
+                              gl.uniform1i(gl.getUniformLocation(prog, 'uTex'), 0);
+                              gl.bindVertexArray(vao);
+                              gl.drawArrays(gl.TRIANGLES, 0, 3);
+                            },
+                            dispose() {
+                              gl.deleteTexture(tex);
+                              gl.deleteVertexArray(vao);
+                              gl.deleteProgram(prog);
+                              gl.deleteShader(vs);
+                              gl.deleteShader(fs);
+                            },
+                          };\`,
+                      },
+                    },
+                  },
+                ],
+              },
+            };
+          },
+        },
+        {
+          symbol: "webgl2-governed-leaf",
+          prepare(input) {
+            const colorIndex = Number(input.parameters?.colorIndex ?? 0);
+            return {
+              region: { x: 0, y: 0, width: 320, height: 180 },
+              visual: {
+                kind: "canvas",
+                temporal: { mode: "pure" },
+                data: { colorIndex },
+                setup: \`const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+                  if (!gl) throw new Error('WebGL2 unavailable in webgl2-governed-leaf');
+                  const palette = [
+                    [0.94, 0.12, 0.12],
+                    [0.12, 0.86, 0.12],
+                    [0.12, 0.35, 0.94],
+                    [0.94, 0.86, 0.12],
+                    [0.86, 0.12, 0.86],
+                    [0.12, 0.86, 0.86],
+                  ];
+                  const rgb = palette[data.colorIndex % palette.length];
+                  return () => {
+                    if (gl.isContextLost()) throw new Error('WebGL2 context lost in webgl2-governed-leaf #' + data.colorIndex);
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.clearColor(rgb[0], rgb[1], rgb[2], 1.0);
+                    gl.clear(gl.COLOR_BUFFER_BIT);
+                  };\`,
+              },
+            };
+          },
+        },
+        {
+          symbol: "webgl2-checkpoint-leaf",
+          prepare() {
+            return {
+              region: { x: 0, y: 0, width: 320, height: 180 },
+              visual: {
+                kind: "canvas",
+                temporal: { mode: "sequential", preroll: { ticks: "2", timeBase: { numerator: 1, denominator: 30 } }, checkpointable: true },
+                setup: \`const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+                  if (!gl) throw new Error('WebGL2 unavailable in webgl2-checkpoint-leaf');
+                  let step = 0;
+                  return {
+                    seek() { step = 0; },
+                    captureState() { return { step }; },
+                    restoreState(snap) { step = snap.step; },
+                    render() {
+                      if (gl.isContextLost()) throw new Error('WebGL2 context lost in webgl2-checkpoint-leaf');
+                      step += 1;
+                      gl.disable(gl.SCISSOR_TEST);
+                      gl.viewport(0, 0, canvas.width, canvas.height);
+                      gl.clearColor(0.05, 0.05, 0.12, 1.0);
+                      gl.clear(gl.COLOR_BUFFER_BIT);
+                      const barW = Math.min(canvas.width, Math.round(step * 24));
+                      gl.enable(gl.SCISSOR_TEST);
+                      gl.scissor(0, 0, barW, canvas.height);
+                      gl.clearColor(0.08, 0.92, 0.32, 1.0);
+                      gl.clear(gl.COLOR_BUFFER_BIT);
+                      gl.disable(gl.SCISSOR_TEST);
+                    },
+                  };\`,
               },
             };
           },
@@ -7217,6 +7457,8 @@ export const hypitPackage = {
         `39-25d: Preview vs Export PSNR mismatch (f3=${psnr39F3}dB, f24=${psnr39F24}dB)`);
       assert((res39.execution.timings?.decoderResets ?? 0) === 0,
         `39-25d: unexpected decoder resets (${res39.execution.timings?.decoderResets})`);
+      assert((res39.execution.timings?.float16Surfaces ?? 0) === 0,
+        `39-25d: expected zero float16 surfaces on plain 8-bit 2.5D pipeline, got ${res39.execution.timings?.float16Surfaces}`);
 
       const c39WallMs = Math.round(performance.now() - c39T0);
       console.log(`  PASS 39-present-25d-pose-and-backface | foreshorten(${leftSpan39}px>${rightSpan39}px) | backface(front=${flipFrontPx.join(",")},backMax=${flipBackMax}) | mirror=ok | psnr=${psnr39F3}/${psnr39F24}dB | ${(c39WallMs / 1000).toFixed(2)}s`);
@@ -7363,6 +7605,402 @@ export const hypitPackage = {
         htmlRast: res40.execution.timings?.htmlLeafRasterizations ?? 0,
         staticReuse: res40.execution.timings?.staticReuseFrames ?? 0,
         minYavg: stats40.minYavg, maxYdif: stats40.maxYdif,
+      });
+    }
+
+    // Case 41: On-demand WebGPU rgba16float intermediate precision
+    //          (1) Chained rgb-transfer +2.5 EV -> -2.5 EV highlight recovery (no >1.0 clipping)
+    //          (2) Chained rgb-transfer -4.0 EV -> +4.0 EV dark-end precision recovery (no 8-bit banding)
+    //          (3) Explicit precision: "rgba16f" WGSL shader >1.0 HDR values surviving into downstream shader
+    //          (4) Preview vs Export parity + float16Surfaces telemetry > 0
+    {
+      const c41T0 = performance.now();
+      const w41 = 640, h41 = 360, frames41 = 10;
+      const sampleRgb41 = (buf, x, y) => {
+        const off = (y * w41 + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const midGreyPath = join(mediaDir, "mid-grey-808080.png");
+      await ffmpeg([
+        "-f", "lavfi", "-i", "color=c=#808080:s=210x360:d=0.1",
+        "-frames:v", "1", midGreyPath,
+      ]);
+      const midGreyAsset = await adopt(midGreyPath, "image/png");
+
+      const base41 = createNleProject({ id: "case-41-rgba16f", name: "Case 41 WebGPU rgba16f", canvas: { width: w41, height: h41 } });
+      const proj41 = {
+        ...base41,
+        compositions: [{
+          ...base41.compositions[0],
+          picture: {
+            ...base41.compositions[0].picture,
+            tracks: [
+              // Left panel: #808080 -> +2.5 EV -> -2.5 EV (must recover ~128 instead of clipped ~116)
+              {
+                id: "v1-highlight", role: "picture", enabled: true,
+                items: [{
+                  id: "c41-highlight", kind: "present", source: "media",
+                  asset: { path: midGreyAsset },
+                  start: sec(0), duration: sec(1, 3), enabled: true,
+                  sourceTime: linearMap(1, 3),
+                  picture: {
+                    layout: { x: 0, y: 0, width: 210, height: 360, fit: "fill" },
+                    processes: [
+                      { id: "p-ev-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: 2.5 } },
+                      { id: "p-ev-down", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: -2.5 } },
+                    ],
+                  },
+                }],
+              },
+              // Middle panel: smooth ramp [32..224] -> -4.0 EV -> +4.0 EV (must recover smooth ramp without 8-bit dark banding)
+              {
+                id: "v2-shadow-ramp", role: "component", enabled: true,
+                items: [{
+                  id: "c41-ramp", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "hdr-ramp" },
+                  start: sec(0), duration: sec(1, 3), enabled: true,
+                  sourceTime: linearMap(1, 3),
+                  parameters: {},
+                  picture: {
+                    layout: { x: 215, y: 0, width: 210, height: 360, fit: "fill" },
+                    processes: [
+                      { id: "p-dark-down", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: -4.0 } },
+                      { id: "p-dark-up", enabled: true, operator: { package: "@hypit/color-fine", symbol: "grade" }, parameters: { exposure: 4.0 } },
+                    ],
+                  },
+                }],
+              },
+              // Right panel: explicit precision="rgba16f" shader (2.0, 1.5, 0.5) -> downstream *0.5 shader -> ~(255, 191, 64)
+              {
+                id: "v3-hdr-shader", role: "component", enabled: true,
+                items: [{
+                  id: "c41-shader", kind: "present", source: "component",
+                  component: { package: customPkgName, symbol: "hdr-shader-chain" },
+                  start: sec(0), duration: sec(1, 3), enabled: true,
+                  sourceTime: linearMap(1, 3),
+                  parameters: {},
+                  picture: { layout: { x: 430, y: 0, width: 210, height: 360, fit: "fill" } },
+                }],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj41), "utf8");
+
+      // Preview capture
+      const comp41 = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj41,
+        composition: proj41.compositions[0].id,
+        pictureOnly: true,
+      });
+      const prevProg41 = comp41.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        frames: [4],
+        canvas: { width: w41, height: h41, background: "#000000", alpha: "opaque" },
+      });
+      const prevCap41 = await renderRuntime.video.openCapture({
+        program: prevProg41,
+        picture: { alpha: "opaque", matte: "#000000" },
+      });
+      let prevPng41;
+      try {
+        [prevPng41] = await prevCap41.captureFrames([0]);
+      } finally {
+        await prevCap41.close();
+      }
+      const prevPath41 = join(workDir, "c41-preview-f4.png");
+      await writeFile(prevPath41, prevPng41);
+
+      const h41Export = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/41-webgpu-rgba16f.mp4",
+        profile: {
+          picture: { width: w41, height: h41, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" },
+        },
+      });
+      const res41 = await awaitDelivery(h41Export, "41-webgpu-rgba16f-precision");
+      const probe41 = await probeMedia(res41.resource.address);
+      assert(probe41.video?.width === w41 && probe41.video?.height === h41 && Number(probe41.video?.nb_read_frames) === frames41,
+        `41-rgba16f: expected ${frames41} frames @ ${w41}x${h41}, got ${JSON.stringify(probe41.video)}`);
+      assert((res41.execution.timings?.float16Surfaces ?? 0) > 0,
+        `41-rgba16f: expected float16Surfaces > 0, got ${res41.execution.timings?.float16Surfaces}`);
+
+      const [exp41, prev41] = await Promise.all([
+        extractFrameRgb24(res41.resource.address, 4),
+        extractFrameRgb24(prevPath41, 0),
+      ]);
+
+      // 1) Highlight recovery (+2.5 EV -> -2.5 EV on #808080): exact preview ~128, NOT clipped ~116
+      const hlPrev = sampleRgb41(prev41, 105, 180);
+      const hlExp = sampleRgb41(exp41, 105, 180);
+      assert(Math.abs(hlPrev[0] - 128) <= 2 && Math.abs(hlPrev[1] - 128) <= 2 && Math.abs(hlPrev[2] - 128) <= 2,
+        `41-rgba16f: highlight recovery failed in preview (expected ~128, clipped=116, got ${hlPrev})`);
+      assert(Math.abs(hlExp[0] - 128) <= 4 && Math.abs(hlExp[1] - 128) <= 4 && Math.abs(hlExp[2] - 128) <= 4,
+        `41-rgba16f: highlight recovery failed in export (expected ~128, clipped=116, got ${hlExp})`);
+
+      // 2) Dark-end precision recovery (-4.0 EV -> +4.0 EV on ramp [32..224]): check dark half smoothness in preview PNG
+      const darkHalfUnique = new Set();
+      let maxRampErr = 0;
+      for (let dx = 4; dx < 104; dx += 1) {
+        const u = (dx + 0.5) / 210;
+        const expected = Math.round((0.125 + 0.75 * u) * 255);
+        const px = sampleRgb41(prev41, 215 + dx, 180);
+        darkHalfUnique.add(px[0]);
+        maxRampErr = Math.max(maxRampErr, Math.abs(px[0] - expected));
+      }
+      assert(darkHalfUnique.size >= 45 && maxRampErr <= 3,
+        `41-rgba16f: dark-end -4/+4 EV ramp lost precision (unique=${darkHalfUnique.size}, maxErr=${maxRampErr})`);
+
+      // 3) Explicit precision="rgba16f" shader (2.0, 1.5, 0.5) -> *0.5 -> ~(255, 191, 64)
+      const shPrev = sampleRgb41(prev41, 535, 180);
+      const shExp = sampleRgb41(exp41, 535, 180);
+      assert(shPrev[0] >= 252 && Math.abs(shPrev[1] - 191) <= 3 && Math.abs(shPrev[2] - 64) <= 3,
+        `41-rgba16f: shader f16 HDR values clamped in preview (expected ~[255,191,64], clamped=[128,128,64], got ${shPrev})`);
+      assert(shExp[0] >= 242 && Math.abs(shExp[1] - 191) <= 10 && Math.abs(shExp[2] - 64) <= 10,
+        `41-rgba16f: shader f16 HDR values clamped in export (expected ~[255,191,64], got ${shExp})`);
+
+      // 4) Preview vs Export parity
+      const psnr41 = computeRgbPsnr(exp41, prev41);
+      assert(psnr41 >= 36, `41-rgba16f: Preview vs Export PSNR too low (${psnr41}dB)`);
+
+      const c41WallMs = Math.round(performance.now() - c41T0);
+      console.log(`  PASS 41-webgpu-rgba16f-precision | f16Surfaces=${res41.execution.timings?.float16Surfaces} | +2.5/-2.5EV=${hlPrev.join(",")} | -4/+4EV(uniq=${darkHalfUnique.size},err=${maxRampErr}) | shaderHDR=${shPrev.join(",")} | psnr=${psnr41}dB | ${(c41WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "41-webgpu-rgba16f-precision",
+        frames: frames41, wallMs: c41WallMs, fps: res41.execution.throughputFps ?? 0,
+        capture: res41.execution.capture, encoder: res41.execution.encoder ?? "h264",
+        decMode: res41.execution.timings?.decoderMode ?? "-",
+        decodeMs: res41.execution.timings?.decodeMs ?? 0,
+        renderMs: res41.execution.timings?.renderMs ?? 0,
+        encodeMs: res41.execution.timings?.encodeMs ?? 0,
+        tierC: String(res41.execution.timings?.tierCFrames ?? 0),
+        resets: res41.execution.timings?.decoderResets ?? 0,
+        surf: res41.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res41.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res41.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
+      });
+    }
+
+    // Case 42: canvas-leaf zero-CPU-readback WebGPU bridge (f16 -> Canvas2D + WebGL2 texImage2D)
+    //          AND multi-instance 3D WebGL2 Context governance (<= 4 cap, checkpoint eviction, fresh-canvas remount)
+    {
+      const c42T0 = performance.now();
+
+      // Part A: Zero-CPU-readback WebGPU bridge canvas feeding Canvas2D + WebGL2 from animated rgba16f offscreen layer
+      const w42a = 480, h42a = 270, frames42a = 10;
+      const sampleRgb42a = (buf, x, y) => {
+        const off = (y * w42a + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const base42a = createNleProject({ id: "case-42a-canvas-bridge", name: "Case 42A Canvas Bridge", canvas: { width: w42a, height: h42a } });
+      const proj42a = {
+        ...base42a,
+        compositions: [{
+          ...base42a.compositions[0],
+          picture: {
+            ...base42a.compositions[0].picture,
+            tracks: [{
+              id: "c1", role: "component", enabled: true,
+              items: [{
+                id: "bridge-scene", kind: "present", source: "component",
+                component: { package: customPkgName, symbol: "canvas-bridge-scene" },
+                start: sec(0), duration: sec(1, 3), enabled: true,
+                sourceTime: linearMap(1, 3),
+                parameters: {},
+                picture: { layout: { x: 0, y: 0, width: w42a, height: h42a, fit: "fill" } },
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj42a), "utf8");
+      const handle42a = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/42a-canvas-bridge.mp4",
+        profile: {
+          picture: { width: w42a, height: h42a, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" },
+        },
+      });
+      const res42a = await awaitDelivery(handle42a, "42a-canvas-bridge");
+      if (res42a.execution.hardwareGpu) {
+        assert((res42a.execution.timings?.canvasInputCpuReadbacks ?? 0) === 0,
+          `42a-canvas-bridge: expected zero CPU readbacks on hardware WebGPU, got ${res42a.execution.timings?.canvasInputCpuReadbacks}`);
+      }
+      assert((res42a.execution.timings?.float16Surfaces ?? 0) > 0,
+        `42a-canvas-bridge: expected float16Surfaces > 0 from rgba16f offscreen layer, got ${res42a.execution.timings?.float16Surfaces}`);
+      const [f42a0, f42a8] = await Promise.all([
+        extractFrameRgb24(res42a.resource.address, 0),
+        extractFrameRgb24(res42a.resource.address, 8),
+      ]);
+      const c2dF0 = sampleRgb42a(f42a0, 120, 135);
+      const c2dF8 = sampleRgb42a(f42a8, 120, 135);
+      const gl2F0 = sampleRgb42a(f42a0, 360, 135);
+      const gl2F8 = sampleRgb42a(f42a8, 360, 135);
+      assert(c2dF0[2] >= 190 && c2dF0[0] <= 60, `42a-canvas-bridge: 2D consumer f0 expected blue-dominant, got ${c2dF0}`);
+      assert(c2dF8[0] >= 220 && c2dF8[2] <= 90, `42a-canvas-bridge: 2D consumer f8 expected red-dominant, got ${c2dF8}`);
+      assert(gl2F0[2] >= 190 && gl2F0[1] <= 60, `42a-canvas-bridge: WebGL2 consumer f0 expected blue-dominant, got ${gl2F0}`);
+      assert(gl2F8[1] >= 220 && gl2F8[0] <= 80 && gl2F8[2] <= 90,
+        `42a-canvas-bridge: WebGL2 R<->G swapped consumer f8 expected green-dominant, got ${gl2F8}`);
+
+      // Part B: 6 sequential WebGL2 clips (clip 0 is checkpointable sequential) + 2 Canvas2D clips
+      // Verify peakWebGlCanvasContexts <= 4 during export AND eviction + fresh-canvas remount + checkpoint restore on scrub-back!
+      const w42b = 480, h42b = 270, frames42b = 60;
+      const sampleRgb42b = (buf, x, y) => {
+        const off = (y * w42b + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const measureBar42b = (buf) => {
+        let greenPx = 0;
+        for (let x = 80; x < 400; x += 1) {
+          const [r, g, b] = sampleRgb42b(buf, x, 135);
+          if (g >= 180 && r <= 70 && b <= 110) greenPx += 1;
+        }
+        return greenPx;
+      };
+      const base42b = createNleProject({ id: "case-42b-webgl-gov", name: "Case 42B WebGL2 Governance", canvas: { width: w42b, height: h42b } });
+      const webglItems42b = [
+        {
+          id: "gl-clip-0-seq", kind: "present", source: "component",
+          component: { package: customPkgName, symbol: "webgl2-checkpoint-leaf" },
+          start: sec(0), duration: sec(1, 3), enabled: true,
+          sourceTime: linearMap(1, 3),
+          parameters: {},
+          picture: { layout: { x: 80, y: 45, width: 320, height: 180, fit: "fill" } },
+        },
+        ...[1, 2, 3, 4, 5].map(idx => ({
+          id: `gl-clip-${idx}`, kind: "present", source: "component",
+          component: { package: customPkgName, symbol: "webgl2-governed-leaf" },
+          start: sec(idx, 3), duration: sec(1, 3), enabled: true,
+          sourceTime: linearMap(1, 3),
+          parameters: { colorIndex: idx },
+          picture: { layout: { x: 80, y: 45, width: 320, height: 180, fit: "fill" } },
+        })),
+      ];
+      const proj42b = {
+        ...base42b,
+        compositions: [{
+          ...base42b.compositions[0],
+          picture: {
+            ...base42b.compositions[0].picture,
+            tracks: [
+              { id: "v1-webgl", role: "component", enabled: true, items: webglItems42b },
+              {
+                id: "v2-2d-coexist", role: "component", enabled: true,
+                items: [
+                  {
+                    id: "c2d-co-0", kind: "present", source: "component",
+                    component: { package: customPkgName, symbol: "pure-canvas" },
+                    start: sec(0), duration: sec(1), enabled: true, sourceTime: linearMap(1),
+                    parameters: {},
+                    picture: { layout: { x: 8, y: 8, width: 60, height: 24, fit: "fill" } },
+                  },
+                  {
+                    id: "c2d-co-1", kind: "present", source: "component",
+                    component: { package: customPkgName, symbol: "pure-canvas" },
+                    start: sec(1), duration: sec(1), enabled: true, sourceTime: linearMap(1),
+                    parameters: {},
+                    picture: { layout: { x: 8, y: 8, width: 60, height: 24, fit: "fill" } },
+                  },
+                ],
+              },
+            ],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj42b), "utf8");
+
+      const handle42b = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/42b-webgl-governance.mp4",
+        profile: {
+          picture: { width: w42b, height: h42b, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "high" },
+        },
+      });
+      const res42b = await awaitDelivery(handle42b, "42b-webgl-governance");
+      const peakGl42b = res42b.execution.timings?.peakWebGlCanvasContexts ?? 0;
+      assert(peakGl42b >= 1 && peakGl42b <= 4,
+        `42b-webgl-governance: expected 1 <= peakWebGlCanvasContexts <= 4 across 6 WebGL2 clips, got ${peakGl42b}`);
+      const [exp42bF8, exp42bF15, exp42bF25, exp42bF35, exp42bF45, exp42bF55] = await Promise.all([
+        extractFrameRgb24(res42b.resource.address, 8),
+        extractFrameRgb24(res42b.resource.address, 15),
+        extractFrameRgb24(res42b.resource.address, 25),
+        extractFrameRgb24(res42b.resource.address, 35),
+        extractFrameRgb24(res42b.resource.address, 45),
+        extractFrameRgb24(res42b.resource.address, 55),
+      ]);
+      const barExpF8 = measureBar42b(exp42bF8);
+      assert(Math.abs(barExpF8 - 216) <= 6, `42b-webgl-governance: clip 0 bar width at f8 expected ~216px, got ${barExpF8}px`);
+      const pxC1 = sampleRgb42b(exp42bF15, 240, 135); // green
+      const pxC2 = sampleRgb42b(exp42bF25, 240, 135); // blue
+      const pxC3 = sampleRgb42b(exp42bF35, 240, 135); // yellow
+      const pxC4 = sampleRgb42b(exp42bF45, 240, 135); // magenta
+      const pxC5 = sampleRgb42b(exp42bF55, 240, 135); // cyan
+      assert(pxC1[1] >= 180 && pxC1[0] <= 60 && pxC1[2] <= 60, `42b: clip 1 expected green, got ${pxC1}`);
+      assert(pxC2[2] >= 180 && pxC2[0] <= 60, `42b: clip 2 expected blue, got ${pxC2}`);
+      assert(pxC3[0] >= 180 && pxC3[1] >= 180 && pxC3[2] <= 60, `42b: clip 3 expected yellow, got ${pxC3}`);
+      assert(pxC4[0] >= 180 && pxC4[2] >= 180 && pxC4[1] <= 60, `42b: clip 4 expected magenta, got ${pxC4}`);
+      assert(pxC5[1] >= 180 && pxC5[2] >= 180 && pxC5[0] <= 60, `42b: clip 5 expected cyan, got ${pxC5}`);
+
+      // Single-page interactive eviction + fresh-canvas remount + checkpoint restore test:
+      // Advance clip 0 frames 0..8 -> visit clips 1..5 (evicting clip 0 & clip 1!) -> scrub back to clip 0 frame 9 & clip 1 frame 15!
+      const comp42b = await prepareNleCompilation({
+        host,
+        document: "timeline.svml",
+        snapshot: proj42b,
+        composition: proj42b.compositions[0].id,
+        pictureOnly: true,
+      });
+      const scrubProg42b = comp42b.compilePicture({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: w42b, height: h42b, background: "#000000", alpha: "opaque" },
+      });
+      const scrubCap42b = await renderRuntime.video.openCapture({
+        program: scrubProg42b,
+        picture: { alpha: "opaque", matte: "#000000" },
+      });
+      let remountF9Png, remountF15Png;
+      try {
+        const seqPngs = await scrubCap42b.captureFrames([0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 25, 35, 45, 55, 9, 15]);
+        remountF9Png = seqPngs[14];
+        remountF15Png = seqPngs[15];
+      } finally {
+        await scrubCap42b.close();
+      }
+      const remountF9Path = join(workDir, "c42b-remount-f9.png");
+      const remountF15Path = join(workDir, "c42b-remount-f15.png");
+      await Promise.all([writeFile(remountF9Path, remountF9Png), writeFile(remountF15Path, remountF15Png)]);
+      const [remountF9Rgb, remountF15Rgb] = await Promise.all([
+        extractFrameRgb24(remountF9Path, 0),
+        extractFrameRgb24(remountF15Path, 0),
+      ]);
+      // Frame 9 after eviction + checkpoint restore must have step=10 -> barW=240px (vs preroll-only ~72px)!
+      const remountBarF9 = measureBar42b(remountF9Rgb);
+      assert(Math.abs(remountBarF9 - 240) <= 4,
+        `42b-webgl-governance: evicted checkpointable WebGL2 clip 0 failed checkpoint restore on remount (expected ~240px, got ${remountBarF9}px)`);
+      const remountPxC1 = sampleRgb42b(remountF15Rgb, 240, 135);
+      assert(remountPxC1[1] >= 180 && remountPxC1[0] <= 60 && remountPxC1[2] <= 60,
+        `42b-webgl-governance: evicted WebGL2 clip 1 failed fresh-canvas remount (expected green, got ${remountPxC1})`);
+
+      const c42WallMs = Math.round(performance.now() - c42T0);
+      console.log(`  PASS 42-canvas-leaf-zero-readback-and-3d-context-governance | cpuReadbacks=${res42a.execution.timings?.canvasInputCpuReadbacks ?? 0} | 2D+WebGL2-bridge=ok | peakWebGL=${peakGl42b}/4 | remount(cpBar=${remountBarF9}px,clip1=${remountPxC1.join(",")}) | ${(c42WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "42-canvas-leaf-zero-readback-and-3d-context-governance",
+        frames: frames42a + frames42b, wallMs: c42WallMs, fps: res42b.execution.throughputFps ?? 0,
+        capture: res42b.execution.capture, encoder: res42b.execution.encoder ?? "h264",
+        decMode: res42b.execution.timings?.decoderMode ?? "-",
+        decodeMs: res42b.execution.timings?.decodeMs ?? 0,
+        renderMs: res42b.execution.timings?.renderMs ?? 0,
+        encodeMs: res42b.execution.timings?.encodeMs ?? 0,
+        tierC: String(res42b.execution.timings?.tierCFrames ?? 0),
+        resets: res42b.execution.timings?.decoderResets ?? 0,
+        surf: res42b.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res42b.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res42b.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: 0, maxYdif: 0,
       });
     }
 

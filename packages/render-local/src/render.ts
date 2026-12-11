@@ -301,6 +301,12 @@ function mergeExecutionTimings(
   let tierCSpawns = 0;
   let htmlLeafRasterizations = 0;
   let hasHtmlRast = false;
+  let float16Surfaces = 0;
+  let hasFloat16 = false;
+  let canvasInputCpuReadbacks = 0;
+  let hasCanvasInputReadbacks = false;
+  let peakWebGlCanvasContexts = 0;
+  let hasPeakWebGl = false;
 
   for (const { frames, timings } of chunks) {
     if (timings === undefined || frames <= 0) continue;
@@ -324,6 +330,18 @@ function mergeExecutionTimings(
       htmlLeafRasterizations += timings.htmlLeafRasterizations;
       hasHtmlRast = true;
     }
+    if (timings.float16Surfaces !== undefined) {
+      float16Surfaces += timings.float16Surfaces;
+      hasFloat16 = true;
+    }
+    if (timings.canvasInputCpuReadbacks !== undefined) {
+      canvasInputCpuReadbacks += timings.canvasInputCpuReadbacks;
+      hasCanvasInputReadbacks = true;
+    }
+    if (timings.peakWebGlCanvasContexts !== undefined) {
+      peakWebGlCanvasContexts = Math.max(peakWebGlCanvasContexts, timings.peakWebGlCanvasContexts);
+      hasPeakWebGl = true;
+    }
   }
   const denom = Math.max(1, totalFrames);
   return {
@@ -337,6 +355,9 @@ function mergeExecutionTimings(
     ...(hasPeak ? { peakSurfaces } : {}),
     ...(tierCSpawns > 0 ? { tierCSpawns } : {}),
     ...(hasHtmlRast ? { htmlLeafRasterizations } : {}),
+    ...(hasFloat16 ? { float16Surfaces } : {}),
+    ...(hasCanvasInputReadbacks ? { canvasInputCpuReadbacks } : {}),
+    ...(hasPeakWebGl ? { peakWebGlCanvasContexts } : {}),
     ...(extras.cachedSegmentFrames !== undefined && extras.cachedSegmentFrames > 0
       ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
     ...(extras.subtreeCacheHits !== undefined && extras.subtreeCacheHits > 0

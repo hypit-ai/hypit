@@ -300,7 +300,7 @@ export class RenderedPicturePreviews {
         const compilation = this.#compiled.get(version) ?? await this.#prepare(project, subject, signal);
         this.#compiled.delete(version);
         this.#compiled.set(version, compilation);
-        if (this.#compiled.size > 4) this.#compiled.delete(this.#compiled.keys().next().value!);
+        if (this.#compiled.size > pageLimit) this.#compiled.delete(this.#compiled.keys().next().value!);
         const batch = compilation.constant ? samples.slice(0, 1) : samples;
         const images = await this.#captureSamples(compilation, project.editRate, version, grid, batch, signal);
         await validate();

@@ -518,8 +518,8 @@ export function computeHtmlPictureSegments(input: {
         const motion = node.sourceTimes === undefined ? null
           : motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => node.sourceTimes![f]).key;
         activeParts.push([
-          "shader", nodeId, node.reference, node.uniforms, node.uniformBindings, node.animatedParams, node.spatial,
-          node.passes.map((p, idx) => [p.id, p.inputs, p.scale, p.outset, passSources[idx]]),
+          "shader", nodeId, node.reference, node.uniforms, node.uniformBindings, node.animatedParams, node.spatial, node.precision,
+          node.passes.map((p, idx) => [p.id, p.inputs, p.scale, p.outset, p.precision, passSources[idx]]),
           node.evaluate === undefined ? undefined : doc.compositor.evaluators[node.evaluate],
           node.data, controlKeys, motion,
         ]);
@@ -1297,6 +1297,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
           inputs: pass.inputs,
           ...(pass.scale !== undefined ? { scale: pass.scale } : {}),
           ...(pass.outset !== undefined ? { outset: pass.outset } : {}),
+          ...(pass.precision !== undefined ? { precision: pass.precision } : {}),
         })),
         ...(element.shader.uniforms !== undefined ? { uniforms: element.shader.uniforms } : {}),
         ...(element.shader.uniformBindings !== undefined ? { uniformBindings: element.shader.uniformBindings } : {}),
@@ -1307,6 +1308,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         ...(element.sourceTimes !== undefined ? { sourceTimes: element.sourceTimes } : {}),
         ...(resources !== undefined ? { resources } : {}),
         ...(element.shader.spatial !== undefined ? { spatial: element.shader.spatial } : {}),
+        ...(element.shader.precision !== undefined ? { precision: element.shader.precision } : {}),
         reference,
         contract: { temporal },
       };

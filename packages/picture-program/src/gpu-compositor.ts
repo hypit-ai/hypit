@@ -218,6 +218,8 @@ export type HtmlPictureSpatialProgram = {
   readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
+export type HtmlPictureSurfacePrecision = "rgba8" | "rgba16f";
+
 export type HtmlPictureShaderPass = {
   readonly id: string;
   /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>` (and optional `struct Params`). */
@@ -228,6 +230,8 @@ export type HtmlPictureShaderPass = {
   readonly scale?: number;
   /** Optional support expansion in local signal coordinates. */
   readonly outset?: HtmlPictureOutset;
+  /** Optional offscreen surface precision for this pass (`"rgba16f"` preserves unclamped float16 intermediate precision). */
+  readonly precision?: HtmlPictureSurfacePrecision;
 };
 
 export type HtmlPictureShaderProgram = {
@@ -241,6 +245,8 @@ export type HtmlPictureShaderProgram = {
   readonly evaluate?: string;
   readonly data?: unknown;
   readonly spatial?: HtmlPictureSpatialEffect;
+  /** Optional default surface precision for this shader's passes and output (`"rgba8"` or `"rgba16f"`). */
+  readonly precision?: HtmlPictureSurfacePrecision;
 };
 
 export type HtmlPictureBlurProgram = {
@@ -458,6 +464,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
         readonly inputs: Readonly<Record<string, string>>;
         readonly scale?: number;
         readonly outset?: HtmlPictureOutset;
+        readonly precision?: HtmlPictureSurfacePrecision;
       }[];
       readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>>;
       readonly uniformBindings?: Readonly<Record<string, HtmlPictureUniformBinding>>;
@@ -468,6 +475,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
       readonly resources?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
+      readonly precision?: HtmlPictureSurfacePrecision;
     }
   | {
       readonly kind: "temporal";
@@ -772,6 +780,12 @@ export function assertHtmlPictureShaderProgram(value: HtmlPictureShaderProgram):
       throw new Error(`Picture shader pass ${pass.id} scale must be in (0, 4].`);
     }
     if (pass.outset !== undefined) assertHtmlPictureOutset(pass.outset, "Picture shader outset");
+    if (pass.precision !== undefined && pass.precision !== "rgba8" && pass.precision !== "rgba16f") {
+      throw new Error(`Picture shader pass ${pass.id} precision must be 'rgba8' or 'rgba16f'.`);
+    }
+  }
+  if (value.precision !== undefined && value.precision !== "rgba8" && value.precision !== "rgba16f") {
+    throw new Error("Picture shader precision must be 'rgba8' or 'rgba16f'.");
   }
   if (value.uniforms !== undefined) {
     if (value.uniforms === null || typeof value.uniforms !== "object" || Array.isArray(value.uniforms)) {

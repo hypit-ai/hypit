@@ -150,17 +150,19 @@ function shape(value: unknown): string | undefined {
           const s = (value as {
             shader: {
               evaluate?: string;
-              passes: readonly { id: string; fragment: string }[];
+              passes: readonly { id: string; fragment: string; precision?: string }[];
               animatedParams?: unknown;
               uniformBindings?: unknown;
+              precision?: string;
             };
           }).shader;
           return {
             kind: "shader",
             evaluate: s.evaluate,
-            passes: s.passes.map(p => [p.id, p.fragment]),
+            passes: s.passes.map(p => [p.id, p.fragment, p.precision]),
             animatedParams: s.animatedParams,
             uniformBindings: s.uniformBindings,
+            precision: s.precision,
           };
         }
       }
@@ -185,17 +187,19 @@ function shape(value: unknown): string | undefined {
     if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
       const s = value as {
         evaluate?: string;
-        passes: readonly { id: string; fragment: string }[];
+        passes: readonly { id: string; fragment: string; precision?: string }[];
         spatial?: unknown;
         animatedParams?: unknown;
         uniformBindings?: unknown;
+        precision?: string;
       };
       return {
         evaluate: s.evaluate,
-        passes: s.passes.map(p => [p.id, p.fragment]),
+        passes: s.passes.map(p => [p.id, p.fragment, p.precision]),
         spatial: s.spatial,
         animatedParams: s.animatedParams,
         uniformBindings: s.uniformBindings,
+        precision: s.precision,
       };
     }
     if (key === "transfer" || key === "child") return undefined;

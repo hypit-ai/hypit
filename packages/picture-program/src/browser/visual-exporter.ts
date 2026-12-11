@@ -39,6 +39,9 @@ export type BrowserVisualExportTimings = {
   readonly peakSurfaces?: number;
   readonly tierCSpawns?: number;
   readonly htmlLeafRasterizations?: number;
+  readonly float16Surfaces?: number;
+  readonly canvasInputCpuReadbacks?: number;
+  readonly peakWebGlCanvasContexts?: number;
 };
 
 export type BrowserVisualExportResult = {
@@ -97,6 +100,9 @@ export type BrowserVisualExportDeps = {
   readonly resetRenderStats?: () => void;
   readonly getRenderStats?: () => {
     readonly htmlLeafRasterizations: number;
+    readonly float16Surfaces?: number;
+    readonly canvasInputCpuReadbacks?: number;
+    readonly peakWebGlCanvasContexts?: number;
   };
 };
 
@@ -149,6 +155,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }),
       ...(renderStats === undefined ? {} : {
         htmlLeafRasterizations: renderStats.htmlLeafRasterizations,
+        ...(renderStats.float16Surfaces === undefined ? {} : { float16Surfaces: renderStats.float16Surfaces }),
+        ...(renderStats.canvasInputCpuReadbacks === undefined ? {} : { canvasInputCpuReadbacks: renderStats.canvasInputCpuReadbacks }),
+        ...(renderStats.peakWebGlCanvasContexts === undefined ? {} : { peakWebGlCanvasContexts: renderStats.peakWebGlCanvasContexts }),
       }),
     };
   }

@@ -535,8 +535,8 @@ struct RgbTransferUniforms {
   useSaturationAxis: i32,
   colorRangeCount: i32,
   grainSeed: u32,
-  _pad0: u32,
-  _pad1: u32,
+  hdrInput: u32,
+  hdrOutput: u32,
 };
 @group(0) @binding(0) var<uniform> u: RgbTransferUniforms;
 @group(0) @binding(1) var lutSamp: sampler;
@@ -564,10 +564,12 @@ fn hashGrainInline(x: u32, seed: u32) -> f32 {
 }
 
 fn transferLinear(rgbIn: vec3<f32>) -> vec3<f32> {
-  var rgb = select(pow((rgbIn + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), rgbIn / 12.92, rgbIn <= vec3<f32>(0.04045));
+  let posIn = max(rgbIn, vec3<f32>(0.0));
+  var rgb = select(pow((posIn + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), posIn / 12.92, posIn <= vec3<f32>(0.04045));
   rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  rgb = clamp(vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * u.saturation, vec3<f32>(0.0), vec3<f32>(1.0));
+  let satRgb = vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * u.saturation;
+  rgb = select(clamp(satRgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(satRgb, vec3<f32>(0.0)), u.hdrOutput != 0u);
   return select(1.055 * pow(rgb, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), rgb * 12.92, rgb <= vec3<f32>(0.0031308));
 }
 
@@ -575,8 +577,13 @@ fn transferLinear(rgbIn: vec3<f32>) -> vec3<f32> {
   let pos = vec2<i32>(in.pos.xy);
   let px = textureLoad(picture, pos, 0);
   if (px.a <= 1e-6) { return vec4<f32>(0.0); }
-  let straight = clamp(px.rgb / px.a, vec3<f32>(0.0), vec3<f32>(1.0));
-  var rgb = select(select(straight, transferLinear(straight), u.useLinear != 0), correctSrgb(straight), u.useCorrection != 0);
+  let rawStraight = px.rgb / px.a;
+  let straight = select(clamp(rawStraight, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawStraight, vec3<f32>(0.0)), u.hdrInput != 0u);
+  var rgb = select(
+    select(straight, transferLinear(straight), u.useLinear != 0),
+    correctSrgb(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0))),
+    u.useCorrection != 0,
+  );
   if (u.amount > 0.0) {
     rgb = mix(rgb, sampleLut(rgb), u.amount);
   }
@@ -595,7 +602,8 @@ fn transferLinear(rgbIn: vec3<f32>) -> vec3<f32> {
       rgb = rgb + vec3<f32>(noise);
     }
   }
-  return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * px.a, px.a);
+  let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), u.hdrOutput != 0u);
+  return vec4<f32>(outRgb * px.a, px.a);
 }
 `;
 
@@ -622,7 +630,8 @@ struct DetailBlurUniforms {
   }
   let fallback = select(vec3<f32>(0.0), center.rgb / max(center.a, 1e-6), center.a > 1e-6);
   let straight = select(fallback, acc / max(wSum, 1e-5), wSum > 1e-5);
-  return vec4<f32>(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)) * center.a, center.a);
+  let outStraight = select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), max(straight, vec3<f32>(0.0)), u.texelStep.z > 0.5);
+  return vec4<f32>(outStraight * center.a, center.a);
 }
 `;
 
@@ -635,7 +644,7 @@ struct DetailUniforms {
   grainAmount: f32,
   grainScale: f32,
   grainSeed: u32,
-  _pad: u32,
+  hdrFlags: u32,
   region: vec4<f32>,
   reference: vec4<f32>,
 };
@@ -662,7 +671,8 @@ fn hashGrain(x: u32, seed: u32) -> f32 {
   let pos = vec2<i32>(in.pos.xy);
   let base = textureLoad(picture, pos, 0);
   if (base.a <= 1e-6) { return vec4<f32>(0.0); }
-  var rgb = clamp(base.rgb / base.a, vec3<f32>(0.0), vec3<f32>(1.0));
+  let rawBase = base.rgb / base.a;
+  var rgb = select(clamp(rawBase, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawBase, vec3<f32>(0.0)), (u.hdrFlags & 1u) != 0u);
   if (u.sharpen != 0.0 || u.clarity != 0.0) {
     let y = detailLuma(rgb);
     let fb = textureLoad(fineBlur, pos, 0);
@@ -685,7 +695,8 @@ fn hashGrain(x: u32, seed: u32) -> f32 {
     let noise = u.grainAmount * hashGrain(u32(i32(floor(sigPos.x * u.grainScale))), rowSeed);
     rgb = rgb + vec3<f32>(noise);
   }
-  return vec4<f32>(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * base.a, base.a);
+  let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), (u.hdrFlags & 2u) != 0u);
+  return vec4<f32>(outRgb * base.a, base.a);
 }
 `;
 

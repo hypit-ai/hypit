@@ -191,10 +191,76 @@ function indexFrameWork(values){
 }
 let contributionAt=indexFrameWork(contributions),visibleContributions=new Set();
 for(const {element} of contributions)element.style.display='none';
+const MAX_WEBGL_CANVAS_CONTEXTS=4;
+const MAX_OTHER_CANVAS_LEAVES=16;
+let peakWebGlCanvasContexts=0;
+let lastActiveCanvasIds=new Set();
+function countLiveWebGlCanvasContexts(extraRuntime=null){
+  let count=0;
+  for(const entry of rendersById.values())if(entry?.kind==='canvas'&&entry.canvasContextKind==='webgl')count++;
+  if(extraRuntime&&extraRuntime.kind==='canvas'&&extraRuntime.canvasContextKind==='webgl'&&rendersById.get(extraRuntime.id)!==extraRuntime)count++;
+  return count;
+}
+function recordWebGlPeak(extraRuntime=null){
+  const live=countLiveWebGlCanvasContexts(extraRuntime);
+  if(live>peakWebGlCanvasContexts)peakWebGlCanvasContexts=live;
+}
+function evictCanvasEntry(id,entry){
+  if(entry.temporal?.mode==='sequential'&&typeof entry.captureState==='function'){
+    try{gpuDevice.getCurrentCompositor()?.saveCanvasCheckpoint?.(id,entry);}catch{}
+  }
+  try{entry.dispose();}catch{}
+  rendersById.delete(id);
+  gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
+}
+function canvasEvictionPriority(entry){
+  if(entry.temporal?.mode!=='sequential')return 0;
+  if(typeof entry.captureState==='function'&&typeof entry.restoreState==='function')return 1;
+  return 2;
+}
+function evictWebGlBudget(activeIds,reserveSlots=0){
+  const limit=Math.max(0,MAX_WEBGL_CANVAS_CONTEXTS-reserveSlots);
+  let liveWebGl=countLiveWebGlCanvasContexts();
+  if(liveWebGl<=limit)return;
+  const evictable=[...rendersById.entries()]
+    .filter(([id,entry])=>entry?.kind==='canvas'&&entry.canvasContextKind==='webgl'&&!activeIds.has(id))
+    .sort((a,b)=>{
+      const pa=canvasEvictionPriority(a[1]),pb=canvasEvictionPriority(b[1]);
+      if(pa!==pb)return pa-pb;
+      return (a[1].lastUsedFrame??-1)-(b[1].lastUsedFrame??-1);
+    });
+  for(const [id,entry] of evictable){
+    if(liveWebGl<=limit)break;
+    evictCanvasEntry(id,entry);
+    liveWebGl--;
+  }
+}
+function evictOtherCanvasBudget(activeIds){
+  let liveOther=0;
+  for(const entry of rendersById.values())if(entry?.kind==='canvas'&&entry.canvasContextKind!=='webgl')liveOther++;
+  if(liveOther<=MAX_OTHER_CANVAS_LEAVES)return;
+  const evictable=[...rendersById.entries()]
+    .filter(([id,entry])=>entry?.kind==='canvas'&&entry.canvasContextKind!=='webgl'&&!activeIds.has(id)&&canvasEvictionPriority(entry)<2)
+    .sort((a,b)=>{
+      const pa=canvasEvictionPriority(a[1]),pb=canvasEvictionPriority(b[1]);
+      if(pa!==pb)return pa-pb;
+      return (a[1].lastUsedFrame??-1)-(b[1].lastUsedFrame??-1);
+    });
+  for(const [id,entry] of evictable){
+    if(liveOther<=MAX_OTHER_CANVAS_LEAVES)break;
+    evictCanvasEntry(id,entry);
+    liveOther--;
+  }
+}
 const prepareRender=entry=>{
   const root=document.getElementById(entry.id);
   const lifetime=new AbortController(),releases=[];
-  const dispose=()=>{lifetime.abort();for(const release of releases.splice(0)){try{release();}catch(error){failures.push(error);}}};
+  let releaseCanvasContext=null;
+  const dispose=()=>{
+    lifetime.abort();
+    for(const release of releases.splice(0)){try{release();}catch(error){failures.push(error);}}
+    if(releaseCanvasContext){const fn=releaseCanvasContext;releaseCanvasContext=null;try{fn();}catch{}}
+  };
   try{
     const runtime={...entry};
     const context={
@@ -202,15 +268,35 @@ const prepareRender=entry=>{
       resource:id=>entry.resources[id]
     };
     if(entry.kind==='canvas'){
-      const canvas=root.querySelector('canvas')??root.appendChild(document.createElement('canvas'));
-      const releaseCanvasContext=()=>{
-        try{
-          const maybeGl=canvas.getContext('webgl2')||canvas.getContext('webgl');
-          maybeGl?.getExtension('WEBGL_lose_context')?.loseContext();
-        }catch{}
-        canvas.width=0;canvas.height=0;
+      for(const stale of [...root.querySelectorAll('canvas')])stale.remove();
+      const canvas=root.appendChild(document.createElement('canvas'));
+      let contextKind=null;
+      let activeContext=null;
+      const rawGetContext=canvas.getContext.bind(canvas);
+      canvas.getContext=(type,...args)=>{
+        const isWebGl=type==='webgl2'||type==='webgl'||type==='experimental-webgl';
+        if(contextKind===null&&isWebGl)evictWebGlBudget(lastActiveCanvasIds,1);
+        const ctx=rawGetContext(type,...args);
+        if(ctx&&contextKind===null){
+          contextKind=isWebGl?'webgl':(type==='webgpu'?'webgpu':String(type));
+          activeContext=ctx;
+          runtime.canvasContextKind=contextKind;
+          if(contextKind==='webgl')recordWebGlPeak(runtime);
+        }
+        return ctx;
       };
-      releases.push(releaseCanvasContext);
+      releaseCanvasContext=()=>{
+        try{
+          if(contextKind==='webgl'&&activeContext){
+            activeContext.getExtension?.('WEBGL_lose_context')?.loseContext();
+          }else if(contextKind==='webgpu'&&activeContext){
+            activeContext.unconfigure?.();
+          }
+        }catch{}
+        activeContext=null;
+        canvas.width=0;canvas.height=0;
+        try{canvas.remove();}catch{}
+      };
       const canvasBaseContext={
         ...context,
         reference:entry.reference===undefined?undefined:Object.freeze({...entry.reference}),
@@ -482,33 +568,23 @@ let renderEntries=entries.map(entry=>({entry,spans:spans(document.getElementById
 let renderAt=indexFrameWork(renderEntries);
 function activeRenders(frame){
   const active=[];
+  const frameEntries=renderAt(frame);
   const activeCanvasIds=new Set();
-  for(const {entry} of renderAt(frame)){
+  for(const {entry} of frameEntries){
+    if(entry.kind==='canvas')activeCanvasIds.add(entry.id);
+  }
+  lastActiveCanvasIds=activeCanvasIds;
+  for(const {entry} of frameEntries){
     if(!rendersById.has(entry.id))rendersById.set(entry.id,prepareRender(entry));
     const render=rendersById.get(entry.id);
     if(render){
       active.push(render);
-      if(render.kind==='canvas'){
-        activeCanvasIds.add(render.id);
-        render.lastUsedFrame=frame;
-      }
+      if(render.kind==='canvas')render.lastUsedFrame=frame;
     }
   }
-  // Keep browser WebGL context count bounded (Windows/macOS hard limit is ~8-16 contexts per page).
-  let liveCanvasCount=0;
-  for(const entry of rendersById.values())if(entry?.kind==='canvas')liveCanvasCount++;
-  if(liveCanvasCount>4){
-    const evictable=[...rendersById.entries()]
-      .filter(([id,entry])=>entry?.kind==='canvas'&&!activeCanvasIds.has(id)&&entry.temporal?.mode!=='sequential')
-      .sort((a,b)=>(a[1].lastUsedFrame??-1)-(b[1].lastUsedFrame??-1));
-    for(const [id,entry] of evictable){
-      if(liveCanvasCount<=4)break;
-      try{entry.dispose();}catch{}
-      rendersById.delete(id);
-      gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
-      liveCanvasCount--;
-    }
-  }
+  recordWebGlPeak();
+  evictWebGlBudget(activeCanvasIds,0);
+  evictOtherCanvasBudget(activeCanvasIds);
   return active;
 }
 let indexedImages=[];
@@ -1027,8 +1103,17 @@ const visualExporter=(${createBrowserVisualExporter.toString()})({
   },
   resetDecodeStats(){videoPool.resetStats();},
   getDecodeStats(){return videoPool.getStats();},
-  resetRenderStats(){try{gpuDevice.getCurrentCompositor()?.resetRenderStats?.();}catch{}},
-  getRenderStats(){try{return gpuDevice.getCurrentCompositor()?.getRenderStats?.()??{htmlLeafRasterizations:0};}catch{return {htmlLeafRasterizations:0};}},
+  resetRenderStats(){
+    peakWebGlCanvasContexts=countLiveWebGlCanvasContexts();
+    try{gpuDevice.getCurrentCompositor()?.resetRenderStats?.();}catch{}
+  },
+  getRenderStats(){
+    const base=(()=>{
+      try{return gpuDevice.getCurrentCompositor()?.getRenderStats?.()??{htmlLeafRasterizations:0};}
+      catch{return {htmlLeafRasterizations:0};}
+    })();
+    return {...base,peakWebGlCanvasContexts:Math.max(peakWebGlCanvasContexts,countLiveWebGlCanvasContexts())};
+  },
 });
 window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,

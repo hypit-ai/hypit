@@ -487,8 +487,8 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         break;
       case "shader":
         payload = [
-          "shader", node.reference, spans[id], node.uniforms, node.uniformBindings, node.animatedParams, node.spatial,
-          node.passes.map(pass => [pass.id, pass.inputs, pass.scale, pass.outset, compositor.shaders[pass.shader]]),
+          "shader", node.reference, spans[id], node.uniforms, node.uniformBindings, node.animatedParams, node.spatial, node.precision,
+          node.passes.map(pass => [pass.id, pass.inputs, pass.scale, pass.outset, pass.precision, compositor.shaders[pass.shader]]),
           node.evaluate === undefined ? undefined : compositor.evaluators[node.evaluate],
           node.data,
           Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, computeSubtreeSig(cid)]),

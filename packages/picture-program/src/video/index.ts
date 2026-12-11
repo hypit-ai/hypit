@@ -332,6 +332,9 @@ export type HtmlVideoExecutionTimings = {
   readonly peakSurfaces?: number;
   readonly tierCSpawns?: number;
   readonly htmlLeafRasterizations?: number;
+  readonly float16Surfaces?: number;
+  readonly canvasInputCpuReadbacks?: number;
+  readonly peakWebGlCanvasContexts?: number;
   readonly cachedSegmentFrames?: number;
   readonly subtreeCacheHits?: number;
   readonly passthroughFrames?: number;
