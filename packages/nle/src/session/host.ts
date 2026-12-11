@@ -2202,7 +2202,7 @@ export class NleStudioProductSession {
       if (!project.compositions.some(entry => entry.id === target)) throw new Error(`Unknown NLE Composition ${target}.`);
       this.#editing.activeComposition = target;
       this.#navigation = next;
-      return this.#sessionChange(operation.kind, ["timeline", "canvas", "inspector", "media", "preview"],
+      return this.#sessionChange(operation.kind, ["timeline", "canvas", "inspector", "preview"],
         { composition: target, frame });
     };
     const resolveAssetPatch = async (

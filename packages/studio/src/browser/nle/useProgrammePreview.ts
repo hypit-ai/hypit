@@ -80,7 +80,7 @@ export function useProgrammePreview(
   const running = useRef<{ generation: string; transport: number; mode: ProgrammePlaybackMode; stop: () => void }>(undefined);
   const callbacks = useRef(playback);
   callbacks.current = playback;
-  const visible = active?.composition === programme?.composition ? active : undefined;
+  const visible = active !== undefined && programme !== undefined ? active : undefined;
   const { from, fps, muted, mode } = playback;
   const isPlaying = from !== undefined;
   const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === programme?.generation;
@@ -166,6 +166,12 @@ export function useProgrammePreview(
       if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
         shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
         mounted.current.set(data.generation, shared);
+        const latest = current.current.programme;
+        if (latest !== undefined && latest.generation !== data.generation) {
+          updating.current = undefined;
+          setInstallation(value => value + 1);
+          return;
+        }
         pushSegmentsToPage(shared, data.generation);
         const request = { frame: current.current.target, sequence: ++sequence.current };
         shared.sent = request;
@@ -267,12 +273,12 @@ export function useProgrammePreview(
   const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
     if (programme === undefined) { setSurface(undefined); setDeviceStatus(undefined); setGpuBusyGeneration(undefined); mounted.current.clear(); updating.current = undefined; }
-    else if (surface === undefined || surface.composition !== programme.composition) {
+    else if (surface === undefined) {
       mounted.current.clear(); updating.current = undefined; setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
     }
   }, [programme, surface]);
   useEffect(() => {
-    if (programme === undefined || surface === undefined || programme.composition !== surface.composition || updating.current === programme.generation) return;
+    if (programme === undefined || surface === undefined || updating.current === programme.generation) return;
     const page = [...mounted.current.values()].find(value => value.element.isConnected);
     if (page === undefined || page.generation === programme.generation) return;
     updating.current = programme.generation;

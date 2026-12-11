@@ -162,6 +162,7 @@ export type NleStudioProgrammeSourceRendition = {
 export type NleStudioProgrammePresentation = {
   readonly width: number;
   readonly height: number;
+  readonly background?: string;
   readonly fps: number;
   readonly density: number;
   readonly draft: boolean;

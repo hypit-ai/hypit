@@ -9,7 +9,7 @@ const trackRoleKeys = {
 } as const satisfies Record<NleTimelineSceneTrack["role"], NleMessageKey>;
 import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
@@ -219,7 +219,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     ...Object.values(session.timeline.rollRanges).flatMap(value => [value.minimum, value.maximum]),
   ]), [scene, playheadTime, session.timeline.trimRanges, session.timeline.rollRanges]);
   const reduced = useReducedMotion();
-  const present = useIsPresent();
+  const present = true;
   const scroller = useRef<HTMLDivElement>(null);
   const { viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom, contentWidth: width } = useTimelineViewport(
     scroller, labelWidth, JSON.stringify([session.project.name, session.project.document, scene.composition]),
@@ -259,17 +259,22 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     },
   });
   useLayoutEffect(() => cancelMarquee, [cancelMarquee, editVersion, pixels, tool, present]);
-  const knownTracks = useRef(new Set(scene.tracks.map(track => track.id)));
+  const knownTracks = useRef({ composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) });
   const [emptyDestinations, setEmptyDestinations] = useState<ReadonlySet<string>>(() => new Set());
   useLayoutEffect(() => {
+    if (knownTracks.current.composition !== scene.composition) {
+      knownTracks.current = { composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) };
+      setEmptyDestinations(previous => previous.size === 0 ? previous : new Set());
+      return;
+    }
     const empty = new Set(scene.tracks.filter(track => track.items.length === 0).map(track => track.id));
-    const added = [...empty].filter(id => !knownTracks.current.has(id));
-    knownTracks.current = new Set(scene.tracks.map(track => track.id));
+    const added = [...empty].filter(id => !knownTracks.current.ids.has(id));
+    knownTracks.current = { composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) };
     setEmptyDestinations(previous => {
       const next = new Set([...previous].filter(id => empty.has(id)).concat(added));
       return next.size === previous.size && [...next].every(id => previous.has(id)) ? previous : next;
     });
-  }, [scene.tracks]);
+  }, [scene.composition, scene.tracks]);
   const displayedTracks = useMemo(() => scene.tracks.filter(track => track.items.length > 0 || emptyDestinations.has(track.id)),
     [scene.tracks, emptyDestinations]);
   const reorder = useTrackReorder(scroller, displayedTracks, !present, editVersion, onTrackMove);
@@ -515,6 +520,17 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const [hoverCursor, setHoverCursor] = useState<string>("default");
   const [clipMenuState, setClipMenuState] = useState<{ readonly itemId: string; readonly trackId: string; readonly anchor: VirtualMenuAnchor }>();
   const [trackMenuState, setTrackMenuState] = useState<{ readonly trackId: string; readonly frame: number; readonly anchor: VirtualMenuAnchor }>();
+  useLayoutEffect(() => {
+    cancelTrim.current();
+    cancelMarquee();
+    itemGesture.cancel();
+    setDraft(undefined);
+    setPending([]);
+    setCutCursor(undefined);
+    setFocusedClipId(undefined);
+    setHoverCursor("default");
+    hoveredHitRef.current = undefined;
+  }, [scene.composition]);
   useLayoutEffect(() => {
     setFocusedHandle(undefined);
     setClipMenuState(undefined);
@@ -956,7 +972,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
         "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
         <div className="nle-ruler"><div className="nle-ruler-label"/><div style={{ width }}/></div>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
-        <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
+        <AnimatePresence key={scene.composition} initial={false} mode="popLayout">{visibleTracks.map(track => {
           const TrackIcon = studioIcons[track.role];
           const picture = track.kind === "picture";
           const hasLayout = picture && track.layoutCount > 0;

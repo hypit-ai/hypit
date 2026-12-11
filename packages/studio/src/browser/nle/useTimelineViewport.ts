@@ -50,6 +50,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   }) {
   const contentFrames = lastClipEnd + Math.ceil(fps * 15);
   const storageKey = `hypit:nle:timeline:${identity}`;
+  const activeStorageKey = useRef(storageKey);
   const [state, setState] = useState<{ readonly request: ZoomRequest; readonly viewport: TimelineViewport }>(() => {
     const initial = read(storageKey);
     return { request: initial, viewport: { left: initial.left, top: initial.top ?? 0, width: 900, height: 0 } };
@@ -67,7 +68,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   const follow = useRef<"paused" | "following" | "detached">("paused");
   const lastReveal = useRef(reveal);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const pendingSave = useRef<{ readonly zoom: number; readonly left: number; readonly top: number } | undefined>(undefined);
+  const pendingSave = useRef<{ readonly key: string; readonly zoom: number; readonly left: number; readonly top: number } | undefined>(undefined);
   const pendingWheel = useRef<{ delta: number; clientX: number; raf: number } | undefined>(undefined);
 
   const flushSave = useCallback(() => {
@@ -79,15 +80,15 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     if (payload === undefined) return;
     pendingSave.current = undefined;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(payload));
+      localStorage.setItem(payload.key, JSON.stringify({ zoom: payload.zoom, left: payload.left, top: payload.top }));
     } catch { /* Browser storage may be unavailable. */ }
-  }, [storageKey]);
+  }, []);
 
   const scheduleSave = useCallback((zoom: number, left: number, top: number) => {
-    pendingSave.current = { zoom, left, top };
+    pendingSave.current = { key: storageKey, zoom, left, top };
     if (saveTimer.current !== undefined) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushSave, storageDebounceMs);
-  }, [flushSave]);
+  }, [storageKey, flushSave]);
 
   useEffect(() => {
     window.addEventListener("pagehide", flushSave);
@@ -129,8 +130,30 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
   }, []);
 
   useLayoutEffect(() => {
+    if (activeStorageKey.current === storageKey) return;
+    flushSave();
+    if (pendingWheel.current !== undefined) {
+      cancelAnimationFrame(pendingWheel.current.raf);
+      pendingWheel.current = undefined;
+    }
+    activeStorageKey.current = storageKey;
+    const next = read(storageKey);
+    requested.current = next;
+    applied.current = undefined;
+    follow.current = "paused";
+    drawnLeft.current = next.left;
+    drawnTop.current = next.top ?? 0;
+    knownLeft.current = next.left;
+    knownTop.current = next.top ?? 0;
+    setState(previous => ({
+      request: next,
+      viewport: { left: next.left, top: next.top ?? 0, width: previous.viewport.width, height: previous.viewport.height },
+    }));
+  }, [storageKey, flushSave]);
+
+  useLayoutEffect(() => {
     const element = scroller.current;
-    if (element === null) return;
+    if (element === null || requested.current !== request) return;
     const initialMount = applied.current === undefined;
     const width = initialMount || knownWidth.current <= 0 ? Math.max(0, element.clientWidth - labelWidth) : knownWidth.current;
     const { min, max } = limits(width, lastClipEnd, fps);
@@ -148,7 +171,7 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     }
     if (initialMount) {
       element.scrollLeft = request.left;
-      if (request.top !== undefined) element.scrollTop = request.top;
+      element.scrollTop = request.top ?? 0;
       applied.current = request;
       const measured = observe(element, request);
       scheduleSave(request.zoom, measured.left, measured.top);

@@ -263,6 +263,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       readonly presentation: NleStudioProgrammePresentation;
     };
     signal.throwIfAborted();
+    const generationChanged = next.generation !== generation;
     player.update(next.update);
     generation = next.generation;
     base = targetBase;
@@ -270,6 +271,14 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     width = presentation.width;
     height = presentation.height;
     fps = presentation.fps ?? fps;
+    if (typeof presentation.background === "string" && presentation.background.length > 0) {
+      document.documentElement.style.background = presentation.background;
+      document.body.style.background = presentation.background;
+    }
+    if (generationChanged) {
+      segmentMap = null;
+      reportedSlowSegments.clear();
+    }
     samples = presentation.samples;
     coverage = {
       key: presentation.window,
