@@ -206,6 +206,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly ownsDelivery?: boolean;
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly segmentScope?: string;
+  readonly picturePreviewCacheDir?: string;
 };
 
 export type NleStudioProductInput = {
@@ -310,6 +311,7 @@ export class NleStudioProductSession {
     ownsDelivery: boolean;
     segmentStore: HtmlRenderSegmentStore | undefined;
     segmentScope: string | undefined;
+    picturePreviewCacheDir: string | undefined;
   }) {
     this.#project = value.project;
     this.#context = value.context;
@@ -338,7 +340,8 @@ export class NleStudioProductSession {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
         value.frameExecutor.openCapture.bind(value.frameExecutor), action => this.#publishAction(action),
         this.programme?.measurePictures ?? value.frameExecutor.measurePictures?.bind(value.frameExecutor),
-        this.programme?.compilationCache);
+        this.programme?.compilationCache,
+        value.picturePreviewCacheDir);
     }
     if (value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument,
@@ -445,6 +448,7 @@ export class NleStudioProductSession {
         ownsDelivery: options.ownsDelivery === true,
         segmentStore: options.segmentStore,
         segmentScope: options.segmentScope,
+        picturePreviewCacheDir: options.picturePreviewCacheDir,
       });
     } catch (error) {
       projectLease.close();
@@ -3498,6 +3502,7 @@ export type NleStudioProductProviderOptions = {
   readonly deliveryExecutor?: HtmlVideoExecutor;
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly segmentScope?: (project: ProjectHost) => string;
+  readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly assertMediaUnused?: AssertMediaUnused;
 };
@@ -3536,6 +3541,7 @@ export function createNleStudioProductProvider(
         },
       };
       const segmentScope = options.segmentScope?.(project);
+      const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
       const delivery = options.deliveryExecutor === undefined ? undefined
         : projectDeliveryService(project, options.deliveryExecutor);
       return await openNleStudioProductSession({
@@ -3548,6 +3554,7 @@ export function createNleStudioProductProvider(
         ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
         ...(segmentScope === undefined ? {} : { segmentScope }),
+        ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
       });
     },
   };

@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
+import { chromiumHtmlBackend, SharedChromiumBrowser } from "./chromium/index.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { HardwareGate } from "./hardware-gate.js";
 import {
@@ -27,6 +28,8 @@ export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
   readonly remuxCacheRoot?: string;
   /** ApplicationHost-owned cache directory for derived media preview proxies (e.g. `<cacheRoot>/media-proxies`). */
   readonly mediaProxyCacheRoot?: string;
+  /** ApplicationHost-owned cache directory for rendered component/composition timeline thumbnails (e.g. `<cacheRoot>/picture-previews`). */
+  readonly picturePreviewCacheRoot?: string;
 };
 
 /**
@@ -40,6 +43,7 @@ export class LocalRenderRuntime {
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
+  readonly picturePreviewCacheRoot: string | undefined;
   readonly remuxCacheRoot: string | undefined;
   readonly mediaProxyExecutor: {
     generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
@@ -47,6 +51,7 @@ export class LocalRenderRuntime {
   };
   readonly mediaRemuxExecutor: ProjectMediaRemuxExecutor;
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
+  readonly #sharedBrowser: SharedChromiumBrowser;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #exportReleases: Array<() => void> = [];
   #observedGpu: GpuRendererInfo | undefined;
@@ -61,6 +66,8 @@ export class LocalRenderRuntime {
     this.remuxCacheRoot = remuxCacheRoot;
     this.mediaProxyCacheRoot = tools.mediaProxyCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
+    this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
     this.mediaProxyExecutor = {
       generate: (generation) => this.generateMediaProxy(generation),
       close: async () => {},
@@ -70,7 +77,10 @@ export class LocalRenderRuntime {
       close: async () => {},
     };
     const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
+    this.#sharedBrowser = new SharedChromiumBrowser();
+    const sharedBackend = chromiumHtmlBackend(tools.chromePath, this.#sharedBrowser);
     this.#warmWorker = new LocalWarmRenderWorker({
+      backend: sharedBackend,
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
@@ -95,6 +105,7 @@ export class LocalRenderRuntime {
     }
     this.video = createLocalHtmlVideoExecutor({
       ...this.tools,
+      sharedBrowser: this.#sharedBrowser,
       warmWorker: this.#warmWorker,
       ...(this.segmentStore === undefined ? {} : { segmentStore: this.segmentStore }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
@@ -185,12 +196,19 @@ export class LocalRenderRuntime {
     return this.mediaProxyCacheRoot === undefined ? undefined : join(this.mediaProxyCacheRoot, projectId);
   }
 
+  picturePreviewDirectory(projectId: string): string | undefined {
+    return this.picturePreviewCacheRoot === undefined ? undefined : join(this.picturePreviewCacheRoot, projectId);
+  }
+
   async clearProjectCache(projectId: string): Promise<void> {
     await Promise.all([
       this.segmentStore?.clearScope(projectId).catch(() => undefined),
       this.mediaProxyCacheRoot === undefined
         ? Promise.resolve()
         : rm(join(this.mediaProxyCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      this.picturePreviewCacheRoot === undefined
+        ? Promise.resolve()
+        : rm(join(this.picturePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
     ]);
   }
 
@@ -202,6 +220,7 @@ export class LocalRenderRuntime {
       this.video.close(),
     ]);
     await this.#warmWorker.close();
+    await this.#sharedBrowser.close();
   }
 }
 

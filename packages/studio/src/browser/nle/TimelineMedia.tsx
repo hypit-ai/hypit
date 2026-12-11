@@ -15,8 +15,9 @@ import type { TimelineViewport } from "./useTimelineViewport.js";
 
 type PreviewWindow = { readonly left: number; readonly right: number };
 export type TimelinePreviewTrim = { readonly edge: "start" | "end"; readonly position: number; readonly at: ExactTemporalValue };
-const overscan = 108;
-const retainedPreviews = 32;
+const minHorizontalOverscan = 480;
+const minVerticalOverscan = 180;
+const retainedPreviews = 96;
 
 export function useTimelineMedia(
   { previewSources, scene }: NleStudioTimelineProjection,
@@ -25,10 +26,12 @@ export function useTimelineMedia(
   viewport: TimelineViewport,
   trackPadding: number,
 ) {
-  const left = Math.max(0, viewport.left - overscan);
-  const right = viewport.left + viewport.width + overscan;
-  const top = viewport.top + rulerHeight - overscan;
-  const bottom = viewport.top + viewport.height + overscan;
+  const horizOverscan = Math.max(minHorizontalOverscan, Math.round(viewport.width * 0.75));
+  const vertOverscan = Math.max(minVerticalOverscan, Math.round(viewport.height * 0.5));
+  const left = Math.max(0, viewport.left - horizOverscan);
+  const right = viewport.left + viewport.width + horizOverscan;
+  const top = viewport.top + rulerHeight - vertOverscan;
+  const bottom = viewport.top + viewport.height + vertOverscan;
   const indexedTracks = useMemo(() => buildTrackItemIndices(tracks), [tracks]);
   const { active, visible } = useMemo(() => {
     const active = new Set<string>();

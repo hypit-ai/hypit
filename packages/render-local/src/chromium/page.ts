@@ -17,6 +17,37 @@ type ProtocolMessage = {
   readonly sessionId?: string;
 };
 
+const SILENT_HEADLESS_ARGS = [
+  "--headless=new",
+  "--disable-backgrounding-occluded-windows",
+  "--disable-renderer-backgrounding",
+  "--disable-background-timer-throttling",
+  "--mute-audio",
+  "--disable-notifications",
+  "--disable-extensions",
+  "--disable-default-apps",
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--no-service-autorun",
+  "--metrics-recording-only",
+  "--password-store=basic",
+  "--use-mock-keychain",
+  "--hide-scrollbars",
+  "--no-first-run",
+  "--no-default-browser-check",
+  "--allow-file-access-from-files",
+] as const;
+
+function sanitizedChromiumEnv(): NodeJS.ProcessEnv {
+  if (globalThis.process.platform !== "linux") return globalThis.process.env;
+  // Strip X11/Wayland startup-notification tokens so Linux desktop panels (GNOME/KDE) never
+  // flash a "Starting Chrome..." taskbar entry, while keeping DISPLAY/WAYLAND_DISPLAY intact
+  // so physical-GPU Vulkan/EGL/VAAPI hardware acceleration stays available.
+  const { DESKTOP_STARTUP_ID: _d, XDG_ACTIVATION_TOKEN: _x, ...rest } = globalThis.process.env;
+  return rest;
+}
+
 async function closeChromiumProcess(
   child: ChildProcessByStdio<null, Readable, Readable>,
   directory: string,
@@ -31,6 +62,80 @@ async function closeChromiumProcess(
   await rm(directory, { recursive: true, force: true });
 }
 
+type LaunchedChromiumBrowser = {
+  readonly executable: string;
+  readonly process: ChildProcessByStdio<null, Readable, Readable>;
+  readonly socket: WebSocket;
+  readonly directory: string;
+};
+
+async function launchHeadlessChromiumBrowser(input: {
+  readonly executable: string;
+  readonly width: number;
+  readonly height: number;
+  readonly signal?: AbortSignal;
+}): Promise<LaunchedChromiumBrowser> {
+  input.signal?.throwIfAborted();
+  const directory = await mkdtemp(join(tmpdir(), "hypit-html-chromium-"));
+  const windowWidth = Math.max(256, input.width);
+  const windowHeight = Math.max(256, input.height);
+  const child = spawn(input.executable, [
+    ...SILENT_HEADLESS_ARGS,
+    ...chromiumGpuLaunchArgs(),
+    "--remote-debugging-port=0",
+    `--user-data-dir=${join(directory, "profile")}`,
+    `--window-size=${windowWidth},${windowHeight}`,
+    "about:blank",
+  ], {
+    detached: globalThis.process.platform !== "win32",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: sanitizedChromiumEnv(),
+  });
+  let socket: WebSocket | undefined;
+  let stage = "opening DevTools";
+  let rejectReadiness!: (error: unknown) => void;
+  const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
+  const abort = () => rejectReadiness(input.signal?.reason);
+  const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 60_000).unref();
+  input.signal?.addEventListener("abort", abort, { once: true });
+  if (input.signal?.aborted) abort();
+  const prepare = async (): Promise<LaunchedChromiumBrowser> => {
+    const websocket = await new Promise<string>((resolve, reject) => {
+      let value = "";
+      const inspect = (chunk: Buffer) => {
+        value += chunk.toString("utf8");
+        const found = /DevTools listening on (ws:\/\/[^\s]+)/u.exec(value);
+        if (found !== null) resolve(found[1]!);
+      };
+      child.stdout.on("data", inspect);
+      child.stderr.on("data", inspect);
+      child.once("error", reject);
+      child.once("exit", code => reject(new Error(`Chromium exited before opening DevTools (${code ?? "signal"}).`)));
+    });
+    stage = "connecting to DevTools";
+    socket = new WebSocket(websocket);
+    await new Promise<void>((resolve, reject) => {
+      socket!.addEventListener("open", () => resolve(), { once: true });
+      socket!.addEventListener("error", () => reject(new Error("Cannot connect to Chromium DevTools.")), { once: true });
+    });
+    return { executable: input.executable, process: child, socket, directory };
+  };
+  try {
+    return await Promise.race([prepare(), cancelled]);
+  } catch (error) {
+    socket?.close();
+    try { await closeChromiumProcess(child, directory); }
+    catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Chromium failed to open and its process tree did not close cleanly.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    input.signal?.removeEventListener("abort", abort);
+  }
+}
+
 export class ChromiumHtmlPage {
   readonly #process: ChildProcessByStdio<null, Readable, Readable>;
   readonly #socket: WebSocket;
@@ -39,12 +144,14 @@ export class ChromiumHtmlPage {
   readonly #targetId: string;
   readonly #ownsBrowser: boolean;
   readonly #browserContextId: string | undefined;
+  readonly #onClosed: (() => void) | undefined;
   readonly #pending = new Map<number, PendingCall>();
   readonly #events = new Map<string, PendingCall[]>();
   readonly #onMessage: (event: MessageEvent) => void;
   readonly #onClose: () => void;
   readonly gpuInfo: GpuRendererInfo | undefined;
   #lastTransparent: boolean | undefined;
+  #closedNotified = false;
 
   private constructor(
     process: ChildProcessByStdio<null, Readable, Readable>,
@@ -55,6 +162,7 @@ export class ChromiumHtmlPage {
     ownsBrowser: boolean,
     gpuInfo?: GpuRendererInfo,
     browserContextId?: string,
+    onClosed?: () => void,
   ) {
     this.#process = process;
     this.#socket = socket;
@@ -63,6 +171,7 @@ export class ChromiumHtmlPage {
     this.#targetId = targetId;
     this.#ownsBrowser = ownsBrowser;
     this.#browserContextId = browserContextId;
+    this.#onClosed = onClosed;
     this.gpuInfo = gpuInfo;
     this.#onMessage = (event) => {
       const message = JSON.parse(String(event.data)) as ProtocolMessage;
@@ -100,18 +209,13 @@ export class ChromiumHtmlPage {
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
     input.signal?.throwIfAborted();
-    const directory = await mkdtemp(join(tmpdir(), "hypit-html-chromium-"));
-    // The browser window needs a paintable surface. DevTools sets the exact capture viewport below.
-    const windowWidth = Math.max(256, input.width);
-    const windowHeight = Math.max(256, input.height);
-    const process = spawn(input.executable, ["--headless=new",
-      ...chromiumGpuLaunchArgs(),
-      "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--allow-file-access-from-files",
-      "--remote-debugging-port=0", `--user-data-dir=${join(directory, "profile")}`,
-      `--window-size=${windowWidth},${windowHeight}`, "about:blank"],
-    { detached: globalThis.process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    let socket: WebSocket | undefined;
-    let stage = "opening DevTools";
+    const launched = await launchHeadlessChromiumBrowser({
+      executable: input.executable,
+      width: input.width,
+      height: input.height,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    let stage = "creating the capture page";
     let rejectReadiness!: (error: unknown) => void;
     const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
     const abort = () => rejectReadiness(input.signal?.reason);
@@ -119,28 +223,10 @@ export class ChromiumHtmlPage {
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {
-      const websocket = await new Promise<string>((resolve, reject) => {
-        let value = "";
-        const inspect = (chunk: Buffer) => {
-          value += chunk.toString("utf8");
-          const found = /DevTools listening on (ws:\/\/[^\s]+)/u.exec(value);
-          if (found !== null) resolve(found[1]!);
-        };
-        process.stdout.on("data", inspect); process.stderr.on("data", inspect);
-        process.once("error", reject);
-        process.once("exit", code => reject(new Error(`Chromium exited before opening DevTools (${code ?? "signal"}).`)));
-      });
-      stage = "connecting to DevTools";
-      socket = new WebSocket(websocket);
-      await new Promise<void>((resolve, reject) => {
-        socket!.addEventListener("open", () => resolve(), { once: true });
-        socket!.addEventListener("error", () => reject(new Error("Cannot connect to Chromium DevTools.")), { once: true });
-      });
-      stage = "creating the capture page";
-      const provisional = new ChromiumHtmlPage(process, socket, directory, "", "", false);
+      const provisional = new ChromiumHtmlPage(launched.process, launched.socket, launched.directory, "", "", false);
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumHtmlPage(process, socket, directory, attached.sessionId, target.targetId, true);
+      const page = new ChromiumHtmlPage(launched.process, launched.socket, launched.directory, attached.sessionId, target.targetId, true);
       provisional.#detach();
       await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
       return page;
@@ -148,10 +234,104 @@ export class ChromiumHtmlPage {
     try {
       return await Promise.race([prepare(), cancelled]);
     } catch (error) {
-      socket?.close();
-      try { await closeChromiumProcess(process, directory); }
+      launched.socket.close();
+      try { await closeChromiumProcess(launched.process, launched.directory); }
       catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "Chromium failed to open and its process tree did not close cleanly.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      input.signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  /** Open an isolated BrowserContext target inside an existing shared headless browser process. */
+  static async openOnBrowser(input: {
+    readonly browser: LaunchedChromiumBrowser;
+    readonly url: string;
+    readonly width: number;
+    readonly height: number;
+    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
+    readonly gpuInfo?: GpuRendererInfo;
+    readonly signal?: AbortSignal;
+    readonly onClosed?: () => void;
+  }): Promise<ChromiumHtmlPage> {
+    input.signal?.throwIfAborted();
+    const control = new ChromiumHtmlPage(
+      input.browser.process,
+      input.browser.socket,
+      input.browser.directory,
+      "",
+      "",
+      false,
+    );
+    let browserContextId: string | undefined;
+    let targetId: string | undefined;
+    let page: ChromiumHtmlPage | undefined;
+    let stage = "creating an isolated capture context";
+    let rejectReadiness!: (error: unknown) => void;
+    const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
+    const abort = () => rejectReadiness(input.signal?.reason);
+    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 60_000).unref();
+    input.signal?.addEventListener("abort", abort, { once: true });
+    if (input.signal?.aborted) abort();
+    const prepare = async () => {
+      try {
+        const ctx = await control.#call("Target.createBrowserContext", { disposeOnDetach: true }) as { browserContextId?: string };
+        browserContextId = ctx.browserContextId;
+      } catch {
+        browserContextId = undefined;
+      }
+      const target = await control.#call("Target.createTarget", {
+        url: "about:blank",
+        ...(browserContextId === undefined ? {} : { browserContextId, newWindow: true }),
+      }) as { targetId: string };
+      targetId = target.targetId;
+      const attached = await control.#call("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
+      page = new ChromiumHtmlPage(
+        input.browser.process,
+        input.browser.socket,
+        input.browser.directory,
+        attached.sessionId,
+        targetId,
+        false,
+        input.gpuInfo,
+        browserContextId,
+        input.onClosed,
+      );
+      control.#detach();
+      await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
+      return page;
+    };
+    try {
+      return await Promise.race([prepare(), cancelled]);
+    } catch (error) {
+      control.#detach();
+      if (page !== undefined) {
+        await page.close().catch(() => undefined);
+      } else {
+        const cleanup = new ChromiumHtmlPage(
+          input.browser.process,
+          input.browser.socket,
+          input.browser.directory,
+          "",
+          "",
+          false,
+        );
+        try {
+          if (input.browser.socket.readyState === WebSocket.OPEN) {
+            if (targetId !== undefined) {
+              await cleanup.#call("Target.closeTarget", { targetId }).catch(() => undefined);
+            }
+            if (browserContextId !== undefined) {
+              await cleanup.#call("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
+            }
+          }
+        } finally {
+          cleanup.#detach();
+        }
+        input.onClosed?.();
       }
       throw error;
     } finally {
@@ -321,11 +501,19 @@ export class ChromiumHtmlPage {
         }
       } finally {
         this.#detach();
+        if (!this.#closedNotified) {
+          this.#closedNotified = true;
+          this.#onClosed?.();
+        }
       }
       return;
     }
     this.#socket.close();
     await closeChromiumProcess(this.#process, this.#directory);
+    if (!this.#closedNotified) {
+      this.#closedNotified = true;
+      this.#onClosed?.();
+    }
   }
 
   async #evaluate(expression: string, awaitPromise: boolean): Promise<unknown> {
@@ -350,5 +538,157 @@ export class ChromiumHtmlPage {
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject }); this.#socket.send(JSON.stringify(message));
     });
+  }
+}
+
+const DEFAULT_SHARED_BROWSER_IDLE_MS = 300_000;
+
+/**
+ * Host-scoped persistent silent headless Chromium browser shared across thumbnail capture
+ * (`openCapture`), layout measurement (`measurePictures`), single-frame capture, and export
+ * workers (`LocalWarmRenderWorker`). Every page runs in an isolated `BrowserContext` inside
+ * one background browser process, eliminating repeated macOS Dock flashes, Linux/Windows
+ * startup blips, and 1-2s cold Chrome restarts.
+ */
+export class SharedChromiumBrowser {
+  readonly #idleTimeoutMs: number;
+  #browser: LaunchedChromiumBrowser | undefined;
+  #launching: Promise<LaunchedChromiumBrowser> | undefined;
+  #launchingExecutable: string | undefined;
+  #gpuInfo: GpuRendererInfo | undefined;
+  #activePages = 0;
+  #idleTimer: ReturnType<typeof setTimeout> | undefined;
+  #closed = false;
+
+  constructor(options: { readonly idleTimeoutMs?: number } = {}) {
+    this.#idleTimeoutMs = Math.max(15_000, options.idleTimeoutMs ?? DEFAULT_SHARED_BROWSER_IDLE_MS);
+  }
+
+  get gpuInfo(): GpuRendererInfo | undefined {
+    return this.#gpuInfo;
+  }
+
+  #clearIdleTimer(): void {
+    if (this.#idleTimer !== undefined) {
+      clearTimeout(this.#idleTimer);
+      this.#idleTimer = undefined;
+    }
+  }
+
+  #scheduleIdleClose(): void {
+    this.#clearIdleTimer();
+    if (this.#closed || this.#activePages > 0 || this.#browser === undefined) return;
+    this.#idleTimer = setTimeout(() => {
+      this.#idleTimer = undefined;
+      if (this.#activePages > 0) return;
+      void this.#closeCurrentBrowser();
+    }, this.#idleTimeoutMs).unref();
+  }
+
+  async #closeCurrentBrowser(): Promise<void> {
+    this.#clearIdleTimer();
+    const current = this.#browser;
+    this.#browser = undefined;
+    if (current === undefined) return;
+    try { current.socket.close(); } catch { /* ignore */ }
+    await closeChromiumProcess(current.process, current.directory).catch(() => undefined);
+  }
+
+  async #ensureBrowser(executable: string, signal?: AbortSignal): Promise<LaunchedChromiumBrowser> {
+    if (this.#closed) throw new DOMException("Shared Chromium browser is closed.", "AbortError");
+    signal?.throwIfAborted();
+    if (
+      this.#browser !== undefined
+      && this.#browser.executable === executable
+      && this.#browser.socket.readyState === WebSocket.OPEN
+      && this.#browser.process.exitCode === null
+      && this.#browser.process.signalCode === null
+    ) {
+      return this.#browser;
+    }
+    if (this.#launching !== undefined && this.#launchingExecutable === executable) {
+      return await this.#launching;
+    }
+    if (this.#browser !== undefined) {
+      await this.#closeCurrentBrowser();
+    }
+    this.#launchingExecutable = executable;
+    const launchPromise = launchHeadlessChromiumBrowser({
+      executable,
+      width: 1280,
+      height: 720,
+    }).then((launched) => {
+      if (this.#closed) {
+        try { launched.socket.close(); } catch { /* ignore */ }
+        void closeChromiumProcess(launched.process, launched.directory).catch(() => undefined);
+        throw new DOMException("Shared Chromium browser is closed.", "AbortError");
+      }
+      this.#browser = launched;
+      const onGone = () => {
+        if (this.#browser === launched) {
+          this.#browser = undefined;
+          this.#clearIdleTimer();
+        }
+      };
+      launched.socket.addEventListener("close", onGone, { once: true });
+      launched.process.once("exit", onGone);
+      return launched;
+    }).finally(() => {
+      if (this.#launching === launchPromise) {
+        this.#launching = undefined;
+        this.#launchingExecutable = undefined;
+      }
+    });
+    this.#launching = launchPromise;
+    return await launchPromise;
+  }
+
+  async openPage(input: {
+    readonly executable: string;
+    readonly url: string;
+    readonly width: number;
+    readonly height: number;
+    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
+    readonly signal?: AbortSignal;
+  }): Promise<ChromiumHtmlPage> {
+    input.signal?.throwIfAborted();
+    this.#clearIdleTimer();
+    this.#activePages += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.#activePages = Math.max(0, this.#activePages - 1);
+      if (this.#activePages === 0) this.#scheduleIdleClose();
+    };
+    try {
+      const browser = await this.#ensureBrowser(input.executable, input.signal);
+      input.signal?.throwIfAborted();
+      const page = await ChromiumHtmlPage.openOnBrowser({
+        browser,
+        url: input.url,
+        width: input.width,
+        height: input.height,
+        selection: input.selection,
+        ...(this.#gpuInfo === undefined ? {} : { gpuInfo: this.#gpuInfo }),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+        onClosed: release,
+      });
+      if (page.gpuInfo !== undefined) this.#gpuInfo = page.gpuInfo;
+      return page;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    this.#clearIdleTimer();
+    const pending = this.#launching;
+    if (pending !== undefined) {
+      await pending.catch(() => undefined);
+    }
+    await this.#closeCurrentBrowser();
   }
 }
