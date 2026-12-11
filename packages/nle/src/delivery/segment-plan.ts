@@ -13,9 +13,10 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
+import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 3;
+const SEGMENT_SIGNATURE_VERSION = 4;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -79,6 +80,16 @@ function rangesOverlap(aStart: Rational, aEnd: Rational, bStart: Rational, bEnd:
   return compareRational(aStart, bEnd) < 0 && compareRational(bStart, aEnd) < 0;
 }
 
+function occurrenceOverlapsWindow(occ: PictureOccurrence, activeStart: Rational, activeEnd: Rational): boolean {
+  const parentRange = occurrenceParentRange(occ);
+  return rangesOverlap(
+    exactTemporalRational(parentRange.start),
+    exactTemporalRational(parentRange.end),
+    activeStart,
+    activeEnd,
+  );
+}
+
 function rationalToFrame(r: Rational, rate: TemporalRate): number {
   const num = r.numerator * BigInt(rate.numerator);
   const den = r.denominator * BigInt(rate.denominator);
@@ -107,8 +118,9 @@ function collectBoundaryFrames(
         case "use": {
           const occ = picture.occurrences[node.occurrence];
           if (occ !== undefined) {
-            addTime(occ.placement.active.start);
-            addTime(occ.placement.active.end);
+            const parentRange = occurrenceParentRange(occ);
+            addTime(parentRange.start);
+            addTime(parentRange.end);
           }
           break;
         }
@@ -158,6 +170,14 @@ function collectBoundaryFrames(
           break;
         case "shader":
         case "canvas":
+          if (node.sourceOccurrence !== undefined) {
+            const occ = picture.occurrences[node.sourceOccurrence];
+            if (occ !== undefined) {
+              const parentRange = occurrenceParentRange(occ);
+              addTime(parentRange.start);
+              addTime(parentRange.end);
+            }
+          }
           for (const child of Object.values(node.inputs)) visit(child);
           break;
         case "transparent":
@@ -285,12 +305,10 @@ function normalizeSegmentFromGraph(
     const relStart = origin === undefined
       ? rationalKey(exactTemporalRational(occ.placement.start))
       : relRationalKey(occ.placement.start, origin);
-    const relActive = origin === undefined
-      ? {
-          start: rationalKey(exactTemporalRational(occ.placement.active.start)),
-          end: rationalKey(exactTemporalRational(occ.placement.active.end)),
-        }
-      : normalizeRangeRelative(occ.placement.active, origin);
+    const relActive = {
+      start: rationalKey(exactTemporalRational(occ.placement.active.start)),
+      end: rationalKey(exactTemporalRational(occ.placement.active.end)),
+    };
 
     if (occ.content.kind === "media") {
       const media = occ.content.media;
@@ -401,10 +419,9 @@ function normalizeSegmentFromGraph(
       case "use": {
         const occ = picture.occurrences[node.occurrence];
         if (occ === undefined) return null;
-        if (activeStart !== undefined && activeEnd !== undefined) {
-          const oStart = exactTemporalRational(occ.placement.active.start);
-          const oEnd = exactTemporalRational(occ.placement.active.end);
-          if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+        if (activeStart !== undefined && activeEnd !== undefined
+          && !occurrenceOverlapsWindow(occ, activeStart, activeEnd)) {
+          return null;
         }
         if (node.animatedParams !== undefined) hasAnimatedNode = true;
         return {
@@ -600,10 +617,9 @@ function normalizeSegmentFromGraph(
         if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
-          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const oStart = exactTemporalRational(occ.placement.active.start);
-            const oEnd = exactTemporalRational(occ.placement.active.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined
+            && !occurrenceOverlapsWindow(occ, activeStart, activeEnd)) {
+            return null;
           }
         }
         if (node.shader.passes.length >= 3) hasHeavyDynamic = true;
@@ -636,10 +652,9 @@ function normalizeSegmentFromGraph(
         if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
-          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
-            const oStart = exactTemporalRational(occ.placement.active.start);
-            const oEnd = exactTemporalRational(occ.placement.active.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+          if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined
+            && !occurrenceOverlapsWindow(occ, activeStart, activeEnd)) {
+            return null;
           }
         }
         hasDynamicVisual = true;

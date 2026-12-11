@@ -48,6 +48,7 @@ export class ProjectSegmentCoordinator {
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #previousSignatures = new Map<string, readonly string[]>();
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
@@ -116,6 +117,12 @@ export class ProjectSegmentCoordinator {
     this.#planAbortByKey.get(key)?.abort();
     const controller = new AbortController();
     this.#planAbortByKey.set(key, controller);
+    const previous = this.#states.get(key);
+    if (previous !== undefined && previous.snapshot !== input.snapshot) {
+      // Never serve an obsolete segment plan from an earlier snapshot while replanning.
+      this.#states.delete(key);
+      this.#scheduleNotify(input.composition);
+    }
 
     void (async () => {
       try {
@@ -139,7 +146,6 @@ export class ProjectSegmentCoordinator {
           quality: "standard",
         });
 
-        const previous = this.#states.get(key);
         const nextState: ActiveCompositionState = {
           documentPath: input.documentPath,
           composition: input.composition,
@@ -149,16 +155,18 @@ export class ProjectSegmentCoordinator {
           plan,
         };
         this.#states.set(key, nextState);
+        const priorSigs = this.#previousSignatures.get(key);
+        this.#previousSignatures.set(key, plan.segments.map(seg => seg.signature));
 
         // Cancel obsolete queued/active jobs via pure Set difference.
-        if (this.#store !== undefined && previous !== undefined) {
+        if (this.#store !== undefined && priorSigs !== undefined) {
           const activeSigs = new Set<string>();
           for (const st of this.#states.values()) {
             for (const seg of st.plan.segments) activeSigs.add(seg.signature);
           }
-          for (const oldSeg of previous.plan.segments) {
-            if (!activeSigs.has(oldSeg.signature)) {
-              this.#store.cancel(this.#scope, oldSeg.signature);
+          for (const oldSig of priorSigs) {
+            if (!activeSigs.has(oldSig)) {
+              this.#store.cancel(this.#scope, oldSig);
             }
           }
         }
@@ -451,8 +459,9 @@ export class ProjectSegmentCoordinator {
       this.#pendingNotifyCompositions.clear();
       for (const comp of comps) {
         const state = [...this.#states.values()].find(s => s.composition === comp);
-        if (state === undefined) continue;
-        const proj = this.projection(state.documentPath, comp);
+        const proj: NleStudioRenderSegmentsProjection = state === undefined
+          ? { composition: comp, totalFrames: 0, revision: this.#revision, segments: [] }
+          : this.projection(state.documentPath, comp);
         for (const listener of this.#listeners) {
           try { listener(comp, proj); } catch { /* Ignore subscriber failures. */ }
         }
