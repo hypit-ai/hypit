@@ -25,7 +25,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
   }>();
   const cancel = useRef<() => void>(() => undefined);
   useLayoutEffect(() => () => cancel.current(), [scene?.composition, scene?.editRate.numerator, scene?.editRate.denominator, busy, editVersion]);
-  const start = (event: ReactPointerEvent, source: AssetDragSource, onClick: () => void) => {
+  const start = (event: ReactPointerEvent, source: AssetDragSource, onClick: () => void, onDragStart?: () => void) => {
     const asset = source.kind === "media" ? source.entry : undefined;
     const offering = source.kind === "catalog" ? source.entry : undefined;
     if (event.button !== 0 || !event.isPrimary || !scene || busy || (asset !== undefined && asset.state !== "available")) return;
@@ -179,6 +179,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       pointer = { x: next.clientX, y: next.clientY, alt: next.altKey };
       if (!moved && Math.hypot(pointer.x - x, pointer.y - y) > 4) {
         moved = true;
+        onDragStart?.();
         const focused = document.activeElement;
         if (focused instanceof HTMLElement && (focused === handle || handle.closest(".nle-bin")?.contains(focused))) focused.blur();
       }

@@ -11,7 +11,7 @@ import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
+  ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, LoaderCircle, Lock, LogIn, Magnet,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
   Ungroup, Volume2,
 } from "lucide-react";
@@ -149,7 +149,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   onItemEnabled, onTrackEnabled, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
-  canUndo, canRedo, onUndo, onRedo, drop, placement, fileDrop, isSampledMedia, onFreeze,
+  canUndo, canRedo, onUndo, onRedo, drop, placement, pendingPlacements, fileDrop, isSampledMedia, onFreeze,
   selectedTrack, onSelectTrack,
   selectedTransition, onSelectTransition, onTransitionResize, exportControl, ref }: {
   readonly ref?: Ref<HTMLElement>;
@@ -163,6 +163,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly editVersion: number;
   readonly drop: MediaDrop | undefined;
   readonly placement: TimelinePlacementDraft | undefined;
+  readonly pendingPlacements?: readonly TimelinePlacementDraft[] | undefined;
   readonly fileDrop: { readonly frame: number; readonly pending: boolean } | undefined;
   readonly isSampledMedia: (item: string) => boolean;
   readonly onFreeze: (item: string, position: number) => void;
@@ -1082,6 +1083,42 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       gaps={trackMenuState === undefined ? [] : (timelineLayout.trackById.get(trackMenuState.trackId)?.gaps ?? [])}
       onCloseGap={frames => { if (trackMenuState !== undefined) onCloseGap(trackMenuState.trackId, frames); }}/>
     {placement !== undefined && <TimelinePlacementPreview draft={placement} editRate={scene.editRate} generation={session.media.generation}/>}
+    {pendingPlacements?.map((entry, index) => {
+      const host = scroller.current;
+      const bounds = host?.getBoundingClientRect();
+      const clipHeight = rowSize(entry) - 6;
+      const livePixels = pixels;
+      let left = entry.position.left;
+      let top = entry.position.top;
+      let height = clipHeight;
+      if (bounds !== undefined && host !== null) {
+        left = bounds.left + timelineOrigin + entry.position.frame * livePixels - host.scrollLeft;
+        const target = entry.target;
+        if (target !== undefined && "track" in target) {
+          const row = timelineLayout.trackById.get(target.track);
+          if (row !== undefined) {
+            top = bounds.top + row.contentTop - host.scrollTop;
+            height = row.contentHeight;
+          }
+        } else if (target !== undefined && "gap" in target) {
+          const gapY = insertionLineTopInLayout(timelineLayout, target);
+          if (gapY !== undefined) {
+            top = bounds.top + gapY - host.scrollTop - clipHeight / 2;
+          }
+        }
+      }
+      const width = Math.max(8, entry.position.durationFrames * livePixels);
+      const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - top)}px ${
+        Math.max(0, left + width - bounds.right)}px ${Math.max(0, top + height - bounds.bottom)}px ${
+        Math.max(0, bounds.left + labelWidth - left)}px)`;
+      return <TimelinePlacementPreview
+        key={entry.id ?? `pending-${index}`}
+        draft={{ ...entry, position: { ...entry.position, left, top, pixels: livePixels } }}
+        heightOverride={height}
+        clipPath={clipPath}
+        editRate={scene.editRate}
+        generation={session.media.generation}/>;
+    })}
     {itemGesture.floating.map(item => {
       const authored = sceneItems.get(item.id);
       const bounds = item.pending ? scroller.current?.getBoundingClientRect() : undefined;
@@ -1173,15 +1210,18 @@ function PlacementMediaPreview({ source, stamp, height, durationFrames, frameWid
   return null;
 }
 
-function TimelinePlacementPreview({ draft, editRate, generation }: {
+function TimelinePlacementPreview({ draft, heightOverride, clipPath, editRate, generation }: {
   readonly draft: TimelinePlacementDraft;
+  readonly heightOverride?: number | undefined;
+  readonly clipPath?: string | undefined;
   readonly editRate: NleTimelineScene["editRate"];
   readonly generation: number;
 }) {
   const { left, top, pixels, durationFrames } = draft.position;
-  const clipHeight = rowSize(draft) - 6;
+  const clipHeight = heightOverride ?? (rowSize(draft) - 6);
   return <div className="nle-floating-preview nle-clip-placement" data-blocked={draft.blocked || undefined}
-    aria-hidden="true" style={{ left, top, height: clipHeight, width: Math.max(8, durationFrames * pixels) }}>
+    data-pending-placement={draft.pending || undefined}
+    aria-hidden="true" style={{ left, top, height: clipHeight, width: Math.max(8, durationFrames * pixels), clipPath }}>
     <div className={`nle-clip ${draft.role}`} data-clip-presentation={timelineTrackPresentation(draft.role)} style={{ inset: 0 }}>
       <div className="nle-clip-content">
         {draft.preview !== undefined && <PlacementMediaPreview source={draft.preview}
@@ -1191,6 +1231,7 @@ function TimelinePlacementPreview({ draft, editRate, generation }: {
           viewportLeft={-left} viewportRight={window.innerWidth - left}/>}
       </div>
       <ClipLabel title={draft.label} duration={timecode(durationFrames, editRate.numerator / editRate.denominator)}/>
+      {draft.pending && <LoaderCircle size={12} className="nle-spin nle-clip-placement-spinner" aria-hidden="true"/>}
     </div>
   </div>;
 }

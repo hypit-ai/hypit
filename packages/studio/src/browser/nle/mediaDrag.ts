@@ -34,6 +34,7 @@ export type TimelinePlacementPosition = {
 };
 
 export type TimelinePlacementDraft = {
+  readonly id?: string;
   readonly position: TimelinePlacementPosition;
   readonly role: NleTimelineSceneTrack["role"];
   readonly label: string;
@@ -42,6 +43,7 @@ export type TimelinePlacementDraft = {
   readonly shifted?: readonly string[];
   readonly snapFrame?: number;
   readonly blocked?: boolean;
+  readonly pending?: boolean;
 };
 
 export function mediaDragSource(entry: NleStudioMediaEntry): NleStudioTimelinePreview {
