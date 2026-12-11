@@ -18,6 +18,8 @@ export type NleWorkspaceProps = {
   readonly mode: "timeline" | "comments";
   /** Callback when keyboard shortcuts inside NLE request switching mode (e.g. Escape from comments). */
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
+  /** Callback when the attached Product Session expires or closes on the Host so the shell can re-attach. */
+  readonly onSessionExpired?: () => void;
   /** Active resolved BCP-47 locale synchronized from the Studio I18nProvider. */
   readonly locale?: string;
   /** Whether this keep-alive workspace pane is currently active/visible. */
@@ -29,6 +31,7 @@ export function NleWorkspace({
   surfaceId,
   mode,
   onModeChange,
+  onSessionExpired,
   locale: localeProp,
   active = true,
 }: NleWorkspaceProps) {
@@ -55,6 +58,7 @@ export function NleWorkspace({
           mode={mode}
           active={active}
           {...(onModeChange === undefined ? {} : { onModeChange })}
+          {...(onSessionExpired === undefined ? {} : { onSessionExpired })}
         />
       </MotionConfig>
     </div>

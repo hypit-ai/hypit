@@ -279,24 +279,67 @@ function studioHeaders(extra?: Record<string, string>): Record<string, string> {
   };
 }
 
+const SSE_DISCONNECT_GRACE_MS = 3_500;
+
 export function connectStudioEvents(input: {
   readonly ready: () => void;
   readonly change: (event: NleStudioEvent) => void;
   readonly invalid: (error: Error) => void;
+  readonly sessionExpired?: () => void;
 }): () => void {
   const baseUrl = resolveStudioUrl("api/events");
   const eventsUrl = studioSurfaceId === undefined
     ? baseUrl
     : `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}surface=${encodeURIComponent(studioSurfaceId)}`;
   const source = new EventSource(eventsUrl);
+  let closed = false;
+  let sessionExpiredNotified = false;
+  let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearDisconnectTimer = () => {
+    if (disconnectTimer !== undefined) {
+      clearTimeout(disconnectTimer);
+      disconnectTimer = undefined;
+    }
+  };
+  const scheduleDisconnectNotice = () => {
+    if (closed || disconnectTimer !== undefined) return;
+    disconnectTimer = setTimeout(() => {
+      disconnectTimer = undefined;
+      if (!closed && source.readyState !== EventSource.OPEN) {
+        input.invalid(new Error(nleT("error.sseDisconnected")));
+      }
+    }, SSE_DISCONNECT_GRACE_MS);
+  };
+  const notifySessionExpired = () => {
+    if (closed || sessionExpiredNotified) return;
+    sessionExpiredNotified = true;
+    if (input.sessionExpired !== undefined) {
+      scheduleDisconnectNotice();
+      input.sessionExpired();
+    } else {
+      input.invalid(new Error(nleT("error.sseDisconnected")));
+    }
+  };
+  const onVisibilityChange = () => {
+    if (closed || document.visibilityState !== "visible") return;
+    if (source.readyState === EventSource.CLOSED) notifySessionExpired();
+  };
+
   source.addEventListener("ready", () => {
+    clearDisconnectTimer();
     actionEventConnection += 1;
     for (const check of actionWaiters.values()) check();
     input.ready();
   });
   source.addEventListener("error", () => {
+    if (closed) return;
     actionEventConnection += 1;
-    input.invalid(new Error(nleT("error.sseDisconnected")));
+    if (source.readyState === EventSource.CLOSED) {
+      notifySessionExpired();
+    } else {
+      scheduleDisconnectNotice();
+    }
   });
   source.addEventListener("change", (message) => {
     try {
@@ -312,7 +355,13 @@ export function connectStudioEvents(input: {
       input.invalid(error instanceof Error ? error : new Error(String(error)));
     }
   });
-  return () => source.close();
+  document.addEventListener("visibilitychange", onVisibilityChange);
+  return () => {
+    closed = true;
+    clearDisconnectTimer();
+    document.removeEventListener("visibilitychange", onVisibilityChange);
+    source.close();
+  };
 }
 
 export class NleStudioSaveConflict extends Error {}

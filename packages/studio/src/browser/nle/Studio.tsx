@@ -191,6 +191,7 @@ function canvasPlacements(layers: readonly NleCanvasSceneLayer[], draft: CanvasD
 export type StudioProps = {
   readonly mode?: "timeline" | "comments";
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
+  readonly onSessionExpired?: () => void;
   readonly active?: boolean;
 };
 
@@ -224,9 +225,11 @@ function LiveReviewPanel({ playheadClock, ...rest }: Omit<Parameters<typeof Revi
   return <ReviewPanel {...rest} currentFrame={Math.round(liveFrame)}/>;
 }
 
-export function Studio({ mode = "timeline", onModeChange, active = true }: StudioProps = {}) {
+export function Studio({ mode = "timeline", onModeChange, onSessionExpired, active = true }: StudioProps = {}) {
   const activeRef = useRef(active);
   activeRef.current = active;
+  const onSessionExpiredRef = useRef(onSessionExpired);
+  onSessionExpiredRef.current = onSessionExpired;
   const t = useNleT();
   const locale = useSyncExternalStore(subscribeActiveLocale, getActiveLocale);
   const observedLocale = useRef(locale);
@@ -958,6 +961,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         schedule();
       },
       invalid: error => setFailure(error.message),
+      sessionExpired: () => onSessionExpiredRef.current?.(),
     });
     return () => { active = false; disconnect(); };
   }, [applyInspectorBatch, drafts, enqueue, planInspectorBatch, refreshInspector, storeSession]);
