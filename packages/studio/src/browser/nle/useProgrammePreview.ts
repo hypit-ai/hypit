@@ -411,7 +411,7 @@ export function useProgrammePreview(
   const prewarmFrame = start ?? target;
   const prewarmEnd = end ?? Number.MAX_SAFE_INTEGER;
   useEffect(() => {
-    if (isPlaying || scrubbing || document === undefined || mode !== "realtime" || !(fps > 0)) return;
+    if (isPlaying || scrubbing || document === undefined || !(fps > 0)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void prewarmProgrammeAudio({
@@ -436,7 +436,7 @@ export function useProgrammePreview(
     progress.current = { sent: 0, shown: 0 };
     emitProgress(true);
     const stop = playProgramme({ document, start, end, fps, mode,
-      audio: mode === "realtime" ? audio.current : undefined,
+      audio: audio.current,
       present(frame, advancing) {
         const request = { frame, sequence: ++sequence.current, transport };
         page.sent = request;
