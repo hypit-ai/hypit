@@ -3302,8 +3302,7 @@ export const hypitPackage = {
       const workersUsed = parRes.execution.timings?.parallelWorkers ?? 1;
       if (process.platform === "darwin" && process.arch === "arm64") {
         const expectedBudget = parallelWebCodecsBudget({
-          gpuRenderer: parRes.execution.gpuRenderer,
-          canvasPixels: 640 * 360,
+          hardwareAccelerated: parRes.execution.hardwareGpu,
         });
         const expectedWorkers = Math.min(expectedBudget, 3);
         assert(workersUsed === expectedWorkers,
@@ -4899,21 +4898,22 @@ export const hypitPackage = {
       const c33T0 = performance.now();
       const GiB = 1024 * 1024 * 1024;
 
-      // 1. Verify published dual-constraint CPU + RAM + HW-encoder concurrency budget formula.
-      assert(parallelWebCodecsBudget({ platform: "darwin", arch: "arm64", availableCores: 10, totalMemoryBytes: 32 * GiB, canvasPixels: 1920 * 1080 }) === 5,
-        "FSS budget: 10-core/32GiB Apple Silicon 1080p must yield min(5, 60, 6) = 5");
-      assert(parallelWebCodecsBudget({ platform: "darwin", arch: "arm64", availableCores: 16, totalMemoryBytes: 64 * GiB, canvasPixels: 1920 * 1080 }) === 6,
-        "FSS budget: 16-core/64GiB Apple Silicon 1080p must cap at VideoToolbox ceiling 6");
-      assert(parallelWebCodecsBudget({ platform: "darwin", arch: "arm64", availableCores: 16, totalMemoryBytes: 4 * GiB, canvasPixels: 3840 * 2160 }) === 2,
-        "FSS budget: 4GiB 4K host must cap by RAM floor((4096-2048)/768) = 2");
-      assert(parallelWebCodecsBudget({ platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", availableCores: 16, totalMemoryBytes: 32 * GiB }) === 3,
-        "FSS budget: consumer NVIDIA RTX must cap at 3 concurrent NVENC sessions");
-      assert(parallelWebCodecsBudget({ platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", availableCores: 4, totalMemoryBytes: 16 * GiB }) === 2,
+      // 1. Verify unified single-owner concurrency budget (Remotion floor(cpu/2) bounded by autoHtmlWorkerLimit,
+      // software renderer fact -> 1, and host-learned hardware encoder ceiling).
+      assert(parallelWebCodecsBudget({ availableCores: 10, totalMemoryBytes: 32 * GiB }) === 5,
+        "FSS budget: 10-core/32GiB host must yield floor(10/2) = 5");
+      assert(parallelWebCodecsBudget({ availableCores: 14, totalMemoryBytes: 32 * GiB }) === 7,
+        "FSS budget: 14-core/32GiB host must yield floor(14/2) = 7");
+      assert(parallelWebCodecsBudget({ availableCores: 16, totalMemoryBytes: 4 * GiB }) === 1,
+        "FSS budget: 4GiB low-memory host must cap via autoHtmlWorkerLimit to 1");
+      assert(parallelWebCodecsBudget({ availableCores: 4, totalMemoryBytes: 16 * GiB }) === 2,
         "FSS budget: 4-core host must cap by CPU floor(4/2) = 2");
-      assert(parallelWebCodecsBudget({ platform: "linux", arch: "x64", gpuRenderer: "Google SwiftShader", availableCores: 16, totalMemoryBytes: 32 * GiB }) === 1,
-        "FSS budget: SwiftShader software GPU must stay at 1 worker");
-      assert(parallelWebCodecsBudget({ requested: 5 }) === 5 && parallelWebCodecsBudget({ requested: 99 }) === 8 && parallelWebCodecsBudget({ requested: 0 }) === 1,
-        "FSS budget: explicit requested override must clamp to [1, 8]");
+      assert(parallelWebCodecsBudget({ availableCores: 16, totalMemoryBytes: 32 * GiB, hardwareAccelerated: false }) === 1,
+        "FSS budget: software GPU must stay at 1 worker");
+      assert(parallelWebCodecsBudget({ availableCores: 16, totalMemoryBytes: 32 * GiB, learnedCeiling: 3 }) === 3,
+        "FSS budget: host-learned hardware ceiling must bound concurrency to 3");
+      assert(parallelWebCodecsBudget({ requested: 5 }) === 5 && parallelWebCodecsBudget({ requested: 0 }) === 1,
+        "FSS budget: explicit requested override must floor to >= 1");
 
       // 2. Verify Factoring Self-Scheduling (Hummel et al. 1992) lane partition invariants.
       for (const [span, fps, workers] of [

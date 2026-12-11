@@ -51,6 +51,7 @@ export class LocalWarmRenderWorker {
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #launches = 0;
   #reuses = 0;
+  #learnedParallelCeiling: number | undefined;
 
   constructor(options: LocalWarmRenderWorkerOptions = {}) {
     this.#idleTimeoutMs = Math.max(10_000, options.workerIdleTimeoutMs ?? DEFAULT_WORKER_IDLE_MS);
@@ -65,6 +66,17 @@ export class LocalWarmRenderWorker {
 
   get gpuInfo(): GpuRendererInfo | undefined {
     return this.#worker?.gpuInfo;
+  }
+
+  get learnedParallelCeiling(): number | undefined {
+    return this.#learnedParallelCeiling;
+  }
+
+  recordParallelCeiling(ceiling: number): void {
+    const clamped = Math.max(1, Math.floor(ceiling));
+    this.#learnedParallelCeiling = this.#learnedParallelCeiling === undefined
+      ? clamped
+      : Math.min(this.#learnedParallelCeiling, clamped);
   }
 
   stats(): { readonly launches: number; readonly reuses: number } {
