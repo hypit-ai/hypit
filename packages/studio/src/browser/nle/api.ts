@@ -5,6 +5,7 @@ import { nleT } from "./i18n.js";
 import type {
   NleStudioActionObservation,
   NleStudioActionRequest,
+  NleStudioBatchObservationResult,
   NleStudioErrorResponse,
   NleStudioEvent,
   NleStudioObservation,
@@ -14,6 +15,7 @@ import type {
   NleStudioOperationReceipt,
   NleStudioPreviewProjection,
   NleStudioRenderSegmentsProjection,
+  NleStudioSingleObservationRequest,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
@@ -367,6 +369,17 @@ async function observe(value: NleStudioObservationRequest): Promise<NleStudioObs
   return await request(`api/observe?locale=${encodeURIComponent(getActiveLocale())}`, value);
 }
 
+export async function observeBatch(
+  requests: readonly NleStudioSingleObservationRequest[],
+): Promise<readonly NleStudioBatchObservationResult[]> {
+  if (requests.length === 0) return [];
+  const result = await observe({ kind: "batch", requests });
+  if (result.kind !== "batch" || result.results.length !== requests.length) {
+    throw new Error("NLE Studio returned an invalid batch observation.");
+  }
+  return result.results;
+}
+
 /** Select the monitor output tier. The Host keeps the tier for later preview observations. */
 export async function setPreviewTier(tier: NleStudioPreviewTier): Promise<NleStudioPreviewProjection> {
   const result = await observe({ kind: "preview", tier });
@@ -410,14 +423,20 @@ export async function readOpen(): Promise<NleStudioOpenProjection> {
 }
 
 export async function readInspector(item: string) {
-  const [scene, component] = await Promise.all([
-    observe({ kind: "inspector", item }),
-    observe({ kind: "component-inputs", item }),
+  const [sceneResult, componentResult] = await observeBatch([
+    { kind: "inspector", item },
+    { kind: "component-inputs", item },
   ]);
-  if (scene.kind !== "inspector" || component.kind !== "component-inputs") {
+  if (sceneResult === undefined || !sceneResult.ok) {
+    throw new Error(sceneResult?.error ?? "NLE Studio returned an unexpected Inspector observation.");
+  }
+  if (componentResult === undefined || !componentResult.ok) {
+    throw new Error(componentResult?.error ?? "NLE Studio returned an unexpected Inspector observation.");
+  }
+  if (sceneResult.observation.kind !== "inspector" || componentResult.observation.kind !== "component-inputs") {
     throw new Error("NLE Studio returned an unexpected Inspector observation.");
   }
-  return { scene: scene.value, component: component.value };
+  return { scene: sceneResult.observation.value, component: componentResult.observation.value };
 }
 
 export async function readTransitionInspector(transition: string) {
@@ -438,25 +457,38 @@ export async function readAudioMixInspector() {
   return result.value;
 }
 
-export async function refreshOpen(
+export async function refreshOpenBatch(
   current: NleStudioOpenProjection,
   change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
-): Promise<NleStudioOpenProjection> {
+  extra: readonly NleStudioSingleObservationRequest[] = [],
+  options: { readonly preview?: NleStudioPreviewProjection } = {},
+): Promise<{
+  readonly session: NleStudioOpenProjection;
+  readonly extra: readonly NleStudioBatchObservationResult[];
+}> {
   const requested = new Set(change.invalidated);
-  const observations = await Promise.all([
-    ...(requested.has("project") ? [observe({ kind: "project" })] : []),
-    ...(requested.has("timeline") ? [observe({ kind: "timeline" })] : []),
-    ...(requested.has("canvas") ? [observe({ kind: "canvas" })] : []),
-    ...(requested.has("media") ? [observe({ kind: "media" })] : []),
-    ...(requested.has("media-library") ? [observe({ kind: "media-library" })] : []),
-    ...(requested.has("catalog") ? [observe({ kind: "catalog" })] : []),
-    ...(requested.has("preview") ? [observe({ kind: "preview" })] : []),
-    ...(requested.has("delivery") ? [observe({ kind: "delivery" })] : []),
-    ...(requested.has("clipboard") ? [observe({ kind: "clipboard" })] : []),
-    ...(change.status === undefined ? [observe({ kind: "status" })] : []),
-  ]);
-  let next: NleStudioOpenProjection = { ...current, status: change.status ?? current.status };
-  for (const observation of observations) {
+  const openRequests: NleStudioSingleObservationRequest[] = [
+    ...(requested.has("project") ? [{ kind: "project" } as const] : []),
+    ...(requested.has("timeline") ? [{ kind: "timeline" } as const] : []),
+    ...(requested.has("canvas") ? [{ kind: "canvas" } as const] : []),
+    ...(requested.has("media") ? [{ kind: "media" } as const] : []),
+    ...(requested.has("media-library") ? [{ kind: "media-library" } as const] : []),
+    ...(requested.has("catalog") ? [{ kind: "catalog" } as const] : []),
+    ...(requested.has("preview") && options.preview === undefined ? [{ kind: "preview" } as const] : []),
+    ...(requested.has("delivery") ? [{ kind: "delivery" } as const] : []),
+    ...(requested.has("clipboard") ? [{ kind: "clipboard" } as const] : []),
+    ...(change.status === undefined ? [{ kind: "status" } as const] : []),
+  ];
+  const batch = await observeBatch([...openRequests, ...extra]);
+  let next: NleStudioOpenProjection = {
+    ...current,
+    status: change.status ?? current.status,
+    ...(options.preview === undefined ? {} : { preview: options.preview }),
+  };
+  for (let index = 0; index < openRequests.length; index++) {
+    const entry = batch[index]!;
+    if (!entry.ok) throw new Error(entry.error);
+    const observation = entry.observation;
     switch (observation.kind) {
       case "project": next = { ...next, project: observation.value }; break;
       case "timeline": next = { ...next, timeline: observation.value }; break;
@@ -473,6 +505,7 @@ export async function refreshOpen(
       case "timeline-drop":
       case "media-drop":
       case "timeline-cuts":
+      case "timeline-speed":
       case "composition-actions":
       case "transition-inspector":
       case "track-inspector":
@@ -487,7 +520,15 @@ export async function refreshOpen(
     const media = await observe({ kind: "media" });
     if (media.kind === "media") next = { ...next, media: media.value };
   }
-  return next;
+  return { session: next, extra: batch.slice(openRequests.length) };
+}
+
+export async function refreshOpen(
+  current: NleStudioOpenProjection,
+  change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
+  options: { readonly preview?: NleStudioPreviewProjection } = {},
+): Promise<NleStudioOpenProjection> {
+  return (await refreshOpenBatch(current, change, [], options)).session;
 }
 
 export function sendCommand(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> {

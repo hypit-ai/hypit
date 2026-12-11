@@ -181,7 +181,7 @@ function analyticalSourceLimit(
   const current = edge === "start" ? item.start : nleItemEnd(item);
   if (source === undefined) return current;
   if (source.kind === "constant" || source.duration === undefined) return undefined;
-  if (item.source === "composition") return undefined;
+  if (item.source === "composition" && item.sourceWindow !== undefined) return undefined;
   const zero = exactTemporalZero();
   const pieces = item.sourceTime.pieces;
   const piece = edge === "start"
@@ -337,6 +337,7 @@ export function projectRollRange(
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
   source: NleSourceTimeBounds | undefined, neighbor: ExactTemporalValue | undefined,
+  compositionMeta?: { readonly isNested: boolean; readonly duration?: ExactTemporalValue },
 ): NleStudioTimeRange | undefined {
   if (transitionOwnsEdge(composition, item, edge)) return;
   const end = nleItemEnd(item);
@@ -353,9 +354,12 @@ export function projectTrimRange(
     if (edge === "start") minimum = maxTime(minimum, sourceLimit);
     else maximum = minTime(maximum, sourceLimit);
   }
-  const nestedTail = edge === "end" && compare(end, nleCompositionDuration(project, composition)) === 0
-    && project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track => track.items.some(candidate =>
+  const isNested = compositionMeta !== undefined
+    ? compositionMeta.isNested
+    : project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track => track.items.some(candidate =>
       candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
+  const nestedTail = edge === "end" && isNested
+    && compare(end, compositionMeta?.duration ?? nleCompositionDuration(project, composition)) === 0;
   const accepts = (at: ExactTemporalValue): boolean => {
     try {
       if (compare(at, current) === 0) return true;

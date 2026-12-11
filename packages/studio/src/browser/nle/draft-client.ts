@@ -13,7 +13,7 @@ type Draft = { id: string; target: string; sequence: number; base: number; begin
 export class NleDraftClient {
   #draft: Draft | undefined;
   #barrier: Promise<unknown> = Promise.resolve();
-  #pendingCommit: Promise<NleStudioOperationReceipt> | undefined;
+  #pendingCommit: Promise<{ readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }> | undefined;
   readonly #owned = new Set<string>();
   constructor(readonly revision: () => number, readonly present: (preview: NleStudioPreviewProjection) => void,
     readonly error: (error: unknown) => void) {}
@@ -39,7 +39,7 @@ export class NleDraftClient {
     const draft: Draft = { id, target: key, sequence: 0, base: -1, sealed: false,
       begin: Promise.resolve() };
     draft.begin = this.#barrier.then(async () => {
-      draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).status.projectRevision;
+      draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).receipt.status.projectRevision;
       await send({ kind: "begin", id: draft.id, expectedProjectRevision: draft.base });
     });
     this.#draft = draft;
@@ -98,16 +98,19 @@ export class NleDraftClient {
     this.present(result.preview);
   }
 
-  async commit(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> {
+  async commit(command: NleEditingSurfaceCommand): Promise<{
+    readonly receipt: NleStudioOperationReceipt;
+    readonly preview?: NleStudioPreviewProjection;
+  }> {
     if (command.kind === "project.undo" || command.kind === "project.redo") {
       this.cancel(); await this.#barrier;
-      return await sendCommand(command);
+      return { receipt: await sendCommand(command) };
     }
     const { expectedProjectRevision: _revision, ...edit } = command;
     const key = target(edit);
     if (this.#draft?.target !== key || this.#draft.sealed) {
       this.cancel(); await this.#barrier;
-      return await sendCommand(command);
+      return { receipt: await sendCommand(command) };
     }
     const draft = this.#draft;
     draft.sealed = true; delete draft.pending; this.#draft = undefined;
@@ -122,7 +125,7 @@ export class NleDraftClient {
       });
       if (result.receipt === undefined) throw new Error("NLE draft commit returned no receipt.");
       if (this.#draft === undefined) this.present(result.preview);
-      return result.receipt;
+      return { receipt: result.receipt, preview: result.preview };
     })();
     this.#pendingCommit = operation;
     this.#barrier = operation.catch(async () => {
