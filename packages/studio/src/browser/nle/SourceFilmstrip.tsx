@@ -2,7 +2,7 @@ import { picturePreviewRates, type PicturePreviewRate } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { readCheckerThemeColors, usePreviewThemeRevision } from "./preview-theme.js";
-import { mediaSeconds, previewImageSize, sourceBlock, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
+import { mediaSeconds, previewImageSize, sampleTime, sourceBlock, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
 
 type FilmstripSize = { readonly width: number; readonly height: number };
 type FilmstripSamples = { readonly density: PicturePreviewRate; readonly blocks: readonly SourcePreviewBlock[] };
@@ -18,6 +18,12 @@ const maxCanvasWidth = 8192;
 const backingStep = 512;
 const backingShrinkThreshold = 1024;
 let checkerTile: { readonly base: string; readonly contrast: string; readonly canvas: HTMLCanvasElement } | undefined;
+const checkerPatterns = new WeakMap<CanvasRenderingContext2D, {
+  tile: HTMLCanvasElement;
+  scaleX: number;
+  scaleY: number;
+  pattern: CanvasPattern;
+}>();
 
 function bucketCanvasWidth(current: number, needed: number, interacting: boolean): number {
   if (needed <= 0) return 0;
@@ -25,6 +31,8 @@ function bucketCanvasWidth(current: number, needed: number, interacting: boolean
   if (current >= needed && current <= maxCanvasWidth) {
     if (interacting || current - needed < backingShrinkThreshold) return current;
   }
+  if (needed <= 128) return 128;
+  if (needed <= 256) return 256;
   return Math.min(maxCanvasWidth, Math.ceil(needed / backingStep) * backingStep);
 }
 
@@ -42,8 +50,19 @@ function transparencyPattern(context: CanvasRenderingContext2D, element: HTMLCan
     tile.fillRect(checkerSize, checkerSize, checkerSize, checkerSize);
     checkerTile = { base, contrast, canvas };
   }
+  const cached = checkerPatterns.get(context);
+  if (cached !== undefined && cached.tile === checkerTile.canvas) {
+    if (cached.scaleX !== scaleX || cached.scaleY !== scaleY) {
+      cached.pattern.setTransform(new DOMMatrix([scaleX, 0, 0, scaleY, 0, 0]));
+      cached.scaleX = scaleX;
+      cached.scaleY = scaleY;
+    }
+    return cached.pattern;
+  }
   const pattern = context.createPattern(checkerTile.canvas, "repeat");
-  pattern?.setTransform(new DOMMatrix([scaleX, 0, 0, scaleY, 0, 0]));
+  if (pattern === null) return null;
+  pattern.setTransform(new DOMMatrix([scaleX, 0, 0, scaleY, 0, 0]));
+  checkerPatterns.set(context, { tile: checkerTile.canvas, scaleX, scaleY, pattern });
   return pattern;
 }
 
@@ -100,14 +119,16 @@ function nearestPicture(pictures: readonly TimedPictureSample[], seconds: number
   return Math.abs(left.at - seconds) <= Math.abs(right.at - seconds) ? left : right;
 }
 
-export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt, tileRatio, layout,
-  active = true, interacting = false, firstPicture, timed = false, fit = "cover", backdrop: backdropMode = "checker", onPictureAspect, className, placeholder }: {
+export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt, sourceSecondsAt, tileRatio, layout,
+  active = true, interacting = false, bucketWidth = false, firstPicture, timed = false, fit = "cover", backdrop: backdropMode = "checker", onPictureAspect, className, placeholder }: {
   readonly source: PreviewSource;
-  readonly sourceAt: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
+  readonly sourceAt?: (pixels: number, spanWidth: number) => ExactTemporalValue | undefined;
+  readonly sourceSecondsAt?: (pixels: number, spanWidth: number) => number | undefined;
   readonly tileRatio: number;
   readonly layout?: FilmstripSize;
   readonly active?: boolean;
   readonly interacting?: boolean;
+  readonly bucketWidth?: boolean;
   readonly firstPicture?: "visible" | "nearby";
   readonly timed?: boolean;
   readonly fit?: "cover" | "contain";
@@ -140,47 +161,70 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
   }, [observeSize]);
 
   const width = spanHeight * tileRatio;
-  const cells = useMemo(() => width <= 0 ? [] : Array.from({ length: Math.ceil(spanWidth / width) }, (_, index) => {
-    const left = index * width;
-    return sourceAt((left + Math.min(spanWidth, left + width)) / 2, spanWidth);
-  }), [spanWidth, sourceAt, width]);
-  const selection = useMemo(() => ({ preset: "filmstrip" as const,
-    positions: cells.filter((position): position is ExactTemporalValue => position !== undefined),
-  }), [cells]);
+  const { positions, exactPositions } = useMemo(() => {
+    if (width <= 0 || spanWidth <= 0) return { positions: [] as readonly (number | undefined)[], exactPositions: [] as readonly ExactTemporalValue[] };
+    const count = Math.ceil(spanWidth / width);
+    const secs = new Array<number | undefined>(count);
+    const exact: ExactTemporalValue[] = [];
+    if (sourceSecondsAt !== undefined) {
+      for (let index = 0; index < count; index += 1) {
+        const left = index * width;
+        const sec = sourceSecondsAt((left + Math.min(spanWidth, left + width)) / 2, spanWidth);
+        secs[index] = sec;
+        if (sec !== undefined && !interacting) exact.push(sampleTime(sec));
+      }
+    } else if (sourceAt !== undefined) {
+      for (let index = 0; index < count; index += 1) {
+        const left = index * width;
+        const pos = sourceAt((left + Math.min(spanWidth, left + width)) / 2, spanWidth);
+        if (pos !== undefined) {
+          secs[index] = mediaSeconds(pos);
+          if (!interacting) exact.push(pos);
+        }
+      }
+    }
+    return { positions: secs, exactPositions: exact };
+  }, [interacting, sourceAt, sourceSecondsAt, spanWidth, width]);
+  const selection = useMemo(() => ({ preset: "filmstrip" as const, positions: exactPositions }), [exactPositions]);
   const density = useMemo((): PicturePreviewRate => {
     if (!timed || spanWidth <= 0 || width <= 0) return 2;
+    const sampleSec = sourceSecondsAt !== undefined
+      ? sourceSecondsAt
+      : (px: number, sw: number) => {
+        const value = sourceAt?.(px, sw);
+        return value === undefined ? undefined : mediaSeconds(value);
+      };
     let step = Infinity;
     // Use local source-clock motion within each tile. Cuts and gaps do not define the sampling scale.
     for (let left = 0; left + width <= spanWidth; left += width) {
-      const first = sourceAt(left + width / 4, spanWidth);
-      const last = sourceAt(left + 3 * width / 4, spanWidth);
+      const first = sampleSec(left + width / 4, spanWidth);
+      const last = sampleSec(left + 3 * width / 4, spanWidth);
       if (first === undefined || last === undefined) continue;
-      const difference = Math.abs(mediaSeconds(last) - mediaSeconds(first));
+      const difference = Math.abs(last - first);
       if (difference > 1e-6) step = Math.min(step, 2 * difference);
     }
-    if (step === Infinity && cells.length === 1) {
-      const first = sourceAt(spanWidth / 4, spanWidth);
-      const last = sourceAt(3 * spanWidth / 4, spanWidth);
+    if (step === Infinity && positions.length === 1) {
+      const first = sampleSec(spanWidth / 4, spanWidth);
+      const last = sampleSec(3 * spanWidth / 4, spanWidth);
       if (first !== undefined && last !== undefined) {
-        const difference = Math.abs(mediaSeconds(last) - mediaSeconds(first));
+        const difference = Math.abs(last - first);
         if (difference > 1e-6) step = 2 * difference * width / spanWidth;
       }
     }
     return picturePreviewRates.find(rate => step * rate >= 1) ?? picturePreviewRates.at(-1)!;
-  }, [cells.length, sourceAt, spanWidth, timed, width]);
+  }, [positions.length, sourceAt, sourceSecondsAt, spanWidth, timed, width]);
   const fineSelection = useMemo(() => density === 2 ? undefined : { ...selection, samplesPerSecond: density }, [density, selection]);
   const allowFetch = !interacting;
   const coarse = useSourcePreview(source, selection, active,
     firstPicture === "visible" ? "picture" : firstPicture === "nearby" ? "nearby-picture" : "detail", allowFetch);
   const fine = useSourcePreview(source, fineSelection, active, "detail", allowFetch);
-  const positions = useMemo(() => cells.map(position => position === undefined ? undefined : mediaSeconds(position)), [cells]);
   const actualAspect = (fine.find(block => block.displayAspectRatio !== undefined)
     ?? coarse.find(block => block.displayAspectRatio !== undefined))?.displayAspectRatio;
   useLayoutEffect(() => {
     if (actualAspect !== undefined) onPictureAspect?.(actualAspect);
   }, [actualAspect, onPictureAspect]);
 
-  const useBucket = !observeSize && spanWidth > 64;
+  const useBucket = !observeSize && (bucketWidth || spanWidth > 64);
 
   useLayoutEffect(() => {
     const element = canvas.current;

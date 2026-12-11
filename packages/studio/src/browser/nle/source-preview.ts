@@ -42,6 +42,8 @@ const maxCacheBytes = 256 * 1024 * 1024;
 const maxCacheKeys = 256;
 const empty: readonly SourcePreviewBlock[] = [];
 const cache = new Map<string, readonly SourcePreviewBlock[]>();
+const cachedKeyBytes = new Map<string, number>();
+let cachedTotalBytes = 0;
 const listeners = new Map<string, Set<() => void>>();
 const demandsByJob = new Map<string, Map<symbol, Demand>>();
 const running = new Map<string, Job & { readonly controller: AbortController }>();
@@ -89,13 +91,36 @@ export function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: numb
   return undefined;
 }
 
+function blocksBytes(blocks: readonly SourcePreviewBlock[]): number {
+  let total = 0;
+  for (let i = 0; i < blocks.length; i += 1) total += blockBytes(blocks[i]!);
+  return total;
+}
+
+function setCachedBlocks(key: string, blocks: readonly SourcePreviewBlock[]): void {
+  const prevBytes = cachedKeyBytes.get(key) ?? 0;
+  const nextBytes = blocksBytes(blocks);
+  cache.delete(key);
+  cache.set(key, blocks);
+  cachedKeyBytes.set(key, nextBytes);
+  cachedTotalBytes += nextBytes - prevBytes;
+}
+
+function deleteCachedBlocks(key: string): void {
+  const prevBytes = cachedKeyBytes.get(key);
+  if (prevBytes !== undefined) {
+    cachedTotalBytes -= prevBytes;
+    cachedKeyBytes.delete(key);
+  }
+  cache.delete(key);
+}
+
 function trim(): void {
-  let bytes = [...cache.values()].flat().reduce((size, block) => size + blockBytes(block), 0);
-  for (const [key, blocks] of cache) {
-    if (bytes <= maxCacheBytes && cache.size <= maxCacheKeys) break;
+  if (cachedTotalBytes <= maxCacheBytes && cache.size <= maxCacheKeys) return;
+  for (const key of cache.keys()) {
+    if (cachedTotalBytes <= maxCacheBytes && cache.size <= maxCacheKeys) break;
     if (listeners.has(key)) continue;
-    cache.delete(key);
-    for (const block of blocks) bytes -= blockBytes(block);
+    deleteCachedBlocks(key);
   }
 }
 
@@ -205,7 +230,7 @@ function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]
       if (block !== undefined) demanded.add(block);
     }
   }
-  cache.set(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
+  setCachedBlocks(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
   listeners.get(key)?.forEach(listener => listener());
   trim();
 }

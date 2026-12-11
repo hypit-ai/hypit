@@ -1,5 +1,5 @@
 import { nleCompositionSourceMap, sliceNleCompositionTime, sliceNleTimeMapping } from "@hypit/nle";
-import { addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator,
+import { compareExactTemporalValues, createRationalTemporalMapEvaluator,
   exactTemporalRational, exactTemporalZero, isAffineTemporalMapPiece, projectTemporalMapSample,
   subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRate } from "@hypit/temporal/algebra";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,7 +17,55 @@ type PreviewWindow = { readonly left: number; readonly right: number };
 export type TimelinePreviewTrim = { readonly edge: "start" | "end"; readonly position: number; readonly at: ExactTemporalValue };
 const minHorizontalOverscan = 480;
 const minVerticalOverscan = 180;
+const interactiveHorizontalOverscan = 96;
+const interactiveVerticalOverscan = 64;
 const retainedPreviews = 96;
+
+type FastAffinePiece = {
+  readonly start: number;
+  readonly end: number;
+  readonly sourceAtStart: number;
+  readonly rate: number;
+};
+
+function compileFastAffineMap(clock: TemporalMap | undefined): readonly (readonly FastAffinePiece[])[] | undefined {
+  if (clock === undefined) return undefined;
+  const stages: FastAffinePiece[][] = [];
+  for (const stage of clock.stages) {
+    const pieces: FastAffinePiece[] = [];
+    for (const piece of stage.pieces) {
+      if (!isAffineTemporalMapPiece(piece) || piece.wrap !== undefined) return undefined;
+      const rate = piece.rate.numerator / piece.rate.denominator;
+      if (rate < 0) return undefined;
+      pieces.push({
+        start: mediaSeconds(piece.target.start),
+        end: mediaSeconds(piece.target.end),
+        sourceAtStart: mediaSeconds(piece.sourceAtStart),
+        rate,
+      });
+    }
+    stages.push(pieces);
+  }
+  return stages;
+}
+
+function evaluateFastAffineMap(stages: readonly (readonly FastAffinePiece[])[], targetSeconds: number): number | undefined {
+  let current = targetSeconds;
+  for (let s = 0; s < stages.length; s += 1) {
+    const pieces = stages[s]!;
+    let matched = false;
+    for (let i = 0; i < pieces.length; i += 1) {
+      const p = pieces[i]!;
+      if (current >= p.start - 1e-9 && current < p.end - 1e-9) {
+        current = p.sourceAtStart + (current - p.start) * p.rate;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) return undefined;
+  }
+  return current;
+}
 
 export function useTimelineMedia(
   { previewSources, scene }: NleStudioTimelineProjection,
@@ -25,9 +73,10 @@ export function useTimelineMedia(
   frameWidth: number,
   viewport: TimelineViewport,
   trackPadding: number,
+  interacting = false,
 ) {
-  const horizOverscan = Math.max(minHorizontalOverscan, Math.round(viewport.width * 0.75));
-  const vertOverscan = Math.max(minVerticalOverscan, Math.round(viewport.height * 0.5));
+  const horizOverscan = interacting ? interactiveHorizontalOverscan : Math.max(minHorizontalOverscan, Math.round(viewport.width * 0.75));
+  const vertOverscan = interacting ? interactiveVerticalOverscan : Math.max(minVerticalOverscan, Math.round(viewport.height * 0.5));
   const left = Math.max(0, viewport.left - horizOverscan);
   const right = viewport.left + viewport.width + horizOverscan;
   const top = viewport.top + rulerHeight - vertOverscan;
@@ -158,7 +207,7 @@ const TimelineAudio = memo(function TimelineAudio({ source, clock, generation, p
   }, [clock, duration, from, until, pixelsPerSecond, stripHeight]);
   return windows.map(({ index, start, width, layout, first, last, sourceAt }) => <span key={index} className="nle-clip-media waveform"
     style={{ left: start * pixelsPerSecond - from, width }}>
-    <SourceWaveform source={audioSource} duration={duration} active={active} interacting={interacting} prioritize={visible}
+    <SourceWaveform source={audioSource} duration={duration} active={active} interacting={interacting} bucketWidth prioritize={visible}
       fromSeconds={first} toSeconds={last}
       {...(layout === undefined ? {} : { layout })}
       {...(sourceAt === undefined ? {} : { sourceAt })}/>
@@ -186,9 +235,10 @@ const TimelineStampPreview = memo(function TimelineStampPreview({ picture, gener
   </span>;
 });
 
-export const TimelineSourcePreview = memo(function TimelineSourcePreview({ source, stamp = false, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true, interacting = false }: {
+export const TimelineSourcePreview = memo(function TimelineSourcePreview({ source, stamp = false, stripHeight, generation, authored, window, trims, frameWidth, editRate, viewport, active, visible = true, interacting = false }: {
   readonly source: NleStudioTimelinePreview;
   readonly stamp?: boolean;
+  readonly stripHeight?: number | undefined;
   readonly generation: number;
   readonly authored: { readonly startFrame: number; readonly durationFrames: number };
   readonly window: { readonly start: number; readonly duration: number };
@@ -202,31 +252,35 @@ export const TimelineSourcePreview = memo(function TimelineSourcePreview({ sourc
 }) {
   const { picture, audio } = source;
   const strip = useRef<HTMLSpanElement>(null);
-  const [height, setHeight] = useState(0);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
   useLayoutEffect(() => {
     const element = strip.current;
-    if (element === null || stamp) return;
+    if (element === null || stamp || stripHeight !== undefined) return;
     const measure = () => {
       const next = element.getBoundingClientRect().height;
-      setHeight(previous => previous === next ? previous : next);
+      setMeasuredHeight(previous => previous === next ? previous : next);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [stamp]);
+  }, [stamp, stripHeight]);
+  const height = stripHeight ?? measuredHeight;
   const sourceTime = picture?.sourceTime ?? audio?.sourceTime;
   const sourceDuration = picture?.duration;
   const clockDuration = sourceDuration ?? audio?.duration;
   const sample = useMemo(() => {
     try {
       const { start, clock } = trimSourceTime(sourceTime, source.start, trims, clockDuration);
-      return { start, clock, evaluate: clock === undefined ? undefined : createRationalTemporalMapEvaluator(clock), drafted: true };
+      const fastStages = compileFastAffineMap(clock);
+      return { start, startSec: mediaSeconds(start), clock, fastStages,
+        evaluate: clock === undefined || fastStages !== undefined ? undefined : createRationalTemporalMapEvaluator(clock), drafted: true };
     } catch (error) {
       // A queued trim can briefly outlive the accepted window it was planned against.
       if (trims === undefined) throw error;
-      return { start: source.start, clock: sourceTime,
-        evaluate: sourceTime === undefined ? undefined : createRationalTemporalMapEvaluator(sourceTime), drafted: false };
+      const fastStages = compileFastAffineMap(sourceTime);
+      return { start: source.start, startSec: mediaSeconds(source.start), clock: sourceTime, fastStages,
+        evaluate: sourceTime === undefined || fastStages !== undefined ? undefined : createRationalTemporalMapEvaluator(sourceTime), drafted: false };
     }
   }, [sourceTime, source.start, trims, clockDuration]);
   const origin = sample.drafted ? window.start : authored.startFrame;
@@ -253,27 +307,36 @@ export const TimelineSourcePreview = memo(function TimelineSourcePreview({ sourc
   const { numerator, denominator } = editRate;
   const pixelsPerSecond = frameWidth * numerator / denominator;
   const range = picture !== undefined && "range" in picture ? picture.range : undefined;
-  const lastComponentFrame = useMemo(() => {
+  const rangeBounds = useMemo(() => {
     if (range === undefined) return undefined;
+    const startSec = mediaSeconds(range.start);
+    const endSec = mediaSeconds(range.end);
     const last = subtractExactTemporalValues(range.end, studioFrameTime(1, editRate));
-    return compareExactTemporalValues(last, range.start) > 0 ? last : range.start;
+    const lastSec = compareExactTemporalValues(last, range.start) > 0 ? mediaSeconds(last) : startSec;
+    return { startSec, endSec, lastSec };
   }, [range, editRate]);
-  const sourceAt = useCallback((pixels: number) => {
-    const local = sampleTime((drawFrom + pixels) / pixelsPerSecond);
-    if (range !== undefined) {
-      const time = addExactTemporalValues(sample.start, local);
+  const sourceDurationSec = useMemo(() => sourceDuration === undefined ? undefined : mediaSeconds(sourceDuration), [sourceDuration]);
+  const sourceSecondsAt = useCallback((pixels: number): number | undefined => {
+    const localSec = (drawFrom + pixels) / pixelsPerSecond;
+    if (rangeBounds !== undefined) {
+      const timeSec = sample.startSec + localSec;
       if (trims !== undefined && sample.drafted) {
         // Component frames outside the committed window do not exist until the edit is published.
-        if (compareExactTemporalValues(time, range.start) < 0) return range.start;
-        if (compareExactTemporalValues(time, range.end) >= 0) return lastComponentFrame;
+        if (timeSec < rangeBounds.startSec) return rangeBounds.startSec;
+        if (timeSec >= rangeBounds.endSec) return rangeBounds.lastSec;
       }
-      return compareExactTemporalValues(time, range.end) < 0 ? time : undefined;
+      return timeSec < rangeBounds.endSec ? timeSec : undefined;
     }
-    if (picture?.sourceTime === undefined) return exactTemporalZero();
+    if (picture?.sourceTime === undefined) return 0;
+    if (sample.fastStages !== undefined) {
+      const sec = evaluateFastAffineMap(sample.fastStages, localSec);
+      return sec !== undefined && sourceDurationSec !== undefined && sec < sourceDurationSec - 1e-9 ? sec : undefined;
+    }
+    const local = sampleTime(localSec);
     const mapped = sample.evaluate?.(exactTemporalRational(local), "after");
     const time = mapped === undefined ? undefined : projectTemporalMapSample(mapped, local.timeBase).position;
-    return time !== undefined && sourceDuration !== undefined && compareExactTemporalValues(time, sourceDuration) < 0 ? time : undefined;
-  }, [sample, pixelsPerSecond, drawFrom, sourceDuration, picture?.sourceTime, range, lastComponentFrame, trims]);
+    return time !== undefined && sourceDuration !== undefined && compareExactTemporalValues(time, sourceDuration) < 0 ? mediaSeconds(time) : undefined;
+  }, [sample, pixelsPerSecond, drawFrom, sourceDuration, sourceDurationSec, picture?.sourceTime, rangeBounds, trims]);
   const stripWidth = Math.max(0, drawUntil - drawFrom);
   const pictureLayout = useMemo(() => ({ width: stripWidth, height }), [stripWidth, height]);
   const pictureSource = useMemo(() => picture === undefined ? undefined
@@ -289,8 +352,8 @@ export const TimelineSourcePreview = memo(function TimelineSourcePreview({ sourc
   return <span ref={strip} className="nle-clip-media" aria-hidden="true"
     style={{ left: (origin - window.start) * frameWidth + drawFrom, width: stripWidth }}>
     {pictureSource !== undefined
-      ? (drawFrom < drawUntil && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} interacting={interacting} firstPicture={visible ? "visible" : "nearby"}
-          source={pictureSource} sourceAt={sourceAt} tileRatio={tileRatio} layout={pictureLayout}
+      ? (drawFrom < drawUntil && <SourceFilmstrip className="nle-clip-filmstrip" active={drawing} interacting={interacting} bucketWidth firstPicture={visible ? "visible" : "nearby"}
+          source={pictureSource} sourceSecondsAt={sourceSecondsAt} tileRatio={tileRatio} layout={pictureLayout}
           timed={range !== undefined || sourceTime !== undefined} onPictureAspect={onPictureAspect}/>)
       : waveform}
   </span>;

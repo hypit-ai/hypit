@@ -605,11 +605,25 @@
 :is(.library-editor, .nle-bin-main) .library-added { left: 6px; }
 :is(.library-editor, .nle-bin-main) .library-card-name { margin-top: 6px; color: var(--muted); font-size: var(--font-size-caption); line-height: 16px; }
 .library-editor .library-folder-name { display: block; max-width: 100%; text-overflow: ellipsis; }
+:is(.library-editor, .nle-bin-main) .library-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 108px;
+}
 :is(.library-editor, .nle-bin-main) .library-card-actions {
   top: auto; bottom: 28px; right: 6px; border: 0;
   background: var(--nle-chip-media-bg);
   box-shadow: var(--nle-chip-media-shadow);
+  visibility: hidden;
+}
+:is(.library-editor, .nle-bin-main) .library-card:is(:hover, :focus-within) .library-card-actions {
+  visibility: visible;
   backdrop-filter: blur(6px);
+}
+.nle-editor[data-timeline-interacting] :is(.nle-clip-chip, .library-added, .library-duration) {
+  backdrop-filter: none;
+}
+.nle-editor[data-timeline-interacting] .nle-timeline-scroll :is(.nle-clip, .nle-clip::after, .nle-track-content, .nle-track-label) {
+  transition: none;
 }
 :is(.library-editor, .nle-bin-main) .library-card-actions .icon-button { color: var(--nle-chip-ink); }
 

@@ -17,6 +17,8 @@ function bucketCanvasWidth(current: number, needed: number, interacting: boolean
   if (current >= needed && current <= maxCanvasWidth) {
     if (interacting || current - needed < backingShrinkThreshold) return current;
   }
+  if (needed <= 128) return 128;
+  if (needed <= 256) return 256;
   return Math.min(maxCanvasWidth, Math.ceil(needed / backingStep) * backingStep);
 }
 
@@ -36,13 +38,14 @@ function useWaveformSelection(duration: number, from: number, to: number, sample
     : undefined, [active, first, last, samplesPerPeak]);
 }
 
-export const SourceWaveform = memo(function SourceWaveform({ source, duration, layout, active = true, interacting = false, prioritize = false, centered = false,
+export const SourceWaveform = memo(function SourceWaveform({ source, duration, layout, active = true, interacting = false, bucketWidth = false, prioritize = false, centered = false,
   fromSeconds = 0, toSeconds = duration, sourceAt, placeholder }: {
   readonly source: PreviewSource;
   readonly duration: number;
   readonly layout?: WaveformLayout;
   readonly active?: boolean;
   readonly interacting?: boolean;
+  readonly bucketWidth?: boolean;
   readonly prioritize?: boolean;
   readonly centered?: boolean;
   readonly fromSeconds?: number;
@@ -90,7 +93,7 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, l
   const blocks = useSourcePreview(source, selection, active, prioritize && overview === undefined ? "waveform" : "detail", allowFetch);
   const tier = useMemo(() => selectWaveformTier(blocks, fromSeconds, toSeconds), [blocks, fromSeconds, toSeconds]);
   const layoutWidth = layout?.width ?? 0;
-  const useBucket = !observeSize && layoutWidth > 64;
+  const useBucket = !observeSize && (bucketWidth || layoutWidth > 64);
 
   useLayoutEffect(() => {
     const element = canvas.current;

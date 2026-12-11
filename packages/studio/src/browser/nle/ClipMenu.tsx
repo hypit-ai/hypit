@@ -1,7 +1,7 @@
 import { useIsPresent } from "motion/react";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { ArrowLeftToLine, PanelLeftClose, PanelRightClose, Scissors, Trash2, type LucideIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useNleT } from "./i18n.js";
 
 export type ClipMenuAction = {
@@ -40,9 +40,10 @@ export function ClipMenu({ children, disabled, canSplit, canTrimStart, canTrimEn
 }) {
   const t = useNleT();
   const present = useIsPresent();
-  return <ContextMenu.Root disabled={disabled || !present}>
+  const [open, setOpen] = useState(false);
+  return <ContextMenu.Root disabled={disabled || !present} onOpenChange={setOpen}>
     <ContextMenu.Trigger style={{ display: "contents", pointerEvents: present ? undefined : "none" }} onContextMenu={event => { event.stopPropagation(); onSelect(); }}>{children}</ContextMenu.Trigger>
-    <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner" sideOffset={4} collisionPadding={12}>
+    {open && <ContextMenu.Portal><ContextMenu.Positioner className="dropdown-positioner" sideOffset={4} collisionPadding={12}>
       <ContextMenu.Popup className="dropdown-content dropdown-menu" data-dropdown-content="" onPointerDown={event => event.stopPropagation()}>
         <ContextMenu.Item className="dropdown-item" disabled={!canSplit} onClick={onSplit}><Scissors size={16}/>{t("clipMenu.split")}</ContextMenu.Item>
         <ContextMenu.Item className="dropdown-item" disabled={!canTrimStart} onClick={onTrimStart}><PanelLeftClose size={16}/>{t("clipMenu.trimStart")}</ContextMenu.Item>
@@ -52,6 +53,6 @@ export function ClipMenu({ children, disabled, canSplit, canTrimStart, canTrimEn
         <ContextMenu.Item className="dropdown-item" disabled={!canRippleRemove} onClick={onRippleRemove}><ArrowLeftToLine size={16}/>{t("clipMenu.rippleRemove")}</ContextMenu.Item>
         <ContextMenu.Item className="dropdown-item" onClick={onRemove}><Trash2 size={16}/>{t("clipMenu.removeSelected")}</ContextMenu.Item>
       </ContextMenu.Popup>
-    </ContextMenu.Positioner></ContextMenu.Portal>
+    </ContextMenu.Positioner></ContextMenu.Portal>}
   </ContextMenu.Root>;
 }
